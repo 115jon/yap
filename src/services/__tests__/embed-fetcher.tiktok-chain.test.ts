@@ -132,6 +132,47 @@ describe("TikTok embeds from the provider chain", () => {
     expect(embeds[0].unavailable).toBeUndefined();
   });
 
+  it("never uses tnktok's video file as the card's thumbnail when no source has a cover", async () => {
+    const file = `https://v16m-default.tiktokcdn-us.com/ba26aec88c1f8f16934642d822334cbe/${Math.floor(
+      (Date.now() + 24 * 3_600_000) / 1000,
+    )
+      .toString(16)
+      .padStart(8, "0")}/video/tos/x/?a=1`;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request) => {
+        const url = input.toString();
+        if (url.startsWith("https://www.tiktok.com/oembed")) {
+          return oembedFor(CLASSIFIED_ID);
+        }
+        if (url.startsWith("https://d.tnktok.com")) {
+          return new Response(null, {
+            status: 302,
+            headers: { location: file },
+          });
+        }
+        if (url.includes("tnktok.com")) {
+          return htmlResponse(
+            `<meta property="og:title" content="ugnewwave (@ugnewwave)"><meta property="og:description" content="a caption">`,
+          );
+        }
+        if (url === file) {
+          return new Response("v", {
+            status: 206,
+            headers: { "content-type": "video/mp4" },
+          });
+        }
+        return new Response("down", { status: 500 });
+      }) as unknown as typeof fetch,
+    );
+
+    const { embeds } = await extractAndProcessEmbedsWithStatus(CLASSIFIED_URL);
+
+    expect(embeds[0].media?.[0]).toMatchObject({ type: "video", url: file });
+    expect(embeds[0].thumbnail).toBeUndefined();
+    expect(embeds[0].video?.kind).toBe("player");
+  });
+
   it("links out instead of TikTok's player for an age-gated post with no direct video", async () => {
     stubTikTok({
       oembed: () => oembedFor(CLASSIFIED_ID),

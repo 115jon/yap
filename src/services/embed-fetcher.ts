@@ -47,6 +47,17 @@ import {
   sniffMp4Dimensions,
 } from "@/lib/media-sniff";
 import { clog } from "@/lib/console-logger";
+import {
+  fetchBlueskyPost,
+  parseBlueskyPostUrl,
+} from "@/lib/embed-fallback-sources";
+import { ttlSecondsBeforeExpiry } from "@/lib/embed-sources";
+import {
+  BlueskyEmbedView,
+  blueskyMediaVisibility,
+  type BlueskyPostView,
+} from "@/lib/vendor-payloads/bluesky";
+import { safeParse } from "@/lib/schema";
 
 export { extractEmbedUrls } from "@/lib/embed-urls";
 export { getLinkPreviewUserAgent } from "@/lib/platform";
@@ -304,9 +315,20 @@ async function resolveEmbedUrl(
       return outcome;
     }
 
+    // Nothing is kept past the earliest signed media URL it holds (minus a
+    // margin): neither as fresh nor as stale-on-error.
+    const keepSeconds =
+      outcome.status === "ok"
+        ? ttlSecondsBeforeExpiry(
+            embedFreshSeconds(url, outcome.embed) +
+              EMBED_CACHE_STALE_GRACE_SECONDS,
+            JSON.stringify(outcome.embed),
+            now,
+          )
+        : EMBED_NEGATIVE_CACHE_SECONDS;
     const freshSeconds =
       outcome.status === "ok"
-        ? embedFreshSeconds(url, outcome.embed)
+        ? Math.min(embedFreshSeconds(url, outcome.embed), keepSeconds)
         : EMBED_NEGATIVE_CACHE_SECONDS;
     const entry: EmbedCacheEntry =
       outcome.status === "ok"
@@ -320,12 +342,11 @@ async function resolveEmbedUrl(
     if (outcome.status === "none" && options?.cacheNegative === false) {
       return outcome;
     }
+    if (keepSeconds <= 0) return outcome;
     const write = cacheSet(
       key,
       entry,
-      outcome.status === "ok"
-        ? freshSeconds + EMBED_CACHE_STALE_GRACE_SECONDS
-        : freshSeconds,
+      outcome.status === "ok" ? keepSeconds : freshSeconds,
     );
     if (options?.awaitCacheWrite) await write;
     return outcome;
@@ -438,6 +459,10 @@ async function fetchEmbedMetadata(url: string): Promise<EmbedInfo | null> {
 
   if (hostname === "open.spotify.com" || hostname === "spotify.link") {
     return await fetchSpotifyData(url);
+  }
+
+  if (hostname === "bsky.app" || hostname === "www.bsky.app") {
+    return await fetchBlueskyData(url);
   }
 
   // Default: an OpenGraph page or a direct image/video file.
@@ -753,6 +778,12 @@ async function fetchTwitterData(url: string): Promise<EmbedInfo | null> {
   let fallbackTweet: any | null = null;
   let sawUnavailable = false;
   let sawTransient = false;
+  // api.vxtwitter.com answers a missing tweet with a 200 HTML page. That
+  // counts as "gone" only when no mirror failed in a way that explains it
+  // away (a bot wall, a bad answer): a fallback failing must not delete a
+  // live tweet.
+  let sawVxHtmlGone = false;
+  let sawUnexplainedFailure = false;
 
   // APIs that return JSON — documented FxTwitter v2 first, legacy + Vx fallbacks.
   const apis = buildTwitterApiUrls(parsed);
@@ -807,6 +838,7 @@ async function fetchTwitterData(url: string): Promise<EmbedInfo | null> {
         // Only 5xx/429-style failures are worth a retry; any other 4xx just
         // means this mirror cannot help.
         if (isTransientStatus(res.status)) sawTransient = true;
+        else sawUnexplainedFailure = true;
         const errBody =
           typeof data === "string"
             ? data
@@ -822,6 +854,11 @@ async function fetchTwitterData(url: string): Promise<EmbedInfo | null> {
         // That is "no data here", not an outage, so it must not block the
         // unavailable tombstone below.
         twitterLog.info(`API returned non-JSON content-type: ${contentType}`);
+        if (new URL(apiUrl).hostname === "api.vxtwitter.com") {
+          sawVxHtmlGone = true;
+        } else {
+          sawUnexplainedFailure = true;
+        }
         continue;
       }
 
@@ -964,7 +1001,10 @@ async function fetchTwitterData(url: string): Promise<EmbedInfo | null> {
     twitterLog.error("OG fallback failed:", e);
   }
 
-  if (sawUnavailable && !sawTransient) {
+  if (
+    (sawUnavailable || (sawVxHtmlGone && !sawUnexplainedFailure)) &&
+    !sawTransient
+  ) {
     return buildUnavailableEmbed(
       url,
       { name: "X", url: "https://x.com" },
@@ -1884,6 +1924,152 @@ async function fetchInstagramData(url: string): Promise<EmbedInfo | null> {
   };
 }
 
+// ── Bluesky ─────────────────────────────────────────────────────────────────
+
+const BLUESKY_PROVIDER = { name: "Bluesky", url: "https://bsky.app" };
+const BLUESKY_COLOR = "#1185FE";
+
+function readBlueskyEmbedView(value: unknown): BlueskyEmbedView | undefined {
+  const decoded = safeParse(BlueskyEmbedView, value);
+  return decoded.success ? decoded.data : undefined;
+}
+
+/**
+ * The images and the video poster of a post's embed view, looking inside a
+ * quote post's attached media. A video is its poster only: a Bluesky video
+ * is an HLS playlist, which the clients are not asked to play here.
+ */
+function readBlueskyMedia(view: BlueskyEmbedView | undefined): {
+  media: NonNullable<EmbedInfo["media"]>;
+  videoPoster?: { url: string; width?: number; height?: number };
+  external?: NonNullable<BlueskyEmbedView["external"]>;
+} {
+  const media: NonNullable<EmbedInfo["media"]> = [];
+  if (!view) return { media };
+  for (const image of view.images ?? []) {
+    const url = image.fullsize ?? image.thumb;
+    if (!url) continue;
+    media.push({
+      type: "image",
+      url,
+      thumbnailUrl: image.thumb,
+      width: image.aspectRatio?.width,
+      height: image.aspectRatio?.height,
+      altText: image.alt,
+    });
+  }
+  if (view.media !== undefined) {
+    const inner = readBlueskyMedia(readBlueskyEmbedView(view.media));
+    media.push(...inner.media);
+    return { media, videoPoster: inner.videoPoster, external: inner.external };
+  }
+  return {
+    media,
+    videoPoster:
+      view.playlist && view.thumbnail
+        ? {
+            url: view.thumbnail,
+            width: view.aspectRatio?.width,
+            height: view.aspectRatio?.height,
+          }
+        : undefined,
+    external: view.external,
+  };
+}
+
+function buildBlueskyEmbed(url: string, post: BlueskyPostView): EmbedInfo {
+  const handle = post.author?.handle;
+  const authorName = post.author?.displayName ?? handle;
+  const read = readBlueskyMedia(readBlueskyEmbedView(post.embed));
+  // A post (or account) labelled porn, sexual, nudity or graphic-media keeps
+  // its text and author, and loses every image: a card has no way to blur.
+  const visible = blueskyMediaVisibility(post);
+  const media = visible.postMedia ? read.media : [];
+  const videoPoster = visible.postMedia ? read.videoPoster : undefined;
+  const external = read.external
+    ? {
+        ...read.external,
+        thumb: visible.postMedia ? read.external.thumb : undefined,
+      }
+    : undefined;
+  const first = media[0];
+  const thumbnail = first
+    ? {
+        url: first.thumbnailUrl ?? first.url,
+        width: first.width,
+        height: first.height,
+      }
+    : videoPoster
+      ? videoPoster
+      : external?.thumb
+        ? { url: external.thumb }
+        : undefined;
+  const metrics: EmbedInfo["metrics"] = {
+    replies: post.replyCount,
+    retweets: post.repostCount,
+    likes: post.likeCount,
+  };
+  return {
+    id: nextEmbedId(url),
+    url,
+    type: "rich",
+    rawDescription: post.record?.text
+      ? clipText(post.record.text, 2_000)
+      : undefined,
+    author: authorName
+      ? {
+          name:
+            handle && handle !== authorName
+              ? `${authorName} (@${handle})`
+              : authorName,
+          url: handle ? `https://bsky.app/profile/${handle}` : undefined,
+          iconURL: visible.avatar ? post.author?.avatar : undefined,
+        }
+      : undefined,
+    provider: BLUESKY_PROVIDER,
+    color: BLUESKY_COLOR,
+    thumbnail,
+    media: media.length ? media : undefined,
+    externalCard: external?.uri
+      ? {
+          url: external.uri,
+          title: external.title,
+          description: external.description,
+          domain: getDomainLabel(external.uri),
+          image: external.thumb ? { url: external.thumb } : undefined,
+        }
+      : undefined,
+    timestamp: post.record?.createdAt ?? post.indexedAt,
+    metrics:
+      metrics.replies !== undefined ||
+      metrics.retweets !== undefined ||
+      metrics.likes !== undefined
+        ? metrics
+        : undefined,
+    footer: { text: "Bluesky" },
+    fields: [],
+  };
+}
+
+/**
+ * A Bluesky post from the public AppView (`getPosts`): text, author, avatar,
+ * counts and images. A post it does not list is gone; when it cannot be
+ * reached (or the author hid it from logged-out viewers, or the handle does
+ * not resolve), the page's OpenGraph tags are the fallback, as before.
+ */
+async function fetchBlueskyData(url: string): Promise<EmbedInfo | null> {
+  const ref = parseBlueskyPostUrl(url);
+  if (!ref) return await fetchOpenGraphData(url);
+  const lookup = await fetchBlueskyPost(ref.actor, ref.rkey);
+  if (lookup.status === "gone") {
+    return buildUnavailableEmbed(url, BLUESKY_PROVIDER, {
+      color: BLUESKY_COLOR,
+    });
+  }
+  if (lookup.status === "unavailable") return await fetchOpenGraphData(url);
+  return buildBlueskyEmbed(url, lookup.post);
+}
+
 const TIKTOK_PROVIDER = { name: "TikTok", url: "https://www.tiktok.com" };
 const TIKTOK_COLOR = "#FF0050";
 
@@ -2001,7 +2187,8 @@ async function fetchTikTokDataRefreshed(
       : proxyData?.coverUrl ||
         data.thumbnail_url ||
         firstVideo?.thumbnailUrl ||
-        firstMedia?.url;
+        // A video's own URL is not a picture of it (tnktok gives no cover).
+        (firstMedia?.type === "image" ? firstMedia.url : undefined);
   const hasDirectVideo = Boolean(proxyData?.videoUrl || firstVideo);
   // TikTok's own player cannot play a gated post for anyone logged out.
   const restricted = lookup?.restricted === true && !hasDirectVideo;

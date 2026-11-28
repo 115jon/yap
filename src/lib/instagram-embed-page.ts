@@ -44,6 +44,19 @@ export type InstagramEmbedPageOutcome =
        * with licensed music are `copyright_blocked` there).
        */
       complete: boolean;
+      /**
+       * A video (or what may be one: the markup card cannot say) came
+       * without its MP4. Another source may have the file.
+       */
+      videoMissing?: boolean;
+      /**
+       * Positions in `result.media` of the videos without an MP4. They are in
+       * the list as their poster image. The markup card is the first item
+       * only, and may be a video's poster.
+       */
+      videoMissingAt?: number[];
+      /** How many videos lack an MP4, shown in `result.media` or not. */
+      videoMissingCount?: number;
     }
   /** Instagram says the post is gone or not public. */
   | { status: "removed" }
@@ -108,23 +121,40 @@ function readAudio(
   return { title, artist };
 }
 
-/** The post as an {@link InstagramVideoResult}, from `shortcode_media`. */
-export function buildResultFromShortcodeMedia(
-  media: InstagramEmbedShortcodeMedia,
-): InstagramVideoResult {
+/**
+ * The post's items, one per slide, and the positions (in `items`) of the
+ * videos that came without their MP4: those are in `items` as their poster
+ * image, so only this list says which image is a video's poster.
+ */
+function readSlides(media: InstagramEmbedShortcodeMedia): {
+  items: EmbedMedia[];
+  missingAt: number[];
+} {
   const slides = media.edge_sidecar_to_children?.edges
     ?.map((edge) => edge.node)
     .filter((node): node is InstagramEmbedNode => Boolean(node));
   const sourceNodes: InstagramEmbedNode[] = slides?.length ? slides : [media];
 
   const items: EmbedMedia[] = [];
+  const missingAt: number[] = [];
   const seen = new Set<string>();
   for (const node of sourceNodes) {
     const mapped = mapEmbedNode(node);
     if (!mapped || seen.has(mapped.url)) continue;
     seen.add(mapped.url);
+    if (node.is_video && !nonEmpty(node.video_url)) {
+      missingAt.push(items.length);
+    }
     items.push(mapped);
   }
+  return { items, missingAt };
+}
+
+/** The post as an {@link InstagramVideoResult}, from `shortcode_media`. */
+export function buildResultFromShortcodeMedia(
+  media: InstagramEmbedShortcodeMedia,
+): InstagramVideoResult {
+  const { items } = readSlides(media);
 
   const firstVideo = items.find((item) => item.type === "video");
   const firstImage = items.find((item) => item.type === "image");
@@ -231,12 +261,24 @@ export function parseInstagramEmbedPage(
         Boolean(result.authorName) &&
         Boolean(result.media?.length) &&
         !missingVideo,
+      videoMissing: missingVideo,
+      videoMissingAt: readSlides(media).missingAt,
+      videoMissingCount: nodes.filter(
+        (node) => node?.is_video && !nonEmpty(node.video_url),
+      ).length,
     };
   }
   if (isRemovedEmbedPage(html)) return { status: "removed" };
   const markup = readEmbedMarkup(html);
   return markup
-    ? { status: "ok", result: markup, complete: false }
+    ? {
+        status: "ok",
+        result: markup,
+        complete: false,
+        videoMissing: true,
+        videoMissingAt: markup.media?.length ? [0] : [],
+        videoMissingCount: 1,
+      }
     : { status: "empty", httpStatus };
 }
 

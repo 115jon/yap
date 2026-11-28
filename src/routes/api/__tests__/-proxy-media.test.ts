@@ -104,6 +104,20 @@ describe("proxy media helpers", () => {
       ).toBe(false);
     });
 
+    it("allows Instagram's scontent hosts, including the bare one kkinstagram's files are on", () => {
+      for (const hostname of [
+        "scontent.cdninstagram.com",
+        "scontent-ord5-1.cdninstagram.com",
+      ]) {
+        expect(isAllowedMediaUrl(new URL(`https://${hostname}/v/a.mp4`))).toBe(
+          true,
+        );
+      }
+      expect(
+        isAllowedMediaUrl(new URL("https://static.cdninstagram.com/a.png")),
+      ).toBe(false);
+    });
+
     it("allows tiktok domains", () => {
       expect(
         isAllowedMediaUrl(
@@ -735,8 +749,10 @@ describe("proxy media helpers", () => {
       expect(response.status).toBe(200);
       expect(response.headers.get("Content-Type")).toBe("video/mp4");
       expect(response.headers.get("Cache-Control")).toBe("no-store");
+      // player API, tnktok's file and page (unrouted), tikwm, the post
+      // page, then the video itself.
       await expect(response.text()).resolves.toBe("video-bytes");
-      expect(fetchMock).toHaveBeenCalledTimes(4);
+      expect(fetchMock).toHaveBeenCalledTimes(6);
     });
 
     it("uses an upstream GET for TikTok video HEAD requests so signed assets still resolve", async () => {

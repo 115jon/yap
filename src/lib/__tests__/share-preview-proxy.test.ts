@@ -126,7 +126,9 @@ describe("share preview proxy", () => {
       authorName: "Johnny",
     });
 
-    expect(fetchMock).toHaveBeenCalledTimes(4);
+    // player API, tnktok's video file and caption page (unrouted here), both
+    // tikwm hosts, and the post page.
+    expect(fetchMock).toHaveBeenCalledTimes(6);
   });
 
   it("proxies fetchable images with safe headers", async () => {
