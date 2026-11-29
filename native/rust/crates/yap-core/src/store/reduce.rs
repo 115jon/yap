@@ -463,7 +463,7 @@ impl State {
         }
         let user = self
             .known_user(id)
-            .or_else(|| self.profile_cache.get(id))
+            .or_else(|| self.profile_cache.get(id).map(|entry| &entry.user))
             .or_else(|| self.friends.get(id).map(|r| &r.user))?;
         Some((
             user.label().to_owned(),
