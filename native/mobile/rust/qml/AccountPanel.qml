@@ -6,7 +6,7 @@ import Yap.Ui
 // The account panel (Drawer Plus): it grows out of the drawer's account
 // plate, upward from the plate's own edge (0.97 to 1 and in, 160 ms
 // ease-out; out in 100 ms; under reduced motion it only fades), over a
-// scrim. Your card on top, your presence as a segmented rail, then the
+// scrim. Your card on top, your presence as four rows, then the
 // account rows (Yap.Ui's AccountMenuRow, the desktop's account menu rows):
 // your custom status (edited in place), your profile and Edit profile
 // (the desktop's account menu has it too), the collectibles shop, the
@@ -15,8 +15,10 @@ import Yap.Ui
 // the one notched primary key. The plate's own rows stay at its foot,
 // where the plate is, so nothing jumps. On a short screen (a phone on its
 // side) the card stops under the status bar and the rows between your card
-// and Settings scroll. Back, its predictive gesture, a tap on the scrim or
-// on the rows at its foot close it.
+// and Settings scroll; where that leaves less than the whole status list
+// (the side, or a large text size), your card and Settings scroll with the
+// rows instead, so the card's full height scrolls. Back, its predictive
+// gesture, a tap on the scrim or on the rows at its foot close it.
 Item {
     id: root
 
@@ -46,12 +48,18 @@ Item {
         : Theme.themeId.endsWith("-light") ? Theme.themeId.replace(/-light$/, "-dark")
         : Theme.themeId === "light" ? "dark" : "light"
 
+    // What is left between your card and Settings cannot show the status
+    // choices whole: the card scrolls as one.
+    readonly property bool compact: card.room - head.height - tail.height < presence.height + 9
+    onCompactChanged: Qt.callLater(whole.reveal)
+
     function openFrom(item) {
         if (!item)
             return
         plate = item
         place()
         statusField.editing = false
+        whole.contentY = 0
         backProgress = 0
         shown = true
     }
@@ -60,6 +68,8 @@ Item {
             return
         if (statusField.editing)
             statusField.save()
+        // A field that kept focus would raise the keyboard on the next open.
+        field.focus = false
         Qt.inputMethod.hide()
         shown = false
         // The back gesture's shrink stays on the card as it leaves.
@@ -70,8 +80,14 @@ Item {
         const at = plate.mapToItem(root, 0, 0)
         from = Qt.rect(at.x, at.y, plate.width, plate.height)
     }
-    onWidthChanged: if (shown) place()
-    onHeightChanged: if (shown) place()
+    // Later: a rotation resizes this before the drawer lays its plate out.
+    onWidthChanged: if (shown) Qt.callLater(place)
+    onHeightChanged: if (shown) Qt.callLater(place)
+    Connections {
+        target: root.shown ? root.plate : null
+        function onWidthChanged() { Qt.callLater(root.place) }
+        function onHeightChanged() { Qt.callLater(root.place) }
+    }
 
     visible: shown || grow > 0
     // TalkBack reads only the panel while it is open (cpp/a11y.h).
@@ -103,7 +119,7 @@ Item {
         rule: true
         x: root.from.x
         width: root.from.width
-        height: content.height
+        height: whole.height
         // The keyboard (a custom status being typed) lifts it clear.
         readonly property real foot: root.from.y + root.from.height
         readonly property real lift: Math.max(0, Native.imeHeight + 8 - (root.height - foot))
@@ -121,9 +137,36 @@ Item {
         // Taps inside the card stay in it (not the scrim's).
         MouseArea { anchors.fill: parent }
 
+        // The whole card: it scrolls only where `compact`, and is its content
+        // (not clipped, not moving) everywhere else.
+        Flickable {
+            id: whole
+            width: parent.width
+            height: root.compact ? Math.min(content.height, Math.max(0, card.room)) : content.height
+            contentWidth: width
+            contentHeight: content.height
+            clip: root.compact
+            interactive: root.compact && contentHeight > height
+            boundsBehavior: Flickable.StopAtBounds
+            // The custom status field stays in view as the keyboard cuts
+            // the card shorter (the rows' own scroll does this otherwise).
+            function reveal() {
+                if (!statusField.editing || !root.compact)
+                    return
+                const top = statusField.mapToItem(content, 0, 0).y
+                const bottom = top + statusField.height
+                if (top < contentY)
+                    contentY = top
+                else if (bottom > contentY + height)
+                    contentY = Math.min(bottom - height, Math.max(0, contentHeight - height))
+            }
+            onHeightChanged: reveal()
+        }
+
         Column {
             id: content
-            width: parent.width
+            parent: whole.contentItem
+            width: whole.width
 
             // Your card: the avatar, your name and handle, the close key.
             Item {
@@ -183,7 +226,7 @@ Item {
             Flickable {
                 id: middle
                 width: parent.width
-                height: Math.max(0, Math.min(rows.height, card.room - head.height - tail.height))
+                height: root.compact ? rows.height : Math.max(0, Math.min(rows.height, card.room - head.height - tail.height))
                 contentHeight: rows.height
                 clip: true
                 interactive: contentHeight > height
@@ -191,7 +234,7 @@ Item {
                 // The custom status field stays in view as the keyboard
                 // cuts the card shorter.
                 function reveal() {
-                    if (!statusField.editing)
+                    if (!statusField.editing || root.compact)
                         return
                     const top = statusField.y
                     const bottom = top + statusField.height
@@ -208,19 +251,23 @@ Item {
 
                     Item {
                         width: parent.width
-                        height: rail.height + 12
-                        PresenceRail {
-                            id: rail
-                            x: 12
-                            y: 4
-                            width: parent.width - 24
+                        height: presence.height + 9
+                        PresencePicker {
+                            id: presence
+                            x: 4
+                            width: parent.width - 8
                             status: root.status
                             onChose: value => {
-                                if (value === root.status)
-                                    return
                                 Native.haptic(Native.Tick)
                                 Session.setStatus(value, Session.meCustomStatus)
                             }
+                        }
+                        // Choices above, actions below.
+                        Rectangle {
+                            y: presence.height + 4
+                            width: parent.width
+                            height: 1
+                            color: Theme.line
                         }
                     }
 
@@ -230,7 +277,10 @@ Item {
                         property bool editing: false
                         width: parent.width
                         height: editing ? field.height + 8 : customRow.height
-                        onEditingChanged: if (editing) Qt.callLater(middle.reveal)
+                        onEditingChanged: if (editing) {
+                            Qt.callLater(middle.reveal)
+                            Qt.callLater(whole.reveal)
+                        }
                         function save() {
                             if (!editing)
                                 return

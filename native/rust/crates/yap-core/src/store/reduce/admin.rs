@@ -18,6 +18,9 @@ use crate::settings::describe_api_error;
 use crate::store::admin::{AdminOp, AdminThen};
 use crate::store::state::{ServerChannels, State};
 use crate::store::time::{local_date, local_date_time, parse_rfc3339};
+
+/// How long a loaded role list is current for a popout's open.
+const ROLES_FRESH_MS: i64 = 60_000;
 use crate::store::view::{
     absolute_url, avatar_url, initials, AdminChannelView, AdminServerView, AdminView, AuditPaging,
     AuditRow, BanRow, InviteRow, Load, MemberOption, NamedOption, OverrideRow, RoleRow, ViewUpdate,
@@ -181,6 +184,7 @@ impl State {
         if self.admin.server_id.as_deref() != Some(server_id) {
             self.admin.server_id = Some(server_id.to_owned());
             self.admin.roles = Load::Idle;
+            self.admin.roles_refreshing = false;
             self.admin.invites = Load::Idle;
             self.admin.bans = Load::Idle;
             self.admin.audit = Load::Idle;
@@ -188,10 +192,23 @@ impl State {
         }
     }
 
+    /// The roles load the profile popout asks for on every open: nothing while they
+    /// are current, a refresh behind the list while they are not (never
+    /// back to loading).
+    fn load_roles_if_stale(&mut self, fx: &mut Effects, server_id: &str) {
+        let same = self.admin.server_id.as_deref() == Some(server_id);
+        let fresh = same
+            && self.admin.roles.ready().is_some()
+            && self.clock_ms() - self.admin.roles_at < ROLES_FRESH_MS;
+        if !fresh {
+            self.load_list(fx, server_id, AdminList::Roles);
+        }
+    }
+
     fn load_list(&mut self, fx: &mut Effects, server_id: &str, list: AdminList) {
         self.use_server(server_id);
         let slot = match list {
-            AdminList::Roles => self.admin.roles.is_loading(),
+            AdminList::Roles => self.admin.roles.is_loading() || self.admin.roles_refreshing,
             AdminList::Invites => self.admin.invites.is_loading(),
             AdminList::Bans => self.admin.bans.is_loading(),
             AdminList::Audit => self.admin.audit.is_loading(),
@@ -241,6 +258,10 @@ impl State {
             return;
         }
         match list {
+            // A list on screen stays on screen while it refreshes.
+            AdminList::Roles if self.admin.roles.ready().is_some() => {
+                self.admin.roles_refreshing = true;
+            }
             AdminList::Roles => self.admin.roles = Load::Loading,
             AdminList::Invites => self.admin.invites = Load::Loading,
             AdminList::Bans => self.admin.bans = Load::Loading,
@@ -386,6 +407,8 @@ impl State {
         if self.server(server_id).is_none() {
             return;
         }
+        // Their mutual servers lose this one.
+        self.stale_profiles(fx, true);
         let rest: Vec<Server> = self
             .servers
             .iter()
@@ -422,6 +445,11 @@ impl State {
             AdminCommand::Load { server_id, list } => {
                 if self.server(&server_id).is_some() {
                     self.load_list(fx, &server_id, list);
+                }
+            }
+            AdminCommand::LoadRolesIfStale { server_id } => {
+                if self.server(&server_id).is_some() {
+                    self.load_roles_if_stale(fx, &server_id);
                 }
             }
             AdminCommand::SaveServer(draft) => self.save_server(fx, *draft),
@@ -1157,9 +1185,20 @@ impl State {
         let failed = |error: &ApiError, what: &str| describe_api_error(error, what);
         match list {
             AdminList::Roles => {
+                let refreshing = std::mem::take(&mut self.admin.roles_refreshing);
                 self.admin.roles = match result {
-                    Ok(AdminResponse::Roles(roles)) => Load::Ready(roles),
-                    Ok(_) => Load::Ready(Vec::new()),
+                    Ok(AdminResponse::Roles(roles)) => {
+                        self.admin.roles_at = self.clock_ms();
+                        Load::Ready(roles)
+                    }
+                    Ok(_) => {
+                        self.admin.roles_at = self.clock_ms();
+                        Load::Ready(Vec::new())
+                    }
+                    // A failed refresh keeps the list it was refreshing.
+                    Err(_) if refreshing && self.admin.roles.ready().is_some() => {
+                        std::mem::take(&mut self.admin.roles)
+                    }
                     Err(error) => Load::Failed(failed(&error, "load the roles")),
                 }
             }
@@ -1300,12 +1339,18 @@ impl State {
                     }
                 }
                 self.admin.roles = Load::Idle;
+                // A refresh already out predates this save.
+                self.admin.roles_refreshing = false;
                 self.load_list(fx, &server_id, AdminList::Roles);
                 self.refetch_members(fx, &server_id);
             }
             AdminThen::RoleDeleted { server_id, role_id } => {
                 if let Load::Ready(roles) = &mut self.admin.roles {
                     roles.retain(|role| role.id != role_id);
+                }
+                // A refresh already out may still list it: ask once more.
+                if std::mem::take(&mut self.admin.roles_refreshing) {
+                    self.load_list(fx, &server_id, AdminList::Roles);
                 }
                 self.refetch_members(fx, &server_id);
             }

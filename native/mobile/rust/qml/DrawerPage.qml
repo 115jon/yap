@@ -339,7 +339,7 @@ Item {
 
     // You, floating 8 in from the drawer's edges and 8 above the gesture
     // bar, across the rail's foot too: on a phone the tree alone is too
-    // narrow for the plate's keys and the panel's presence rail.
+    // narrow for the plate's keys and the panel's rows.
     AccountPlate {
         id: plate
         anchors.left: parent.left

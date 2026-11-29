@@ -23,10 +23,16 @@ pub enum AdminCommand {
     /// Server settings closed.
     CloseServer,
     /// Load a page's list for the open server (`roles`, `invites`, `bans`,
-    /// `audit`); also the roles of the shown server for the profile card.
+    /// `audit`).
     Load {
         server_id: String,
         list: AdminList,
+    },
+    /// The roles for the profile card: nothing while a list loaded within
+    /// the last minute is held, else a refresh behind it. The settings
+    /// pages use `Load` and reload on every mount.
+    LoadRolesIfStale {
+        server_id: String,
     },
     SaveServer(Box<ServerDraft>),
     /// Owner only. `confirm` must be the server's name exactly.
@@ -591,6 +597,10 @@ pub struct AdminState {
     /// The server the lists below belong to.
     pub server_id: Option<String>,
     pub roles: Load<Vec<Role>>,
+    /// When the roles last loaded (ms), and whether a refresh is out while
+    /// they stay `Ready`.
+    pub roles_at: i64,
+    pub roles_refreshing: bool,
     pub invites: Load<Vec<Invite>>,
     pub bans: Load<Vec<Ban>>,
     pub audit: Load<Vec<AuditLog>>,
