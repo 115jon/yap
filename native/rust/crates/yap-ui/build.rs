@@ -81,7 +81,7 @@ fn main() {
         QmlFile::from("qml/components/RoleDraft.qml"),
         QmlFile::from("qml/components/PresenceIn.qml"),
         QmlFile::from("qml/components/PresenceOut.qml"),
-        QmlFile::from("qml/components/PresenceRail.qml"),
+        QmlFile::from("qml/components/PresencePicker.qml"),
         QmlFile::from("qml/components/RailPill.qml"),
         QmlFile::from("qml/components/RoomJoinForm.qml"),
         QmlFile::from("qml/components/SearchChip.qml"),

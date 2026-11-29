@@ -66,15 +66,20 @@ SettingsFrame {
     SettingsSection {
         number: 1
         title: qsTr("Status")
-        Repeater {
-            model: Theme.presenceOptions
-            delegate: ChoiceRow {
-                required property var modelData
-                text: modelData.label
-                hint: modelData.hint
-                chosen: root.status === modelData.value
-                led: modelData.value
-                onChose: Session.setStatus(modelData.value, Session.meCustomStatus)
+        // Its ground reaches 8 past the section's edges.
+        Item {
+            width: parent.width
+            height: presence.height
+            PresencePicker {
+                id: presence
+                x: -8
+                width: parent.width + 16
+                status: root.status
+                hints: true
+                onChose: value => {
+                    Native.haptic(Native.Tick)
+                    Session.setStatus(value, Session.meCustomStatus)
+                }
             }
         }
         Item { width: 1; height: 8 }
@@ -121,82 +126,6 @@ SettingsFrame {
                     if (!statusField.activeFocus)
                         statusField.text = Session.meCustomStatus
                 }
-            }
-        }
-    }
-
-    // One of a set (a status): the LED, the label over an optional hint,
-    // the check while chosen. 48 high, the whole row is the key.
-    component ChoiceRow: Item {
-        id: choice
-        property string text
-        property string hint
-        property string led
-        property bool chosen: false
-        signal chose()
-        width: parent ? parent.width : 0
-        height: Math.max(48, labels.implicitHeight + 16)
-        Accessible.role: Accessible.RadioButton
-        Accessible.name: hint.length > 0 ? text + ", " + hint : text
-        Accessible.checkable: true
-        Accessible.checked: chosen
-        Accessible.onPressAction: choice.chose()
-        Rectangle {
-            anchors.fill: parent
-            anchors.leftMargin: -8
-            anchors.rightMargin: -8
-            radius: Theme.radius
-            color: choiceTap.pressed ? Theme.tint2 : choice.chosen ? Theme.tint1 : "transparent"
-            Behavior on color { ColorAnimation { duration: Theme.dur1 } }
-        }
-        Led {
-            x: 4
-            anchors.verticalCenter: parent.verticalCenter
-            size: 10
-            lit: choice.led !== "offline"
-            color: Theme.presenceLed(choice.led)
-        }
-        Column {
-            id: labels
-            anchors.left: parent.left
-            anchors.leftMargin: 30
-            anchors.right: check.left
-            anchors.rightMargin: 12
-            anchors.verticalCenter: parent.verticalCenter
-            Text {
-                width: parent.width
-                textFormat: Text.PlainText
-                text: choice.text
-                elide: Text.ElideRight
-                color: Theme.ink1
-                font: Theme.type.setting
-            }
-            Text {
-                width: parent.width
-                visible: choice.hint.length > 0
-                textFormat: Text.PlainText
-                text: choice.hint
-                elide: Text.ElideRight
-                color: Theme.ink3
-                font: Theme.type.caption
-            }
-        }
-        Icon {
-            id: check
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            visible: choice.chosen
-            name: "check"
-            size: Theme.iconLg
-            color: Theme.ink1
-        }
-        TapHandler {
-            id: choiceTap
-            onTapped: {
-                if (choice.chosen)
-                    return
-                Native.haptic(Native.Tick)
-                choice.chose()
             }
         }
     }

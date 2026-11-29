@@ -470,7 +470,11 @@ export type VoiceChannelMember = {
   name?: string | null;
   username?: string | null;
   display_name?: string | null;
-  avatar_url?: string | null;
+  /**
+   * Absent (a delta) keeps the known picture; `null` means they have none
+   * or the room does not know it; empty means none.
+   */
+  avatar_url?: string | null | null;
   self_mute?: boolean | null;
   self_deaf?: boolean | null;
   self_video?: boolean | null;

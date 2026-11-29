@@ -608,6 +608,11 @@ pub struct VoiceCall {
     pub status: String,
     /// The roster as the voice session reports it.
     pub roster: Vec<VoiceMember>,
+    /// Name and picture (as sent) the store knows of each call member, by
+    /// seat key: looked up when the roster or the member lists change, so
+    /// redrawing the seats (a speaking flip) never searches them. `None`:
+    /// not known.
+    pub(super) identities: HashMap<String, Option<(String, String)>>,
     pub muted: bool,
     pub deafened: bool,
     /// The room said Ready once (STATE_MACHINE.md `joined`): a leave is a

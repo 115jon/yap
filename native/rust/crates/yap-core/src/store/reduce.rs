@@ -454,6 +454,76 @@ impl State {
         )
     }
 
+    /// What the store holds about a user for a voice seat before the
+    /// gateway lists them: their name and avatar as sent (no crop: the
+    /// gateway echo is drawn without one, and the string must not change).
+    fn voice_identity(&self, id: &str) -> Option<(String, String)> {
+        if id.is_empty() {
+            return None;
+        }
+        let user = self
+            .known_user(id)
+            .or_else(|| self.profile_cache.get(id).map(|entry| &entry.user))
+            .or_else(|| self.friends.get(id).map(|r| &r.user))?;
+        Some((
+            user.label().to_owned(),
+            user.avatar_url.clone().unwrap_or_default(),
+        ))
+    }
+
+    /// Looks up who the call's members are in the store, for the seats the
+    /// gateway has not listed: when the roster changes, never per redraw.
+    /// `again` drops what was found first, for when the member lists changed.
+    fn refresh_voice_identities(&mut self, again: bool) {
+        let me = self.me().map(|me| me.id.clone()).unwrap_or_default();
+        let Some(call) = self.voice.as_ref() else {
+            return;
+        };
+        let keys: Vec<String> = call
+            .roster
+            .iter()
+            .filter(|m| m.me || !m.user_id.is_empty())
+            .map(|m| view::call_seat_key(m, &me))
+            .collect();
+        let found: Vec<_> = keys
+            .iter()
+            .filter(|key| again || !call.identities.contains_key(*key))
+            .map(|key| (key.clone(), self.voice_identity(key)))
+            .collect();
+        if let Some(call) = self.voice.as_mut() {
+            if again {
+                call.identities.clear();
+            }
+            call.identities.retain(|key, _| keys.contains(key));
+            call.identities.extend(found);
+        }
+    }
+
+    /// Gives the occupants listed before their member list loaded the picture
+    /// that list holds. Whether any was found.
+    fn resolve_pending_avatars(&mut self) -> bool {
+        let mut found = Vec::new();
+        for (channel, list) in &self.voice_channels {
+            for (at, o) in list.iter().enumerate().filter(|(_, o)| o.avatar_pending) {
+                if let Some((_, avatar)) = self.voice_identity(&o.user_id) {
+                    found.push((channel.clone(), at, avatar));
+                }
+            }
+        }
+        let any = !found.is_empty();
+        for (channel, at, avatar) in found {
+            if let Some(o) = self
+                .voice_channels
+                .get_mut(&channel)
+                .and_then(|l| l.get_mut(at))
+            {
+                o.avatar_url = avatar;
+                o.avatar_pending = false;
+            }
+        }
+        any
+    }
+
     fn tree_rows(&self) -> Vec<ChannelTreeRow> {
         let list = self
             .tree_server
@@ -1109,18 +1179,41 @@ impl State {
             .into_iter()
             .map(|m| {
                 let known = previous.and_then(|list| list.iter().find(|o| o.user_id == m.user_id));
+                // A picture the gateway sent wins. `null` is a removed one or
+                // a room that does not know them yet, so the store decides:
+                // it hears of a removal (USER_PROFILE_UPDATE) itself.
+                let looked_up = || {
+                    known
+                        .is_none()
+                        .then(|| self.voice_identity(&m.user_id))
+                        .flatten()
+                };
+                let (avatar_url, avatar_pending) = match m.avatar_url {
+                    Some(Some(sent)) => (sent, false),
+                    sent => match known {
+                        // A delta that leaves the picture out keeps it.
+                        Some(o) if sent.is_none() && !o.avatar_pending => {
+                            (o.avatar_url.clone(), false)
+                        }
+                        // Not known yet, or still waiting: the store may
+                        // hold them now, else the member list will.
+                        _ => match self.voice_identity(&m.user_id) {
+                            Some((_, avatar)) => (avatar, false),
+                            None => (String::new(), true),
+                        },
+                    },
+                };
                 let name = [&m.display_name, &m.name, &m.username]
                     .into_iter()
                     .flatten()
                     .find(|n| !n.is_empty())
                     .cloned()
                     .or_else(|| known.map(|o| o.name.clone()))
+                    .or_else(|| looked_up().map(|(name, _)| name).filter(|n| !n.is_empty()))
                     .unwrap_or_else(|| "Someone".to_owned());
                 Occupant {
-                    avatar_url: m
-                        .avatar_url
-                        .or_else(|| known.map(|o| o.avatar_url.clone()))
-                        .unwrap_or_default(),
+                    avatar_url,
+                    avatar_pending,
                     name,
                     muted: m.self_mute.unwrap_or(false),
                     deafened: m.self_deaf.unwrap_or(false),
@@ -4096,6 +4189,15 @@ impl State {
             Dispatch::ProfileUpdate(update) => {
                 self.on_friend_profile(&update);
                 self.on_profile_update(fx, &update);
+                // A call member's seat wears their new look.
+                let in_call = self
+                    .voice
+                    .as_ref()
+                    .is_some_and(|c| c.identities.contains_key(&update.user_id));
+                if in_call {
+                    self.refresh_voice_identities(true);
+                    self.sync_voice_channels(fx);
+                }
             }
             Dispatch::RelationshipAdd(relationship) => {
                 let user_id = relationship.user.id.clone();
@@ -4294,6 +4396,12 @@ impl State {
         for diff in view::ordered_diff(&before, &rows) {
             fx.messages(diff);
         }
+        // Whoever voice listed before this list landed now has a picture.
+        let listed = self.resolve_pending_avatars();
+        self.refresh_voice_identities(true);
+        if listed || self.voice.is_some() {
+            self.sync_voice_channels(fx);
+        }
         self.sync_members(fx);
         self.emit_profile(fx);
     }
@@ -4441,6 +4549,7 @@ impl State {
             channel_id,
             status: "Connecting".into(),
             roster: Vec::new(),
+            identities: Default::default(),
             muted: prefs.muted,
             deafened: prefs.deafened,
             joined: false,
@@ -4559,6 +4668,7 @@ impl State {
             channel_id: super::state::room_channel(slug),
             status: "Connecting".into(),
             roster: Vec::new(),
+            identities: Default::default(),
             muted: prefs.muted,
             deafened: prefs.deafened,
             joined: false,
@@ -4724,7 +4834,10 @@ impl State {
         };
         match update {
             VoiceUpdate::Status(status) => current.status = status,
-            VoiceUpdate::Roster(roster) => current.roster = roster,
+            VoiceUpdate::Roster(roster) => {
+                current.roster = roster;
+                self.refresh_voice_identities(false);
+            }
             VoiceUpdate::Spatial(map) => current.spatial = map,
             VoiceUpdate::Camera { on, error } => {
                 current.camera = on;
