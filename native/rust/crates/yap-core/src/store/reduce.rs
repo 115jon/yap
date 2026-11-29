@@ -2173,6 +2173,8 @@ impl State {
         self.clear_typing(fx);
         self.scroll_positions.clear();
         self.profile_cache.clear();
+        self.profile_marks.clear();
+        self.profile_dirty.clear();
         self.jump_anchors.clear();
         self.read_states.clear();
         self.last_message_at.clear();
@@ -2356,11 +2358,8 @@ impl State {
         if let Some((_, user_id)) = pending.open_dm.take_if(|(slot, _)| *slot == id) {
             return self.on_dm_opened(fx, &user_id, result);
         }
-        if let Some((_, user_id)) = pending.profile.take_if(|(slot, _)| *slot == id) {
-            return self.on_profile(fx, &user_id, result);
-        }
-        if let Some(user_id) = pending.profile_prefetch.remove(&id) {
-            return self.on_profile_prefetch(fx, &user_id, result);
+        if let Some((user_id, epoch)) = pending.profile_prefetch.remove(&id) {
+            return self.on_profile_fetch(fx, &user_id, epoch, result);
         }
         if let Some(read) = pending.reads.remove(&id) {
             return self.on_marked(fx, read, result);
@@ -4098,8 +4097,15 @@ impl State {
                 self.on_friend_profile(&update);
                 self.on_profile_update(fx, &update);
             }
-            Dispatch::RelationshipAdd(relationship) => self.on_relationship_add(*relationship),
-            Dispatch::RelationshipRemove(remove) => self.on_relationship_remove(&remove.user_id),
+            Dispatch::RelationshipAdd(relationship) => {
+                let user_id = relationship.user.id.clone();
+                self.on_relationship_add(*relationship);
+                self.stale_relationship_profiles(fx, &user_id);
+            }
+            Dispatch::RelationshipRemove(remove) => {
+                self.on_relationship_remove(&remove.user_id);
+                self.stale_relationship_profiles(fx, &remove.user_id);
+            }
             Dispatch::CallRing(ring) => self.on_call_ring(fx, ring),
             Dispatch::CallRinging(ringing) => self.on_call_ringing(fx, ringing),
             Dispatch::CallRingStop(stop) => self.on_call_ring_stop(fx, stop),
@@ -4268,7 +4274,12 @@ impl State {
         let members = match result {
             Ok(ApiResponse::Members(members)) => members,
             Ok(_) => return,
-            Err(error) => return self.fail(fx, &error),
+            Err(error) => {
+                self.fail(fx, &error);
+                // The ask is over: a card holding a row for the roles lets go.
+                self.emit_profile(fx);
+                return;
+            }
         };
         for member in &members {
             let user = &member.user;

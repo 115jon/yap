@@ -250,7 +250,7 @@ T.Popup {
 
             // Their roles in the shown server (ProfileRoleChips, read only).
             Column {
-                visible: Profile.roleNames.length > 0
+                visible: Profile.roleNames.length > 0 || Profile.rolesPending
                 width: parent.width
                 spacing: 8
                 Text {
@@ -259,6 +259,13 @@ T.Popup {
                     color: Theme.ink2
                     font: Theme.type.captionStrong
                     Accessible.role: Accessible.Heading
+                }
+                // One chip row held while the server's members load.
+                Item {
+                    objectName: "rolesPlaceholder"
+                    visible: Profile.rolesPending && Profile.roleNames.length === 0
+                    width: parent.width
+                    height: visible ? 24 : 0
                 }
                 Flow {
                     width: parent.width
