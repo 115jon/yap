@@ -1571,6 +1571,9 @@ pub(super) struct Seat {
 /// Who is in `channel_id`: the gateway's occupants, with speaking (and our
 /// own fresher mute and deafen) from the call when it is this channel. Until
 /// the gateway lists the call's channel, the call's roster stands in.
+///
+/// A call member the gateway has not listed yet is named from what the call
+/// holds of the store's `identities` (never for a guest: no user id).
 pub(super) fn seats(
     channel_id: &str,
     occupants: &HashMap<String, Vec<Occupant>>,
@@ -1624,7 +1627,7 @@ pub(super) fn seats(
                     let key = call_seat_key(m, me_id);
                     let known = m.me || !m.user_id.is_empty();
                     if known && !listed(&key) {
-                        seats.push(call_seat(m, key, call));
+                        seats.push(call_seat(m, key, call, api_base));
                     }
                 }
             }
@@ -1633,14 +1636,14 @@ pub(super) fn seats(
         (None, Some(call)) => call
             .roster
             .iter()
-            .map(|m| call_seat(m, call_seat_key(m, me_id), call))
+            .map(|m| call_seat(m, call_seat_key(m, me_id), call, api_base))
             .collect(),
         (None, None) => Vec::new(),
     }
 }
 
 /// A call member's seat key: the user id (ours from the session).
-fn call_seat_key(m: &VoiceMember, me_id: &str) -> String {
+pub(super) fn call_seat_key(m: &VoiceMember, me_id: &str) -> String {
     if m.me && !me_id.is_empty() {
         me_id.to_owned()
     } else if m.user_id.is_empty() {
@@ -1650,7 +1653,20 @@ fn call_seat_key(m: &VoiceMember, me_id: &str) -> String {
     }
 }
 
-fn call_seat(m: &VoiceMember, key: String, call: &VoiceCall) -> Seat {
+fn call_seat(m: &VoiceMember, key: String, call: &VoiceCall, api_base: &str) -> Seat {
+    // A guest has no user id: its key is the participant id, which must
+    // never be matched against a user.
+    let known = if m.me || !m.user_id.is_empty() {
+        call.identities.get(&key).cloned().flatten()
+    } else {
+        None
+    };
+    let (known_name, known_avatar) = known.unwrap_or_default();
+    let name = if m.name.is_empty() {
+        known_name
+    } else {
+        m.name.clone()
+    };
     let (muted, deafened) = if m.me {
         (call.muted, call.deafened)
     } else {
@@ -1658,8 +1674,8 @@ fn call_seat(m: &VoiceMember, key: String, call: &VoiceCall) -> Seat {
     };
     Seat {
         key,
-        name: m.name.clone(),
-        avatar: String::new(),
+        name,
+        avatar: absolute_url(api_base, Some(&known_avatar)),
         muted,
         deafened,
         live: m.me && call.share.is_some(),

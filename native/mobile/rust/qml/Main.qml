@@ -747,7 +747,7 @@ Window {
         accountPanel.close()
         if (stack.depth < 2)
             return
-        stack.sheet = stack.currentItem.sheet
+        stack.sheet = stack.currentItem.sheet === true
         if (all)
             stack.pop(null)
         else

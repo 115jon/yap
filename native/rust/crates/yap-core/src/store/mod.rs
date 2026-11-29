@@ -192,6 +192,10 @@ pub struct Occupant {
     pub name: String,
     /// As sent (possibly relative); empty when there is none.
     pub avatar_url: String,
+    /// The gateway sent no picture and the store knew nothing of this user
+    /// yet: the member list landing looks again. An empty `avatar_url` with
+    /// this false means they have none.
+    pub avatar_pending: bool,
     pub muted: bool,
     pub deafened: bool,
     pub video: bool,
