@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.6.2](https://github.com/115jon/yap/compare/v4.6.1...v4.6.2) (2026-11-29)
+
+
+### Bug Fixes
+
+* **native:** 🐛 update url for RUSTSEC-2026-0592 ([#393](https://github.com/115jon/yap/issues/393)) ([5f0a691](https://github.com/115jon/yap/commit/5f0a6911728e822471d3c73b7379d80c8f04940d))
+
 ## [4.6.1](https://github.com/115jon/yap/compare/v4.6.0...v4.6.1) (2026-11-29)
 
 
