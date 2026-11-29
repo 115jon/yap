@@ -40,8 +40,10 @@ T.Popup {
         // UserProfilePopover.tsx loads the relationships for someone else.
         if (userId !== Session.meId)
             Friends.refresh()
+        // The store loads the roles only when they are missing or older
+        // than a minute, and keeps a loaded list on screen while it does.
         if (Admin.canManageRoles && !Nav.home)
-            Admin.load(Nav.activeServerId, "roles")
+            Admin.load(Nav.activeServerId, "roles-if-stale")
         open()
         Qt.callLater(place)
     }
@@ -184,7 +186,7 @@ T.Popup {
         }
 
         Column {
-            visible: Profile.roleNames.length > 0 || (Admin.canManageRoles && !Nav.home)
+            visible: Profile.roleNames.length > 0 || Profile.rolesPending || (Admin.canManageRoles && !Nav.home)
             width: parent.width
             spacing: 8
             Text {
@@ -192,6 +194,14 @@ T.Popup {
                 color: Theme.ink2
                 font: Theme.type.captionStrong
                 Accessible.role: Accessible.Heading
+            }
+            // One chip row held while the server's members load, so the
+            // card does not grow when the roles arrive.
+            Item {
+                objectName: "rolesPlaceholder"
+                visible: Profile.rolesPending && Profile.roleNames.length === 0
+                width: parent.width
+                height: visible ? 24 : 0
             }
             Flow {
                 width: parent.width

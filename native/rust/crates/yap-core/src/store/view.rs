@@ -761,6 +761,9 @@ pub struct ProfileView {
     pub role_colors: Vec<String>,
     /// Their ids, in the same order (a chip's remove key).
     pub role_ids: Vec<String>,
+    /// The shown server's members are still loading, so the roles are not
+    /// known yet (the card holds a row for them).
+    pub roles_pending: bool,
     /// The signed-in user's own card.
     pub me: bool,
     /// The avatar decoration (APNG), or empty.
@@ -2721,6 +2724,7 @@ pub(super) fn profile_view(
             .map(|r| r.color.clone().unwrap_or_default())
             .collect(),
         role_ids: custom.iter().map(|r| r.id.clone()).collect(),
+        roles_pending: false,
         me: !me_id.is_empty() && user.id == me_id,
         deco: collectibles::decoration_url(user.avatar_display.as_ref()),
         effect: non_null(collectibles::effect_json(user.avatar_display.as_ref())),

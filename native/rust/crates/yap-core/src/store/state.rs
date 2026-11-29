@@ -651,6 +651,18 @@ pub fn room_channel(slug: &str) -> String {
     format!("room:{slug}")
 }
 
+/// A full profile kept for the session: the user, the servers and friends
+/// you share, when it was fetched, and when it was last used.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct ProfileEntry {
+    pub user: User,
+    pub mutuals: yap_protocol::rest::MutualServers,
+    pub friends: yap_protocol::rest::MutualFriends,
+    pub at_ms: i64,
+    pub used: u64,
+    pub epoch: u64,
+}
+
 /// What [`super::Command::RegisterPush`] gave: the body of
 /// `POST /api/push-tokens`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -869,10 +881,9 @@ pub(super) struct Pending {
     pub dms: Option<RequestId>,
     /// (request, user id) of the DM being opened
     pub open_dm: Option<(RequestId, String)>,
-    /// (request, user id) of the popout's profile
-    pub profile: Option<(RequestId, String)>,
-    /// request → user id of a hover's profile prefetch
-    pub profile_prefetch: HashMap<RequestId, String>,
+    /// request → (user id, profile epoch when asked) of every profile
+    /// fetch: the popout's, a hover's prefetch, a background refresh.
+    pub profile_prefetch: HashMap<RequestId, (String, u64)>,
     /// request → (channel id, asked at ms, gateway generation then) of a
     /// hovered channel's page
     pub prefetch: HashMap<RequestId, (String, i64, u64)>,
@@ -1237,7 +1248,25 @@ pub struct State {
     pub(super) profile: Option<(String, Option<User>)>,
     /// Full profiles fetched this session (a popout, or a hover's
     /// prefetch), so a card opens with its banner before the refetch.
-    pub(super) profile_cache: HashMap<String, User>,
+    pub(super) profile_cache: HashMap<String, ProfileEntry>,
+    /// Bumped on every use of a cache entry: the least recently used goes
+    /// first when the cache is full.
+    pub(super) profile_tick: u64,
+    /// The profile epoch clock: bumped for every change to what a cached
+    /// profile may hold. A profile is stale when it was asked for before
+    /// the newest mark that covers it (`profile_marks`, `profile_all`); a
+    /// stale one still paints, but is refetched on use.
+    pub(super) profile_epoch: u64,
+    /// The epoch of the last change that covers every profile (you joined
+    /// or left a server, a relationship changed).
+    pub(super) profile_all: u64,
+    /// user → the epoch of the last change that covers only them (they
+    /// joined or left a server, a relationship with them changed), for
+    /// those cached or being fetched.
+    pub(super) profile_marks: HashMap<String, u64>,
+    /// Users whose fetch in flight predates a newer mark: one follow-up
+    /// goes out when it answers.
+    pub(super) profile_dirty: HashSet<String>,
     /// The servers shared with the popout's user, from their profile.
     /// The full profile failed to load: whose, and why (UserProfileModal's
     /// `profileError`).
@@ -1426,6 +1455,11 @@ impl State {
             },
             profile: None,
             profile_cache: HashMap::new(),
+            profile_tick: 0,
+            profile_epoch: 0,
+            profile_all: 0,
+            profile_marks: HashMap::new(),
+            profile_dirty: HashSet::new(),
             profile_mutuals: None,
             profile_error: None,
             divider: None,

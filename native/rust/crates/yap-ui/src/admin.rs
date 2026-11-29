@@ -377,6 +377,13 @@ impl qobject::Admin {
 
     pub fn load(&self, server_id: &QString, list: &QString) {
         let list = match text(list).as_str() {
+            // The profile popout's: skipped while the roles are current.
+            "roles-if-stale" => {
+                send(AdminCommand::LoadRolesIfStale {
+                    server_id: text(server_id),
+                });
+                return;
+            }
             "roles" => AdminList::Roles,
             "invites" => AdminList::Invites,
             "bans" => AdminList::Bans,

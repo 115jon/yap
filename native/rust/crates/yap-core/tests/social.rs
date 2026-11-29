@@ -885,8 +885,7 @@ fn a_prefetched_profile_should_open_with_its_banner_at_once() {
 fn a_prefetch_that_lands_after_the_popout_opened_should_fill_it() {
     let mut client = Client::online();
     client.command(Command::PrefetchProfile(ALICE.into()));
-    // Opening asks again (the prefetch is still out); its answer is ignored
-    // here, and the prefetch fills the card.
+    // Opening joins the prefetch that is still out; its answer fills the card.
     client.command(Command::ShowProfile(Some(ALICE.into())));
     let mut full = user(ALICE, "alice", Some("Alice"), "online");
     full["bio"] = json!("early");
@@ -913,11 +912,572 @@ fn my_own_profile_should_not_be_fetched() {
 }
 
 #[test]
-fn closing_the_profile_should_empty_it() {
+fn closing_the_profile_should_keep_the_card_while_it_animates_out() {
     let mut client = Client::online();
     client.command(Command::ShowProfile(Some(ALICE.into())));
     let fx = client.command(Command::ShowProfile(None));
+    // Nothing blanks the card; the popout is closed for the store.
+    assert_eq!(profile(&fx), None);
+    assert_eq!(client.state.profile_user(), None);
+}
+
+// The popout's cache
+
+const ALICE_REQUEST: fn() -> ApiRequest = || ApiRequest::Profile {
+    user_id: ALICE.into(),
+};
+
+fn full_alice(bio: &str) -> Value {
+    let mut full = user(ALICE, "alice", Some("Alice"), "online");
+    full["bio"] = json!(bio);
+    json!({ "user": full,
+        "mutualServers": { "count": 1, "items": [{ "id": "s1", "name": "Lab", "icon_url": null }] },
+        "mutualFriends": { "count": 2, "items": [{ "id": "f1", "username": "bob", "display_name": "Bobby" }] } })
+}
+
+fn profile_asks(client: &Client) -> usize {
+    client
+        .asked
+        .iter()
+        .filter(|(_, r)| matches!(r, ApiRequest::Profile { .. }))
+        .count()
+}
+
+impl Client {
+    fn command_at(&mut self, command: Command, now_ms: i64) -> Vec<Effect> {
+        self.input(Input::UserAt { command, now_ms })
+    }
+}
+
+fn opened_and_answered(client: &mut Client, at: i64) {
+    client.command_at(Command::ShowProfile(Some(ALICE.into())), at);
+    client.respond(&ALICE_REQUEST(), full_alice("hello"));
+}
+
+#[test]
+fn reopening_inside_a_minute_should_ask_nothing_and_paint_everything_at_once() {
+    let mut client = Client::online();
+    opened_and_answered(&mut client, 1_000);
+    assert_eq!(profile_asks(&client), 1);
+    client.command_at(Command::ShowProfile(None), 2_000);
+    let fx = client.command_at(Command::ShowProfile(Some(ALICE.into())), 30_000);
+    assert_eq!(profile_asks(&client), 1, "no second request");
+    assert!(!fx.iter().any(|e| matches!(e, Effect::Http { .. })));
+    // The same card as before: nothing to push to the UI at all.
+    assert_eq!(profile(&fx), None);
+    assert_eq!(client.state.profile_user(), Some(ALICE));
+}
+
+#[test]
+fn a_reopened_card_should_carry_the_mutuals_and_bio_from_the_cache() {
+    let mut client = Client::online();
+    opened_and_answered(&mut client, 1_000);
+    client.command_at(Command::ShowProfile(Some("user_fixture_bob".into())), 2_000);
+    let fx = client.command_at(Command::ShowProfile(Some(ALICE.into())), 3_000);
+    let view = profile(&fx).expect("profile");
+    assert_eq!(view.bio, "hello");
+    let servers: Value = serde_json::from_str(&view.mutual_servers).expect("json");
+    let friends: Value = serde_json::from_str(&view.mutual_friends).expect("json");
+    assert_eq!(
+        (
+            servers["count"].as_i64(),
+            friends["items"][0]["name"].as_str()
+        ),
+        (Some(1), Some("Bobby"))
+    );
+}
+
+#[test]
+fn reopening_after_a_minute_should_paint_the_cache_and_refetch_once() {
+    let mut client = Client::online();
+    opened_and_answered(&mut client, 1_000);
+    client.command_at(Command::ShowProfile(None), 2_000);
+    let fx = client.command_at(Command::ShowProfile(Some(ALICE.into())), 70_000);
+    assert_eq!(profile_asks(&client), 2);
+    // Painted from the cache at once: it is the card already shown, so
+    // nothing is pushed (and nothing blanks while the refresh is out).
+    assert_eq!(profile(&fx), None);
+    assert_eq!(client.state.profile_user(), Some(ALICE));
+    // Hide and show again while the refresh is out: it is joined.
+    client.command_at(Command::ShowProfile(None), 70_100);
+    client.command_at(Command::ShowProfile(Some(ALICE.into())), 70_200);
+    assert_eq!(profile_asks(&client), 2);
+    let fx = client.respond(&ALICE_REQUEST(), full_alice("newer"));
+    assert_eq!(profile(&fx).expect("profile").bio, "newer");
+}
+
+#[test]
+fn a_show_should_join_a_prefetch_in_flight() {
+    let mut client = Client::online();
+    client.command(Command::PrefetchProfile(ALICE.into()));
+    client.command(Command::ShowProfile(Some(ALICE.into())));
+    client.command(Command::PrefetchProfile(ALICE.into()));
+    assert_eq!(profile_asks(&client), 1);
+    let fx = client.respond(&ALICE_REQUEST(), full_alice("joined"));
+    assert_eq!(profile(&fx).expect("profile").bio, "joined");
+}
+
+#[test]
+fn a_failed_joined_prefetch_should_show_an_error_and_retry() {
+    let mut client = Client::online();
+    client.command(Command::PrefetchProfile(ALICE.into()));
+    client.command(Command::ShowProfile(Some(ALICE.into())));
+    let id = client.id_of(&ALICE_REQUEST());
+    let fx = client.input(Input::Http {
+        id,
+        result: Err(yap_core::ApiError::Http {
+            status: 500,
+            message: "boom".into(),
+        }),
+    });
+    assert!(!profile(&fx).expect("profile").load_error.is_empty());
+    // Try again asks once more and the answer clears the error.
+    client.command(Command::ShowProfile(Some(ALICE.into())));
+    assert_eq!(profile_asks(&client), 2);
+    let fx = client.respond(&ALICE_REQUEST(), full_alice("back"));
+    let view = profile(&fx).expect("profile");
+    assert_eq!((view.load_error.as_str(), view.bio.as_str()), ("", "back"));
+}
+
+#[test]
+fn a_failed_refresh_behind_a_painted_card_should_stay_silent() {
+    let mut client = Client::online();
+    opened_and_answered(&mut client, 1_000);
+    client.command_at(Command::ShowProfile(None), 2_000);
+    client.command_at(Command::ShowProfile(Some(ALICE.into())), 90_000);
+    let id = client.id_of(&ALICE_REQUEST());
+    let fx = client.input(Input::Http {
+        id,
+        result: Err(yap_core::ApiError::Http {
+            status: 500,
+            message: "boom".into(),
+        }),
+    });
+    assert_eq!(profile(&fx), None);
+}
+
+#[test]
+fn a_late_answer_for_one_user_should_not_land_on_another() {
+    let mut client = Client::online();
+    client.command(Command::ShowProfile(Some(ALICE.into())));
+    let alice = client.id_of(&ALICE_REQUEST());
+    client.command(Command::ShowProfile(Some("user_fixture_bob".into())));
+    let result = ALICE_REQUEST().decode(full_alice("alice's bio"));
+    let fx = client.input(Input::Http { id: alice, result });
+    assert_eq!(client.state.profile_user(), Some("user_fixture_bob"));
+    assert_eq!(profile(&fx), None);
+    // It is kept for Alice, though: her card opens complete, no request.
+    let asked = profile_asks(&client);
+    let fx = client.command(Command::ShowProfile(Some(ALICE.into())));
+    assert_eq!(profile_asks(&client), asked);
+    assert_eq!(profile(&fx).expect("profile").bio, "alice's bio");
+}
+
+#[test]
+fn a_profile_update_should_patch_the_cached_profile() {
+    let mut client = Client::online();
+    opened_and_answered(&mut client, 1_000);
+    client.command_at(Command::ShowProfile(None), 2_000);
+    client.dispatch(
+        "USER_PROFILE_UPDATE",
+        json!({ "user_id": ALICE, "display_name": "Alicia" }),
+    );
+    let fx = client.command_at(Command::ShowProfile(Some(ALICE.into())), 3_000);
+    assert_eq!(profile_asks(&client), 1);
+    assert_eq!(profile(&fx).expect("profile").name, "Alicia");
+}
+
+#[test]
+fn relationship_changes_should_make_cached_profiles_stale() {
+    let mut client = Client::online();
+    opened_and_answered(&mut client, 1_000);
+    client.command_at(Command::ShowProfile(None), 2_000);
+    client.dispatch(
+        "RELATIONSHIP_REMOVE",
+        json!({ "user_id": "user_fixture_bob" }),
+    );
+    let fx = client.command_at(Command::ShowProfile(Some(ALICE.into())), 3_000);
+    assert_eq!(profile_asks(&client), 2);
+    // Painted from the cache meanwhile: no blank card.
+    assert_eq!(profile(&fx), None);
+    assert_eq!(client.state.profile_user(), Some(ALICE));
+}
+
+#[test]
+fn a_relationship_change_should_refetch_only_the_card_of_that_user() {
+    let mut client = Client::online();
+    opened_and_answered(&mut client, 1_000);
+    // Someone else's: Alice's card is stale but is not asked for again now.
+    client.dispatch(
+        "RELATIONSHIP_REMOVE",
+        json!({ "user_id": "user_fixture_bob" }),
+    );
+    assert_eq!(profile_asks(&client), 1);
+    client.dispatch("RELATIONSHIP_REMOVE", json!({ "user_id": ALICE }));
+    assert_eq!(profile_asks(&client), 2);
+}
+
+#[test]
+fn a_relationship_change_should_stale_every_cached_profile_without_asking() {
+    let mut client = Client::online();
+    opened_and_answered(&mut client, 1_000);
+    client.command_at(Command::ShowProfile(Some("user_fixture_bob".into())), 1_500);
+    client.respond(
+        &ApiRequest::Profile {
+            user_id: "user_fixture_bob".into(),
+        },
+        json!({ "user": user("user_fixture_bob", "bob", None, "online"),
+            "mutualServers": { "count": 0, "items": [] } }),
+    );
+    let asked = profile_asks(&client);
+    // Bob's card is open: a change for Cy marks both, asks for neither.
+    client.dispatch(
+        "RELATIONSHIP_REMOVE",
+        json!({ "user_id": "user_fixture_cy" }),
+    );
+    assert_eq!(profile_asks(&client), asked);
+    client.command_at(Command::ShowProfile(Some(ALICE.into())), 2_000);
+    assert_eq!(profile_asks(&client), asked + 1);
+}
+
+#[test]
+fn changes_while_a_card_is_being_fetched_should_send_one_follow_up() {
+    let mut client = Client::online();
+    client.command_at(Command::ShowProfile(Some(ALICE.into())), 1_000);
+    assert_eq!(profile_asks(&client), 1);
+    // A burst, for her and for others: joined, never a second request out.
+    for n in 0..20 {
+        client.dispatch(
+            "GUILD_MEMBER_ADD",
+            json!({ "server_id": SERVER, "roles": [],
+                "user": user(&format!("user_burst_{n}"), "burst", None, "online") }),
+        );
+        client.dispatch(
+            "GUILD_MEMBER_REMOVE",
+            json!({ "server_id": SERVER, "user_id": ALICE }),
+        );
+        client.dispatch("RELATIONSHIP_REMOVE", json!({ "user_id": ALICE }));
+    }
+    assert_eq!(profile_asks(&client), 1);
+    // It answers: the older answer paints, and exactly one more goes out.
+    let fx = client.respond(&ALICE_REQUEST(), full_alice("older"));
+    assert_eq!(profile(&fx).expect("profile").bio, "older");
+    assert_eq!(profile_asks(&client), 2);
+    // More changes while the follow-up is out: again joined.
+    client.dispatch(
+        "GUILD_MEMBER_REMOVE",
+        json!({ "server_id": SERVER, "user_id": ALICE }),
+    );
+    assert_eq!(profile_asks(&client), 2);
+    let fx = client.respond(&ALICE_REQUEST(), full_alice("newer"));
+    assert_eq!(profile(&fx).expect("profile").bio, "newer");
+    assert_eq!(profile_asks(&client), 3);
+    let fx = client.respond(&ALICE_REQUEST(), full_alice("newest"));
+    assert_eq!(profile(&fx).expect("profile").bio, "newest");
+    assert_eq!(profile_asks(&client), 3, "settled: nothing more is asked");
+}
+
+#[test]
+fn the_older_answer_should_not_replace_the_newer_after_a_follow_up() {
+    let mut client = Client::online();
+    client.command_at(Command::ShowProfile(Some(ALICE.into())), 1_000);
+    client.dispatch(
+        "GUILD_MEMBER_REMOVE",
+        json!({ "server_id": SERVER, "user_id": ALICE }),
+    );
+    client.respond(&ALICE_REQUEST(), full_alice("older"));
+    client.respond(&ALICE_REQUEST(), full_alice("newer"));
+    // Current and settled: a reopen inside the minute asks nothing.
+    client.command_at(Command::ShowProfile(None), 2_000);
+    let fx = client.command_at(Command::ShowProfile(Some(ALICE.into())), 3_000);
+    assert_eq!(profile_asks(&client), 2);
+    assert_eq!(profile(&fx), None);
+    assert_eq!(client.state.profile_user(), Some(ALICE));
+}
+
+#[test]
+fn a_failed_answer_before_a_follow_up_should_not_fail_the_card() {
+    let mut client = Client::online();
+    client.command_at(Command::ShowProfile(Some(ALICE.into())), 1_000);
+    client.dispatch(
+        "GUILD_MEMBER_REMOVE",
+        json!({ "server_id": SERVER, "user_id": ALICE }),
+    );
+    let id = client.id_of(&ALICE_REQUEST());
+    let fx = client.input(Input::Http {
+        id,
+        result: Err(yap_core::ApiError::Http {
+            status: 500,
+            message: "boom".into(),
+        }),
+    });
+    assert_eq!(profile_asks(&client), 2, "the follow-up is on its way");
+    assert_eq!(profile(&fx), None);
+    let fx = client.respond(&ALICE_REQUEST(), full_alice("back"));
+    assert_eq!(profile(&fx).expect("profile").bio, "back");
+}
+
+#[test]
+fn a_member_leaving_should_make_only_their_cached_profile_stale() {
+    let mut client = Client::online();
+    opened_and_answered(&mut client, 1_000);
+    client.command_at(Command::ShowProfile(None), 2_000);
+    client.dispatch(
+        "GUILD_MEMBER_REMOVE",
+        json!({ "server_id": SERVER, "user_id": "user_fixture_bob" }),
+    );
+    client.dispatch(
+        "GUILD_MEMBER_ADD",
+        json!({ "server_id": SERVER, "roles": [],
+            "user": user("user_fixture_dee", "dee", None, "online") }),
+    );
+    client.command_at(Command::ShowProfile(Some(ALICE.into())), 3_000);
+    assert_eq!(profile_asks(&client), 1, "Alice is still current");
+    client.command_at(Command::ShowProfile(None), 3_500);
+    client.dispatch(
+        "GUILD_MEMBER_REMOVE",
+        json!({ "server_id": SERVER, "user_id": ALICE }),
+    );
+    client.command_at(Command::ShowProfile(Some(ALICE.into())), 4_000);
+    assert_eq!(profile_asks(&client), 2);
+}
+
+#[test]
+fn me_joining_a_server_should_make_every_cached_profile_stale() {
+    let mut client = Client::online();
+    opened_and_answered(&mut client, 1_000);
+    client.dispatch(
+        "GUILD_MEMBER_ADD",
+        json!({ "server_id": "srv_other", "roles": [],
+            "user": user(ME, "me", Some("Fixture Me"), "online") }),
+    );
+    assert_eq!(profile_asks(&client), 2, "the open card refetches");
+}
+
+#[test]
+fn leaving_a_server_should_make_cached_profiles_stale() {
+    let mut client = Client::online();
+    opened_and_answered(&mut client, 1_000);
+    client.command_at(Command::ShowProfile(None), 2_000);
+    client.dispatch("GUILD_DELETE", json!({ "id": SERVER }));
+    client.command_at(Command::ShowProfile(Some(ALICE.into())), 3_000);
+    assert_eq!(profile_asks(&client), 2);
+}
+
+#[test]
+fn the_cache_should_drop_the_least_recently_used_profile_when_full() {
+    let mut client = Client::online();
+    opened_and_answered(&mut client, 1_000);
+    for n in 0..199 {
+        let id = format!("user_cached_{n}");
+        client.command_at(Command::PrefetchProfile(id.clone()), 1_000);
+        let request = ApiRequest::Profile {
+            user_id: id.clone(),
+        };
+        client.respond(
+            &request,
+            json!({ "user": user(&id, &id, None, "online"),
+                "mutualServers": { "count": 0, "items": [] } }),
+        );
+    }
+    // Alice was used last by a show: touch her again, then overflow.
+    client.command_at(Command::ShowProfile(None), 1_500);
+    client.command_at(Command::ShowProfile(Some(ALICE.into())), 1_600);
+    client.command_at(Command::ShowProfile(None), 1_700);
+    let id = "user_cached_extra".to_owned();
+    client.command_at(Command::PrefetchProfile(id.clone()), 1_800);
+    client.respond(
+        &ApiRequest::Profile {
+            user_id: id.clone(),
+        },
+        json!({ "user": user(&id, &id, None, "online"),
+            "mutualServers": { "count": 0, "items": [] } }),
+    );
+    let asked = profile_asks(&client);
+    // Alice survived; the oldest prefetch did not.
+    client.command_at(Command::ShowProfile(Some(ALICE.into())), 2_000);
+    assert_eq!(profile_asks(&client), asked);
+    client.command_at(Command::ShowProfile(Some("user_cached_0".into())), 2_100);
+    assert_eq!(profile_asks(&client), asked + 1);
+}
+
+#[test]
+fn a_hidden_card_should_not_be_re_emitted_when_nothing_changed() {
+    let mut client = Client::online();
+    opened_and_answered(&mut client, 1_000);
+    client.command_at(Command::ShowProfile(None), 2_000);
+    // Presence and member traffic while closed pushes no card.
+    let fx = client.dispatch(
+        "PRESENCE_UPDATE",
+        json!({ "user_id": ALICE, "status": "idle" }),
+    );
+    assert_eq!(profile(&fx), None);
+}
+
+#[test]
+fn another_users_card_should_replace_the_old_one_in_a_single_update() {
+    let mut client = Client::online();
+    opened_and_answered(&mut client, 1_000);
+    client.command_at(Command::ShowProfile(None), 2_000);
+    let fx = client.command_at(Command::ShowProfile(Some("user_fixture_bob".into())), 3_000);
+    let view = profile(&fx).expect("profile");
+    assert_eq!(
+        (view.user_id.as_str(), view.bio.as_str()),
+        ("user_fixture_bob", "")
+    );
+}
+
+#[test]
+fn sign_out_should_forget_profiles_mutuals_errors_and_answers_in_flight() {
+    let mut client = Client::online();
+    opened_and_answered(&mut client, 1_000);
+    client.command_at(Command::ShowProfile(Some("user_fixture_bob".into())), 2_000);
+    let bob = client.id_of(&ApiRequest::Profile {
+        user_id: "user_fixture_bob".into(),
+    });
+    let fx = client.command(Command::SignOut);
     assert_eq!(profile(&fx), Some(ProfileView::default()));
+    client.command(Command::UseToken("tok_fixture".into()));
+    client.respond(&ApiRequest::Me, fixture("user-me.json"));
+    // The answer for the earlier account arrives late: dropped.
+    let result = ApiRequest::Profile {
+        user_id: "user_fixture_bob".into(),
+    }
+    .decode(
+        json!({ "user": user("user_fixture_bob", "bob", None, "online"),
+        "mutualServers": { "count": 0, "items": [] } }),
+    );
+    let fx = client.input(Input::Http { id: bob, result });
+    assert_eq!(profile(&fx), None);
+    // Nothing cached carries over.
+    let asked = profile_asks(&client);
+    client.command_at(Command::ShowProfile(Some(ALICE.into())), 3_000);
+    assert_eq!(profile_asks(&client), asked + 1);
+}
+
+#[test]
+fn roles_should_be_pending_until_the_members_load() {
+    let mut client = Client::online();
+    client.command(Command::SignOut);
+    client.command(Command::UseToken("tok_fixture".into()));
+    client.respond(&ApiRequest::Me, fixture("user-me.json"));
+    client.respond(&ApiRequest::Servers, fixture("servers-list.json"));
+    client.respond(
+        &ApiRequest::Channels {
+            server_id: SERVER.into(),
+        },
+        fixture("channels-response.json"),
+    );
+    let members_request = ApiRequest::Members {
+        server_id: SERVER.into(),
+    };
+    client.id_of(&members_request);
+    let fx = client.command(Command::ShowProfile(Some(ME.into())));
+    assert!(profile(&fx).expect("profile").roles_pending);
+    let fx = client.respond(&members_request, members());
+    assert!(!profile(&fx).expect("profile").roles_pending);
+}
+
+#[test]
+fn a_failed_members_load_should_end_the_roles_placeholder() {
+    let mut client = Client::online();
+    client.command(Command::SignOut);
+    client.command(Command::UseToken("tok_fixture".into()));
+    client.respond(&ApiRequest::Me, fixture("user-me.json"));
+    client.respond(&ApiRequest::Servers, fixture("servers-list.json"));
+    client.respond(
+        &ApiRequest::Channels {
+            server_id: SERVER.into(),
+        },
+        fixture("channels-response.json"),
+    );
+    let members_request = ApiRequest::Members {
+        server_id: SERVER.into(),
+    };
+    let id = client.id_of(&members_request);
+    let fx = client.command(Command::ShowProfile(Some(ME.into())));
+    assert!(profile(&fx).expect("profile").roles_pending);
+    let fx = client.input(Input::Http {
+        id,
+        result: Err(yap_core::ApiError::Http {
+            status: 500,
+            message: "boom".into(),
+        }),
+    });
+    assert!(!profile(&fx).expect("profile").roles_pending);
+}
+
+#[test]
+fn roles_should_be_known_on_the_first_frame_once_members_are_loaded() {
+    let mut client = Client::online();
+    let fx = client.command(Command::ShowProfile(Some(ALICE.into())));
+    let view = profile(&fx).expect("profile");
+    assert!(!view.roles_pending);
+    assert_eq!(view.role_names, vec!["Mods".to_owned()]);
+}
+
+#[test]
+fn the_popouts_role_load_should_skip_inside_a_minute_and_never_flip_back_to_loading() {
+    let mut client = Client::online();
+    let roles = ApiRequest::Admin(yap_core::store::AdminRequest::Roles {
+        server_id: SERVER.into(),
+    });
+    let load = || {
+        Command::Admin(yap_core::store::AdminCommand::LoadRolesIfStale {
+            server_id: SERVER.into(),
+        })
+    };
+    let asks = |client: &Client| client.asked.iter().filter(|(_, r)| *r == roles).count();
+    client.command_at(load(), 1_000);
+    assert_eq!(asks(&client), 1);
+    // Still loading: a second open joins it.
+    client.command_at(load(), 1_100);
+    assert_eq!(asks(&client), 1);
+    client.respond(&roles, json!([]));
+    client.command_at(load(), 30_000);
+    assert_eq!(asks(&client), 1, "fresh");
+    // Stale: refreshed behind the list, which never reads as loading.
+    let fx = client.command_at(load(), 70_000);
+    assert_eq!(asks(&client), 2);
+    assert!(!views(&fx)
+        .iter()
+        .any(|v| matches!(v, ViewUpdate::Admin(admin) if admin.roles.is_loading())));
+}
+
+#[test]
+fn the_settings_pages_role_load_should_reload_every_time_behind_the_list() {
+    let mut client = Client::online();
+    let roles = ApiRequest::Admin(yap_core::store::AdminRequest::Roles {
+        server_id: SERVER.into(),
+    });
+    let load = || {
+        Command::Admin(yap_core::store::AdminCommand::Load {
+            server_id: SERVER.into(),
+            list: yap_core::store::AdminList::Roles,
+        })
+    };
+    let asks = |client: &Client| client.asked.iter().filter(|(_, r)| *r == roles).count();
+    client.command_at(load(), 1_000);
+    client.respond(&roles, json!([]));
+    assert_eq!(asks(&client), 1);
+    // A page mounting again inside the minute asks again, the list stays
+    // on screen, and a second mount while it is out joins it.
+    let fx = client.command_at(load(), 2_000);
+    assert_eq!(asks(&client), 2);
+    assert!(!views(&fx)
+        .iter()
+        .any(|v| matches!(v, ViewUpdate::Admin(admin) if admin.roles.is_loading())));
+    client.command_at(load(), 2_100);
+    assert_eq!(asks(&client), 2);
+    // The popout's load right after is current and asks nothing.
+    client.respond(&roles, json!([]));
+    client.command_at(
+        Command::Admin(yap_core::store::AdminCommand::LoadRolesIfStale {
+            server_id: SERVER.into(),
+        }),
+        2_200,
+    );
+    assert_eq!(asks(&client), 2);
 }
 
 #[test]
