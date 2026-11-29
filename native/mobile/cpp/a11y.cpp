@@ -15,6 +15,7 @@
 #include <QtQuick/private/qquicktextedit_p.h>
 #include <QtQuick/private/qquicktextinput_p.h>
 
+#include <type_traits>
 #include <utility>
 
 namespace {
@@ -70,6 +71,32 @@ bool dropped(const QAccessibleInterface* iface)
   return item && concealed(item);
 }
 
+// The last filtered child list, for the rest of this event loop turn. Qt's
+// Android bridge asks for the count, then for each child by index, and Qt
+// Quick builds the whole list for every one of those: unkept, filtering a
+// long list takes its length cubed, on the thread Android's waits for. Kept
+// as ids, so an item destroyed meanwhile reads as no child.
+struct KidsCache {
+  QAccessible::Id parent = 0;
+  QList<QAccessible::Id> ids;
+};
+
+KidsCache& kidsCache()
+{
+  static KidsCache cache;
+  return cache;
+}
+
+void keepKids(QAccessible::Id parent, const QList<QAccessibleInterface*>& kids)
+{
+  KidsCache& cache = kidsCache();
+  if (!std::exchange(cache.parent, parent))
+    QTimer::singleShot(0, qApp, [] { kidsCache() = {}; });
+  cache.ids.clear();
+  for (QAccessibleInterface* kid : kids)
+    cache.ids.append(QAccessible::uniqueId(kid));
+}
+
 // Qt Quick's interfaces, with the concealed items left out.
 template <class Base>
 class Concealing : public Base {
@@ -88,14 +115,14 @@ public:
   {
     if (!active())
       return Base::child(index);
-    const auto list = kids();
-    return index >= 0 && index < list.size() ? list.at(index) : nullptr;
+    const auto& ids = kids();
+    return index >= 0 && index < ids.size() ? QAccessible::accessibleInterface(ids.at(index)) : nullptr;
   }
   int indexOfChild(const QAccessibleInterface* child) const override
   {
     if (!active())
       return Base::indexOfChild(child);
-    return int(kids().indexOf(const_cast<QAccessibleInterface*>(child)));
+    return child ? int(kids().indexOf(QAccessible::uniqueId(const_cast<QAccessibleInterface*>(child)))) : -1;
   }
   QAccessibleInterface* childAt(int x, int y) const override
   {
@@ -108,16 +135,30 @@ public:
   }
 
 private:
-  QList<QAccessibleInterface*> kids() const
+  const QList<QAccessible::Id>& kids() const
   {
+    const QAccessible::Id self = QAccessible::uniqueId(const_cast<Concealing*>(this));
+    if (kidsCache().parent == self)
+      return kidsCache().ids;
     QList<QAccessibleInterface*> list;
-    if (dropped(this))
-      return list;
-    const int count = Base::childCount();
-    for (int i = 0; i < count; ++i)
-      if (QAccessibleInterface* child = Base::child(i); child && !dropped(child))
-        list.append(child);
-    return list;
+    if (!dropped(this)) {
+      const auto add = [&list](QAccessibleInterface* child) {
+        if (child && !dropped(child))
+          list.append(child);
+      };
+      // An item's child(i) builds the list again for each i.
+      if constexpr (std::is_base_of_v<QAccessibleQuickItem, Base>) {
+        const auto items = this->childItems();
+        for (QQuickItem* item : items)
+          add(QAccessible::queryAccessibleInterface(item));
+      } else {
+        const int count = Base::childCount();
+        for (int i = 0; i < count; ++i)
+          add(Base::child(i));
+      }
+    }
+    keepKids(self, list);
+    return kidsCache().ids;
   }
 };
 
@@ -192,6 +233,7 @@ bool g_pending = false;
 // an item that just went modal takes the accessibility focus.
 void refresh(QQuickItem* item, bool opened)
 {
+  kidsCache() = {};
   if (item && item->window())
     g_window = item->window();
   if (opened)
