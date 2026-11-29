@@ -149,6 +149,10 @@ private:
       // An item's child(i) builds the list again for each i.
       if constexpr (std::is_base_of_v<QAccessibleQuickItem, Base>) {
         const auto items = this->childItems();
+        // A text's links come first, and are not items.
+        const int links = Base::childCount() - int(items.size());
+        for (int i = 0; i < links; ++i)
+          add(Base::child(i));
         for (QQuickItem* item : items)
           add(QAccessible::queryAccessibleInterface(item));
       } else {
