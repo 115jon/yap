@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.16.0](https://github.com/115jon/yap/compare/qt-android-v0.15.1...qt-android-v0.16.0) (2026-11-30)
+
+
+### Features
+
+* **native:** make mobile sheets and drawers follow the finger ([#396](https://github.com/115jon/yap/issues/396)) ([9e1c473](https://github.com/115jon/yap/commit/9e1c473fe1bea400faf621ff2735a41d53e0605f))
+* **native:** replace loading text with dithered skeletons ([#397](https://github.com/115jon/yap/issues/397)) ([1399b6d](https://github.com/115jon/yap/commit/1399b6dc1e8ef160c7d6bc5c8499b511138391b3))
+
 ## [0.15.1](https://github.com/115jon/yap/compare/qt-android-v0.15.0...qt-android-v0.15.1) (2026-11-29)
 
 
