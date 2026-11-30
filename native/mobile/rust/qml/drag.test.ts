@@ -76,7 +76,10 @@ describe("liftSpeed", () => {
   });
 
   it("falls back to the touch samples when Android read none", () => {
-    expect(liftSpeed(moving(1000), 1000, 1072, 90072, null)).toBeCloseTo(1500, 3);
+    expect(liftSpeed(moving(1000), 1000, 1072, 90072, null)).toBeCloseTo(
+      1500,
+      3,
+    );
   });
 
   it("ignores a stale lift under a mouse or a stylus: no touch time passed", () => {
