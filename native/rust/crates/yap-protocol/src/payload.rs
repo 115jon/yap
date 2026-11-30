@@ -428,7 +428,10 @@ pub struct VoiceChannelMember {
     pub name: Option<String>,
     pub username: Option<String>,
     pub display_name: Option<String>,
-    pub avatar_url: Option<String>,
+    /// Absent (a delta) keeps the known picture; `null` means they have none
+    /// or the room does not know it; empty means none.
+    #[serde(default, deserialize_with = "present")]
+    pub avatar_url: Option<Option<String>>,
     pub self_mute: Option<bool>,
     pub self_deaf: Option<bool>,
     pub self_video: Option<bool>,

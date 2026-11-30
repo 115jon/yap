@@ -108,7 +108,7 @@ fn roster(rng: &mut Rng) -> VoiceChannelStateUpdate {
             name: display.map(Into::into),
             username: Some(username.into()),
             display_name: display.map(Into::into),
-            avatar_url: user(user_id, username, display).avatar_url,
+            avatar_url: Some(user(user_id, username, display).avatar_url),
             self_mute: Some(rng.below(2) == 0),
             self_deaf: Some(false),
             self_video: Some(false),

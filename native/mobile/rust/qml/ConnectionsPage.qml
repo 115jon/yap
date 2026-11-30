@@ -14,7 +14,23 @@ import Yap.Ui
 Rectangle {
     id: root
 
+    readonly property bool sheet: false
+    // The predictive back gesture's progress (0..1).
+    property real backProgress: 0
+    transform: [
+        Scale {
+            origin.x: root.width / 2
+            origin.y: root.height / 2
+            xScale: 1 - root.backProgress * 0.08
+            yScale: 1 - root.backProgress * 0.08
+        },
+        Translate { x: root.backProgress * root.width * 0.1 }
+    ]
+
     signal closeRequested()
+
+    // Nothing under the page takes a touch.
+    MouseArea { anchors.fill: parent }
 
     readonly property real leftInset: SafeArea.margins.left
     readonly property real rightInset: SafeArea.margins.right

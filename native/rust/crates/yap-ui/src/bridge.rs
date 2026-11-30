@@ -834,6 +834,9 @@ pub mod qobject {
         #[qproperty(QStringList, role_names, cxx_name = "roleNames")]
         #[qproperty(QStringList, role_colors, cxx_name = "roleColors")]
         #[qproperty(QStringList, role_ids, cxx_name = "roleIds")]
+        /// The shown server's members are still loading: the roles are not
+        /// known yet (not the same as none).
+        #[qproperty(bool, roles_pending, cxx_name = "rolesPending")]
         #[qproperty(bool, me)]
         /// The avatar decoration (APNG URL), or empty.
         #[qproperty(QString, deco)]
@@ -1242,6 +1245,7 @@ pub struct ProfileRust {
     role_names: QStringList,
     role_colors: QStringList,
     role_ids: QStringList,
+    roles_pending: bool,
     me: bool,
     deco: QString,
     effect: QString,
@@ -1257,6 +1261,7 @@ pub struct ProfileRust {
 
 impl qobject::Profile {
     pub fn show(&self, user_id: &QString) {
+        gui::profile_opening(&user_id.to_string());
         client::command(Command::ShowProfile(Some(user_id.to_string())));
     }
 

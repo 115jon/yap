@@ -172,13 +172,12 @@ QtObject {
         return presence === "offline" ? qsTr("Invisible") : presenceWord(presence)
     }
     // The presences you can choose (Session.setStatus's values), in order:
-    // `label` for menus and rows, `short` for the account panel's rail,
-    // `hint` under a choice that does more than show.
+    // `label` for menus and rows, `hint` under a choice that does more than show.
     readonly property var presenceOptions: [
-        { value: "online", label: qsTr("Online"), short: qsTr("Online"), hint: "" },
-        { value: "idle", label: qsTr("Idle"), short: qsTr("Idle"), hint: "" },
-        { value: "dnd", label: qsTr("Do not disturb"), short: qsTr("DND"), hint: qsTr("Mutes notifications") },
-        { value: "offline", label: qsTr("Invisible"), short: qsTr("Invisible"), hint: qsTr("You show as offline") }
+        { value: "online", label: qsTr("Online"), hint: "" },
+        { value: "idle", label: qsTr("Idle"), hint: "" },
+        { value: "dnd", label: qsTr("Do not disturb"), hint: qsTr("Mutes notifications") },
+        { value: "offline", label: qsTr("Invisible"), hint: qsTr("You show as offline") }
     ]
 
     // ---------- Theme catalog ----------

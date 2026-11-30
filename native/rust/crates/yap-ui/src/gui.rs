@@ -363,7 +363,7 @@ impl Slot for Profile {
 
     fn restore(self: Pin<&mut Self>) {
         let profile = GUI.with(|gui| gui.borrow().scalars.profile.clone());
-        set_profile(self, &profile);
+        set_profile(self, &profile, &ProfileView::default());
     }
 }
 
@@ -404,38 +404,74 @@ fn set_dm(mut nav: Pin<&mut Nav>, dm: &DmView) {
     nav.set_dm_user_id(q(&dm.user_id));
 }
 
-fn set_profile(mut profile: Pin<&mut Profile>, view: &ProfileView) {
-    profile.as_mut().set_name(q(&view.name));
-    profile.as_mut().set_username(q(&view.username));
-    profile.as_mut().set_avatar(q(&view.avatar));
-    profile.as_mut().set_initials(q(&view.initials));
-    profile.as_mut().set_presence(q(&view.presence));
-    profile.as_mut().set_custom_status(q(&view.custom_status));
-    profile.as_mut().set_game(q(&view.game));
-    profile.as_mut().set_pronouns(q(&view.pronouns));
-    profile.as_mut().set_bio(q(&view.bio));
-    profile.as_mut().set_bio_html(q(&view.bio_html));
-    profile.as_mut().set_banner(q(&view.banner));
-    profile.as_mut().set_banner_color(q(&view.banner_color));
-    profile
-        .as_mut()
-        .set_role_colors(string_list(&view.role_colors));
-    profile.as_mut().set_role_ids(string_list(&view.role_ids));
-    profile
-        .as_mut()
-        .set_role_names(string_list(&view.role_names));
-    profile.as_mut().set_me(view.me);
-    profile.as_mut().set_deco(q(&view.deco));
-    profile.as_mut().set_effect(q(&view.effect));
-    profile.as_mut().set_frame(q(&view.frame));
-    profile.as_mut().set_name_style(q(&view.name_style));
-    profile.as_mut().set_platforms(q(&view.platforms));
-    profile.as_mut().set_mutual_servers(q(&view.mutual_servers));
-    profile.as_mut().set_mutual_friends(q(&view.mutual_friends));
-    profile.as_mut().set_member_since(q(&view.member_since));
-    profile.as_mut().set_load_error(q(&view.load_error));
-    profile.as_mut().set_badges(q(&view.badges));
-    profile.set_user_id(q(&view.user_id));
+/// Sets what differs from `prev` (what the object already holds), so an
+/// unchanged list keeps its delegates and nothing re-binds for nothing.
+fn set_profile(mut profile: Pin<&mut Profile>, view: &ProfileView, prev: &ProfileView) {
+    macro_rules! text {
+        ($field:ident, $set:ident) => {
+            if view.$field != prev.$field {
+                profile.as_mut().$set(q(&view.$field));
+            }
+        };
+    }
+    macro_rules! list {
+        ($field:ident, $set:ident) => {
+            if view.$field != prev.$field {
+                profile.as_mut().$set(string_list(&view.$field));
+            }
+        };
+    }
+    text!(name, set_name);
+    text!(username, set_username);
+    text!(avatar, set_avatar);
+    text!(initials, set_initials);
+    text!(presence, set_presence);
+    text!(custom_status, set_custom_status);
+    text!(game, set_game);
+    text!(pronouns, set_pronouns);
+    text!(bio, set_bio);
+    text!(bio_html, set_bio_html);
+    text!(banner, set_banner);
+    text!(banner_color, set_banner_color);
+    list!(role_colors, set_role_colors);
+    list!(role_ids, set_role_ids);
+    list!(role_names, set_role_names);
+    if view.roles_pending != prev.roles_pending {
+        profile.as_mut().set_roles_pending(view.roles_pending);
+    }
+    if view.me != prev.me {
+        profile.as_mut().set_me(view.me);
+    }
+    text!(deco, set_deco);
+    text!(effect, set_effect);
+    text!(frame, set_frame);
+    text!(name_style, set_name_style);
+    text!(platforms, set_platforms);
+    text!(mutual_servers, set_mutual_servers);
+    text!(mutual_friends, set_mutual_friends);
+    text!(member_since, set_member_since);
+    text!(load_error, set_load_error);
+    text!(badges, set_badges);
+    // Last: the card keys its reload on who it shows.
+    if view.user_id != prev.user_id {
+        profile.set_user_id(q(&view.user_id));
+    }
+}
+
+/// A card opens for `user_id`. The object keeps the last person shown after
+/// a close, and the store answers later: another person's is blanked now, so
+/// the card never shows, or acts on, the wrong one meanwhile.
+pub fn profile_opening(user_id: &str) {
+    let prev = GUI.with(|gui| gui.borrow().scalars.profile.clone());
+    if user_id.is_empty() || prev.user_id.is_empty() || prev.user_id == user_id {
+        return;
+    }
+    scalars(|s| s.profile = ProfileView::default());
+    with::<Profile>(|mut profile| {
+        // First: the popout keeps its last banner once nobody is shown.
+        profile.as_mut().set_user_id(QString::default());
+        set_profile(profile, &ProfileView::default(), &prev);
+    });
 }
 
 fn set_uploads(mut chat: Pin<&mut Chat>, (ready, busy, too_big): (i64, i64, i64)) {
@@ -641,7 +677,8 @@ fn apply_one(mut session: Pin<&mut Session>, update: ViewUpdate) {
         ViewUpdate::Dms(diff) => models::apply::<m::DmListModel>(diff),
         ViewUpdate::Members(diff) => models::apply::<m::MemberListModel>(diff),
         ViewUpdate::Profile(view) => {
-            with::<Profile>(|profile| set_profile(profile, &view));
+            let prev = GUI.with(|gui| gui.borrow().scalars.profile.clone());
+            with::<Profile>(|profile| set_profile(profile, &view, &prev));
             scalars(|s| s.profile = *view);
         }
         ViewUpdate::Settings(view) => crate::settings::on_view(*view),

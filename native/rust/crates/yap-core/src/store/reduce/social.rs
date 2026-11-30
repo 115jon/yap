@@ -35,12 +35,20 @@ impl State {
         self.presence = Presence::default();
         self.clear_activity();
         self.profile = None;
+        self.profile_mutuals = None;
+        self.profile_error = None;
+        self.profile_cache.clear();
+        // The last card is kept on close (see `emit_profile`); a sign-out
+        // is the one place it blanks.
+        if self.view.profile != ProfileView::default() {
+            self.view.profile = ProfileView::default();
+            fx.view(ViewUpdate::Profile(Box::default()));
+        }
         if std::mem::replace(&mut self.home, false) {
             fx.view(ViewUpdate::Home(false));
         }
         self.sync_dms(fx);
         self.sync_members(fx);
-        self.emit_profile(fx);
         self.emit_active_dm(fx);
     }
 
@@ -258,6 +266,16 @@ impl State {
         let roles = member.map_or(&[][..], |m| m.roles.as_slice());
         let me = self.me().map_or("", |me| me.id.as_str());
         let mut view = view::profile_view(user, roles, me, &self.presence, &self.api_base);
+        // The shown server's members are on their way: the roles are not
+        // known yet, which is not the same as having none.
+        view.roles_pending = self
+            .active_server
+            .as_deref()
+            .filter(|_| !self.home)
+            .is_some_and(|server| {
+                !self.members.contains_key(server)
+                    && self.pending.members.values().any(|asked| asked == server)
+            });
         // ProfileCard.tsx "Mutual servers": not on your own card.
         view.member_since = member_since_json(user, member);
         view.badges = crate::badges::display_json(user.badges.as_deref(), self.clock_ms());
@@ -317,6 +335,11 @@ impl State {
     }
 
     pub(super) fn emit_profile(&mut self, fx: &mut Effects) {
+        // Closed: the card keeps what it showed while it animates out, and
+        // the next card replaces it in one update (never blank between).
+        if self.profile.is_none() {
+            return;
+        }
         let view = self.profile_view();
         if view != self.view.profile {
             self.view.profile = view.clone();
@@ -643,6 +666,13 @@ impl State {
             user,
             roles,
         } = add;
+        // The servers you share with them may have changed: theirs alone,
+        // unless it is you (then every card's mutual servers).
+        if self.me().is_some_and(|me| me.id == user.id) {
+            self.stale_profiles(fx, true);
+        } else {
+            self.stale_profile(fx, &user.id);
+        }
         if self.me().is_some_and(|me| me.id == user.id) {
             // Joined elsewhere: its events, then the server list.
             let subscribe = ServerSubscribe {
@@ -679,6 +709,11 @@ impl State {
 
     pub(super) fn on_member_remove(&mut self, fx: &mut Effects, remove: GuildMemberRemove) {
         let GuildMemberRemove { server_id, user_id } = remove;
+        if self.me().is_some_and(|me| me.id == user_id) {
+            self.stale_profiles(fx, true);
+        } else {
+            self.stale_profile(fx, &user_id);
+        }
         if self.me().is_some_and(|me| me.id == user_id) {
             // Kicked, banned or left elsewhere: out of its voice channel,
             // then the server list (which moves off the server if shown).
@@ -719,6 +754,9 @@ impl State {
         }
         if let Some((_, Some(full))) = self.profile.as_mut().filter(|(user, _)| user == id) {
             update.apply(full);
+        }
+        if let Some(entry) = self.profile_cache.get_mut(id) {
+            update.apply(&mut entry.user);
         }
         let me = self
             .session
@@ -768,50 +806,221 @@ impl State {
 
     // The popout
 
+    /// How long a fetched profile is current: a reopen inside it asks
+    /// nothing, after it the card paints from the cache and refreshes.
+    const PROFILE_FRESH_MS: i64 = 60_000;
+    /// Profiles kept for the session, least recently used out first.
+    const PROFILES_KEPT: usize = 200;
+
     /// Opens a user's popout (and fetches their full profile), or closes it.
     pub(super) fn show_profile(&mut self, fx: &mut Effects, user_id: Option<String>) {
-        self.pending.profile = None;
         self.profile_error = None;
+        let Some(id) = user_id.filter(|id| !id.is_empty()) else {
+            // Closed: the card stays as it was until the next one opens.
+            self.profile = None;
+            self.profile_mutuals = None;
+            return;
+        };
         // A profile fetched before (an earlier open, or a hover's prefetch)
-        // shows at once; the refetch below brings it up to date.
-        self.profile = user_id.filter(|id| !id.is_empty()).map(|id| {
-            let known = self.profile_cache.get(&id).cloned();
-            (id, known)
+        // shows at once, mutual servers and friends with it.
+        let tick = self.profile_tick + 1;
+        let cached = self.profile_cache.get_mut(&id).map(|entry| {
+            entry.used = tick;
+            (
+                entry.user.clone(),
+                entry.mutuals.clone(),
+                entry.friends.clone(),
+            )
         });
-        let fetch = self
-            .profile
-            .as_ref()
-            .map(|(id, _)| id.clone())
-            .filter(|id| self.me().is_none_or(|me| &me.id != id));
-        if let Some(user_id) = fetch {
-            let request = ApiRequest::Profile {
-                user_id: user_id.clone(),
-            };
-            self.pending.profile = self.http(fx, request).map(|id| (id, user_id));
+        if cached.is_some() {
+            self.profile_tick = tick;
+        }
+        let fresh = self.profile_fresh(&id);
+        match cached {
+            Some((user, mutuals, friends)) => {
+                self.profile_mutuals = Some((id.clone(), mutuals, friends));
+                self.profile = Some((id.clone(), Some(user)));
+            }
+            None => {
+                self.profile_mutuals = None;
+                self.profile = Some((id.clone(), None));
+            }
+        }
+        if !fresh {
+            self.fetch_profile(fx, &id);
         }
         self.emit_profile(fx);
     }
 
-    pub(super) fn on_profile(
+    /// The epoch a fetch for `id` asked now carries: that of the newest
+    /// change that covers them.
+    fn profile_epoch_of(&self, id: &str) -> u64 {
+        self.profile_marks
+            .get(id)
+            .copied()
+            .unwrap_or(0)
+            .max(self.profile_all)
+    }
+
+    /// The cache holds `id` and it is still current.
+    fn profile_fresh(&self, id: &str) -> bool {
+        self.profile_cache.get(id).is_some_and(|entry| {
+            entry.epoch >= self.profile_epoch_of(id)
+                && self.clock_ms() - entry.at_ms < Self::PROFILE_FRESH_MS
+        })
+    }
+
+    /// The epoch of the ask for `id` that is out, if one is.
+    fn profile_in_flight(&self, id: &str) -> Option<u64> {
+        self.pending
+            .profile_prefetch
+            .values()
+            .filter(|(asked, _)| asked == id)
+            .map(|(_, epoch)| *epoch)
+            .max()
+    }
+
+    /// Asks for `id`'s profile, unless that is you. One ask per user is out
+    /// at a time: an ask that is current is joined; one that a later change
+    /// has outdated is joined too, and one follow-up goes out when it
+    /// answers however many changes land meanwhile.
+    fn fetch_profile(&mut self, fx: &mut Effects, id: &str) {
+        if id.is_empty() || self.me().is_some_and(|me| me.id == id) {
+            return;
+        }
+        let epoch = self.profile_epoch_of(id);
+        match self.profile_in_flight(id) {
+            Some(asked) if asked >= epoch => return,
+            Some(_) => {
+                self.profile_dirty.insert(id.to_owned());
+                return;
+            }
+            None => {}
+        }
+        let request = ApiRequest::Profile {
+            user_id: id.to_owned(),
+        };
+        if let Some(request_id) = self.http(fx, request) {
+            self.pending
+                .profile_prefetch
+                .insert(request_id, (id.to_owned(), epoch));
+        }
+    }
+
+    /// The ask that was out answered after a newer change: ask again, unless
+    /// what it brought already covers the change.
+    fn refetch_outdated_profile(&mut self, fx: &mut Effects, id: &str) {
+        let current = self
+            .profile_cache
+            .get(id)
+            .is_some_and(|entry| entry.epoch >= self.profile_epoch_of(id));
+        if !current {
+            self.fetch_profile(fx, id);
+        }
+    }
+
+    /// What every cached profile holds may have changed (you joined or
+    /// left a server): they still paint but refetch on use, and the open
+    /// card refetches now when `refetch_open`.
+    pub(super) fn stale_profiles(&mut self, fx: &mut Effects, refetch_open: bool) {
+        self.profile_epoch += 1;
+        self.profile_all = self.profile_epoch;
+        // The mark for everyone covers the marks for single users.
+        self.profile_marks.clear();
+        if refetch_open {
+            if let Some(id) = self.profile.as_ref().map(|(id, _)| id.clone()) {
+                self.fetch_profile(fx, &id);
+            }
+        }
+    }
+
+    /// What `id`'s cached profile holds may have changed (they joined or
+    /// left a server): theirs alone is stale, and their card refetches now
+    /// when it is the open one. Nobody else's does.
+    pub(super) fn stale_profile(&mut self, fx: &mut Effects, id: &str) {
+        let open = self.profile.as_ref().is_some_and(|(open, _)| open == id);
+        if !open && !self.profile_cache.contains_key(id) && self.profile_in_flight(id).is_none() {
+            // Nothing of theirs is held: the next ask is a fresh one.
+            return;
+        }
+        self.profile_epoch += 1;
+        self.profile_marks.insert(id.to_owned(), self.profile_epoch);
+        if self.profile_marks.len() > 2 * Self::PROFILES_KEPT {
+            let open = self.profile.as_ref().map(|(open, _)| open.as_str());
+            let (cache, asks) = (&self.profile_cache, &self.pending.profile_prefetch);
+            self.profile_marks.retain(|user, _| {
+                Some(user.as_str()) == open
+                    || cache.contains_key(user)
+                    || asks.values().any(|(asked, _)| asked == user)
+            });
+        }
+        if open {
+            self.fetch_profile(fx, id);
+        }
+    }
+
+    /// A relationship with `id` changed: theirs, and everyone's mutual
+    /// friends with it. Only their card refetches, if it is the open one;
+    /// the others refetch when they are next used.
+    pub(super) fn stale_relationship_profiles(&mut self, fx: &mut Effects, id: &str) {
+        self.stale_profiles(fx, false);
+        if self.profile.as_ref().is_some_and(|(open, _)| open == id) {
+            self.fetch_profile(fx, id);
+        }
+    }
+
+    /// A profile fetch answered (a show, a hover's prefetch or a refresh).
+    pub(super) fn on_profile_fetch(
         &mut self,
         fx: &mut Effects,
         user_id: &str,
+        epoch: u64,
         result: Result<ApiResponse, ApiError>,
     ) {
+        // Only the card for this user cares how it went.
+        let open = self.profile.as_ref().is_some_and(|(id, _)| id == user_id);
+        // A change landed while this was out: its follow-up goes out below.
+        let outdated = self.profile_dirty.remove(user_id);
         match result {
             Ok(ApiResponse::Profile(user, mutuals, friends)) => {
-                self.cache_profile(&user);
+                self.cache_profile(&user, &mutuals, &friends, epoch);
                 if let Some((_, full)) = self.profile.as_mut().filter(|(id, _)| id == user_id) {
-                    *full = Some(*user);
-                    self.profile_mutuals = Some((user_id.to_owned(), mutuals, friends));
+                    // An older answer never replaces a newer one.
+                    if let Some(entry) = self.profile_cache.get(user_id) {
+                        *full = Some(entry.user.clone());
+                        self.profile_mutuals = Some((
+                            user_id.to_owned(),
+                            entry.mutuals.clone(),
+                            entry.friends.clone(),
+                        ));
+                    }
+                    self.profile_error = None;
                 }
                 self.emit_profile(fx);
+                if outdated {
+                    self.refetch_outdated_profile(fx, user_id);
+                }
             }
-            Err(error) if error.is_unauthorized() => self.fail(fx, &error),
+            Err(error) if error.is_unauthorized() && open => self.fail(fx, &error),
             // The card keeps what the lists knew; the full profile says why
-            // the rest is missing and offers Try again.
+            // the rest is missing and offers Try again. A hover's prefetch
+            // and a refresh behind a painted card fail silently.
             Err(error) => {
-                if self.profile.as_ref().is_some_and(|(id, _)| id == user_id) {
+                // Before the retry check below: the card is not failed
+                // while the follow-up is on its way.
+                if outdated {
+                    self.refetch_outdated_profile(fx, user_id);
+                }
+                let missing = self
+                    .profile
+                    .as_ref()
+                    .is_some_and(|(id, full)| id == user_id && full.is_none());
+                let retrying = self
+                    .pending
+                    .profile_prefetch
+                    .values()
+                    .any(|(id, _)| id == user_id);
+                if missing && !retrying {
                     let name = self
                         .known_user(user_id)
                         .map(|u| u.label().to_owned())
@@ -819,69 +1028,62 @@ impl State {
                     let why =
                         super::media::describe_error(&error, &format!("load {name}'s profile"));
                     self.profile_error = Some((user_id.to_owned(), why));
+                    self.emit_profile(fx);
                 }
-                self.emit_profile(fx);
             }
             Ok(_) => {}
         }
     }
 
-    /// Profiles kept for the session: a few screens of people, not every
-    /// author ever hovered.
-    fn cache_profile(&mut self, user: &yap_protocol::rest::User) {
-        const KEPT: usize = 200;
-        if self.profile_cache.len() >= KEPT && !self.profile_cache.contains_key(&user.id) {
-            self.profile_cache.clear();
+    /// Keeps a fetched profile (the newest ask wins), dropping the least
+    /// recently used when the cache is full.
+    fn cache_profile(
+        &mut self,
+        user: &User,
+        mutuals: &yap_protocol::rest::MutualServers,
+        friends: &yap_protocol::rest::MutualFriends,
+        epoch: u64,
+    ) {
+        if self
+            .profile_cache
+            .get(&user.id)
+            .is_some_and(|entry| entry.epoch > epoch)
+        {
+            return;
         }
-        self.profile_cache.insert(user.id.clone(), user.clone());
+        if self.profile_cache.len() >= Self::PROFILES_KEPT
+            && !self.profile_cache.contains_key(&user.id)
+        {
+            let oldest = self
+                .profile_cache
+                .iter()
+                .min_by_key(|(_, entry)| entry.used)
+                .map(|(id, _)| id.clone());
+            if let Some(oldest) = oldest {
+                self.profile_cache.remove(&oldest);
+            }
+        }
+        self.profile_tick += 1;
+        self.profile_cache.insert(
+            user.id.clone(),
+            super::super::state::ProfileEntry {
+                user: user.clone(),
+                mutuals: mutuals.clone(),
+                friends: friends.clone(),
+                at_ms: self.clock_ms(),
+                used: self.profile_tick,
+                epoch,
+            },
+        );
     }
 
     /// The pointer rests on a name or avatar that opens a popout: its
     /// profile is fetched once, so the card opens with its banner.
     pub(super) fn prefetch_profile(&mut self, fx: &mut Effects, user_id: String) {
-        let me = self.me().is_some_and(|me| me.id == user_id);
-        let asked = self
-            .pending
-            .profile_prefetch
-            .values()
-            .any(|id| *id == user_id)
-            || self
-                .pending
-                .profile
-                .as_ref()
-                .is_some_and(|(_, id)| *id == user_id);
-        if user_id.is_empty() || me || asked || self.profile_cache.contains_key(&user_id) {
+        if user_id.is_empty() || self.profile_fresh(&user_id) {
             return;
         }
-        let request = ApiRequest::Profile {
-            user_id: user_id.clone(),
-        };
-        if let Some(id) = self.http(fx, request) {
-            self.pending.profile_prefetch.insert(id, user_id);
-        }
-    }
-
-    pub(super) fn on_profile_prefetch(
-        &mut self,
-        fx: &mut Effects,
-        user_id: &str,
-        result: Result<ApiResponse, ApiError>,
-    ) {
-        // A failed prefetch is silent: the popout asks again when it opens.
-        let Ok(ApiResponse::Profile(user, mutuals, friends)) = result else {
-            return;
-        };
-        self.cache_profile(&user);
-        // The popout opened while this was on its way.
-        if let Some((_, full)) = self
-            .profile
-            .as_mut()
-            .filter(|(id, full)| id == user_id && full.is_none())
-        {
-            *full = Some(*user);
-            self.profile_mutuals = Some((user_id.to_owned(), mutuals, friends));
-            self.emit_profile(fx);
-        }
+        self.fetch_profile(fx, &user_id);
     }
 }
 

@@ -1,5 +1,20 @@
 # Changelog
 
+## [4.6.2](https://github.com/115jon/yap/compare/v4.6.1...v4.6.2) (2026-11-29)
+
+
+### Bug Fixes
+
+* **native:** 🐛 update url for RUSTSEC-2026-0592 ([#393](https://github.com/115jon/yap/issues/393)) ([5f0a691](https://github.com/115jon/yap/commit/5f0a6911728e822471d3c73b7379d80c8f04940d))
+
+## [4.6.1](https://github.com/115jon/yap/compare/v4.6.0...v4.6.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* **native:** 🐛 keep profiles and roles on screen when reopened ([#388](https://github.com/115jon/yap/issues/388)) ([769b071](https://github.com/115jon/yap/commit/769b071bdd88a580d9f6df7be2c5f8b14394f134))
+* **native:** fix settings back, presence rows and call avatars ([#392](https://github.com/115jon/yap/issues/392)) ([9200d91](https://github.com/115jon/yap/commit/9200d914d424d1b305b3643808f86f618c6d8bbe))
+
 ## [4.6.0](https://github.com/115jon/yap/compare/v4.5.0...v4.6.0) (2026-11-17)
 
 

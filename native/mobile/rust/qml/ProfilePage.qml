@@ -524,7 +524,14 @@ Rectangle {
 
                 Section {
                     title: qsTr("Roles")
-                    visible: root.loaded && Profile.roleNames.length > 0
+                    visible: root.loaded && (Profile.roleNames.length > 0 || Profile.rolesPending)
+                    // One chip row held while the server's members load.
+                    Item {
+                        objectName: "rolesPlaceholder"
+                        visible: Profile.rolesPending && Profile.roleNames.length === 0
+                        width: parent.width
+                        height: visible ? 28 : 0
+                    }
                     Flow {
                         width: parent.width
                         spacing: 6

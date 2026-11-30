@@ -4513,3 +4513,322 @@ fn a_room_join_should_need_a_name_and_a_room() {
         assert!(fx.is_empty(), "{slug} {name}: {fx:#?}");
     }
 }
+
+// Voice seats resolve a missing name and picture from what the store knows
+
+/// Signed in with the gateway up and the server's members loaded.
+fn online_with_members(members: Value) -> Client {
+    let mut client = Client::new();
+    let fx = client.command(Command::UseToken("tok_fixture".into()));
+    let me = request_for(&fx, &ApiRequest::Me);
+    let servers = request_for(&fx, &ApiRequest::Servers);
+    client.respond(me, &ApiRequest::Me, fixture("user-me.json"));
+    let fx = client.respond(servers, &ApiRequest::Servers, fixture("servers-list.json"));
+    let list = ApiRequest::Members {
+        server_id: SERVER.into(),
+    };
+    client.respond(request_for(&fx, &list), &list, members);
+    let fx = client.respond(
+        request_for(&fx, &channels()),
+        &channels(),
+        fixture("channels-response.json"),
+    );
+    client.respond(
+        request_for(&fx, &messages()),
+        &messages(),
+        fixture("messages-page.json"),
+    );
+    client.gateway(GatewayEvent::Ready);
+    client
+}
+
+/// Signed in and online, the server's member list still on its way.
+fn online_awaiting_members() -> (Client, RequestId) {
+    let mut client = Client::new();
+    let fx = client.command(Command::UseToken("tok_fixture".into()));
+    let me = request_for(&fx, &ApiRequest::Me);
+    let servers = request_for(&fx, &ApiRequest::Servers);
+    client.respond(me, &ApiRequest::Me, fixture("user-me.json"));
+    let fx = client.respond(servers, &ApiRequest::Servers, fixture("servers-list.json"));
+    let list = ApiRequest::Members {
+        server_id: SERVER.into(),
+    };
+    let members = request_for(&fx, &list);
+    let fx = client.respond(
+        request_for(&fx, &channels()),
+        &channels(),
+        fixture("channels-response.json"),
+    );
+    client.respond(
+        request_for(&fx, &messages()),
+        &messages(),
+        fixture("messages-page.json"),
+    );
+    client.gateway(GatewayEvent::Ready);
+    (client, members)
+}
+
+fn members_request() -> ApiRequest {
+    ApiRequest::Members {
+        server_id: SERVER.into(),
+    }
+}
+
+fn peer_member(user_id: &str) -> VoiceMember {
+    VoiceMember {
+        id: format!("p_{user_id}"),
+        user_id: user_id.into(),
+        name: String::new(),
+        ..VoiceMember::default()
+    }
+}
+
+fn avatars(fx: &[Effect]) -> Vec<(String, String, String)> {
+    members_of(fx)
+        .into_iter()
+        .map(|r| (r.id, r.name, r.avatar))
+        .collect()
+}
+
+fn members_with_ada() -> Value {
+    json!([{ "user": {
+        "id": "user_ada", "username": "ada", "display_name": "Ada",
+        "avatar_url": "/api/avatars/user_ada"
+    } }])
+}
+
+#[test]
+fn joining_voice_should_show_your_own_picture_before_the_gateway_echo() {
+    let mut client = online_with_members(members_with_ada());
+    let call = voice_call(&client.command(Command::JoinVoice(VOICE.into())));
+    let fx = client.input(Input::Voice {
+        call,
+        update: VoiceUpdate::Roster(vec![VoiceMember {
+            name: String::new(),
+            ..member("p_me", false)
+        }]),
+    });
+    let rows = avatars(&fx);
+    assert_eq!(rows.len(), 1, "{fx:#?}");
+    assert_eq!(rows[0].1, "Fixture Me");
+    assert_eq!(rows[0].2, format!("{BASE}/api/avatars/user_fixture_me"));
+}
+
+#[test]
+fn a_peer_before_the_echo_should_get_the_picture_the_echo_then_repeats() {
+    let mut client = online_with_members(members_with_ada());
+    let call = voice_call(&client.command(Command::JoinVoice(VOICE.into())));
+    let fx = client.input(Input::Voice {
+        call,
+        update: VoiceUpdate::Roster(vec![member("p_me", false), peer_member("user_ada")]),
+    });
+    let before = avatars(&fx);
+    let ada = before
+        .iter()
+        .find(|r| r.0.ends_with("/user_ada"))
+        .expect("ada seat");
+    assert_eq!(ada.1, "Ada");
+    assert_eq!(ada.2, format!("{BASE}/api/avatars/user_ada"));
+    // The echo (with the same picture) leaves the string as it was.
+    let fx = client.gateway(GatewayEvent::Dispatch(voice_state(
+        VOICE,
+        json!([occupant("user_ada", "Ada")]),
+    )));
+    let after = avatars(&fx);
+    let echoed = after
+        .iter()
+        .find(|r| r.0.ends_with("/user_ada"))
+        .expect("ada row");
+    assert_eq!(echoed.2, ada.2);
+}
+
+#[test]
+fn an_occupant_the_gateway_sent_without_a_picture_should_get_the_known_one() {
+    let mut client = online_with_members(members_with_ada());
+    client.gateway(GatewayEvent::Dispatch(voice_state(
+        VOICE,
+        json!([{ "user_id": "user_ada" }]),
+    )));
+    let ada = &client.state.occupants(VOICE)[0];
+    assert_eq!(ada.name, "Ada");
+    assert_eq!(ada.avatar_url, "/api/avatars/user_ada");
+}
+
+#[test]
+fn a_removed_picture_should_stay_removed() {
+    let mut client = online_with_members(members_with_ada());
+    client.gateway(GatewayEvent::Dispatch(voice_state(
+        VOICE,
+        json!([{ "user_id": "user_ada", "name": "Ada", "avatar_url": "" }]),
+    )));
+    assert_eq!(client.state.occupants(VOICE)[0].avatar_url, "");
+    // A later delta keeps it removed too.
+    client.gateway(GatewayEvent::Dispatch(voice_state(
+        VOICE,
+        json!([{ "user_id": "user_ada", "self_mute": true }]),
+    )));
+    assert_eq!(client.state.occupants(VOICE)[0].avatar_url, "");
+}
+
+#[test]
+fn an_unknown_user_and_a_guest_should_keep_the_initials_fallback() {
+    let mut client = online_with_members(members_with_ada());
+    // A guest's participant id equals a member's user id: still no match.
+    let guest = VoiceMember {
+        id: "user_ada".into(),
+        user_id: String::new(),
+        name: "Guest".into(),
+        ..VoiceMember::default()
+    };
+    let call = voice_call(&client.command(Command::JoinVoice(VOICE.into())));
+    let fx = client.input(Input::Voice {
+        call,
+        update: VoiceUpdate::Roster(vec![
+            member("p_me", false),
+            peer_member("user_nobody"),
+            guest,
+        ]),
+    });
+    let rows = avatars(&fx);
+    let find = |suffix: &str| rows.iter().find(|r| r.0.ends_with(suffix)).expect(suffix);
+    assert_eq!(find("/user_nobody").2, "");
+    assert_eq!(find("/user_ada").1, "Guest");
+    assert_eq!(find("/user_ada").2, "");
+}
+
+#[test]
+fn a_user_moving_channel_should_keep_their_picture() {
+    let mut client = online_with_members(members_with_ada());
+    client.gateway(GatewayEvent::Dispatch(voice_state(
+        VOICE,
+        json!([occupant("user_ada", "Ada")]),
+    )));
+    client.gateway(GatewayEvent::Dispatch(voice_state(VOICE, json!([]))));
+    let fx = client.gateway(GatewayEvent::Dispatch(voice_state(
+        "chan_fixture_other",
+        json!([{ "user_id": "user_ada" }]),
+    )));
+    let moved = &client.state.occupants("chan_fixture_other")[0];
+    assert_eq!(moved.avatar_url, "/api/avatars/user_ada");
+    assert_eq!(moved.name, "Ada");
+    drop(fx);
+}
+
+#[test]
+fn a_roster_before_the_member_list_should_get_the_picture_when_it_lands() {
+    let (mut client, members) = online_awaiting_members();
+    client.gateway(GatewayEvent::Dispatch(voice_state(
+        VOICE,
+        json!([{ "user_id": "user_ada", "name": "Ada" }]),
+    )));
+    assert_eq!(client.state.occupants(VOICE)[0].avatar_url, "");
+    let fx = client.respond(members, &members_request(), members_with_ada());
+    assert_eq!(
+        client.state.occupants(VOICE)[0].avatar_url,
+        "/api/avatars/user_ada"
+    );
+    let rows = avatars(&fx);
+    let ada = rows
+        .iter()
+        .find(|r| r.0.ends_with("/user_ada"))
+        .expect("ada seat");
+    assert_eq!(ada.2, format!("{BASE}/api/avatars/user_ada"));
+}
+
+#[test]
+fn a_call_peer_before_the_member_list_should_get_the_picture_when_it_lands() {
+    let (mut client, members) = online_awaiting_members();
+    let call = voice_call(&client.command(Command::JoinVoice(VOICE.into())));
+    let fx = client.input(Input::Voice {
+        call,
+        update: VoiceUpdate::Roster(vec![member("p_me", false), peer_member("user_ada")]),
+    });
+    let rows = avatars(&fx);
+    let ada = rows
+        .iter()
+        .find(|r| r.0.ends_with("/user_ada"))
+        .expect("ada seat");
+    assert_eq!(ada.2, "");
+    let fx = client.respond(members, &members_request(), members_with_ada());
+    let rows = avatars(&fx);
+    let ada = rows
+        .iter()
+        .find(|r| r.0.ends_with("/user_ada"))
+        .expect("ada seat");
+    assert_eq!(ada.1, "Ada");
+    assert_eq!(ada.2, format!("{BASE}/api/avatars/user_ada"));
+}
+
+#[test]
+fn a_call_peer_should_lose_a_picture_they_removed() {
+    let mut client = online_with_members(members_with_ada());
+    let call = voice_call(&client.command(Command::JoinVoice(VOICE.into())));
+    let fx = client.input(Input::Voice {
+        call,
+        update: VoiceUpdate::Roster(vec![member("p_me", false), peer_member("user_ada")]),
+    });
+    let rows = avatars(&fx);
+    let ada = rows
+        .iter()
+        .find(|r| r.0.ends_with("/user_ada"))
+        .expect("ada");
+    assert_eq!(ada.2, format!("{BASE}/api/avatars/user_ada"));
+    let removed = Dispatch::decode(
+        "USER_PROFILE_UPDATE",
+        json!({ "user_id": "user_ada", "avatar_url": null }),
+    )
+    .expect("decodes");
+    let fx = client.gateway(GatewayEvent::Dispatch(removed));
+    let rows = avatars(&fx);
+    let ada = rows
+        .iter()
+        .find(|r| r.0.ends_with("/user_ada"))
+        .expect("ada");
+    assert_eq!(ada.2, "");
+}
+
+#[test]
+fn a_null_picture_from_the_room_should_leave_it_to_the_store() {
+    let mut client = online_with_members(members_with_ada());
+    let null = || {
+        GatewayEvent::Dispatch(voice_state(
+            VOICE,
+            json!([{ "user_id": "user_ada", "name": "Ada", "avatar_url": null }]),
+        ))
+    };
+    // The room does not know her picture yet: the member list does.
+    client.gateway(null());
+    assert_eq!(
+        client.state.occupants(VOICE)[0].avatar_url,
+        "/api/avatars/user_ada"
+    );
+    // She removes it: the store hears of it, so the room's `null` is final.
+    let removed = Dispatch::decode(
+        "USER_PROFILE_UPDATE",
+        json!({ "user_id": "user_ada", "avatar_url": null }),
+    )
+    .expect("decodes");
+    client.gateway(GatewayEvent::Dispatch(removed));
+    client.gateway(null());
+    assert_eq!(client.state.occupants(VOICE)[0].avatar_url, "");
+    client.gateway(GatewayEvent::Dispatch(voice_state(
+        VOICE,
+        json!([{ "user_id": "user_ada", "self_mute": true }]),
+    )));
+    assert_eq!(client.state.occupants(VOICE)[0].avatar_url, "");
+}
+
+#[test]
+fn a_null_picture_should_be_filled_when_the_member_list_lands() {
+    let (mut client, members) = online_awaiting_members();
+    client.gateway(GatewayEvent::Dispatch(voice_state(
+        VOICE,
+        json!([{ "user_id": "user_ada", "name": "Ada", "avatar_url": null }]),
+    )));
+    assert_eq!(client.state.occupants(VOICE)[0].avatar_url, "");
+    client.respond(members, &members_request(), members_with_ada());
+    assert_eq!(
+        client.state.occupants(VOICE)[0].avatar_url,
+        "/api/avatars/user_ada"
+    );
+}
