@@ -193,6 +193,8 @@ Rectangle {
     GridView {
         id: grid
         visible: core.tab === "media" && !core.loading && core.rows.length > 0
+        // Under the viewer nothing takes a touch (see ChatPage's list).
+        enabled: !viewer.shown
         anchors.fill: parent
         anchors.leftMargin: 14 + root.leftInset
         anchors.rightMargin: 14 + root.rightInset
@@ -310,6 +312,7 @@ Rectangle {
     PlatformList {
         id: list
         visible: core.tab !== "media" && !core.loading && core.rows.length > 0
+        enabled: !viewer.shown
         anchors.fill: parent
         anchors.leftMargin: root.leftInset
         anchors.rightMargin: root.rightInset

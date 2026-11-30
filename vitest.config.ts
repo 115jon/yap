@@ -41,6 +41,8 @@ export default defineConfig({
       "realtime/**/*.test.ts",
       "packages/*/src/**/*.test.ts",
       "tools/vite/**/*.test.ts",
+      // The phone app's plain JS (drag.mjs).
+      "native/mobile/rust/qml/*.test.ts",
       // The admin console's client (its Worker tests run under
       // vitest.realtime.config.ts, from apps/admin/test).
       "apps/admin/src/**/*.test.ts",

@@ -70,11 +70,10 @@ Item {
     // The chat's offset from its resting place: on a phone 0 covers the
     // drawer, drawerWidth peeks at it and -width has slid out for members;
     // side by side only the members panel moves (-membersWidth is open).
-    property real offset: restOf(page)
-    property real target: offset
+    property alias offset: motion.position
 
-    // A drag this share of the way across changes page without a flick; a
-    // flick faster than `fling` (dp/s) decides on its own.
+    // A drag whose lift carries it this share of the way across changes
+    // page; a flick faster than `fling` (dp/s) always goes on its way.
     readonly property real commit: 0.35
     readonly property real fling: 500
     // The drawer drifts this far under the chat as it closes (its account
@@ -111,13 +110,10 @@ Item {
             Qt.inputMethod.hide()
         page = next
         const rest = restOf(next)
-        target = rest
-        if (Theme.reducedMotion || offset === rest) {
-            spring.halt()
-            offset = rest
-            return
-        }
-        spring.kick(velocity ?? 0)
+        if (Theme.reducedMotion || offset === rest)
+            motion.jump(rest)
+        else
+            motion.settle(rest, velocity ?? (motion.running ? motion.velocity : 0))
     }
 
     // The header's members key: the page on a phone, the panel beside it.
@@ -214,7 +210,7 @@ Item {
         // it invokes Back: the spring starts from where the finger left.
         if (!canStepBack || Theme.reducedMotion || progress <= 0)
             return
-        spring.halt()
+        motion.halt()
         const rest = restOf(page)
         offset = rest + (restOf(previous()) - rest) * progress * 0.4
     }
@@ -235,9 +231,7 @@ Item {
         else if (wide && next === "drawer")
             next = "chat"
         page = next
-        spring.halt()
-        target = restOf(next)
-        offset = target
+        motion.jump(restOf(next))
     }
     onWideChanged: snap()
     onDockedChanged: snap()
@@ -251,46 +245,12 @@ Item {
             Qt.callLater(pager.show, "chat")
     }
 
-    // DESIGN's panel spring: critically damped (no overshoot), settling in
-    // about 250ms, started at the finger's velocity. Stiffness 360 at unit
-    // mass, as the Expo pager's; damping 2*sqrt(360).
-    FrameAnimation {
-        id: spring
-
-        property real velocity: 0
-        property real side: 0
-        readonly property real stiffness: 360
-        readonly property real damping: 37.95
-
-        function kick(v) {
-            velocity = v
-            side = Math.sign(pager.offset - pager.target)
-            running = true
-        }
-        function halt() {
-            running = false
-            velocity = 0
-        }
-        onTriggered: {
-            // Sub-steps keep a dropped frame from overshooting the rest.
-            const steps = 4
-            const h = Math.min(frameTime, 0.034) / steps
-            let x = pager.offset
-            let v = velocity
-            for (let i = 0; i < steps; ++i) {
-                v += (-stiffness * (x - pager.target) - damping * v) * h
-                x += v * h
-            }
-            const arrived = Math.sign(x - pager.target) !== side
-                || (Math.abs(x - pager.target) < 0.5 && Math.abs(v) < 20)
-            if (arrived) {
-                halt()
-                pager.offset = pager.target
-                return
-            }
-            velocity = v
-            pager.offset = x
-        }
+    // DESIGN's panel spring (DragSettle), at the finger's velocity.
+    DragSettle {
+        id: motion
+        position: pager.restOf(pager.page)
+        // A finger down on a page on its way stops it there.
+        surface: pan.enabled ? pager : null
     }
 
     Rectangle {
@@ -474,13 +434,6 @@ Item {
             // half way and sent the chat back.
             readonly property bool claims: decided && !refused
 
-            property real from: 0
-            property real startX: 0
-            property real lastX: 0
-            property real lastTime: 0
-            property real speed: 0
-            property int samples: 0
-
             target: null
             enabled: !pager.wide && pager.hasChat && !chat.overlayShown
             // No axis, so no drag, until the touch is decided the pan's way.
@@ -499,8 +452,12 @@ Item {
                 if (Math.abs(dx) < 6 && Math.abs(dy) < 6)
                     return
                 const rightward = pager.page !== "drawer"
-                refused = Math.abs(dy) >= Math.abs(dx) || (rightward ? dx < 0 : dx > 0)
+                // A page the finger stopped on its way goes either way.
+                refused = Math.abs(dy) >= Math.abs(dx)
+                    || (!motion.waiting && (rightward ? dx < 0 : dx > 0))
                 decided = true
+                if (refused)
+                    motion.carryOn()
             }
             // Each touch starts undecided, and a lift ends what it decided.
             onGrabChanged: transition => {
@@ -519,71 +476,36 @@ Item {
             onActiveChanged: {
                 if (active) {
                     lost = false
-                    spring.halt()
-                    from = pager.offset
-                    // From where the finger went down, so the page is
-                    // under it once the pan claims the touch.
-                    startX = centroid.scenePressPosition.x
-                    lastX = centroid.scenePosition.x
-                    lastTime = Date.now()
-                    speed = centroid.velocity.x
-                    samples = 0
+                    // Members slides between itself and the chat, the
+                    // drawer likewise.
+                    const members = pager.offset < 0
+                    motion.low = members ? -pager.width : 0
+                    motion.high = members ? 0 : pager.drawerWidth
+                    motion.grab(centroid.scenePosition.x, centroid.scenePressPosition.x, dragThreshold)
                     Qt.inputMethod.hide()
-                    follow()
                     return
                 }
+                motion.release()
                 Qt.callLater(settle)
             }
             // Before the handler weighs this step against its threshold.
-            onCentroidChanged: active ? follow() : decide()
+            onCentroidChanged: active ? motion.follow(centroid.scenePosition.x) : decide()
 
             function settle() {
-                if (active)
+                // Something else moved the page meanwhile (Back, a resize).
+                if (active || !motion.held)
                     return
                 if (lost) {
                     lost = false
                     pager.show(pager.page)
                     return
                 }
-                // A finger that stopped before lifting is not a flick.
-                if (Date.now() - lastTime > 100)
-                    speed = 0
-                const fromMembers = from < -pager.width / 2
-                const moved = Math.abs(pager.offset - from)
-                let next
-                if (fromMembers) {
-                    const back = speed > pager.fling || (speed > -pager.fling && moved > pager.width * pager.commit)
-                    next = back ? "chat" : "members"
-                } else {
-                    const fromChat = from < pager.drawerWidth / 2
-                    const travelled = moved > pager.drawerWidth * pager.commit
-                    const toDrawer = speed > pager.fling
-                        || (speed > -pager.fling && (fromChat ? travelled : !travelled))
-                    next = toDrawer ? "drawer" : "chat"
-                }
+                const pages = motion.low < 0 ? ["members", "chat"] : ["chat", "drawer"]
+                const from = Math.max(0, pages.indexOf(pager.page))
+                const next = pages[motion.pick([motion.low, motion.high], from, pager.commit, pager.fling)]
                 if (next !== pager.page)
                     Native.haptic(Native.Tick)
-                pager.show(next, speed)
-            }
-
-            function follow() {
-                const x = centroid.scenePosition.x
-                const now = Date.now()
-                if (now > lastTime && x !== lastX) {
-                    // The finger's speed, smoothed over the last few moves
-                    // (the handler's own estimate until there are two).
-                    const v = (x - lastX) * 1000 / (now - lastTime)
-                    speed = samples === 0 ? v : 0.5 * speed + 0.5 * v
-                    samples += 1
-                    lastX = x
-                    lastTime = now
-                }
-                // Members slides between itself and the chat, the drawer
-                // likewise.
-                const fromMembers = from < -pager.width / 2
-                const low = fromMembers ? -pager.width : 0
-                const high = fromMembers ? 0 : pager.drawerWidth
-                pager.offset = Math.min(high, Math.max(low, from + x - startX))
+                pager.show(next, motion.released)
             }
         }
     }

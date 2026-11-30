@@ -24,6 +24,8 @@ import Yap.Ui
 //   The grip's touch reaches above the ply's edge, where a finger aiming
 //   at the handle often lands. The predictive back gesture moves it
 //   before it commits (Native's back layers).
+// - A finger takes it at any frame, also on its way out after a drag, and
+//   past its top detent it gives a little (DragSettle).
 // - `flickable`: a list or Flickable inside that scrolls the content. It
 //   scrolls only at the sheet's top detent, and a pull down from its top
 //   edge moves the sheet instead (its top edge is the sheet's).
@@ -52,8 +54,9 @@ FocusScope {
         if (up && !closing)
             return
         closing = false
+        thrown = false
+        listPulls = false
         back = 0
-        pull = 0
         up = true
         Qt.inputMethod.hide()
         forceActiveFocus()
@@ -61,22 +64,24 @@ FocusScope {
         if (darkBars)
             Native.holdDarkBars(sheet)
         detent = startFull ? 2 : 1
-        settle.duration = Theme.durSheet
-        settle.to = detentExtent(detent)
-        settle.restart()
+        motion.settle(detentExtent(detent), motion.running ? motion.velocity : 0)
     }
 
     function close() {
+        shut(motion.running ? motion.velocity : 0, false)
+    }
+    // `byDrag`: a drag let it go this way, and a finger may take it back.
+    function shut(speed, byDrag) {
         if (!up || closing)
             return
         closing = true
+        thrown = byDrag
+        listPulls = false
         detent = 0
         Native.popBackLayer(sheet)
         Native.releaseDarkBars(sheet)
         Qt.inputMethod.hide()
-        settle.duration = Theme.dur4Exit
-        settle.to = 0
-        settle.restart()
+        motion.settle(0, speed)
     }
 
     // Native's back layer: the gesture's progress, its cancel, its commit.
@@ -98,14 +103,13 @@ FocusScope {
     // Hidden from above while open (the page under it went away): gone at
     // once, and Back is given back.
     onVisibleChanged: if (!visible && up) {
-        settle.stop()
+        motion.jump(0)
         Native.popBackLayer(sheet)
         Native.releaseDarkBars(sheet)
         up = false
         closing = false
+        thrown = false
         detent = 0
-        extent = 0
-        pull = 0
         closed()
     }
     Component.onDestruction: {
@@ -139,100 +143,98 @@ FocusScope {
     // 0 closed, 1 resting, 2 full.
     property int detent: 0
     property bool closing: false
-    // How much of the sheet shows, in px; `pull` is the inner list's drag
-    // past its top edge, `back` the back gesture's progress.
-    property real extent: 0
-    property real pull: 0
+    // On its way out after a drag: a finger may still take it.
+    property bool thrown: false
+    readonly property bool takes: !closing || thrown
+    // How much of the sheet shows, in px; `back` is the back gesture's
+    // progress.
+    property alias extent: motion.position
     property real back: 0
-    readonly property real shown: Math.max(0, extent - pull)
+    readonly property real shown: Math.max(0, extent)
 
     readonly property bool dragging: drag.active || gripDrag.active
     // How far above the ply's edge the grip takes a touch.
     readonly property real gripAbove: 14
-    // A drag's speed, from its last steps: `at` grows as the sheet goes
-    // down. A finger that stopped before lifting did not fling.
-    property real trackAt: 0
-    property double trackTime: 0
-    property real trackSpeed: 0
-    function track(at) {
-        const now = Date.now()
-        if (now > trackTime)
-            trackSpeed = (at - trackAt) / (now - trackTime) * 1000
-        trackAt = at
-        trackTime = now
-    }
-    function flung() {
-        return Date.now() - trackTime > 80 ? 0 : trackSpeed
+
+    DragSettle {
+        id: motion
+        direction: -1
+        vertical: true
+        high: sheet.full
+        // Less than the ply goes past the window's foot (64).
+        give: 40
+        // A finger down on a moving sheet stops it there.
+        surface: sheet.takes ? panel : null
+        surfaceAbove: sheet.gripAbove
+        onSettled: if (sheet.closing) {
+            sheet.up = false
+            sheet.closing = false
+            sheet.thrown = false
+            sheet.closed()
+        }
     }
 
-    property real dragFrom: 0
-    // `dy`: how far the finger has come (down) when the drag takes it, its
-    // threshold's worth: the sheet is under the finger from that step on.
-    function dragBegan(dy) {
-        settle.stop()
-        dragFrom = extent
-        trackAt = dy
-        trackTime = Date.now()
-        trackSpeed = 0
-        extent = Math.max(0, Math.min(full, dragFrom - dy))
+    function dragBegan(handler) {
+        caught()
+        motion.grab(handler.centroid.scenePosition.y, handler.centroid.scenePressPosition.y, handler.dragThreshold)
     }
-    function dragMoved(dy) {
-        track(dy)
-        extent = Math.max(0, Math.min(full, dragFrom - dy))
+    // A sheet a drag sent away, taken back. Its detent is the lift's to say.
+    function caught() {
+        if (!closing)
+            return
+        // First: a layer that steps back over the sheet's (SoundboardSheet's)
+        // is pushed when `closing` clears, and must end up above it.
+        Native.pushBackLayer(sheet)
+        closing = false
+        thrown = false
+        if (darkBars)
+            Native.holdDarkBars(sheet)
     }
+    // A drag something took away (`canceled`, right after it ends) is not
+    // let go: it goes back where it was.
+    property bool lost: false
     function dragEnded() {
-        release(extent, flung())
+        lost = false
+        motion.release()
+        Qt.callLater(letGo)
+    }
+    function letGo() {
+        if (!up || closing || !motion.held || dragging)
+            return
+        if (lost)
+            goTo(Math.max(1, detent), 0)
+        else
+            release()
     }
 
     function detentExtent(d) {
         return d === 2 ? full : d === 1 ? rest : 0
     }
-    // Where a drag let go at `at` px with `velocity` px/s (down positive)
-    // ends: a fling picks the next detent that way, else the nearest.
-    function release(at, velocity) {
-        let to
-        if (velocity > 700)
-            to = expandable && at > rest ? 1 : 0
-        else if (velocity < -700)
-            to = expandable ? 2 : 1
-        else if (at < rest * 0.6)
-            to = 0
-        else
-            to = expandable && at > (rest + full) / 2 ? 2 : 1
-        if (to === 0) {
-            close()
+    // Where a drag let go ends: the detent its speed carries it to, and a
+    // fling always goes on its way.
+    function release() {
+        const stops = expandable ? [0, rest, full] : [0, rest]
+        goTo(motion.pick(stops, Math.min(Math.max(1, detent), stops.length - 1), 0.4, 700), motion.released)
+    }
+    function goTo(d, speed) {
+        if (d === 0) {
+            shut(speed, true)
             return
         }
-        detent = to
-        settle.duration = Theme.dur3
-        settle.to = detentExtent(to)
-        settle.restart()
+        detent = d
+        motion.settle(detentExtent(d), speed)
     }
     // The content, the window or the keyboard changed under an open sheet.
     function refit() {
-        if (!up || closing || dragging || pull > 0)
+        if (!up || closing || motion.held)
             return
         if (detent === 2 && !expandable)
             detent = 1
-        settle.duration = Theme.dur2
-        settle.to = detentExtent(detent)
-        settle.restart()
+        motion.retarget(detentExtent(detent))
     }
     onRestChanged: refit()
     onFullChanged: refit()
 
-    NumberAnimation {
-        id: settle
-        target: sheet
-        property: "extent"
-        easing.type: Easing.BezierSpline
-        easing.bezierCurve: Theme.easeDrawer
-        onFinished: if (sheet.closing) {
-            sheet.up = false
-            sheet.closing = false
-            sheet.closed()
-        }
-    }
     NumberAnimation {
         id: backEase
         target: sheet
@@ -282,16 +284,16 @@ FocusScope {
 
         // Touches on the ply stay on it.
         MouseArea { anchors.fill: parent }
-
         // A drag on the ply moves the sheet, unless an inner list has the
         // body (at the top detent); the handle and the title always do.
         DragHandler {
             id: drag
             target: null
             xAxis.enabled: false
-            enabled: !sheet.closing && (sheet.flickable === null || !sheet.atTop)
-            onActiveChanged: active ? sheet.dragBegan(centroid.scenePosition.y - centroid.scenePressPosition.y) : sheet.dragEnded()
-            onActiveTranslationChanged: if (active) sheet.dragMoved(activeTranslation.y)
+            enabled: active || (sheet.takes && (sheet.flickable === null || !sheet.atTop))
+            onActiveChanged: active ? sheet.dragBegan(drag) : sheet.dragEnded()
+            onCentroidChanged: if (active) motion.follow(centroid.scenePosition.y)
+            onCanceled: sheet.lost = true
         }
         // The grip: the handle and the title, and a strip above the ply's
         // edge (Material's 48 dp handle target, centred on the handle).
@@ -304,10 +306,11 @@ FocusScope {
             DragHandler {
                 id: gripDrag
                 target: null
-                enabled: !sheet.closing
+                enabled: sheet.takes
                 xAxis.enabled: false
-                onActiveChanged: active ? sheet.dragBegan(centroid.scenePosition.y - centroid.scenePressPosition.y) : sheet.dragEnded()
-                onActiveTranslationChanged: if (active) sheet.dragMoved(activeTranslation.y)
+                onActiveChanged: active ? sheet.dragBegan(gripDrag) : sheet.dragEnded()
+                onCentroidChanged: if (active) motion.follow(centroid.scenePosition.y)
+                onCanceled: sheet.lost = true
             }
         }
 
@@ -355,7 +358,9 @@ FocusScope {
     // and moves the sheet with the finger; letting go settles the sheet.
     // A Flickable drags past its bounds at half the finger's speed
     // (QQuickFlickable's handleMoveEvent), so the pull is twice the
-    // overshoot: the sheet stays under the finger.
+    // overshoot: the sheet stays under the finger. From the top edge the
+    // list's threshold is the sheet's to absorb (fling.cpp has lists drag in
+    // step, threshold and all); one that scrolled there already spent it.
     Binding {
         target: sheet.flickable
         when: sheet.flickable !== null
@@ -386,20 +391,46 @@ FocusScope {
         target: sheet.flickable
         enabled: sheet.up && !sheet.closing
         function onVerticalOvershootChanged() {
-            const list = sheet.flickable
-            if (!list.dragging)
-                return
-            const at = Math.max(0, -list.verticalOvershoot) * 2
-            sheet.track(at)
-            sheet.pull = at
+            sheet.listMoved()
+        }
+        function onContentYChanged() {
+            sheet.listFresh = false
         }
         function onDraggingChanged() {
-            if (sheet.flickable.dragging || sheet.pull <= 0)
+            const list = sheet.flickable
+            if (list.dragging) {
+                sheet.listFresh = list.atYBeginning
+                sheet.listMoved()
+                // It scrolls: the sheet goes on its way.
+                if (!sheet.listPulls)
+                    motion.carryOn()
                 return
-            // The pull becomes the sheet's own position, in one step.
-            sheet.extent = sheet.shown
-            sheet.pull = 0
-            sheet.release(sheet.extent, sheet.flung())
+            }
+            if (!sheet.listPulls)
+                return
+            sheet.listPulls = false
+            if (!motion.held)
+                return
+            motion.release()
+            // Back at its edge, the list had the finger again.
+            if (sheet.extent === motion.base)
+                sheet.goTo(sheet.detent, 0)
+            else
+                sheet.release()
+        }
+    }
+    // The list's drag has not scrolled it yet; it moves the sheet.
+    property bool listFresh: false
+    property bool listPulls: false
+    function listMoved() {
+        const at = Math.max(0, -flickable.verticalOvershoot) * 2
+        if (!flickable.dragging || (at === 0 && !listPulls))
+            return
+        if (!listPulls) {
+            listPulls = true
+            motion.grab(at, 0, listFresh ? Application.styleHints.startDragDistance : 0)
+        } else {
+            motion.follow(Math.max(at, motion.origin))
         }
     }
 }

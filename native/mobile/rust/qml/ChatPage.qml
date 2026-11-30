@@ -516,6 +516,10 @@ Item {
         // Not interactive clears that state and keeps it out of the way.
         // Nor while the pager pans with the touch (Pager.held).
         interactive: !actions.shown && !root.held
+        // Under the viewer nothing takes a touch: Qt hands a press to the
+        // handlers beneath an item that accepts it (a row's long press, its
+        // links and pictures), whatever the viewer's own MouseArea does.
+        enabled: !viewer.shown
         // No reuse, as on the desktop (ChatView): a pooled row handed to
         // another message keeps its old height until its columns lay out
         // again, a pass after the list has placed it. A row of pictures
@@ -577,6 +581,7 @@ Item {
                 row: message
                 view: view
                 enabled: !message.editing && !message.pending && !message.failed && !message.isCall
+                    && !root.overlayShown
                 onTriggered: root.startReply(message.messageId, message.author, message.body)
             }
             onReplyRequested: (id, author, text) => root.startReply(id, author, text)
