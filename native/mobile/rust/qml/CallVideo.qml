@@ -21,8 +21,21 @@ Item {
     // The tile on stage (`person:<seat>`, `screen:<seat>`), or none.
     property string staged: ""
     readonly property real gap: 8
-    readonly property real cell: Math.floor((width - gap) / 2)
-    readonly property real stageHeight: Math.round(width * 9 / 16)
+    // The height the list has for video (0: by width alone). A tile and the
+    // stage are never taller than it, down to a floor, so a landscape phone
+    // sees one whole; a wider row then holds three, and the rows below stay
+    // a scroll away.
+    property real maxStage: 0
+    readonly property real fitHeight: maxStage > 0 ? Math.max(96, Math.round(maxStage)) : 0
+    readonly property real cell: {
+        const half = Math.floor((width - gap) / 2)
+        return fitHeight > 0 ? Math.min(half, Math.round(fitHeight * 16 / 9)) : half
+    }
+    readonly property real stageHeight: {
+        const natural = Math.round(width * 9 / 16)
+        return fitHeight > 0 ? Math.min(natural, fitHeight) : natural
+    }
+    readonly property real stageWidth: Math.min(width, Math.round(stageHeight * 16 / 9))
 
     implicitHeight: count > 0 ? column.implicitHeight : 0
     visible: count > 0
@@ -124,23 +137,28 @@ Item {
                         id: face
                         parent: tile.onStage ? stageSlot : tile
                         visible: tile.shown
-                        width: tile.onStage ? root.width : root.cell
+                        // Centred on the stage when it is narrower than the page.
+                        x: tile.onStage ? Math.round((root.width - width) / 2) : 0
+                        width: tile.onStage ? root.stageWidth : root.cell
                         height: tile.onStage ? root.stageHeight : Math.round(root.cell * 9 / 16)
                         radius: Theme.radius
                         color: tile.playing && tile.screen ? "black" : Theme.ply2
                         border.width: 1
                         border.color: tile.onStage ? Theme.accentInk : Theme.line
                         clip: true
+                        readonly property real plateStrip: nameplate.height + 6
                         Accessible.role: Accessible.Button
                         Accessible.name: tile.screen ? (tile.me ? qsTr("Your screen") : qsTr("%1's screen").arg(tile.name))
                             : tile.me ? qsTr("Your camera") : qsTr("%1's camera").arg(tile.name)
 
                         // Before the first frame, and for a share not watched:
                         // the owner's face, or their share's still.
+                        // Centred above the nameplate's strip, not under it.
                         Avatar {
-                            anchors.centerIn: parent
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            y: Math.round((face.height - face.plateStrip - size) / 2)
                             visible: !tile.playing && !(tile.screen && tile.preview.length > 0)
-                            size: Math.min(64, Math.round(parent.height * 0.4))
+                            size: Math.min(64, Math.round((face.height - face.plateStrip) * 0.6))
                             initials: tile.initials.length > 0 ? tile.initials : tile.name
                             source: tile.avatar
                         }
@@ -192,13 +210,21 @@ Item {
                             }
                         }
 
-                        // A share nobody here watches: Watch.
+                        // A share nobody here watches: Watch. Above the nameplate's
+                        // strip, never on it; on a tile too short for the line and
+                        // the key both, the key alone (the plate names the owner).
                         Column {
+                            id: watchPrompt
                             visible: tile.watchPrompt
-                            anchors.centerIn: parent
+                            readonly property real room: face.height - face.plateStrip - 8
+                            readonly property bool roomy: room >= watchWords.implicitHeight + spacing + watchKey.implicitHeight
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            y: Math.max(4, Math.round((face.height - face.plateStrip - height) / 2))
                             width: parent.width - 16
                             spacing: 6
                             Text {
+                                id: watchWords
+                                visible: watchPrompt.roomy
                                 width: parent.width
                                 horizontalAlignment: Text.AlignHCenter
                                 elide: Text.ElideRight
@@ -208,6 +234,7 @@ Item {
                                 font: Theme.type.captionStrong
                             }
                             KitButton {
+                                id: watchKey
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 size: "sm"
                                 iconName: "screenShare"
@@ -255,13 +282,16 @@ Item {
                             }
                         }
 
-                        // The nameplate: talk LED and name on a dark chip.
+                        // The nameplate: talk LED and name on a dark chip. The
+                        // strip it takes at the foot is `plateStrip` (the Watch
+                        // prompt stays above it).
                         Rectangle {
+                            id: nameplate
                             x: 6
                             anchors.bottom: parent.bottom
                             anchors.bottomMargin: 6
                             width: Math.min(plate.implicitWidth + 12, parent.width - 12)
-                            height: 22
+                            height: Math.max(22, plateName.implicitHeight + 6)
                             radius: Theme.radius
                             color: Qt.rgba(0, 0, 0, 0.6)
                             Row {
@@ -270,13 +300,17 @@ Item {
                                 anchors.verticalCenter: parent.verticalCenter
                                 spacing: 6
                                 Led {
+                                    id: plateLed
                                     anchors.verticalCenter: parent.verticalCenter
                                     lit: tile.talking
                                     color: Theme.talk
                                 }
                                 Text {
+                                    id: plateName
                                     anchors.verticalCenter: parent.verticalCenter
-                                    width: Math.min(implicitWidth, face.width - 44)
+                                    // Inside the chip: its 6 px sides and the Led.
+                                    width: Math.max(0, Math.min(implicitWidth,
+                                        face.width - 12 - 12 - plateLed.width - plate.spacing))
                                     elide: Text.ElideRight
                                     textFormat: Text.PlainText
                                     text: tile.name

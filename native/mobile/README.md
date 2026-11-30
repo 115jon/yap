@@ -1152,7 +1152,13 @@ without libwebrtc. What is the phone's own:
   leaves the page, not the call. The account plate at the drawer's foot
   (`AccountPlate`) carries the call's segment while a call is up: the state,
   the clock and the channel (`CallStatusLine`), a tap opens the page; mic and
-  deafen sit on the plate's account row, as on the desktop's. The tree's voice rows are the
+  deafen sit on the plate's account row, as on the desktop's. The chat header
+  has no call label and the drawer's title no connection LED: the way back to
+  the page is the plate (the drawer is always docked side by side), the
+  call's voice row, and a DM call's strip. While no video is up and nobody
+  else is in the call, a line after the one row says so; it sits in the
+  roster's footer, so it never lies over a feed. A staged tile is no taller
+  than the list is high (a landscape phone sees it whole). The tree's voice rows are the
   desktop's (`TreeRow`), with the occupants and their LEDs. Mute, deafen
   and the route tick (`Native.haptic`).
 

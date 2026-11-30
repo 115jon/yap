@@ -5,8 +5,9 @@ import Yap.Ui
 
 // The open conversation, the pager's middle page: a floating header that
 // compacts as you read back (the drawer key, the server over the channel
-// or the DM's other half, the call label, a DM's call key, the search,
-// pins and threads keys, the members key), a DM's call strip, the link strip and the unread banner under it,
+// or the DM's other half, a DM's call key, the search, pins and threads
+// keys, the members key), a DM's call strip, the link strip and the unread
+// banner under it,
 // the desktop's MessageDelegate rows on its MessageListModel running up
 // behind them, the jump to the present, the typing line and the composer.
 // The keyboard pushes the composer up as it animates in (Native.imeHeight
@@ -29,8 +30,6 @@ Item {
     // A DM's call (Main.qml): `start` (the header's key: ring them, or join
     // the call going on), `join`, `answer`, `decline` and `open` (the strip).
     signal dmCallRequested(string action)
-    // The bar's call label: the call page.
-    signal callRequested()
 
     readonly property bool dm: Nav.dmUserId.length > 0
     // The composer's shared core, for the picker sheet (its sends reply).
@@ -291,54 +290,6 @@ Item {
                 spacing: 4
                 transform: Translate { y: -bar.lift / 2 }
 
-                // In a call: its LED and channel; a tap opens the call page
-                // (its controls are there and on the drawer's account row).
-                Rectangle {
-                    id: callLabel
-                    readonly property bool settled: Voice.live && Voice.status === "Connected"
-                    visible: Voice.channelId.length > 0
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: callLabelRow.implicitWidth + 16
-                    height: Math.max(28, callWord.implicitHeight + 8)
-                    radius: Theme.radius
-                    color: callTap.pressed ? Theme.tint2 : Theme.tint1
-                    Accessible.role: Accessible.Button
-                    Accessible.name: qsTr("In a call in %1. Open the call").arg(Voice.channelName)
-                    Accessible.onPressAction: root.callRequested()
-                    Row {
-                        id: callLabelRow
-                        x: 8
-                        anchors.verticalCenter: parent.verticalCenter
-                        spacing: 6
-                        Led {
-                            anchors.verticalCenter: parent.verticalCenter
-                            lit: callLabel.settled ? Voice.speaking && !Voice.muted : true
-                            color: callLabel.settled ? Theme.talk : Theme.idle
-                        }
-                        Text {
-                            id: callWord
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: Math.min(implicitWidth, Math.max(48, bar.width / 4))
-                            textFormat: Text.PlainText
-                            text: Voice.channelName
-                            elide: Text.ElideRight
-                            color: callLabel.settled ? Theme.successInk : Theme.warningInk
-                            font: Theme.type.silk
-                        }
-                    }
-                    // A thumb's height, however short the label.
-                    Item {
-                        anchors.centerIn: parent
-                        width: parent.width
-                        height: Math.max(parent.height, Theme.hitMin)
-                        TapHandler {
-                            id: callTap
-                            // The tap is this key's alone, not also the row's under it.
-                            gesturePolicy: TapHandler.ReleaseWithinBounds
-                            onTapped: root.callRequested()
-                        }
-                    }
-                }
                 // A DM's call key (ChatHeader.tsx): ring them, or join the
                 // call going on; hidden while in it or while it rings (the
                 // strip has those).
