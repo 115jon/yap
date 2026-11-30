@@ -154,6 +154,10 @@ Rectangle {
         anchors.fill: parent
         contentHeight: framedBox.y + framedBox.height + root.bottomInset + 24
         boundsBehavior: Flickable.StopAtBounds
+        // Under the photo viewer nothing takes a touch: the page must not
+        // scroll with the swipe that puts the viewer away, nor press a
+        // picture, link or key behind it (see ChatPage's list).
+        enabled: !viewer.shown
 
         // The page in its frame: under the status bar when framed, and the
         // banner runs up under it when not.
@@ -776,6 +780,10 @@ Rectangle {
                             ctx: board.ctx
                             boardState: board.st
                             editing: false
+                            // A photo widget's picture: every picture of the
+                            // widget in the viewer, at the one tapped.
+                            photosOpen: true
+                            onPhotoRequested: (photos, index) => viewer.show(photos, index)
                         }
                         BoardActivity {
                             visible: board.shown && board.tab === "activity"
@@ -829,6 +837,43 @@ Rectangle {
             tone: "rest"
             tip: qsTr("Close profile")
             onClicked: root.closeRequested()
+        }
+    }
+
+    // ---- The photo viewer -------------------------------------------------
+
+    // A board photo widget's pictures, over the page (the images carry no
+    // message, so nothing that needs one is offered). Back closes it first.
+    ImageViewerPage {
+        id: viewer
+        anchors.fill: parent
+        z: 10
+        onShownChanged: {
+            if (shown) {
+                Native.holdDarkBars(viewer)
+                Native.pushBackLayer(viewerBack)
+            } else {
+                Native.releaseDarkBars(viewer)
+                Native.popBackLayer(viewerBack)
+            }
+        }
+        Component.onDestruction: {
+            Native.releaseDarkBars(viewer)
+            Native.popBackLayer(viewerBack)
+        }
+    }
+    // Native's back layer for the viewer (as a sheet's).
+    QtObject {
+        id: viewerBack
+        function backProgressed(progress) {
+            viewer.backProgress = progress
+        }
+        function backCancelled() {
+            viewer.backProgress = 0
+        }
+        function backInvoked() {
+            viewer.backProgress = 0
+            viewer.close()
         }
     }
 

@@ -453,8 +453,14 @@ Item {
                     return
                 const rightward = pager.page !== "drawer"
                 // A page the finger stopped on its way goes either way.
+                // A touch that began on a swiping carousel (a social embed's
+                // stage, CarouselClaims) is the carousel's, at its first and
+                // last picture too: the chat is the page it is on, so the
+                // stage takes touches (not under the drawer's peek).
                 refused = Math.abs(dy) >= Math.abs(dx)
                     || (!motion.waiting && (rightward ? dx < 0 : dx > 0))
+                    || (pager.page === "chat"
+                        && CarouselClaims.covers(centroid.scenePressPosition.x, centroid.scenePressPosition.y))
                 decided = true
                 if (refused)
                     motion.carryOn()
