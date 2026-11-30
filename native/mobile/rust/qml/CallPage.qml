@@ -37,6 +37,18 @@ Rectangle {
     readonly property bool inCall: Voice.channelId.length > 0
     // Any camera or share tile is up (the roster's header sets it).
     property bool videoShown: false
+    // A landscape phone with video up: the state and status rows give their
+    // room to it (what is wrong still shows).
+    readonly property bool compact: videoShown && height < 480
+    // A list keeps its rows in place when its header grows or the page
+    // turns, which would leave the video above the view.
+    function showVideo() {
+        if (videoShown)
+            Qt.callLater(roster.positionViewAtBeginning)
+    }
+    onVideoShownChanged: showVideo()
+    onWidthChanged: showVideo()
+    onHeightChanged: showVideo()
     // A DM call (Yap.Ui's model): ours ringing them, or one we are in.
     DmCallModel {
         id: dmCall
@@ -185,7 +197,8 @@ Rectangle {
         anchors.top: header.bottom
         x: root.leftInset
         width: parent.width - root.leftInset - root.rightInset
-        height: 40
+        height: root.compact ? 0 : 40
+        visible: !root.compact
         Accessible.role: Accessible.StaticText
         Accessible.name: root.quality.length > 0 ? qsTr("%1, %2").arg(root.word).arg(qualityWord.name) : root.word
 
@@ -233,7 +246,7 @@ Rectangle {
     // the sparkle) opens the vibe, the line the status (VoiceStatusSheet).
     Item {
         id: channelStatus
-        readonly property bool shown: root.inCall && !root.dmCallOn && root.calls.channelStatusEditable === true
+        readonly property bool shown: root.inCall && !root.compact && !root.dmCallOn && root.calls.channelStatusEditable === true
         readonly property string text: root.calls.channelStatus ?? ""
         readonly property string media: root.calls.channelStatusMedia ?? ""
         function edit(media) {
@@ -386,7 +399,7 @@ Rectangle {
                 width: parent.width - 32
                 height: implicitHeight
                 // Tiles and the stage fit what the list shows (landscape).
-                maxStage: Math.max(0, roster.height - roster.topMargin - roster.bottomMargin - 12)
+                maxStage: Math.max(1, roster.height - roster.topMargin - roster.bottomMargin - 12)
             }
         }
         // Alone so far: say so after the one row, in the list's flow, so it
