@@ -22,7 +22,7 @@ Popup {
     property bool confirmClear: false
 
     width: 380
-    height: Math.min(560, header.height + Math.max(body.contentHeight, empty.implicitHeight + 40) + 8)
+    height: Math.min(560, header.height + Math.max(body.contentHeight, loadingRows.implicitHeight, empty.implicitHeight + 40) + 8)
     padding: 0
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
@@ -146,10 +146,26 @@ Popup {
             ScrollBar.vertical: ThinScrollBar {}
         }
 
-        // EmptyState sm, or the load's own state.
+        // The first load, in the shape of the rows.
+        LoadingView {
+            id: loadingRows
+            anchors.top: header.bottom
+            running: root.inbox.waiting
+            label: qsTr("Loading notifications")
+            skeleton: SkeletonRows {
+                count: 3
+                rowHeight: 56
+                avatar: 32
+                avatarGap: 12
+                lines: 2
+                inset: 16
+            }
+        }
+
+        // EmptyState sm, or the load's own error.
         Column {
             id: empty
-            visible: root.inbox.empty
+            visible: root.inbox.empty && !root.inbox.waiting
             anchors.top: header.bottom
             anchors.topMargin: 40
             x: 24

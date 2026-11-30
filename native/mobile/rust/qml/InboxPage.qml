@@ -85,9 +85,28 @@ Rectangle {
         delegate: InboxRow {}
     }
 
-    // EmptyState, or the load's own state.
+    // The first load, in the shape of the rows.
+    LoadingView {
+        anchors.top: header.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.leftMargin: root.leftInset
+        anchors.rightMargin: root.rightInset
+        running: inbox.waiting
+        label: qsTr("Loading notifications")
+        skeleton: SkeletonRows {
+            count: 5
+            rowHeight: 72
+            avatar: 40
+            avatarGap: 12
+            lines: 2
+            inset: 16
+        }
+    }
+
+    // EmptyState, or the load's own error.
     Column {
-        visible: inbox.empty
+        visible: inbox.empty && !inbox.waiting
         anchors.centerIn: list
         width: parent.width - 48
         spacing: 4

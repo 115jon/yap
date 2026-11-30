@@ -282,14 +282,20 @@ Column {
         SettingsRow {
             rowId: "email"
             layout: "inline"
-            ValueText { text: root.core.emailText }
+            ValueText {
+                text: root.core.emailText
+                loading: root.core.emailLoading
+            }
         }
         // If Kova can't say, the row stays out rather than guess.
         SettingsRow {
             rowId: "sign-in-method"
             layout: "inline"
             visible: root.core.methodsKnown && SettingsNav.matches("sign-in-method")
-            ValueText { text: root.core.methodsText }
+            ValueText {
+                text: root.core.methodsText
+                loading: root.core.methodsLoading
+            }
         }
         // Sign out, behind its confirm (the web's only sign-out key).
         SettingsRow {
@@ -535,11 +541,19 @@ Column {
         }
     }
 
+    // While `loading` the text is not drawn (a screen reader still gets it)
+    // and a skeleton line holds its place at the same height.
     component ValueText: Text {
+        property bool loading: false
         textFormat: Text.PlainText
-        width: Math.min(implicitWidth, 320)
+        width: loading ? 96 : Math.min(implicitWidth, 320)
         elide: Text.ElideRight
-        color: Theme.ink2
+        color: loading ? "transparent" : Theme.ink2
         font: Theme.type.row
+        SkeletonBlock {
+            visible: parent.loading
+            y: Math.round((parent.height - height) / 2)
+            width: parent.width
+        }
     }
 }

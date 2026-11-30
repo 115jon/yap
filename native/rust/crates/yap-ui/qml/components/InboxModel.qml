@@ -37,9 +37,11 @@ QtObject {
     readonly property string error: view.error ?? ""
     readonly property bool empty: rows.length === 0
 
-    // The empty state (EmptyState sm), or the load's own state.
-    readonly property string emptyTitle: loading && !loaded ? qsTr("Loading notifications…")
-        : error.length > 0 ? error
+    // The first load is out: the surface shows a skeleton (SkeletonRows in a
+    // LoadingView named "Loading notifications") in place of the empty state.
+    readonly property bool waiting: loading && !loaded
+    // The empty state (EmptyState sm), or the load's own error.
+    readonly property string emptyTitle: error.length > 0 ? error
         : qsTr("No notifications yet")
     readonly property bool emptyFailed: error.length > 0
     readonly property bool emptyHintShown: !loading && error.length === 0
