@@ -26,7 +26,7 @@ Item {
     // The back gesture's progress while it is shown (ChatPage passes it on).
     property real backProgress: 0
     // The swipe-down offset, and how far it has gone (0..1).
-    property real dragY: 0
+    property alias dragY: swipe.position
     readonly property real dragFraction: Math.min(1, Math.abs(dragY) / (height * 0.4))
     property real enter: 0
 
@@ -40,7 +40,7 @@ Item {
         exit.stop()
         root.images = list
         root.index = Math.max(0, Math.min(at, list.length - 1))
-        root.dragY = 0
+        swipe.jump(0)
         root.chrome = true
         root.shown = true
         // The viewer fills the page: the keyboard goes, and keys with it.
@@ -52,9 +52,17 @@ Item {
     }
 
     function close() {
+        leave(Math.sign(root.dragY), 0)
+    }
+    // The picture carries on the way it was going (but for reduced motion).
+    function leave(way, speed) {
         if (!root.shown || exit.running)
             return
         enterAnim.stop()
+        if (way === 0 || Theme.reducedMotion)
+            swipe.halt()
+        else
+            swipe.settle(way * Math.max(root.height * 0.5, Math.abs(root.dragY)), speed)
         exit.restart()
     }
 
@@ -163,24 +171,40 @@ Item {
         duration: Theme.dur3
         easing.type: Easing.OutCubic
     }
-    // Out: everything fades, the picture carries on the way it was going.
-    ParallelAnimation {
-        id: exit
-        NumberAnimation { target: root; property: "enter"; to: 0; duration: Theme.dur3; easing.type: Easing.InCubic }
-        NumberAnimation { target: root; property: "dragY"; to: root.dragY === 0 ? 0 : (root.dragY > 0 ? 1 : -1) * root.height * 0.5; duration: Theme.dur3; easing.type: Easing.InCubic }
-        onFinished: {
-            root.shown = false
-            root.images = []
-            root.dragY = 0
-        }
-    }
+    // Out: everything fades.
     NumberAnimation {
-        id: settle
+        id: exit
         target: root
-        property: "dragY"
+        property: "enter"
         to: 0
         duration: Theme.dur3
         easing.type: Easing.OutCubic
+        onFinished: {
+            root.shown = false
+            root.images = []
+            swipe.jump(0)
+        }
+    }
+    DragSettle {
+        id: swipe
+        vertical: true
+        low: -root.height
+        high: root.height
+        // A finger down on a picture on its way back stops it there.
+        surface: root.enabled && !root.zoomed ? root : null
+    }
+    // The swipe is over: away past 120 px (where its speed carries it), or
+    // back; a swipe something took away goes back.
+    property bool lost: false
+    function dropped() {
+        if (!root.shown || exit.running || !swipe.held)
+            return
+        const far = root.height * 0.5
+        const to = root.lost ? 1 : swipe.pick([-far, 0, far], 1, 120 / far, 1000)
+        if (to === 1)
+            swipe.settle(0, root.lost ? 0 : swipe.released)
+        else
+            root.leave(to - 1, swipe.released)
     }
 
     Rectangle {
@@ -424,16 +448,15 @@ Item {
                 yAxis.enabled: true
                 onActiveChanged: {
                     if (active) {
-                        settle.stop()
+                        swipe.grab(centroid.scenePosition.y, centroid.scenePressPosition.y, dragThreshold)
                         return
                     }
-                    const fling = Math.abs(centroid.velocity.y) > 1000
-                    if (Math.abs(root.dragY) > 120 || fling)
-                        root.close()
-                    else
-                        settle.restart()
+                    root.lost = false
+                    swipe.release()
+                    Qt.callLater(root.dropped)
                 }
-                onTranslationChanged: if (active) root.dragY = translation.y
+                onCentroidChanged: if (active) swipe.follow(centroid.scenePosition.y)
+                onCanceled: root.lost = true
             }
         }
     }

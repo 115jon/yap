@@ -68,6 +68,8 @@ const QML: &[&str] = &[
     "qml/IncomingCallSheet.qml",
     "qml/AttachSheet.qml",
     "qml/BottomSheet.qml",
+    "qml/DragSettle.qml",
+    "qml/drag.mjs",
     "qml/SheetRow.qml",
     "qml/ServerSheet.qml",
     "qml/NotifySheet.qml",
