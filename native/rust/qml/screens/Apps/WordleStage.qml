@@ -77,12 +77,31 @@ FocusScope {
         anchors.horizontalCenterOffset: players.visible ? -110 : 0
         spacing: 6
 
+        // Six rows of five tiles.
+        LoadingView {
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: 284
+            running: root.w.loading === true
+            label: qsTr("Loading today's puzzle")
+            skeleton: Grid {
+                columns: 5
+                spacing: 6
+                Repeater {
+                    model: 30
+                    SkeletonBlock {
+                        variant: "tile"
+                        width: 52
+                        height: 52
+                    }
+                }
+            }
+        }
         Text {
-            visible: root.w.loading === true || (root.w.error ?? "").length > 0
+            visible: !root.w.loading && (root.w.error ?? "").length > 0
             anchors.horizontalCenter: parent.horizontalCenter
             textFormat: Text.PlainText
-            text: root.w.loading ? qsTr("Loading today's puzzle…") : root.w.error ?? ""
-            color: root.w.loading ? Theme.ink3 : Theme.dangerInk
+            text: root.w.error ?? ""
+            color: Theme.dangerInk
             font: Theme.type.description
         }
         KitButton {
@@ -94,6 +113,7 @@ FocusScope {
         }
         Column {
             id: board
+            visible: root.w.loading !== true
             spacing: 6
             transform: Translate { id: nudge }
             Repeater {

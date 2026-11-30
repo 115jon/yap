@@ -152,11 +152,11 @@ Rectangle {
             rightPadding: 8
             bottomPadding: 16
 
-            Loader {
-                active: friends.loading && friends.shown === 0
-                visible: active
+            LoadingView {
+                running: friends.loading && friends.shown === 0
+                label: qsTr("Loading friends")
                 width: list.width - 16
-                sourceComponent: LoadingFriends {}
+                skeleton: LoadingFriends {}
             }
 
             Loader {

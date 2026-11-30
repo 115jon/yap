@@ -134,19 +134,12 @@ Item {
                         anchors.fill: parent
                         visible: !tile.loaded && !tile.broken
                         color: Theme.tint1
-                        Icon {
-                            id: tileSpinner
+                        Spinner {
                             anchors.centerIn: parent
-                            name: "loader"
+                            running: !tile.loaded && !tile.broken
                             size: Theme.iconSm
                             color: Theme.ink3
-                            RotationAnimator on rotation {
-                                from: 0
-                                to: 360
-                                duration: Theme.durSpin
-                                loops: Animation.Infinite
-                                running: tileSpinner.visible && !Theme.reducedMotion
-                            }
+                            Accessible.ignored: true
                         }
                     }
                     // Failed: the broken glyph (lg, ink-3 at 30 %) on ply-2.
@@ -306,31 +299,21 @@ Item {
             Item {
                 width: root.width / 3
                 height: width
-                Rectangle {
+                SkeletonBlock {
                     anchors.fill: parent
                     anchors.margins: 3
-                    // MediaSkeletonGrid: rounded-lg (2 px), tint-1.
-                    radius: Theme.radius
-                    color: Theme.tint1
+                    variant: "tile"
                 }
             }
         }
     }
-    Icon {
-        id: spinner
-        visible: root.loading && root.tab !== "media"
+    Spinner {
+        running: root.loading && root.tab !== "media"
         anchors.horizontalCenter: parent.horizontalCenter
         y: 40
-        name: "loader"
         size: Theme.iconLg
         color: Theme.ink3
-        RotationAnimator on rotation {
-            from: 0
-            to: 360
-            duration: Theme.durSpin
-            loops: Animation.Infinite
-            running: spinner.visible && !Theme.reducedMotion
-        }
+        Accessible.ignored: true
     }
 
     // Failed, or empty.

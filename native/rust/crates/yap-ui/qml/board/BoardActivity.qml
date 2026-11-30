@@ -149,12 +149,17 @@ Column {
         }
     }
 
-    Text {
-        textFormat: Text.PlainText
-        visible: (root.view?.loading ?? false) && !(root.view?.loaded ?? false)
-        text: qsTr("Loading…")
-        color: Theme.ink3
-        font: Theme.type.description
+    LoadingView {
+        running: (root.view?.loading ?? false) && !(root.view?.loaded ?? false)
+        label: qsTr("Loading")
+        skeleton: SkeletonRows {
+            count: 4
+            rowHeight: 48
+            avatar: 32
+            inset: 4
+            lines: 2
+            header: 24
+        }
     }
     Column {
         visible: (root.view?.error ?? "").length > 0

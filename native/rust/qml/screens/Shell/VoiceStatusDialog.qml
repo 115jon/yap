@@ -141,7 +141,8 @@ PlateDialog {
     // Recents, while they load or once there are some.
     Column {
         id: recents
-        visible: dialog.media && (dialog.status.mediaLoading || dialog.status.recents.length > 0)
+        // `shown`: the skeleton still fades after a load with no recents.
+        visible: dialog.media && (dialog.status.mediaLoading || dialog.status.recents.length > 0 || recentsLoading.shown)
         width: parent.width
         spacing: 12
 
@@ -164,13 +165,31 @@ PlateDialog {
                 font: Theme.type.labelStrong
                 Accessible.role: Accessible.Heading
             }
-            Text {
-                visible: dialog.status.mediaLoading
+            // Recents already up: they refresh behind them.
+            Spinner {
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                text: qsTr("Loading...")
-                color: Theme.ink3
-                font: Theme.type.caption
+                size: Theme.iconSm
+                running: dialog.status.mediaLoading && dialog.status.recents.length > 0
+            }
+        }
+
+        LoadingView {
+            id: recentsLoading
+            running: dialog.media && dialog.status.mediaLoading && dialog.status.recents.length === 0
+            label: qsTr("Loading")
+            skeleton: Grid {
+                id: recentCells
+                columns: 3
+                spacing: 12
+                Repeater {
+                    model: 3
+                    SkeletonBlock {
+                        variant: "tile"
+                        width: (recentCells.width - 2 * recentCells.spacing) / 3
+                        height: width * 9 / 16
+                    }
+                }
             }
         }
 
@@ -361,23 +380,12 @@ PlateDialog {
                 size: Theme.iconLg
                 color: Theme.ink2
             }
-            Icon {
-                id: spinner
+            Spinner {
                 anchors.centerIn: parent
-                visible: card.spinning
-                name: "loader"
+                running: card.spinning
                 size: Theme.iconLg
                 color: Theme.ink2
-                smooth: true
-                Accessible.role: Accessible.StaticText
                 Accessible.name: qsTr("Uploading")
-                RotationAnimator on rotation {
-                    from: 0
-                    to: 360
-                    duration: Theme.durSpin
-                    loops: Animation.Infinite
-                    running: spinner.visible && !Theme.reducedMotion
-                }
             }
         }
         Column {

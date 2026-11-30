@@ -30,10 +30,20 @@ Column {
                     badges: root.plan ? root.plan.badges : ""
                     size: "md"
                 }
+                LoadingView {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 120
+                    running: !root.plan
+                    label: qsTr("Loading")
+                    skeleton: SkeletonBlock {
+                        implicitHeight: 14
+                    }
+                }
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
+                    visible: root.plan !== null
                     textFormat: Text.PlainText
-                    text: root.plan ? root.plan.label : qsTr("Loading…")
+                    text: root.plan ? root.plan.label : ""
                     width: Math.min(implicitWidth, 320)
                     elide: Text.ElideRight
                     color: Theme.ink2

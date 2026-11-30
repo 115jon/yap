@@ -244,21 +244,12 @@ Column {
                         fillMode: QM.VideoOutput.PreserveAspectFit
                     }
                 }
-                Icon {
-                    id: spinner
+                Spinner {
                     anchors.centerIn: parent
-                    visible: root.starting
-                    name: "loader"
-                    smooth: true
+                    running: root.starting
                     size: Theme.iconXl
                     color: Qt.rgba(1, 1, 1, 0.7)
-                    RotationAnimator on rotation {
-                        from: 0
-                        to: 360
-                        duration: Theme.durSpin
-                        loops: Animation.Infinite
-                        running: spinner.visible && !Theme.reducedMotion
-                    }
+                    Accessible.ignored: true
                 }
                 Icon {
                     anchors.centerIn: parent

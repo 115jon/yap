@@ -101,22 +101,12 @@ PlateDialog {
                     font: Theme.type.caption
                 }
             }
-            Icon {
-                id: spinner
+            Spinner {
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                visible: dialog.avatars.loading
-                name: "loader"
+                running: dialog.avatars.loading
                 size: Theme.iconSm
                 color: Theme.ink3
-                Accessible.name: qsTr("Loading")
-                RotationAnimator on rotation {
-                    from: 0
-                    to: 360
-                    duration: Theme.durSpin
-                    loops: Animation.Infinite
-                    running: spinner.visible && !Theme.reducedMotion
-                }
             }
         }
         Flow {
@@ -191,11 +181,12 @@ PlateDialog {
             anchors.fill: parent
             visible: dialog.avatars.busyId === tile.modelData.id
             color: Qt.rgba(0, 0, 0, 0.6)
-            Icon {
+            Spinner {
                 anchors.centerIn: parent
-                name: "loader"
+                running: dialog.avatars.busyId === tile.modelData.id
                 size: Theme.iconSm
                 color: "#ffffff"
+                Accessible.ignored: true
             }
         }
         IconKey {

@@ -432,14 +432,29 @@ BottomSheet {
                     Accessible.role: Accessible.Heading
                     Accessible.name: text
                 }
-                Text {
-                    visible: core.status.mediaLoading
+                // Recents already up: they refresh behind them.
+                Spinner {
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    textFormat: Text.PlainText
-                    text: qsTr("Loading…")
-                    color: Theme.ink3
-                    font: Theme.type.caption
+                    size: Theme.iconSm
+                    running: core.status.mediaLoading && core.recents.length > 0
+                }
+            }
+            LoadingView {
+                running: core.status.mediaLoading && core.recents.length === 0
+                label: qsTr("Loading")
+                skeleton: Grid {
+                    id: recentCells
+                    columns: 2
+                    spacing: 8
+                    Repeater {
+                        model: 4
+                        SkeletonBlock {
+                            variant: "tile"
+                            width: (recentCells.width - recentCells.spacing) / 2
+                            height: width * 9 / 16
+                        }
+                    }
                 }
             }
             Item {

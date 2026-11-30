@@ -161,18 +161,12 @@ Item {
                         anchors.centerIn: parent
                         width: parent.width - 12
                         spacing: 4
-                        Icon {
+                        Spinner {
                             anchors.horizontalCenter: parent.horizontalCenter
-                            name: "loader"
+                            running: tile.uploadState === "uploading"
                             size: 20
                             color: Theme.ink1
-                            RotationAnimator on rotation {
-                                running: tile.uploadState === "uploading" && tile.visible
-                                from: 0
-                                to: 360
-                                duration: Theme.durSpin
-                                loops: Animation.Infinite
-                            }
+                            Accessible.ignored: true
                         }
                         Text {
                             width: parent.width

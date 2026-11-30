@@ -31,15 +31,24 @@ AdminPage {
         trailingIconName: "chevronDown"
     }
 
-    Text {
-        visible: root.core.loading
-        width: parent.width
-        topPadding: 24
-        horizontalAlignment: Text.AlignHCenter
-        textFormat: Text.PlainText
-        text: qsTr("Loading the audit log")
-        color: Theme.ink3
-        font: Theme.type.description
+    LoadingView {
+        running: root.core.loading
+        label: qsTr("Loading the audit log")
+        // The filter keys, then the entries.
+        skeleton: Column {
+            spacing: 24
+            SkeletonBlock {
+                width: 96
+                height: 32
+            }
+            SkeletonRows {
+                width: parent.width
+                count: 6
+                rowHeight: 72
+                avatar: 32
+                lines: 2
+            }
+        }
     }
     Column {
         visible: root.core.failed

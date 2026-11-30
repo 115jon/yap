@@ -74,12 +74,16 @@ Column {
                 Column {
                     width: parent.width
                     spacing: 8
-                    Text {
-                        visible: !root.model.loaded && root.model.loading
-                        textFormat: Text.PlainText
-                        text: qsTr("Loading connections…")
-                        color: Theme.ink2
-                        font: Theme.type.description
+                    LoadingView {
+                        running: !root.model.loaded && root.model.loading
+                        // One load: only the first card names it.
+                        label: provider.modelData.provider === root.model.cards[0].provider ? qsTr("Loading connections") : ""
+                        skeleton: SkeletonRows {
+                            count: 1
+                            rowHeight: 40
+                            avatar: 40
+                            lines: 2
+                        }
                     }
                     Column {
                         visible: !root.model.loaded && !root.model.loading && root.model.loadError.length > 0

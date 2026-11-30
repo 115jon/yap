@@ -124,14 +124,16 @@ AdminPage {
         }
     }
 
-    Text {
-        visible: root.server === null
-        width: parent.width
-        topPadding: 48
-        horizontalAlignment: Text.AlignHCenter
-        textFormat: Text.PlainText
-        text: qsTr("Loading server settings")
-        color: Theme.ink3
-        font: Theme.type.description
+    LoadingView {
+        running: root.server === null
+        label: qsTr("Loading server settings")
+        skeleton: SkeletonRows {
+            count: 6
+            rowHeight: 56
+            avatar: 24
+            avatarGap: 16
+            lines: 2
+            header: 38
+        }
     }
 }

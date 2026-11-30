@@ -333,20 +333,11 @@ Popup {
     enter: PresenceIn {}
     exit: PresenceOut {}
 
-    // `rm-spinner`: a turning loader glyph in ink-3.
-    component Spin: Icon {
-        id: spin
-        name: "loader"
+    // `rm-spinner`: the spinner in ink-3. Bind `running` at each use.
+    component Spin: Spinner {
         size: Theme.iconSm
         color: Theme.ink3
-        smooth: true
-        RotationAnimator on rotation {
-            from: 0
-            to: 360
-            duration: Theme.durSpin
-            loops: Animation.Infinite
-            running: spin.visible && !Theme.reducedMotion
-        }
+        Accessible.ignored: true
     }
 
     // PickerSectionLabel: 32 high on ply-3, px-2, 12/500 ink-3; a trailing
@@ -377,7 +368,7 @@ Popup {
             spacing: 6
             Spin {
                 anchors.verticalCenter: parent.verticalCenter
-                visible: sectionLabel.generating
+                running: sectionLabel.generating
                 size: Theme.iconXs
             }
             Text {
@@ -432,7 +423,7 @@ Popup {
         }
         Spin {
             anchors.centerIn: parent
-            visible: cell.modelData.p === "pending"
+            running: cell.modelData.p === "pending"
         }
         Icon {
             anchors.centerIn: parent
@@ -986,18 +977,27 @@ Popup {
                         text: root.sectionLabels.creations
                         generating: root.creations.pending
                     }
-                    Row {
-                        visible: root.creations.loading && root.creations.rows.length === 0
-                        leftPadding: 8
-                        topPadding: 12
-                        bottomPadding: 12
-                        spacing: 8
-                        Spin { anchors.verticalCenter: parent.verticalCenter }
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: qsTr("Loading your creations…")
-                            color: Theme.ink3
-                            font: Theme.type.description
+                    LoadingView {
+                        running: root.creations.loading && root.creations.rows.length === 0
+                        label: qsTr("Loading your creations")
+                        // Eight cells, each with a face the size of an emoji.
+                        skeleton: Row {
+                            leftPadding: 8
+                            topPadding: 12
+                            bottomPadding: 12
+                            Repeater {
+                                model: 8
+                                Item {
+                                    width: root.cellW
+                                    height: root.cellW
+                                    SkeletonBlock {
+                                        anchors.centerIn: parent
+                                        variant: "avatar"
+                                        width: 22
+                                        height: 22
+                                    }
+                                }
+                            }
                         }
                     }
                     Rectangle {

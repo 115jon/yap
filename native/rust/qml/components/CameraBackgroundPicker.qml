@@ -243,14 +243,22 @@ Column {
         }
     }
 
-    Text {
-        visible: root.view.loading === true
-        topPadding: 12
-        textFormat: Text.PlainText
-        text: qsTr("Loading saved backgrounds…")
-        color: Theme.ink2
-        font: Theme.type.caption
-        Accessible.role: Accessible.StaticText
+    LoadingView {
+        running: root.view.loading === true && root.items.length === 0
+        label: qsTr("Loading saved backgrounds")
+        skeleton: Grid {
+            topPadding: 12
+            columns: tiles.columns
+            spacing: tiles.spacing
+            Repeater {
+                model: 2
+                SkeletonBlock {
+                    variant: "tile"
+                    width: tiles.tileWidth
+                    height: Math.round(width * 9 / 16)
+                }
+            }
+        }
     }
     Item {
         visible: root.tooBig.length > 0

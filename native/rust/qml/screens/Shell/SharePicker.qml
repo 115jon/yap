@@ -244,20 +244,12 @@ Popup {
                     visible: root.loading
                     anchors.centerIn: parent
                     spacing: 8
-                    Icon {
-                        id: finding
+                    Spinner {
                         anchors.horizontalCenter: parent.horizontalCenter
-                        name: "loader"
-                        smooth: true
+                        running: root.loading
                         size: Theme.iconXl
                         color: Theme.ink3
-                        RotationAnimator on rotation {
-                            from: 0
-                            to: 360
-                            duration: Theme.durSpin
-                            loops: Animation.Infinite
-                            running: finding.visible && !Theme.reducedMotion
-                        }
+                        Accessible.ignored: true
                     }
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter

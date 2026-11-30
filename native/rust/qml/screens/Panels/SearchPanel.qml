@@ -277,7 +277,7 @@ SidePanelFrame {
                 Item {
                     width: parent.width
                     height: 24
-                    Rectangle { x: 8; anchors.verticalCenter: parent.verticalCenter; width: 80; height: 10; radius: Theme.radius; color: Theme.tint2 }
+                    SkeletonBlock { x: 8; anchors.verticalCenter: parent.verticalCenter; width: 80; height: 10 }
                 }
                 Repeater {
                     model: [0.82, 0.58, 0.7]
@@ -286,9 +286,9 @@ SidePanelFrame {
                         required property real modelData
                         width: parent.width
                         height: 56
-                        Rectangle { x: 8; y: 8; width: 24; height: 24; radius: Theme.radius; color: Theme.tint2 }
-                        Rectangle { x: 42; y: 12; width: 112; height: 10; radius: Theme.radius; color: Theme.tint2 }
-                        Rectangle { x: 42; y: 30; width: (bone.width - 50) * bone.modelData; height: 10; radius: Theme.radius; color: Theme.tint1 }
+                        SkeletonBlock { variant: "avatar"; x: 8; y: 8; width: 24; height: 24 }
+                        SkeletonBlock { x: 42; y: 12; width: 112; height: 10 }
+                        SkeletonBlock { x: 42; y: 30; width: (bone.width - 50) * bone.modelData; height: 10 }
                     }
                 }
             }
@@ -379,31 +379,11 @@ SidePanelFrame {
                 Item {
                     width: parent.width
                     height: 44
-                    Row {
-                        anchors.centerIn: parent
-                        visible: root.view.loadingMore === true
-                        spacing: 8
-                        Icon {
-                            id: moreSpinner
-                            anchors.verticalCenter: parent.verticalCenter
-                            name: "loader"
-                            size: Theme.iconSm
-                            color: Theme.ink3
-                            smooth: true
-                            RotationAnimator on rotation {
-                                from: 0
-                                to: 360
-                                duration: Theme.durSpin
-                                loops: Animation.Infinite
-                                running: moreSpinner.visible && !Theme.reducedMotion
-                            }
-                        }
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: qsTr("Loading more")
-                            color: Theme.ink3
-                            font: Theme.type.caption
-                        }
+                    LoadingView {
+                        anchors.fill: parent
+                        spinnerRoom: height
+                        running: root.view.loadingMore === true
+                        label: qsTr("Loading more")
                     }
                     KitButton {
                         anchors.centerIn: parent

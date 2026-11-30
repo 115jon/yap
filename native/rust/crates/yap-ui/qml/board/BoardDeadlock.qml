@@ -314,7 +314,15 @@ WidgetPlate {
         }
     }
     Component { id: noticeView; BoardDeadlockNotice { dl: root } }
-    Component { id: loadingView; BoardDeadlockLoading { dl: root } }
+    Component {
+        id: loadingView
+        LoadingView {
+            fill: true
+            running: true
+            label: qsTr("Loading Deadlock stats")
+            skeleton: BoardDeadlockLoading { dl: root }
+        }
+    }
     Component { id: liveCompact; BoardDeadlockLiveCompact { dl: root } }
     Component { id: liveMedium; BoardDeadlockLiveMedium { dl: root } }
     Component { id: liveLarge; BoardDeadlockLiveLarge { dl: root } }

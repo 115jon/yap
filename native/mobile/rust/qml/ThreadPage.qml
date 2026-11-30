@@ -196,9 +196,12 @@ Rectangle {
         endSlack: 56
     }
 
-    Spinner {
-        anchors.centerIn: list
-        running: Panels.threadLoading
+    LoadingView {
+        anchors.fill: list
+        spinnerRoom: height
+        // Not over replies already up.
+        running: Panels.threadLoading && list.count === 0
+        label: qsTr("Loading thread")
     }
 
     // The load failed (or this thread was closed under the page): what

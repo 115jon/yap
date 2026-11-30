@@ -112,9 +112,15 @@ SettingsFrame {
             onPicked: index => root.shares.filter = index === 0 ? "current" : "all"
         }
         Item { width: 1; height: 8 }
-        Caption {
-            visible: root.shares.loadingFirst
-            text: qsTr("Loading shared messages…")
+        LoadingView {
+            running: root.shares.loadingFirst
+            label: qsTr("Loading shared messages")
+            skeleton: SkeletonRows {
+                count: 3
+                rowHeight: 120
+                lines: 2
+                rules: true
+            }
         }
         Column {
             visible: root.shares.failed

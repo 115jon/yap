@@ -748,21 +748,22 @@ Item {
                             text: serverSection.modelData.name
                             icon: serverSection.modelData.icon
                         }
-                        Row {
-                            visible: serverSection.sounds.length === 0 && !serverSection.canAdd && core.loading
-                            leftPadding: 16
-                            bottomPadding: 12
-                            spacing: 8
-                            Spinner {
-                                anchors.verticalCenter: parent.verticalCenter
-                                running: parent.visible && board.up
-                            }
-                            Text {
-                                anchors.verticalCenter: parent.verticalCenter
-                                textFormat: Text.PlainText
-                                text: qsTr("Loading sounds…")
-                                color: Theme.ink3
-                                font: Theme.type.caption
+                        LoadingView {
+                            running: serverSection.sounds.length === 0 && !serverSection.canAdd && core.loading
+                            label: qsTr("Loading sounds")
+                            skeleton: Grid {
+                                leftPadding: 16
+                                bottomPadding: 12
+                                columns: 4
+                                spacing: root.cellGap
+                                Repeater {
+                                    model: 4
+                                    SkeletonBlock {
+                                        variant: "tile"
+                                        width: root.cellW
+                                        height: root.cellW
+                                    }
+                                }
                             }
                         }
                         SoundGrid {

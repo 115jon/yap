@@ -39,7 +39,7 @@ Column {
         onRetry: Admin.load(root.model.server.id, "bans")
     }
     LoadingRows {
-        visible: root.bans.state === "idle" || root.bans.state === "loading"
+        running: root.bans.state === "idle" || root.bans.state === "loading"
         label: qsTr("Loading bans")
         rows: 2
     }

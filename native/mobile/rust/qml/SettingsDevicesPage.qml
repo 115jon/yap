@@ -20,16 +20,14 @@ SettingsFrame {
     SettingsSection {
         number: 1
         title: qsTr("Signed in")
-        Loader {
-            width: parent.width
-            active: root.devices.loadingFirst
-            visible: active
-            sourceComponent: Item {
-                height: 64
-                Spinner {
-                    anchors.centerIn: parent
-                    running: true
-                }
+        LoadingView {
+            running: root.devices.loadingFirst
+            label: qsTr("Loading")
+            skeleton: SkeletonRows {
+                count: 2
+                rowHeight: 64
+                avatar: 40
+                lines: 2
             }
         }
         Column {

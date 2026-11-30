@@ -88,11 +88,17 @@ PlateDialog {
                 }
                 Text {
                     anchors.centerIn: parent
-                    visible: !dialog.ready
+                    visible: !dialog.ready && picture.status === AnimatedImage.Error
                     textFormat: Text.PlainText
-                    text: picture.status === AnimatedImage.Error ? qsTr("The image could not be loaded.") : qsTr("Loading image…")
+                    text: qsTr("The image could not be loaded.")
                     color: Theme.ink3
                     font: Theme.type.description
+                }
+                LoadingView {
+                    anchors.fill: parent
+                    spinnerRoom: height
+                    running: !dialog.ready && picture.status !== AnimatedImage.Error
+                    label: qsTr("Loading image")
                 }
                 // A worn decoration makes the avatar a circle: what falls
                 // outside it stays visible but dimmed, so you can see what

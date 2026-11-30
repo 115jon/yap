@@ -244,7 +244,7 @@ The component kit behind this (keys, plates and lights) was picked on 2026-10-28
 
 - Five plies from a pure black canvas to a graphite float, separated by 1px seams rather than shadows (shadow only on floats and dialogs).
 - Squared: every corner is a 2px key corner, avatars included. Section structure is a 2px ink-1 rule, not a box.
-- Dither only in a few still places: a primary key's trailing cap, the fader range, a title rule, the poster word and a time-left bar. Never under text, never moving (the loading bark is the one exception, and only while loading).
+- Dither only in a few still places: a primary key's trailing cap, the fader range, a title rule, the poster word and a time-left bar. Never under text, never moving (the loading bark and, in the native apps, the stepped spinner are the exceptions, and only while loading). The native apps also print loading skeletons in it, still.
 - Hover, selected and pressed are ink tints (6, 10 and 16 percent of the ink), never a hue.
 - The tree is drawn in 1px guide strokes at 12 percent ink; the you-are-here path is lit in accent ink.
 - One LED language everywhere a person appears: 60ms on, 220ms off, opacity only.
@@ -441,6 +441,13 @@ C1 square (`ui/avatar`, `MiniAvatar` and every avatar in the app): 2px corners (
 
 `ui/dither` (`DitherDots`, `DitherRamp`, `DitherRule`, `DitherWord`) and `ui/dither-glyph` (`DitherGlyph`). Allowed in exactly these places: the notched primary's trailing cap, the fader range, the rule under a dialog or settings headline, a poster dialog's last word, a time-left bar (toasts, the device code), and the glyph above an empty state or loader (see DitherGlyph and EmptyState). Every one is a still Bayer pattern painted once (an alpha mask over a role colour, so a theme change costs nothing), `aria-hidden`, without pointer events, hidden under forced colours, never under running text and never moving at rest. The public pages add three more still fields, listed under Public pages.
 
+**Loading (native apps).** Two more places, both only while something loads:
+
+- **Skeletons** (`SkeletonBlock`: `line`, `avatar`, `row`, `tile`, `card`; `SkeletonRows`) are a still dither in an ink tint over `tint-1`: `tint-3` cells for lines and faces, `tint-2` for large blocks. Each is painted once, in cells of 2dp rounded to whole device pixels and started on one. A line, row, tile or card is dense at its leading edge and thins to the trailing one; a face is even. It is the size of what replaces it, so nothing shifts when that arrives. It is never over or under text and never moves.
+- **The spinner** (`Spinner`) is a ring of square cells whose light goes round through the dither in eight swapped frames per 700ms, never eased. All of them share one clock, which runs only while one is visible in the active window. It is one still frame under reduced motion. White on a dark disc over media.
+
+`LoadingView` holds either one with an accessible name and no visible "Loading" words. It keeps its room from the start, shows after 120ms, and crossfades out in 100ms (at once under reduced motion). Use a skeleton where the shape of what is coming is known, the spinner where it isn't, and words only for what a person has to act on or wait out (a call connecting, a rate limit, an upload).
+
 ### Public pages (C poster)
 
 Picked from `/ui-fixtures?surface=type-mockups` (now only this direction; the Archivo and Fraunces variants were removed).
@@ -486,9 +493,11 @@ Instrument motion: only transform, opacity, translate, scale and rotate animate.
 
 ### Named Rules
 
+**The Quiet Loading Rule.** Loading is a shape or a spinner, never a line of text. Nothing shows for the first 120ms, a skeleton is the size of its content, and it leaves in at most 150ms.
+
 **The Light Once Rule.** Everywhere a person appears in a call, the same LED lights at the same 60ms and decays over the same 220ms. No second speaking treatment.
 
-**The Silent Idle Rule.** Nothing loops at rest. The only infinite animations are a pending spinner, the loading bark and an incoming or outgoing call ring; each stops when its state ends. When the app is hidden, minimised, or unfocused behind a fullscreen game, `useAppActive` sets `data-app-inactive` on the root, which pauses every CSS animation, and every rAF, canvas and video loop stops.
+**The Silent Idle Rule.** Nothing loops at rest. The only infinite animations are a pending spinner, the loading bark and an incoming or outgoing call ring; each stops when its state ends. Skeletons are painted once and never run a clock. When the app is hidden, minimised, or unfocused behind a fullscreen game, `useAppActive` sets `data-app-inactive` on the root, which pauses every CSS animation, and every rAF, canvas and video loop stops.
 
 ## Do's and Don'ts
 
@@ -509,10 +518,10 @@ Instrument motion: only transform, opacity, translate, scale and rotate animate.
 - **Don't** use a hue for hover, selected or pressed, or for any surface or border.
 - **Don't** share a hue between a muted mic and a live camera, or use brand colour (Spider-Man red, Miku pink) for state or interaction.
 - **Don't** add a second call dock, duplicate mic or deafen controls in the call strip, or draw avatar-tile walls with giant initials.
-- **Don't** loop anything at rest: no pulse, breathing or level-reactive scale on the LED, no shimmering skeletons (skeletons are static `tint-1`), no new infinite animation outside the three allowed (spinner, bark, call ring).
+- **Don't** loop anything at rest: no pulse, breathing or level-reactive scale on the LED, no shimmering skeletons (skeletons are static: `tint-1`, dithered in the native apps), no new infinite animation outside the three allowed (spinner, bark, call ring).
 - **Don't** animate layout or paint properties (width, height, background-position, box-shadow), and don't use `ease-in` or bounce.
 - **Don't** set a card side-stripe over 1px, a gradient fill, glass or backdrop blur as decoration. (The theme banner's hard-stop rule, the notch fill and media scrims over user images are not decoration of this kind.)
-- **Don't** put dither anywhere but the cap, the fader, a title rule, the poster word, a time-left bar and the empty-state or loader glyph; never under text, never animated (except the bark while loading), never without `aria-hidden`.
+- **Don't** put dither anywhere but the cap, the fader, a title rule, the poster word, a time-left bar, the empty-state or loader glyph and, in the native apps, a skeleton or the spinner; never under text, never animated (except the bark and the native stepped spinner while loading), never without `aria-hidden`.
 - **Don't** clip a focusable element with `clip-path` (it cuts the focus ring); paint the shape instead, as `.rm-notch` does.
 - **Don't** set prose in Bricolage or Martian, or a key label in Geist. A kicker above a title is Martian silkscreen, never a sentence.
 - **Don't** put text below 11px, set Geist above 600 or Bricolage below 600, or use a serif or system display face.

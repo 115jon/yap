@@ -125,29 +125,14 @@ Column {
 
                 readonly property var visibleShares: root.sharesModel.shown
 
-                Row {
-                    visible: root.sharesModel.loadingFirst
-                    spacing: 8
-                    Icon {
-                        id: spinner
-                        anchors.verticalCenter: parent.verticalCenter
-                        name: "loader"
-                        size: Theme.iconSm
-                        color: Theme.ink2
-                        smooth: true
-                        RotationAnimator on rotation {
-                            from: 0
-                            to: 360
-                            duration: Theme.durSpin
-                            loops: Animation.Infinite
-                            running: spinner.visible && !Theme.reducedMotion
-                        }
-                    }
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: qsTr("Loading shared messages…")
-                        color: Theme.ink2
-                        font: Theme.type.description
+                LoadingView {
+                    running: root.sharesModel.loadingFirst
+                    label: qsTr("Loading shared messages")
+                    skeleton: SkeletonRows {
+                        count: 3
+                        rowHeight: 84
+                        lines: 2
+                        rules: true
                     }
                 }
                 RowError {

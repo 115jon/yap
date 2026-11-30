@@ -28,10 +28,25 @@ SettingsFrame {
             width: parent.width
             bottomPadding: 16
             spacing: 2
+            LoadingView {
+                running: !root.plan
+                label: qsTr("Loading")
+                skeleton: Column {
+                    spacing: 6
+                    SkeletonBlock {
+                        width: 120
+                        height: 16
+                    }
+                    SkeletonBlock {
+                        width: parent.width * 0.7
+                    }
+                }
+            }
             Text {
                 width: parent.width
+                visible: root.plan !== null
                 textFormat: Text.PlainText
-                text: root.plan ? root.plan.label : qsTr("Loading…")
+                text: root.plan ? root.plan.label : ""
                 wrapMode: Text.Wrap
                 color: Theme.ink1
                 font: Theme.type.setting

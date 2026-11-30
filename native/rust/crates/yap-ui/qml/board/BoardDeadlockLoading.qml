@@ -3,20 +3,14 @@ import QtQuick
 import Yap.Ui
 
 // The first fetch (Deadlock.tsx LoadingPlate): static blocks in the shape
-// of the career plate for the size. No shimmer: nothing moves at rest.
+// of the career plate for the size, still and dithered. Its LoadingView names and delays it.
 Item {
     id: view
 
     required property var dl
     readonly property string size: dl.size
 
-    Accessible.role: Accessible.StaticText
-    Accessible.name: qsTr("Loading Deadlock stats")
-
-    component Sk: Rectangle {
-        radius: 1
-        color: Theme.tint2
-    }
+    component Sk: SkeletonBlock {}
 
     // S
     Item {
@@ -37,7 +31,6 @@ Item {
             y: parent.height - height
             width: parent.width / 2
             height: 10
-            color: Theme.tint1
         }
     }
 
@@ -56,7 +49,7 @@ Item {
                     width: parent.width - 62
                     spacing: 8
                     Sk { width: parent.width * 0.6; height: 20 }
-                    Sk { width: parent.width * 0.4; height: 10; color: Theme.tint1 }
+                    Sk { width: parent.width * 0.4; height: 10 }
                 }
             }
             Row {
@@ -81,7 +74,6 @@ Item {
             y: parent.height - height
             width: parent.width
             height: 18
-            color: Theme.tint1
         }
     }
 
@@ -116,7 +108,7 @@ Item {
             height: parent.height
             spacing: 8
             Sk { width: parent.width * 0.6; height: 20 }
-            Sk { width: parent.width; height: parent.height - 28; color: Theme.tint1 }
+            Sk { width: parent.width; height: parent.height - 28 }
         }
     }
 }

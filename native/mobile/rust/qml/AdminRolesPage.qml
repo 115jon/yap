@@ -21,15 +21,17 @@ AdminPage {
     }
     Component.onCompleted: load()
 
-    Text {
-        visible: root.roles.state === "idle" || root.roles.state === "loading"
-        width: parent.width
-        topPadding: 24
-        horizontalAlignment: Text.AlignHCenter
-        textFormat: Text.PlainText
-        text: qsTr("Loading roles")
-        color: Theme.ink3
-        font: Theme.type.description
+    LoadingView {
+        running: root.roles.state === "idle" || root.roles.state === "loading"
+        label: qsTr("Loading roles")
+        skeleton: SkeletonRows {
+            count: 4
+            rowHeight: 48
+            avatar: 12
+            avatarGap: 22
+            inset: 6
+            header: 38
+        }
     }
     Column {
         visible: root.roles.state === "error" && root.list.length === 0

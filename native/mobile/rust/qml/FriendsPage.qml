@@ -151,16 +151,16 @@ Rectangle {
             width: scroller.width - root.leftInset - root.rightInset
             bottomPadding: 16 + root.bottomInset
 
-            Loader {
-                width: parent.width
-                active: friends.loading && friends.shown === 0
-                visible: active
-                sourceComponent: Item {
-                    height: 120
-                    Spinner {
-                        anchors.centerIn: parent
-                        running: true
-                    }
+            LoadingView {
+                running: friends.loading && friends.shown === 0
+                label: qsTr("Loading")
+                skeleton: SkeletonRows {
+                    count: 6
+                    rowHeight: 64
+                    avatar: 40
+                    lines: 2
+                    inset: 16
+                    header: 40
                 }
             }
 

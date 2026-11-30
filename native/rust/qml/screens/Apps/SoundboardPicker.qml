@@ -277,20 +277,11 @@ Popup {
     enter: PresenceIn {}
     exit: PresenceOut {}
 
-    // `rm-spinner`: a turning loader glyph in ink-3.
-    component Spin: Icon {
-        id: spin
-        name: "loader"
+    // `rm-spinner`: the spinner in ink-3. Bind `running` at each use.
+    component Spin: Spinner {
         size: Theme.iconMd
         color: Theme.ink3
-        smooth: true
-        RotationAnimator on rotation {
-            from: 0
-            to: 360
-            duration: Theme.durSpin
-            loops: Animation.Infinite
-            running: spin.visible && !Theme.reducedMotion
-        }
+        Accessible.ignored: true
     }
 
     // PickerSectionLabel: 32 high, px-2, 12/500 ink-3; a server's shows
@@ -965,17 +956,21 @@ Popup {
                                 icon: serverSection.modelData.icon
                             }
                             // Loading, before the catalog answers.
-                            Row {
-                                visible: serverSection.sounds.length === 0 && !serverSection.canAdd
+                            LoadingView {
+                                running: serverSection.sounds.length === 0 && !serverSection.canAdd
                                     && root.s.loadingSounds === true && !root.searching
-                                leftPadding: 8
-                                bottomPadding: 12
-                                spacing: 8
-                                Spin { size: Theme.iconSm }
-                                Text {
-                                    text: qsTr("Loading sounds…")
-                                    color: Theme.ink3
-                                    font: Theme.type.caption
+                                label: qsTr("Loading sounds")
+                                skeleton: Grid {
+                                    columns: 4
+                                    spacing: 2
+                                    Repeater {
+                                        model: 4
+                                        SkeletonBlock {
+                                            variant: "tile"
+                                            width: root.cellW
+                                            height: root.cellW
+                                        }
+                                    }
                                 }
                             }
                             SoundGrid {
@@ -1030,7 +1025,7 @@ Popup {
                         visible: searchFlick.busy
                         width: parent.width
                         height: 112
-                        Spin { anchors.centerIn: parent; size: 20 }
+                        Spin { anchors.centerIn: parent; size: 20; running: searchFlick.busy }
                         Accessible.role: Accessible.StaticText
                         Accessible.name: qsTr("Searching")
                     }

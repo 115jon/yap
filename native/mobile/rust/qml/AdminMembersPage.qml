@@ -24,6 +24,7 @@ AdminPage {
     }
 
     AdminSection {
+        visible: root.members.length > 0
         title: root.members.length === 1 ? qsTr("1 member") : qsTr("%1 members").arg(root.members.length)
 
         Repeater {
@@ -45,14 +46,16 @@ AdminPage {
         }
     }
 
-    Text {
-        visible: root.members.length === 0
-        width: parent.width
-        topPadding: 24
-        horizontalAlignment: Text.AlignHCenter
-        textFormat: Text.PlainText
-        text: qsTr("Loading members")
-        color: Theme.ink3
-        font: Theme.type.description
+    LoadingView {
+        running: root.members.length === 0
+        label: qsTr("Loading members")
+        skeleton: SkeletonRows {
+            count: 8
+            rowHeight: 56
+            avatar: 24
+            avatarGap: 16
+            lines: 2
+            header: 38
+        }
     }
 }

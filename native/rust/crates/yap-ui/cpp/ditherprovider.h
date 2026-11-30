@@ -18,6 +18,9 @@
 //   dots/<coverage 0-100>/<rgb>/<w>/<h>     a 4x4 Bayer tile over w x h
 //   ramp/<from>/<to>/<lift>/<rgb>/<w>/<h>   an 8x8 Bayer ramp (percentages):
 //                                           DitherRule, DitherRamp
+//   spin/<rgb>/<cells>                      the spinner's eight frames in a
+//                                           row, each cells + 2 square (a
+//                                           clear cell all round)
 
 #include <QtCore/QHash>
 #include <QtCore/QMutex>

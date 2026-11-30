@@ -993,17 +993,21 @@ Popup {
                 }
 
                 // Status lines (web copy).
-                Text {
-                    visible: core.mode === "categories" && core.categoriesLoading
-                    width: parent.width
-                    topPadding: 32
-                    bottomPadding: 32
-                    horizontalAlignment: Text.AlignHCenter
-                    textFormat: Text.PlainText
-                    text: qsTr("Loading %1 %2 categories…").arg(core.providerLabel).arg(core.mediaLabel)
-                    color: Theme.ink3
-                    font: Theme.type.occupant
-                    Accessible.role: Accessible.StaticText
+                LoadingView {
+                    running: core.mode === "categories" && core.categoriesLoading && core.categories.length === 0
+                    label: qsTr("Loading %1 %2 categories").arg(core.providerLabel).arg(core.mediaLabel)
+                    skeleton: Grid {
+                        columns: cellGrid.columns
+                        spacing: root.gap
+                        Repeater {
+                            model: 4
+                            SkeletonBlock {
+                                variant: "tile"
+                                width: cellGrid.cellW
+                                height: 96
+                            }
+                        }
+                    }
                 }
                 Item {
                     visible: core.mode === "categories" && !core.categoriesLoading && core.categories.length === 0
@@ -1341,65 +1345,49 @@ Popup {
                     }
                 }
 
-                // GifLoadingSkeleton: the line, then eight static tint-1
-                // blocks (112, 80, 96 high in turn) in two columns.
-                Column {
-                    visible: Chat.gifLoading && tiles.count === 0 && core.mode !== "categories" && core.mode !== "favorites"
-                    width: parent.width
-                    topPadding: 12
-                    bottomPadding: 12
-                    spacing: 8
-                    Text {
-                        width: parent.width
-                        horizontalAlignment: Text.AlignHCenter
-                        textFormat: Text.PlainText
-                        text: qsTr("Loading %1 %2…").arg(core.providerLabel).arg(core.mediaLabel)
-                        color: Theme.ink3
-                        font: Theme.type.captionStrong
-                    }
-                    Grid {
-                        width: parent.width
+                // GifLoadingSkeleton: eight blocks (112, 80, 96 high in
+                // turn) in two columns.
+                LoadingView {
+                    running: Chat.gifLoading && tiles.count === 0 && core.mode !== "categories" && core.mode !== "favorites"
+                    label: qsTr("Loading %1 %2").arg(core.providerLabel).arg(core.mediaLabel)
+                    skeleton: Grid {
+                        id: skeletonGrid
                         columns: 2
                         spacing: root.gap
                         Repeater {
                             model: 8
-                            Rectangle {
+                            SkeletonBlock {
                                 required property int index
-                                width: (parent.width - root.gap) / 2
+                                variant: "tile"
+                                width: (skeletonGrid.width - root.gap) / 2
                                 height: index % 3 === 0 ? 112 : index % 3 === 1 ? 80 : 96
-                                radius: Theme.radius
-                                color: Theme.tint1
                             }
                         }
                     }
                 }
                 // Loading more, or waiting out the rate limit.
+                LoadingView {
+                    running: Chat.gifLoading && tiles.count > 0 && !core.coolingDown
+                    spinnerRoom: 38
+                    label: qsTr("Loading more %1 %2").arg(core.providerLabel).arg(core.mediaLabel)
+                }
                 Row {
-                    visible: (Chat.gifLoading && tiles.count > 0) || core.coolingDown
+                    visible: core.coolingDown
                     anchors.horizontalCenter: parent.horizontalCenter
                     topPadding: 12
                     bottomPadding: 12
                     spacing: 8
-                    Icon {
-                        id: moreSpinner
+                    Spinner {
                         anchors.verticalCenter: parent.verticalCenter
-                        name: "loader"
+                        running: core.coolingDown && root.visible
                         size: 14
                         color: Theme.ink3
-                        smooth: true
-                        RotationAnimator on rotation {
-                            from: 0
-                            to: 360
-                            duration: Theme.durSpin
-                            loops: Animation.Infinite
-                            running: moreSpinner.visible && root.visible && !Theme.reducedMotion
-                        }
+                        Accessible.ignored: true
                     }
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
                         textFormat: Text.PlainText
-                        text: core.coolingDown ? qsTr("%1 is rate limiting us. Waiting before the next retry…").arg(core.providerLabel)
-                            : qsTr("Loading more %1 %2…").arg(core.providerLabel).arg(core.mediaLabel)
+                        text: qsTr("%1 is rate limiting us. Waiting before the next retry…").arg(core.providerLabel)
                         color: Theme.ink3
                         font: Theme.type.captionStrong
                     }

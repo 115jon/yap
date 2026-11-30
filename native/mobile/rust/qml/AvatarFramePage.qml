@@ -189,12 +189,18 @@ FocusScope {
                 anchors.centerIn: parent
                 width: parent.width - 32
                 horizontalAlignment: Text.AlignHCenter
-                visible: !page.ready
+                visible: !page.ready && page.picture.status === Image.Error
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
-                text: page.picture.status === Image.Error ? qsTr("The image could not be loaded.") : qsTr("Loading image…")
+                text: qsTr("The image could not be loaded.")
                 color: Theme.ink2
                 font: Theme.type.description
+            }
+            LoadingView {
+                anchors.fill: parent
+                spinnerRoom: height
+                running: !page.ready && page.picture.status !== Image.Error
+                label: qsTr("Loading image")
             }
             // A worn decoration makes the avatar a circle: what falls
             // outside it stays visible but dimmed.
