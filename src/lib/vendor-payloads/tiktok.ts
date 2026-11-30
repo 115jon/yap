@@ -322,3 +322,17 @@ export const TikwmResponse = looseStruct({
   data: lenient(TikwmData),
 });
 export type TikwmResponse = typeof TikwmResponse.Type;
+
+// ── tnktok Open Graph tags ───────────────────────────────────────────────────
+
+/**
+ * The tags tnktok (an fxTikTok instance) puts on a post page. The page is
+ * HTML, so the caller reads the meta tags and decodes this shape from them.
+ */
+export const TnktokOgFields = looseStruct({
+  title: lenientText,
+  description: lenientText,
+  videoWidth: lenientCount,
+  videoHeight: lenientCount,
+});
+export type TnktokOgFields = typeof TnktokOgFields.Type;

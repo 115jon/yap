@@ -128,7 +128,7 @@ describe("TikTok provider chain", () => {
     });
   });
 
-  it("tombstones a post only on the page's own 'item doesn't exist', without asking tikwm", async () => {
+  it("tombstones a post only on the page's own 'item doesn't exist', whatever tikwm says", async () => {
     const upstream = stubUpstreams({
       player: () => jsonResponse(TIKTOK_FIXTURES.playerNilCoreData),
       page: () => htmlResponse(TIKTOK_FIXTURES.pageGone),
@@ -142,6 +142,8 @@ describe("TikTok provider chain", () => {
       unavailable: true,
       baseline: { id: GONE_ID, authorHandle: "scout2015" },
     });
+    // The page comes before tikwm: its verdict ends the chain, and a dead
+    // link spends no tikwm quota.
     expect(upstream.count("tikwm")).toBe(0);
   });
 

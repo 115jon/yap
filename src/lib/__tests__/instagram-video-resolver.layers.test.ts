@@ -139,7 +139,9 @@ describe("resolveInstagramVideoMetadata layers", () => {
       bypassCache: true,
     });
 
-    expect(calls).toHaveLength(1);
+    // The embed page, then kkinstagram (which has nothing here).
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toContain("kkinstagram.com");
     expect(result?.videoUrl).toBeNull();
     expect(result?.thumbnailUrl).toContain("cdninstagram.com");
     expect(result?.authorName).toBe("instagram");
@@ -167,7 +169,8 @@ describe("resolveInstagramVideoMetadata layers", () => {
       bypassCache: true,
     });
 
-    expect(calls).toHaveLength(2);
+    // The embed page, kkinstagram, then the post page.
+    expect(calls).toHaveLength(3);
     expect(result?.authorName).toBe("instagram");
     expect(result?.title).toBe("Legend says you can still hear it echoing.");
     expect(result?.likeCount).toBe(808_000);

@@ -27,6 +27,7 @@ function mainCacheKeyOnly(value: unknown) {
 
 describe("resolveInstagramVideoMetadata", () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.clearAllMocks();
     delete workerEnv.INSTAGRAM_SESSIONID;
@@ -36,6 +37,10 @@ describe("resolveInstagramVideoMetadata", () => {
   it("re-fetches slideshow metadata when the cache only contains a weak public fallback", async () => {
     workerEnv.INSTAGRAM_SESSIONID = "sessionid";
     workerEnv.INSTAGRAM_CSRFTOKEN = "csrftoken";
+    // The fixture URLs' signatures (oe=6A53...) lapse in June 2026, and
+    // nothing is cached past a signature's expiry.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-06-23T00:00:00Z"));
 
     hoisted.cacheGetMock.mockImplementation(
       mainCacheKeyOnly({
@@ -189,6 +194,10 @@ describe("resolveInstagramVideoMetadata", () => {
   it("re-fetches legacy cached Instagram metadata that has avatar data but no author identity", async () => {
     workerEnv.INSTAGRAM_SESSIONID = "sessionid";
     workerEnv.INSTAGRAM_CSRFTOKEN = "csrftoken";
+    // The fixture URLs' signatures (oe=6A53...) lapse in June 2026, and
+    // nothing is cached past a signature's expiry.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-06-23T00:00:00Z"));
 
     hoisted.cacheGetMock.mockImplementation(
       mainCacheKeyOnly({

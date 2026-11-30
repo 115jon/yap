@@ -37,7 +37,7 @@ export interface SafeFetchOptions {
  * the request. Uses `AbortSignal.any` when available (workerd + modern
  * browsers), falling back to a manual controller.
  */
-function withTimeoutSignal(
+export function withTimeoutSignal(
   callerSignal: AbortSignal | null | undefined,
   timeoutMs: number,
 ): AbortSignal {

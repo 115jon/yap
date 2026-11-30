@@ -19,6 +19,9 @@ import {
   stubTikTokNetwork,
 } from "./egress-fakes";
 
+/** tikwm's answer for a post it cannot find. */
+const TIKTOK_NOT_FOUND = { code: -1, msg: "Url parsing is failed!" };
+
 const FREE_API_LIMIT = {
   code: -1,
   msg: "Free Api Limit: 10000 request/ 1 day.",
@@ -165,6 +168,25 @@ describe("player API and page", () => {
     },
   );
 
+  it("retries a refused player API through the proxy for a photo post too, before asking the page", async () => {
+    const photoUrl =
+      "https://www.tiktok.com/@scout2015/photo/6718335390845095301";
+    const net = stubTikTokNetwork({
+      direct: {
+        player: () => new Response("Not Found", { status: 404 }),
+        page: () => htmlResponse(TIKTOK_FIXTURES.pageLive),
+      },
+      egress: { player: () => jsonResponse(TIKTOK_FIXTURES.playerItems) },
+    });
+
+    const lookup = await fetchTikTokProxyLookup(photoUrl);
+
+    expect(net.count("direct", "/player/api/v1/items")).toBe(1);
+    expect(net.count("egress", "/player/api/v1/items")).toBe(1);
+    expect(net.count("direct", "www.tiktok.com/@")).toBe(0);
+    expect(lookup.metadata?.authorHandle).toBe("scout2015");
+  });
+
   it("does not use the proxy for a player API that answered", async () => {
     const net = stubTikTokNetwork({
       direct: { player: () => jsonResponse(TIKTOK_FIXTURES.playerItems) },
@@ -180,13 +202,15 @@ describe("player API and page", () => {
         player: () => jsonResponse(TIKTOK_FIXTURES.playerNilCoreData),
         page: () => htmlResponse(TIKTOK_FIXTURES.pageGone),
       },
+      egress: { tikwm: () => jsonResponse(TIKTOK_NOT_FOUND) },
     });
 
     const lookup = await fetchTikTokProxyLookup(GONE_URL);
 
     expect(lookup.unavailable).toBe(true);
-    expect(net.count("egress")).toBe(0);
-    expect(net.calls).toHaveLength(2);
+    // Only tikwm (which comes first in the plan) goes through the proxy.
+    expect(net.count("egress", "www.tiktok.com/@")).toBe(0);
+    expect(net.count("direct", "www.tiktok.com/@")).toBe(1);
   });
 
   it("does not re-ask the proxy about a page that already showed the post is age-gated", async () => {
@@ -212,14 +236,17 @@ describe("player API and page", () => {
         player: () => jsonResponse(TIKTOK_FIXTURES.playerNilCoreData),
         page: () => new Response("blocked", { status: 403 }),
       },
-      egress: { page: () => htmlResponse(TIKTOK_FIXTURES.pageGone) },
+      egress: {
+        page: () => htmlResponse(TIKTOK_FIXTURES.pageGone),
+        tikwm: () => jsonResponse(TIKTOK_NOT_FOUND),
+      },
     });
 
     const lookup = await fetchTikTokProxyLookup(GONE_URL);
 
     expect(lookup.unavailable).toBe(true);
-    expect(net.count("direct", "/video/")).toBe(1);
-    expect(net.count("egress", "/video/")).toBe(1);
+    expect(net.count("direct", "www.tiktok.com/@")).toBe(1);
+    expect(net.count("egress", "www.tiktok.com/@")).toBe(1);
     // Gone is final: not even the player API is asked again.
     expect(net.count("egress", "/player/api/")).toBe(0);
   });
@@ -233,12 +260,13 @@ describe("player API and page", () => {
       egress: {
         page: () => new Response("busy", { status: 503 }),
         player: () => jsonResponse(TIKTOK_FIXTURES.playerItems),
+        tikwm: () => jsonResponse(TIKTOK_NOT_FOUND),
       },
     });
 
     const lookup = await fetchTikTokProxyLookup(LIVE_URL);
 
-    expect(net.count("egress", "/video/")).toBe(1);
+    expect(net.count("egress", "www.tiktok.com/@")).toBe(1);
     expect(net.count("egress", "/player/api/")).toBe(1);
     expect(lookup.metadata?.authorHandle).toBe("scout2015");
   });

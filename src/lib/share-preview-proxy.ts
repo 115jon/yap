@@ -29,6 +29,17 @@ import {
   type TikTokUrlRef,
 } from "@/lib/vendor-payloads/tiktok";
 
+import {
+  HEDGE_DELAY_MS,
+  HEDGE_GRACE_MS,
+  SIGNED_URL_MARGIN_MS,
+  TIKTOK_SIGNED_LIFETIME_MS,
+  TIKTOK_SOURCE_PLAN,
+  earliestSignedExpiryMs as earliestSignedExpiryInText,
+} from "@/lib/embed-sources";
+import { hedged } from "@/lib/embed-fallback-fetch";
+import { fetchTnktokSource } from "@/lib/embed-fallback-sources";
+
 const log = clog("share-preview-proxy");
 
 const TIKTOK_PROXY_API_BASE_URLS = [
@@ -85,6 +96,8 @@ function fetchTikTokUpstream(
     headers: Record<string, string>;
     method?: "GET" | "HEAD";
     tripOn: ReadonlyArray<number>;
+    /** Aborts the request (a hedge loser); that is not the provider's failure. */
+    signal?: AbortSignal;
   },
 ): Promise<Response> {
   if (via === "egress") {
@@ -92,18 +105,22 @@ function fetchTikTokUpstream(
       env,
       provider,
       { url, method: options.method ?? "GET", headers: options.headers },
-      { tripOn: options.tripOn },
+      { tripOn: options.tripOn, signal: options.signal },
     );
   }
-  return upstreamGuard.fetch(
+  return upstreamGuard.run(
     provider,
-    url,
+    () =>
+      safeFetch(url, {
+        method: options.method,
+        headers: options.headers,
+        redirect: "follow",
+        signal: options.signal,
+      }),
     {
-      method: options.method,
-      headers: options.headers,
-      redirect: "follow",
+      tripOn: options.tripOn,
+      classifyError: () => (options.signal?.aborted ? "ignore" : "failure"),
     },
-    { tripOn: options.tripOn },
   );
 }
 
@@ -715,6 +732,7 @@ async function fetchTikTokPlayerApiSource(
   itemId: string,
   sourceUrl: string,
   via: TikTokTransport = "direct",
+  signal?: AbortSignal,
 ): Promise<TikTokSourceResult & { nil?: boolean }> {
   const apiUrl = `https://www.tiktok.com/player/api/v1/items?item_ids=${encodeURIComponent(itemId)}`;
 
@@ -732,6 +750,7 @@ async function fetchTikTokPlayerApiSource(
           Referer: `https://www.tiktok.com/player/v1/${itemId}?description=1&music_info=1`,
         },
         tripOn: [403, 404],
+        signal,
       },
     );
 
@@ -863,13 +882,14 @@ async function fetchTikTokPageSource(
   pageUrl: string,
   itemId: string,
   via: TikTokTransport = "direct",
+  signal?: AbortSignal,
 ): Promise<TikTokSourceResult> {
   try {
     const response = await fetchTikTokUpstream(
       via,
       TIKTOK_UPSTREAM.page,
       pageUrl,
-      { headers: TIKTOK_PAGE_RESOLVE_HEADERS, tripOn: [403] },
+      { headers: TIKTOK_PAGE_RESOLVE_HEADERS, tripOn: [403], signal },
     );
     if (!response.ok) {
       log.warn("TikTok page request failed", {
@@ -1166,6 +1186,104 @@ function settleViaEgress<T extends TikTokSourceResult>(
   return { ...direct, transient: direct.transient || egress.transient };
 }
 
+/**
+ * A TikTok answer a card can use as it is: a direct video, someone to credit
+ * it to, and a cover for the poster. The first such answer ends the hedged
+ * race. tnktok never sends a cover (its tags and redirect have none) and
+ * TikTok's oEmbed no longer sends a thumbnail either, so tnktok's answer alone
+ * does not end the race: the player API, which has the cover, is waited for.
+ */
+function isCompleteTikTokAnswer(result: TikTokSourceResult): boolean {
+  const metadata = result.metadata;
+  return Boolean(
+    metadata &&
+    metadata.postType !== "slideshow" &&
+    hasTikTokDirectMedia(metadata) &&
+    (metadata.title || metadata.authorName || metadata.authorHandle) &&
+    (metadata.coverUrl || metadata.media?.some((item) => item.thumbnailUrl)),
+  );
+}
+
+/**
+ * tnktok's answer as TikTok metadata: the video file its redirect found and
+ * the caption and author from its page. A file whose signature is about to
+ * lapse, or claims a life longer than TikTok's, is not kept.
+ */
+async function fetchTikTokTnktokSource(
+  itemId: string,
+  handle: string | undefined,
+  signal?: AbortSignal,
+): Promise<TikTokSourceResult> {
+  try {
+    const answer = await fetchTnktokSource({ id: itemId, handle }, signal);
+    const now = Date.now();
+    const video =
+      answer.video &&
+      (answer.video.expiresAtMs === undefined ||
+        (answer.video.expiresAtMs > now + SIGNED_URL_MARGIN_MS &&
+          answer.video.expiresAtMs <=
+            now + TIKTOK_SIGNED_LIFETIME_MS + 3_600_000))
+        ? answer.video
+        : null;
+    const og = answer.og;
+    const authorHandle = og?.authorHandle ?? handle;
+    const metadata: TikTokProxyMetadata = {
+      id: itemId,
+      canonicalUrl: buildTikTokCanonicalUrl(authorHandle, itemId, "video"),
+      postType: "video",
+      title: og?.caption,
+      authorName: og?.authorName,
+      authorHandle: og?.authorHandle,
+      videoUrl: video?.url,
+      media: video
+        ? [
+            {
+              type: "video",
+              url: video.url,
+              width: og?.width,
+              height: og?.height,
+              contentType: "video/mp4",
+            },
+          ]
+        : undefined,
+    };
+    const hasContent = Boolean(video || og?.caption || og?.authorName);
+    return { metadata: hasContent ? metadata : null, transient: false };
+  } catch (error) {
+    // tnktok is a fallback: its failure says nothing about the post.
+    log.warn("TikTok tnktok source failed", {
+      sourceHost: logHost(`https://tiktok.com/video/${itemId}`),
+      error: describeError(error),
+    });
+    return { metadata: null, transient: false, unanswered: true };
+  }
+}
+
+/**
+ * The player API, direct first; with the egress proxy configured, a request
+ * that got no answer (refused, unreachable) is asked again through it.
+ */
+async function fetchTikTokPlayerWithEgressRetry(
+  itemId: string,
+  url: string,
+  signal?: AbortSignal,
+): Promise<{ player: TikTokSourceResult; viaEgress: boolean }> {
+  let player = await fetchTikTokPlayerApiSource(itemId, url, "direct", signal);
+  if (
+    egressAvailable() &&
+    !player.metadata &&
+    player.unanswered &&
+    !signal?.aborted
+  ) {
+    player = settleViaEgress(
+      player,
+      await fetchTikTokPlayerApiSource(itemId, url, "egress", signal),
+    );
+    return { player, viaEgress: true };
+  }
+  return { player, viaEgress: false };
+}
+
 async function runTikTokLookupChain(url: string): Promise<TikTokProxyLookup> {
   const resolvedUrl = await resolveTikTokLookupUrl(url);
   const itemId =
@@ -1185,64 +1303,123 @@ async function runTikTokLookupChain(url: string): Promise<TikTokProxyLookup> {
       : undefined;
 
   let metadata: TikTokProxyMetadata | null = null;
+  /** What the player API alone found: the platform's own answer. */
+  let playerMetadata: TikTokProxyMetadata | null = null;
   let restricted = false;
   let transient = false;
+  let playerViaEgress = false;
+  const egressOn = egressAvailable();
 
-  if (itemId) {
-    const egressOn = egressAvailable();
-    let playerViaEgress = false;
-    let player = await fetchTikTokPlayerApiSource(itemId, url);
-    if (egressOn && !player.metadata && player.unanswered) {
-      // Refused or unreachable from Cloudflare: try the proxy's network.
-      playerViaEgress = true;
-      player = settleViaEgress(
-        player,
-        await fetchTikTokPlayerApiSource(itemId, url, "egress"),
-      );
+  // 1. The hedged pair (TIKTOK_SOURCE_PLAN.hedged): the second source starts
+  // if the first has not answered in HEDGE_DELAY_MS; the first complete
+  // answer wins and the other is aborted.
+  if (itemId && pathPostType === "video") {
+    const hedgedSources: Record<
+      (typeof TIKTOK_SOURCE_PLAN.hedged)[number],
+      (signal: AbortSignal) => Promise<TikTokSourceResult>
+    > = {
+      "player-api": async (signal) => {
+        // Refused or unreachable from Cloudflare: try the proxy's network.
+        const { player, viaEgress } = await fetchTikTokPlayerWithEgressRetry(
+          itemId,
+          url,
+          signal,
+        );
+        if (viaEgress) playerViaEgress = true;
+        return player;
+      },
+      tnktok: (signal) => fetchTikTokTnktokSource(itemId, handle, signal),
+    };
+    const race = await hedged(
+      TIKTOK_SOURCE_PLAN.hedged.map((name) => ({
+        name,
+        run: hedgedSources[name],
+      })),
+      {
+        delayMs: HEDGE_DELAY_MS,
+        isComplete: isCompleteTikTokAnswer,
+        isUsable: (answer) => hasTikTokDirectMedia(answer.metadata),
+        graceMs: HEDGE_GRACE_MS,
+      },
+    );
+    const answers = race.winner ? [race.winner] : race.settled;
+    for (const answer of answers) {
+      if (!answer.value) continue;
+      metadata = mergeOptionalTikTokMetadata(metadata, answer.value.metadata);
+      // Only the player API (the platform's own) can make the lookup transient.
+      if (answer.name === "player-api") {
+        playerMetadata = answer.value.metadata;
+        transient ||= answer.value.transient;
+      }
     }
+  } else if (itemId) {
+    // A photo post: the player API is the one source that lists its images.
+    const { player, viaEgress } = await fetchTikTokPlayerWithEgressRetry(
+      itemId,
+      url,
+    );
+    playerViaEgress = viaEgress;
+    playerMetadata = player.metadata;
     metadata = player.metadata;
     transient ||= player.transient;
-
-    if (!metadata && canonicalUrl) {
-      let page = await fetchTikTokPageSource(canonicalUrl, itemId);
-      // Only a page that gave no answer is asked again: "gone" or an
-      // age-gated item are verdicts, and the proxy would say the same.
-      if (egressOn && !page.gone && !page.metadata && page.unanswered) {
-        page = settleViaEgress(
-          page,
-          await fetchTikTokPageSource(canonicalUrl, itemId, "egress"),
-        );
-      }
-      if (page.gone) {
-        return {
-          metadata: null,
-          baseline,
-          unavailable: true,
-          transient: false,
-        };
-      }
-      metadata = page.metadata;
-      restricted = page.restricted === true;
-      transient ||= page.transient;
-
-      // Direct, the player API said "nil" and the page told us nothing: the
-      // proxy's network may be served an item the Worker's is not.
-      if (egressOn && !metadata && !playerViaEgress) {
-        const retry = await fetchTikTokPlayerApiSource(itemId, url, "egress");
-        metadata = retry.metadata;
-        transient ||= retry.transient;
-      }
-    }
   }
 
-  if (!hasTikTokDirectMedia(metadata) || metadata?.postType === "slideshow") {
-    const tikwm = await fetchTikTokTikwmSource(
-      canonicalUrl ?? stripTikTokUrl(resolvedUrl),
-    );
-    // tikwm fills what the player API lacks for slideshows (live photos,
-    // audio) and is the only direct video for a gated post.
-    metadata = mergeOptionalTikTokMetadata(metadata, tikwm.metadata);
-    transient ||= tikwm.transient;
+  // The page is the one source that tells a deleted post from a gated one,
+  // so it is asked whenever the player API gave nothing. tnktok's answer
+  // (a third party's) does not count: it says nothing about the post being
+  // gone or gated, and must not hide that verdict.
+  const platformGaveNothing = !playerMetadata;
+
+  // 2. The rest of the plan, in order, each only while something is missing.
+  for (const step of TIKTOK_SOURCE_PLAN.then) {
+    if (step === "tikwm") {
+      if (
+        hasTikTokDirectMedia(metadata) &&
+        metadata?.postType !== "slideshow"
+      ) {
+        continue;
+      }
+      const tikwm = await fetchTikTokTikwmSource(
+        canonicalUrl ?? stripTikTokUrl(resolvedUrl),
+      );
+      // tikwm fills what the player API lacks for slideshows (live photos,
+      // audio) and is the only direct video for a gated post.
+      metadata = mergeOptionalTikTokMetadata(metadata, tikwm.metadata);
+      transient ||= tikwm.transient;
+      continue;
+    }
+
+    // "page": the one source that tells a deleted post from a gated one.
+    if (!platformGaveNothing || !itemId || !canonicalUrl) continue;
+    let page = await fetchTikTokPageSource(canonicalUrl, itemId);
+    // Only a page that gave no answer is asked again: "gone" or an
+    // age-gated item are verdicts, and the proxy would say the same.
+    if (egressOn && !page.gone && !page.metadata && page.unanswered) {
+      page = settleViaEgress(
+        page,
+        await fetchTikTokPageSource(canonicalUrl, itemId, "egress"),
+      );
+    }
+    if (page.gone) {
+      return {
+        metadata: null,
+        baseline,
+        unavailable: true,
+        transient: false,
+      };
+    }
+    // The page's fields lead; tikwm's file fills what the page cannot give.
+    metadata = mergeOptionalTikTokMetadata(page.metadata, metadata);
+    restricted = page.restricted === true;
+    transient ||= page.transient;
+
+    // Direct, the player API said "nil" and the page told us nothing: the
+    // proxy's network may be served an item the Worker's is not.
+    if (egressOn && !playerMetadata && !page.metadata && !playerViaEgress) {
+      const retry = await fetchTikTokPlayerApiSource(itemId, url, "egress");
+      metadata = mergeOptionalTikTokMetadata(retry.metadata, metadata);
+      transient ||= retry.transient;
+    }
   }
 
   const hasContent = hasTikTokMetadataContent(metadata);
@@ -1286,13 +1463,7 @@ const lookupMemo = new TtlMemo<TikTokProxyLookup>(500);
 const lookupFlights = new Map<string, Promise<TikTokProxyLookup>>();
 
 function earliestSignedExpiryMs(metadata: TikTokProxyMetadata): number | null {
-  let earliest: number | null = null;
-  const text = JSON.stringify(metadata);
-  for (const match of text.matchAll(/[?&]x-expires=(\d{9,11})/g)) {
-    const ms = Number(match[1]) * 1000;
-    if (earliest === null || ms < earliest) earliest = ms;
-  }
-  return earliest;
+  return earliestSignedExpiryInText(JSON.stringify(metadata));
 }
 
 export function tiktokLookupMemoMs(

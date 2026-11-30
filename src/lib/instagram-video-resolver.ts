@@ -12,6 +12,15 @@ import {
   readJsonCapped,
 } from "@/lib/safe-fetch";
 import { fetchInstagramEmbedPage } from "@/lib/instagram-embed-page";
+import { fetchKkInstagramMedia } from "@/lib/embed-fallback-sources";
+import type { ResolvedMedia } from "@/lib/embed-fallback-fetch";
+import {
+  INSTAGRAM_SIGNED_LIFETIME_MS,
+  KV_MIN_TTL_SECONDS,
+  SIGNED_URL_MARGIN_MS,
+  isNotAPostText,
+  signedExpiriesMs,
+} from "@/lib/embed-sources";
 import { safeParse } from "@/lib/schema";
 import {
   InstagramGraphqlResponse,
@@ -22,7 +31,6 @@ import {
 } from "@/lib/vendor-payloads/instagram";
 
 const INSTAGRAM_VIDEO_TTL = 50 * 60;
-const INSTAGRAM_VIDEO_CACHE_SAFETY_WINDOW = 5 * 60;
 const INSTAGRAM_WEAK_FALLBACK_TTL = 5 * 60;
 /** Post page and private API requests; each answers in well under a second. */
 const INSTAGRAM_PAGE_TIMEOUT_MS = 6_000;
@@ -42,6 +50,11 @@ export interface InstagramVideoResult {
   viewCount?: number | null;
   timestamp?: string | null;
   audio?: EmbedAudio | null;
+  /**
+   * Every file here came from kkinstagram alone: no Instagram page or API
+   * described the post. A third party's file does not show the post is live.
+   */
+  mediaFromKkOnly?: boolean;
 }
 
 function decodeInstagramXmlEntities(value: string): string {
@@ -211,39 +224,10 @@ function extractInstagramSharedEntityId(html: string): string | null {
   );
 }
 
-function readInstagramUrlExpiryEpochSeconds(
-  rawUrl: string | null | undefined,
-): number | null {
-  if (typeof rawUrl !== "string" || !rawUrl.trim()) return null;
-
-  try {
-    const parsed = new URL(rawUrl);
-    const xExpires = parsed.searchParams.get("x-expires");
-    if (xExpires) {
-      const epoch = Number(xExpires);
-      if (Number.isFinite(epoch) && epoch > 0) {
-        return epoch;
-      }
-    }
-
-    const oe = parsed.searchParams.get("oe");
-    if (oe && /^[0-9a-f]+$/i.test(oe)) {
-      const epoch = Number.parseInt(oe, 16);
-      if (Number.isFinite(epoch) && epoch > 0) {
-        return epoch;
-      }
-    }
-  } catch {
-    return null;
-  }
-
-  return null;
-}
-
 /**
  * Seconds a resolved result stays usable: bounded by the earliest signed CDN
- * URL in it (`oe` / `x-expires`) minus a safety window. Also drives the
- * route's browser `Cache-Control`.
+ * URL in it (`oe` / `x-expires`) minus a safety window, and 0 once that is
+ * past. Also drives the route's browser `Cache-Control`.
  */
 export function getInstagramMetadataCacheTtl(
   result: InstagramVideoResult,
@@ -258,21 +242,25 @@ export function getInstagramMetadataCacheTtl(
       item.url,
       item.thumbnailUrl ?? null,
     ]),
-  ].flatMap((candidate) => {
-    const expiry = readInstagramUrlExpiryEpochSeconds(candidate);
-    return expiry === null ? [] : [expiry];
-  });
+  ].flatMap((candidate) =>
+    typeof candidate === "string" ? signedExpiriesMs(candidate) : [],
+  );
 
   if (expiries.length === 0) {
     return INSTAGRAM_VIDEO_TTL;
   }
 
-  const earliestExpiry = Math.min(...expiries);
-  const secondsUntilRefresh =
-    earliestExpiry -
-    Math.floor(Date.now() / 1000) -
-    INSTAGRAM_VIDEO_CACHE_SAFETY_WINDOW;
-  return Math.max(60, Math.min(INSTAGRAM_VIDEO_TTL, secondsUntilRefresh));
+  // A link that claims to outlive Instagram's own signatures is not trusted
+  // past them. Nothing is kept past its expiry: 0 means do not store it.
+  const now = Date.now();
+  const earliestExpiry = Math.min(
+    ...expiries,
+    now + INSTAGRAM_SIGNED_LIFETIME_MS,
+  );
+  const secondsUntilRefresh = Math.floor(
+    (earliestExpiry - SIGNED_URL_MARGIN_MS - now) / 1000,
+  );
+  return Math.max(0, Math.min(INSTAGRAM_VIDEO_TTL, secondsUntilRefresh));
 }
 
 export function canonicalizeInstagramUrl(rawUrl: string): string | null {
@@ -847,6 +835,8 @@ async function fetchInstagramPublicPageMetadata(
   // The tags are in a ~130 KB head; the 400 KB after it are scripts.
   const html = await readHtmlHead(response);
   const ogTitle = readInstagramMetaContent(html, "og:title");
+  // A login or generic page ("Instagram", "Login • Instagram") is not a post.
+  if (ogTitle !== null && isNotAPostText(ogTitle)) return null;
   const ogUrlAuthor = readInstagramMetaContent(html, "og:url")?.match(
     /^https:\/\/www\.instagram\.com\/([A-Za-z0-9._]+)\/(?:p|reel|tv)\//,
   )?.[1];
@@ -935,9 +925,12 @@ function mergeInstagramResults(
   if (!secondary) return primary;
   const pick = <K extends keyof InstagramVideoResult>(key: K) =>
     primary[key] ?? secondary[key] ?? null;
+  // A list with a video replaces one without, but never a longer list: a
+  // source that shows fewer items than the post has is not the whole post.
   const media =
     secondary.media?.some((item) => item.type === "video") &&
-    !primary.media?.some((item) => item.type === "video")
+    !primary.media?.some((item) => item.type === "video") &&
+    secondary.media.length >= (primary.media?.length ?? 0)
       ? secondary.media
       : (primary.media ?? secondary.media);
   return {
@@ -958,52 +951,189 @@ function mergeInstagramResults(
   };
 }
 
+/** `/reel/<code>/` stays a reel for kkinstagram; everything else is a post. */
+function instagramPathKind(canonicalUrl: string): "p" | "reel" {
+  return /^\/reels?\//i.test(new URL(canonicalUrl).pathname) ? "reel" : "p";
+}
+
+function kkMediaToResult(media: ResolvedMedia): InstagramVideoResult {
+  return media.kind === "video"
+    ? {
+        videoUrl: media.url,
+        thumbnailUrl: null,
+        title: null,
+        durationSeconds: null,
+        media: [{ type: "video", url: media.url, contentType: "video/mp4" }],
+      }
+    : {
+        videoUrl: null,
+        thumbnailUrl: media.url,
+        title: null,
+        durationSeconds: null,
+        media: [{ type: "image", url: media.url }],
+      };
+}
+
 /**
- * Layered, cheapest and most reliable first:
+ * Put kkinstagram's file into the post the embed page described. kk answers
+ * with one file of the post, whichever it likes, so it may only fill the
+ * first item, and only when that item is a video whose MP4 the embed page
+ * withheld (it is in the list as its poster image). The item keeps its place,
+ * size and poster; no other item is touched, added, dropped or reordered, and
+ * no item's poster goes on another item's video. Null when kk's file cannot be
+ * told to be that item's video: the caller ignores it.
+ */
+function fillFirstVideoFromKk(
+  best: InstagramVideoResult,
+  kkFile: ResolvedMedia,
+  missingAt: readonly number[],
+): InstagramVideoResult | null {
+  const items = best.media;
+  if (!items?.length) {
+    // No item to disturb: kk's file is the post's media, with the poster the
+    // embed page found beside it.
+    const merged = mergeInstagramResults(best, kkMediaToResult(kkFile));
+    return {
+      ...merged,
+      media: merged.media?.map((entry) =>
+        entry.type === "video" && !entry.thumbnailUrl && merged.thumbnailUrl
+          ? { ...entry, thumbnailUrl: merged.thumbnailUrl }
+          : entry,
+      ),
+    };
+  }
+  const first = items[0];
+  if (kkFile.kind !== "video" || !missingAt.includes(0)) return null;
+  const filled: EmbedMedia = {
+    type: "video",
+    url: kkFile.url,
+    width: first.width,
+    height: first.height,
+    // Its own poster: the image the embed page gave for this very item.
+    thumbnailUrl: first.type === "image" ? first.url : first.thumbnailUrl,
+    contentType: "video/mp4",
+    altText: first.altText,
+  };
+  return {
+    ...best,
+    media: [filled, ...items.slice(1)],
+    videoUrl: filled.url,
+    thumbnailUrl: filled.thumbnailUrl ?? best.thumbnailUrl,
+    durationSeconds: null,
+  };
+}
+
+/**
+ * The sources of INSTAGRAM_SOURCE_ORDER, cheapest and most reliable first,
+ * each asked only while the post still lacks something:
  *
  *   1. the public embed page (logged out, crawler user agent);
- *   2. only when that left a gap (no MP4 for a video, or no data at all) and
- *      session secrets are set: the logged-in private API, as before;
- *   3. the post page's OpenGraph tags.
+ *   2. kkinstagram's redirect to the media file, when the page gave no media
+ *      or a video without its MP4;
+ *   3. the post page's OpenGraph tags, when there is still no media;
+ *   4. last, and only when `INSTAGRAM_*` secrets are set and a video file is
+ *      still missing: the logged-in private API.
  *
- * Throws when every layer came back empty, so the caller can tell a miss
- * from a post that is gone (it asks oEmbed for that).
+ * Everything works with the secrets unset. Throws when every source came back
+ * empty, so the caller can tell a miss from a post that is gone (it asks
+ * oEmbed for that).
  */
 async function fetchInstagramMedia(
   canonicalUrl: string,
 ): Promise<InstagramVideoResult> {
   const shortcode = extractInstagramShortcode(canonicalUrl);
-  let embedPage: InstagramVideoResult | null = null;
-  let embedPageError: Error | null = null;
+  let best: InstagramVideoResult | null = null;
+  /** How many of the embed page's videos still lack an MP4. */
+  let missingVideos = 0;
+  /** Where, in `best.media`, those videos sit (as their poster images). */
+  let missingAt: number[] = [];
+  /** The only thing found was the post page's OpenGraph card. */
+  let publicPageOnly = false;
+  /** The embed page said the post is removed or not public. */
+  let embedPageRemoved = false;
+  /** `best` is kkinstagram's file alone. */
+  let kkOnly = false;
+  let firstError: Error | null = null;
+  const satisfied = () => Boolean(best?.media?.length) && missingVideos === 0;
+
   if (shortcode) {
     try {
       const outcome = await fetchInstagramEmbedPage(shortcode);
       if (outcome.status === "ok") {
         if (outcome.complete) return outcome.result;
-        embedPage = outcome.result;
+        best = outcome.result;
+        missingAt = outcome.videoMissingAt ?? (outcome.videoMissing ? [0] : []);
+        missingVideos =
+          outcome.videoMissingCount ?? (outcome.videoMissing ? 1 : 0);
+      } else if (outcome.status === "removed") {
+        embedPageRemoved = true;
       }
     } catch (error) {
-      embedPageError =
-        error instanceof Error ? error : new Error(String(error));
+      firstError = error instanceof Error ? error : new Error(String(error));
     }
   }
 
-  const secrets = getInstagramSessionSecrets();
+  // kk's one file can only be the first item's video: with items in hand and
+  // the first one not a video lacking its MP4, there is nothing to ask for.
+  const kkCanFill = !best?.media?.length || missingAt.includes(0);
+  // A removed post is Instagram's own verdict: kk's cached file must not
+  // contradict it.
+  if (shortcode && !satisfied() && kkCanFill && !embedPageRemoved) {
+    try {
+      const media = await fetchKkInstagramMedia({
+        shortcode,
+        kind: instagramPathKind(canonicalUrl),
+      });
+      if (media) {
+        const filled = best
+          ? fillFirstVideoFromKk(best, media, missingAt)
+          : kkMediaToResult(media);
+        if (filled) {
+          kkOnly = !best;
+          best = filled;
+          if (media.kind === "video") {
+            missingVideos = Math.max(0, missingVideos - 1);
+            missingAt = missingAt.filter((position) => position !== 0);
+          }
+        }
+      }
+    } catch {
+      // A fallback that failed says nothing about the post.
+    }
+  }
+
+  if (!best?.media?.length) {
+    try {
+      const publicPage = await fetchInstagramPublicPageMetadata(canonicalUrl);
+      if (publicPage) {
+        publicPageOnly = !best;
+        kkOnly = false;
+        best = best ? mergeInstagramResults(best, publicPage) : publicPage;
+      }
+    } catch (error) {
+      firstError ??= error instanceof Error ? error : new Error(String(error));
+    }
+  }
+
+  const secrets =
+    satisfied() && !publicPageOnly ? null : getInstagramSessionSecrets();
   if (secrets) {
     try {
       const session = await fetchInstagramSessionMedia(canonicalUrl, secrets);
       if (hasResolvedInstagramMetadata(session)) {
-        return embedPage ? mergeInstagramResults(embedPage, session) : session;
+        // The post page's card is the weakest source: the session leads.
+        if (!best) return session;
+        return publicPageOnly
+          ? mergeInstagramResults(session, best)
+          : mergeInstagramResults(best, session);
       }
     } catch {
-      // An expired or blocked session: fall through to the public page.
+      // An expired or blocked session: keep what the public sources found.
     }
   }
-  if (embedPage) return embedPage;
 
-  const publicPage = await fetchInstagramPublicPageMetadata(canonicalUrl);
-  if (publicPage) return publicPage;
-  throw embedPageError ?? new Error("Instagram metadata could not be resolved");
+  if (best) return kkOnly ? { ...best, mediaFromKkOnly: true } : best;
+  throw firstError ?? new Error("Instagram metadata could not be resolved");
 }
 
 /** The logged-in private API path (needs `INSTAGRAM_SESSIONID` and friends). */
@@ -1133,16 +1263,16 @@ export async function resolveInstagramVideoMetadata(
     const result = await fetchInstagramMedia(canonicalUrl);
     if (hasResolvedInstagramMetadata(result)) {
       if (hasSessionSecrets && isInstagramWeakFallbackResult(result)) {
-        void cacheSet(
-          weakCacheKey,
-          result,
-          Math.min(
-            INSTAGRAM_WEAK_FALLBACK_TTL,
-            getInstagramMetadataCacheTtl(result),
-          ),
+        const weakTtl = Math.min(
+          INSTAGRAM_WEAK_FALLBACK_TTL,
+          getInstagramMetadataCacheTtl(result),
         );
+        if (weakTtl >= KV_MIN_TTL_SECONDS) {
+          void cacheSet(weakCacheKey, result, weakTtl);
+        }
       } else {
-        void cacheSet(cacheKey, result, getInstagramMetadataCacheTtl(result));
+        const ttl = getInstagramMetadataCacheTtl(result);
+        if (ttl >= KV_MIN_TTL_SECONDS) void cacheSet(cacheKey, result, ttl);
       }
     }
 

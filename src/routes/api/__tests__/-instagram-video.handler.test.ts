@@ -92,4 +92,27 @@ describe("GET /api/instagram-video", () => {
     expect(response.headers.get("Cache-Control")).toBe("no-store");
     expect(hoisted.store.size).toBe(0);
   });
+
+  it.each([
+    [404, 404],
+    [200, 200],
+  ])(
+    "serves a file only kkinstagram knew of when oEmbed says %i as %i",
+    async (oembedStatus, expected) => {
+      hoisted.resolveMock.mockResolvedValue({
+        videoUrl: "https://scontent.cdninstagram.com/v.mp4",
+        thumbnailUrl: null,
+        title: null,
+        durationSeconds: null,
+        mediaFromKkOnly: true,
+      });
+      hoisted.oembedMock.mockResolvedValue({
+        status: oembedStatus,
+        metadata: null,
+      });
+
+      expect((await request()).status).toBe(expected);
+      expect(hoisted.oembedMock).toHaveBeenCalledTimes(1);
+    },
+  );
 });

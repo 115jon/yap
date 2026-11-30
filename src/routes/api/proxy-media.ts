@@ -52,8 +52,10 @@ const ALLOWED_HOSTS = new Set([
 
 const KLIPY_STATIC_HOST_PATTERN = /^static\d*\.klipy\.com$/;
 const TENOR_MEDIA_HOST_PATTERN = /^media\d*\.tenor\.com$/;
+// `scontent-<pop>.cdninstagram.com`, and the bare `scontent.cdninstagram.com`
+// kkinstagram's redirects land on.
 const INSTAGRAM_CDN_HOST_PATTERN =
-  /^scontent-[a-z0-9]+(?:-[a-z0-9]+)*\.cdninstagram\.com$/;
+  /^scontent(?:-[a-z0-9]+)*\.cdninstagram\.com$/;
 
 const X_SOURCE_HOSTS = new Set([
   "x.com",

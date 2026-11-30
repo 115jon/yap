@@ -43,8 +43,10 @@ export interface MediaRewriteContext {
   origin: string;
 }
 
+// `scontent-<pop>.cdninstagram.com`, and the bare `scontent.cdninstagram.com`
+// kkinstagram's redirects land on.
 const INSTAGRAM_CDN_HOST_PATTERN =
-  /^scontent-[a-z0-9]+(?:-[a-z0-9]+)*\.cdninstagram\.com$/;
+  /^scontent(?:-[a-z0-9]+)*\.cdninstagram\.com$/;
 
 /**
  * Hosts the legacy proxy path handles itself (Referer rules, link refresh
