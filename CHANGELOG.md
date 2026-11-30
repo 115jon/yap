@@ -1,5 +1,18 @@
 # Changelog
 
+## [4.8.0](https://github.com/115jon/yap/compare/v4.7.0...v4.8.0) (2026-11-30)
+
+
+### Features
+
+* **native:** drag the media sheet from the video itself and play media tab videos in one tap ([61ceddf](https://github.com/115jon/yap/commit/61ceddfaf8250bd9ced2d20a3ec1d09ce6bd1bed))
+* **native:** swipe embed carousels and open photos on a profile board ([61ceddf](https://github.com/115jon/yap/commit/61ceddfaf8250bd9ced2d20a3ec1d09ce6bd1bed))
+
+
+### Bug Fixes
+
+* **native:** keep call page text off the video and give the channel name the header's room ([61ceddf](https://github.com/115jon/yap/commit/61ceddfaf8250bd9ced2d20a3ec1d09ce6bd1bed))
+
 ## [4.7.0](https://github.com/115jon/yap/compare/v4.6.2...v4.7.0) (2026-11-30)
 
 
