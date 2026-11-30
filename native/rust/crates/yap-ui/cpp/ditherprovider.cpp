@@ -371,6 +371,46 @@ QImage ramp(double from, double to, double lift, const QColor& ink, int cols,
   return image;
 }
 
+// The spinner's eight frames side by side, each `cells` square with a clear
+// cell round it: a ring two cells or so thick, its light densest at the head
+// and thinning behind it clockwise through the still 4x4 Bayer field, over a
+// faint track of the same ink.
+QImage spin(const QColor& ink, int cells)
+{
+  constexpr int kFrames = 8;
+  cells = std::clamp(cells, 4, 64);
+  const int pitch = cells + 2;
+  const double mid = (cells - 1) / 2.0;
+  const double outer = cells / 2.0;
+  const double inner = outer - std::max(2.0, std::round(cells * 0.22));
+  QColor track = ink;
+  track.setAlphaF(ink.alphaF() * 0.22f);
+  QImage image = canvas(pitch * kFrames, pitch);
+  const auto draw = [&](bool lit) {
+    return [=](int x, int y) {
+      const int frame = x / pitch;
+      const int cx = x % pitch - 1;
+      const int cy = y - 1;
+      if (cx < 0 || cy < 0 || cx >= cells || cy >= cells)
+        return false;
+      const double r = std::hypot(cx - mid, cy - mid);
+      if (r > outer || r <= inner)
+        return false;
+      if (!lit)
+        return true;
+      // Turns clockwise from the top, 0 to 1; `behind` the frame's head.
+      const double at = std::atan2(cx - mid, mid - cy) / (2 * std::acos(-1.0));
+      const double head = double(frame) / kFrames;
+      const double behind = head - at - std::floor(head - at);
+      const double light = std::pow(1 - behind, 1.3);
+      return light * 16 > kBayer4[cy % 4][cx % 4] + 0.5;
+    };
+  };
+  paint(image, draw(false), track);
+  paint(image, draw(true), ink);
+  return image;
+}
+
 } // namespace
 
 DitherProvider::DitherProvider()
@@ -408,6 +448,8 @@ QImage DitherProvider::requestImage(const QString& id, QSize* size,
     image = ramp(parts.value(1).toInt() / 100.0, parts.value(2).toInt() / 100.0,
                  parts.value(3).toInt() / 100.0, color(parts.value(4)),
                  parts.value(5).toInt(), parts.value(6).toInt());
+  else if (kind == QLatin1String("spin"))
+    image = spin(color(parts.value(1)), parts.value(2).toInt());
   else
     image = canvas(1, 1);
   if (size)

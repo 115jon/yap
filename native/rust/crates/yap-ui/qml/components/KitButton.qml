@@ -95,20 +95,15 @@ T.Button {
                 source: control.notched ? "image://dither/dots/45/" + Theme.hex(control.ink) + "/6/" + (control.size === "lg" ? 12 : 10) : ""
             }
         }
-        Icon {
-            id: spinner
+        // Only while loading: a still key holds no spinner.
+        Loader {
             anchors.centerIn: parent
-            visible: control.loading
-            name: "loader"
-            size: Theme.iconSm
-            color: control.ink
-            smooth: true
-            RotationAnimator on rotation {
-                from: 0
-                to: 360
-                duration: Theme.durSpin
-                loops: Animation.Infinite
-                running: spinner.visible && !Theme.reducedMotion
+            active: control.loading
+            sourceComponent: Spinner {
+                running: true
+                size: Theme.iconSm
+                color: control.ink
+                Accessible.ignored: true
             }
         }
     }

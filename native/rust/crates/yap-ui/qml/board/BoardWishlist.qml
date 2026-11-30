@@ -20,12 +20,22 @@ Column {
 
     spacing: 12
 
-    Text {
-        textFormat: Text.PlainText
-        visible: (root.view?.loading ?? false) && !(root.view?.loaded ?? false)
-        text: qsTr("Loading…")
-        color: Theme.ink3
-        font: Theme.type.description
+    LoadingView {
+        running: (root.view?.loading ?? false) && !(root.view?.loaded ?? false)
+        label: qsTr("Loading")
+        skeleton: Grid {
+            columns: 2
+            columnSpacing: 14
+            rowSpacing: 10
+            Repeater {
+                model: 4
+                SkeletonBlock {
+                    variant: "card"
+                    width: Math.floor((root.width - 14) / 2)
+                    height: 64
+                }
+            }
+        }
     }
     Column {
         visible: (root.view?.error ?? "").length > 0

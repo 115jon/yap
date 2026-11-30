@@ -184,12 +184,6 @@ SidePanelFrame {
             cell: 2
             barking: Panels.threadLoading
         }
-        Text {
-            anchors.horizontalCenter: parent.horizontalCenter
-            text: qsTr("Loading thread")
-            color: Theme.ink2
-            font: Theme.type.panelTitle
-        }
     }
 
     // The load failed: the alert on danger-tint and Try again.

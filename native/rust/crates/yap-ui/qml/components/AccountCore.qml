@@ -19,13 +19,17 @@ QtObject {
         }
     }
 
-    // Sign-in.
+    // Sign-in. While one loads its text is only the screen readers' name for
+    // it ("Loading"): each surface draws a SkeletonBlock line where the value
+    // goes.
+    readonly property bool emailLoading: Settings.emailState !== "ready" && Settings.emailState !== "error"
     readonly property string emailText: Settings.emailState === "ready"
         ? (Settings.email.length > 0 ? Settings.email : qsTr("No email on file"))
-        : Settings.emailState === "error" ? qsTr("No email on file") : qsTr("Loading…")
+        : Settings.emailState === "error" ? qsTr("No email on file") : qsTr("Loading")
     // If Kova can't say, the row stays out rather than guess.
     readonly property bool methodsKnown: Settings.methodsState !== "error"
-    readonly property string methodsText: Settings.methodsState === "ready" ? Settings.signInMethods : qsTr("Loading…")
+    readonly property bool methodsLoading: Settings.methodsState !== "ready" && Settings.methodsState !== "error"
+    readonly property string methodsText: Settings.methodsState === "ready" ? Settings.signInMethods : qsTr("Loading")
 
     function load() {
         if (Settings.emailState !== "ready" || Settings.methodsState !== "ready")

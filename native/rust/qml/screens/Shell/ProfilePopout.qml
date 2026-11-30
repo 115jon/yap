@@ -246,10 +246,23 @@ T.Popup {
             id: roleMenu
             implicitWidth: 220
             MenuLabel { text: qsTr("Roles") }
+            // A still placeholder line while the roles load. It is a
+            // disabled row, so the arrow keys pass over it.
             MenuRow {
-                visible: popup.admin === null || popup.admin.roles.state !== "ready"
+                visible: popup.admin === null || popup.admin.roles.state === "idle" || popup.admin.roles.state === "loading"
                 height: visible ? implicitHeight : 0
-                text: qsTr("Loading roles…")
+                enabled: false
+                Accessible.name: qsTr("Loading roles")
+                SkeletonBlock {
+                    x: 12
+                    y: Math.round((parent.height - height) / 2)
+                    width: 96
+                }
+            }
+            MenuRow {
+                visible: popup.admin !== null && popup.admin.roles.state === "error"
+                height: visible ? implicitHeight : 0
+                text: popup.admin && popup.admin.roles.error.length > 0 ? popup.admin.roles.error : qsTr("Couldn't load roles")
                 enabled: false
             }
             MenuRow {
@@ -267,7 +280,7 @@ T.Popup {
                     on: popup.memberRoleIds.includes(modelData.id)
                     onTriggered: Admin.toggleMemberRole(Profile.userId, modelData.id)
                 }
-                onObjectAdded: (index, object) => roleMenu.insertItem(index + 3, object)
+                onObjectAdded: (index, object) => roleMenu.insertItem(index + 4, object)
                 onObjectRemoved: (index, object) => roleMenu.removeItem(object)
             }
         }

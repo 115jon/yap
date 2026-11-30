@@ -116,8 +116,15 @@ Popup {
                         color: Theme.ink3
                         font: Theme.type.numSm
                     }
+                    // The row names this load.
+                    LoadingView {
+                        width: 112
+                        running: !root.hasCatalog && root.m.loading === true
+                        skeleton: SkeletonBlock {}
+                    }
                     Text {
                         id: countLabel
+                        visible: root.hasCatalog
                         textFormat: Text.PlainText
                         text: root.hasCatalog ? qsTr(" to choose from") : qsTr("Loading the catalog")
                         color: Theme.ink3
@@ -490,11 +497,10 @@ Popup {
                         rowSpacing: 8
                         Repeater {
                             model: skeletons.visible ? 12 : 0
-                            Rectangle {
+                            SkeletonBlock {
+                                variant: "tile"
                                 width: (grid.inner - 8 * (grid.columns - 1)) / grid.columns
                                 height: root.kind === "nameplate" ? 72 : width * 4 / 3
-                                radius: Theme.radius
-                                color: Theme.tint1
                             }
                         }
                     }

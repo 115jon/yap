@@ -107,13 +107,11 @@ Rectangle {
                 cardHeight: band.height - 32
             }
         }
-        Text {
-            visible: root.preview === null
-            anchors.centerIn: parent
-            textFormat: Text.PlainText
-            text: root.core.hasCatalog ? "" : qsTr("Loading the catalog")
-            color: Theme.ink3
-            font: Theme.type.caption
+        LoadingView {
+            anchors.fill: parent
+            spinnerRoom: height
+            running: root.preview === null && !root.core.hasCatalog && root.m.loading === true
+            label: qsTr("Loading the catalog")
         }
         Rectangle {
             anchors.bottom: parent.bottom
@@ -133,13 +131,19 @@ Rectangle {
         bottomPadding: 8
         spacing: 8
         z: 1
+        // The band names this load; this line only holds the count's place.
+        LoadingView {
+            width: 112
+            running: !root.core.hasCatalog && root.m.loading === true
+            skeleton: SkeletonBlock {}
+        }
         Text {
-            visible: band.visible || !root.core.hasCatalog
+            visible: band.visible && root.core.hasCatalog
             width: parent.width
             textFormat: Text.PlainText
             text: root.core.hasCatalog
                 ? qsTr("%1 to choose from").arg(Number(root.m.total).toLocaleString(Qt.locale(), "f", 0))
-                : qsTr("Loading the catalog")
+                : ""
             color: Theme.ink3
             font: Theme.type.caption
         }
@@ -285,13 +289,34 @@ Rectangle {
 
         // Loading, nothing found, or no catalog.
         header: Item {
+            id: listHead
+            readonly property bool loading: !root.core.hasCatalog && root.m.loading === true
             width: grid.inner
-            height: root.core.hasCatalog
-                ? (root.m.results === 0 ? emptyText.implicitHeight + 48 : 0)
-                : emptyText.implicitHeight + 48
+            height: loading ? cellsLoading.implicitHeight
+                : root.core.hasCatalog
+                    ? (root.m.results === 0 ? emptyText.implicitHeight + 48 : 0)
+                    : emptyText.implicitHeight + 48
+            LoadingView {
+                id: cellsLoading
+                running: listHead.loading
+                // The band names this load while it is up; one name, not two.
+                label: band.visible ? "" : qsTr("Loading the catalog")
+                skeleton: Grid {
+                    columns: grid.columns
+                    spacing: 12
+                    Repeater {
+                        model: 12
+                        SkeletonBlock {
+                            variant: "tile"
+                            width: grid.cellWidth - 12
+                            height: root.kind === "nameplate" ? 72 : width
+                        }
+                    }
+                }
+            }
             Column {
                 id: emptyText
-                visible: !root.core.hasCatalog || root.m.results === 0
+                visible: !listHead.loading && (!root.core.hasCatalog || root.m.results === 0)
                 y: 24
                 width: parent.width
                 spacing: 4
@@ -301,7 +326,7 @@ Rectangle {
                     wrapMode: Text.Wrap
                     textFormat: Text.PlainText
                     text: root.core.hasCatalog ? qsTr("Nothing matches “%1”").arg((root.m.query ?? "").trim())
-                        : root.m.loading === true ? qsTr("Loading the catalog") : qsTr("The catalog didn't load")
+                        : qsTr("The catalog didn't load")
                     color: Theme.ink1
                     font: Theme.type.panelTitle
                 }

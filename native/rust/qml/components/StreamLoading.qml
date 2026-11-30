@@ -22,21 +22,12 @@ Item {
         onTriggered: root.settled = true
     }
 
-    Icon {
-        id: spinner
+    Spinner {
         anchors.centerIn: parent
-        visible: !root.settled
-        name: "loader"
-        smooth: true
+        running: !root.settled
         size: Theme.iconLg
         color: Theme.ink3
-        RotationAnimator on rotation {
-            from: 0
-            to: 360
-            duration: Theme.durSpin
-            loops: Animation.Infinite
-            running: spinner.visible && !Theme.reducedMotion
-        }
+        Accessible.ignored: true
     }
 
     Text {

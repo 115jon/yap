@@ -86,14 +86,17 @@ AdminPage {
         }
     }
 
-    Text {
-        visible: root.invites.state === "idle" || root.invites.state === "loading"
-        width: parent.width
-        horizontalAlignment: Text.AlignHCenter
-        textFormat: Text.PlainText
-        text: qsTr("Loading invite links")
-        color: Theme.ink3
-        font: Theme.type.description
+    LoadingView {
+        running: root.invites.state === "idle" || root.invites.state === "loading"
+        label: qsTr("Loading invite links")
+        skeleton: SkeletonRows {
+            count: 3
+            rowHeight: 72
+            avatar: 24
+            avatarGap: 16
+            lines: 2
+            header: 38
+        }
     }
     Column {
         visible: root.invites.state === "error"

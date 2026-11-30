@@ -32,7 +32,7 @@ Column {
         onRetry: root.core.load()
     }
     LoadingRows {
-        visible: root.core.loading
+        running: root.core.loading
         label: qsTr("Loading the audit log")
         rows: 3
     }

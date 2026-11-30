@@ -164,9 +164,14 @@ SettingsFrame {
                                 iconName: "upload"
                                 onTriggered: root.startUpload(section.modelData.serverId)
                             }
-                            Note {
-                                visible: !section.modelData.loaded
-                                text: qsTr("Loading sounds…")
+                            LoadingView {
+                                running: !section.modelData.loaded && section.modelData.sounds.length === 0
+                                label: qsTr("Loading sounds")
+                                skeleton: SkeletonRows {
+                                    count: 3
+                                    rowHeight: 48
+                                    inset: 16
+                                }
                             }
                             Note {
                                 visible: section.modelData.loaded && section.modelData.sounds.length === 0

@@ -23,15 +23,17 @@ AdminPage {
     Component.onCompleted: load()
     onListChanged: if (armedId.length > 0 && !list.some(ban => ban.userId === armedId)) armedId = ""
 
-    Text {
-        visible: root.bans.state === "idle" || root.bans.state === "loading"
-        width: parent.width
-        topPadding: 24
-        horizontalAlignment: Text.AlignHCenter
-        textFormat: Text.PlainText
-        text: qsTr("Loading bans")
-        color: Theme.ink3
-        font: Theme.type.description
+    LoadingView {
+        running: root.bans.state === "idle" || root.bans.state === "loading"
+        label: qsTr("Loading bans")
+        skeleton: SkeletonRows {
+            count: 3
+            rowHeight: 56
+            avatar: 24
+            avatarGap: 16
+            lines: 2
+            header: 38
+        }
     }
     Column {
         visible: root.bans.state === "error" && root.list.length === 0

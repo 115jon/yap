@@ -36,6 +36,9 @@ SettingsFrame {
         id: valueRow
         property string label
         property string value
+        // The value is on its way: a skeleton line, with `value` kept as the
+        // screen readers' text.
+        property bool loading: false
         property string note: ""
         property bool opens: false
         signal opened()
@@ -75,8 +78,13 @@ SettingsFrame {
                 wrapMode: Text.WrapAnywhere
                 maximumLineCount: 2
                 elide: Text.ElideRight
-                color: Theme.ink2
+                color: valueRow.loading ? "transparent" : Theme.ink2
                 font: Theme.type.description
+                SkeletonBlock {
+                    visible: valueRow.loading
+                    y: Math.round((parent.height - height) / 2)
+                    width: 120
+                }
             }
             Text {
                 visible: valueRow.note.length > 0
@@ -219,6 +227,7 @@ SettingsFrame {
         ValueRow {
             label: qsTr("Email")
             value: root.account.emailText
+            loading: root.account.emailLoading
             note: qsTr("The address you sign in with.")
         }
         // If Kova can't say, the row stays out rather than guess.
@@ -226,6 +235,7 @@ SettingsFrame {
             visible: root.account.methodsKnown
             label: qsTr("Sign-in methods")
             value: root.account.methodsText
+            loading: root.account.methodsLoading
             note: qsTr("How you sign in. Kova manages your password and security.")
         }
         Item { width: 1; height: 12 }

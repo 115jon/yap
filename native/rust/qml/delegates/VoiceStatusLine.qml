@@ -157,20 +157,12 @@ Column {
             size: Theme.iconSm
             color: plateKeyHover.hovered ? (plateKey.danger ? Theme.dangerInk : Theme.ink1) : Theme.ink2
         }
-        Icon {
-            id: plateSpin
+        Spinner {
             anchors.centerIn: parent
-            visible: plateKey.busy
-            name: "loader"
+            running: plateKey.busy
             size: Theme.iconSm
             color: Theme.ink2
-            RotationAnimator on rotation {
-                from: 0
-                to: 360
-                duration: Theme.durSpin
-                loops: Animation.Infinite
-                running: plateSpin.visible && !Theme.reducedMotion
-            }
+            Accessible.ignored: true
         }
         Rectangle {
             anchors.fill: parent

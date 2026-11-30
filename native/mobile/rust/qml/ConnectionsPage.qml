@@ -122,12 +122,18 @@ Rectangle {
                 Accessible.name: root.model.notice
             }
 
-            Text {
-                visible: !root.model.loaded && root.model.loading
-                textFormat: Text.PlainText
-                text: qsTr("Loading connections…")
-                color: Theme.ink2
-                font: Theme.type.description
+            // One card per provider.
+            LoadingView {
+                running: !root.model.loaded && root.model.loading
+                label: qsTr("Loading connections")
+                // One provider so far (Steam), so one card.
+                skeleton: Column {
+                    SkeletonBlock {
+                        variant: "card"
+                        width: parent.width
+                        height: 180
+                    }
+                }
             }
             Column {
                 visible: !root.model.loaded && !root.model.loading && root.model.loadError.length > 0

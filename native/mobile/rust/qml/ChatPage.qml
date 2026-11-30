@@ -622,9 +622,11 @@ Item {
         }
     }
 
-    Spinner {
-        anchors.centerIn: view
+    LoadingView {
+        anchors.fill: view
+        spinnerRoom: height
         running: Chat.pageLoading && view.count === 0
+        label: qsTr("Loading messages")
     }
 
     // Messages that came in below while you read back (the jump key's chip).

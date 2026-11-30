@@ -121,15 +121,17 @@ AdminPage {
         }
     ]
 
-    Text {
-        visible: root.overrides.state === "idle" || root.overrides.state === "loading"
-        width: parent.width
-        topPadding: 24
-        horizontalAlignment: Text.AlignHCenter
-        textFormat: Text.PlainText
-        text: qsTr("Loading permissions")
-        color: Theme.ink3
-        font: Theme.type.description
+    LoadingView {
+        running: root.overrides.state === "idle" || root.overrides.state === "loading"
+        label: qsTr("Loading permissions")
+        skeleton: SkeletonRows {
+            count: 4
+            rowHeight: 56
+            avatar: 24
+            avatarGap: 16
+            lines: 2
+            header: 38
+        }
     }
     Column {
         visible: root.overrides.state === "error"

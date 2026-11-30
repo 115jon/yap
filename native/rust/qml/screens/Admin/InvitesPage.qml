@@ -211,7 +211,7 @@ Column {
     }
 
     LoadingRows {
-        visible: root.invites.state === "idle" || root.invites.state === "loading"
+        running: root.invites.state === "idle" || root.invites.state === "loading"
         label: qsTr("Loading invite links")
         rows: 3
     }

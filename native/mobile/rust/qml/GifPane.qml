@@ -530,9 +530,24 @@ Item {
                     }
                 }
             }
-            Note {
-                visible: core.mode === "categories" && core.categoriesLoading
-                text: qsTr("Loading %1 %2 categories…").arg(core.providerLabel).arg(core.mediaLabel)
+            // The categories to come, under Favorites and Trending.
+            LoadingView {
+                running: core.mode === "categories" && core.categoriesLoading && core.categories.length === 0
+                label: qsTr("Loading %1 %2 categories").arg(core.providerLabel).arg(core.mediaLabel)
+                skeleton: Grid {
+                    id: cells
+                    topPadding: pane.gap
+                    columns: 2
+                    spacing: pane.gap
+                    Repeater {
+                        model: 4
+                        SkeletonBlock {
+                            variant: "tile"
+                            width: (cells.width - cells.spacing) / 2
+                            height: 88
+                        }
+                    }
+                }
             }
             Note {
                 visible: core.mode === "categories" && !core.categoriesLoading && core.categories.length === 0
@@ -715,9 +730,38 @@ Item {
                     : core.query.length > 0 ? qsTr("No %1 found for \"%2\".").arg(core.mediaLabel).arg(core.query)
                     : qsTr("No %1 found.").arg(core.mediaLabel)
             }
-            // The first page, then each next one, or the rate limit's wait.
+            // The first page, then each next one, then the rate limit's wait.
+            LoadingView {
+                running: Chat.gifLoading && core.mode !== "categories" && tiles.count === 0 && !core.coolingDown
+                label: qsTr("Loading %1 %2").arg(core.providerLabel).arg(core.mediaLabel)
+                skeleton: Row {
+                    spacing: pane.gap
+                    Repeater {
+                        model: [[112, 80, 96, 112], [80, 96, 112, 80]]
+                        Column {
+                            id: tileColumn
+                            required property var modelData
+                            width: pane.colW
+                            spacing: pane.gap
+                            Repeater {
+                                model: tileColumn.modelData
+                                SkeletonBlock {
+                                    required property int modelData
+                                    variant: "tile"
+                                    width: pane.colW
+                                    height: modelData
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            LoadingView {
+                running: Chat.gifLoading && core.mode !== "categories" && tiles.count > 0 && !core.coolingDown
+                label: qsTr("Loading more %1").arg(core.mediaLabel)
+            }
             Item {
-                visible: Chat.gifLoading && core.mode !== "categories" || core.coolingDown
+                visible: core.coolingDown
                 width: parent.width
                 height: visible ? 56 : 0
                 Row {
@@ -730,9 +774,7 @@ Item {
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
                         textFormat: Text.PlainText
-                        text: core.coolingDown ? qsTr("%1 is rate limiting us. Waiting…").arg(core.providerLabel)
-                            : tiles.count > 0 ? qsTr("Loading more %1…").arg(core.mediaLabel)
-                            : qsTr("Loading %1 %2…").arg(core.providerLabel).arg(core.mediaLabel)
+                        text: qsTr("%1 is rate limiting us. Waiting…").arg(core.providerLabel)
                         color: Theme.ink3
                         font: Theme.type.captionStrong
                     }

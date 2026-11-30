@@ -53,7 +53,7 @@ Item {
     }
     LoadingRows {
         id: loading
-        visible: root.overrides.state === "idle" || root.overrides.state === "loading"
+        running: root.overrides.state === "idle" || root.overrides.state === "loading"
         label: qsTr("Loading permissions")
         rows: 3
         rowHeight: 40

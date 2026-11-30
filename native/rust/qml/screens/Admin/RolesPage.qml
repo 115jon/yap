@@ -76,7 +76,7 @@ Item {
     }
     LoadingRows {
         id: loadingRows
-        visible: root.roles.state !== "error" && root.roles.state !== "ready"
+        running: root.roles.state !== "error" && root.roles.state !== "ready"
         label: qsTr("Loading roles")
         rows: 4
         rowHeight: 48

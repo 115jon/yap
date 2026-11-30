@@ -273,7 +273,13 @@ Rectangle {
                     color: Theme.ply3
                     border.width: 1
                     border.color: Theme.line
-                    Icon { anchors.centerIn: parent; name: "loader"; size: Theme.iconLg; color: Theme.ink1 }
+                    Spinner {
+                        anchors.centerIn: parent
+                        running: root.embed.state === "loading"
+                        size: Theme.iconLg
+                        color: Theme.ink1
+                        Accessible.ignored: true
+                    }
                     Accessible.role: Accessible.Indicator
                     Accessible.name: qsTr("Loading %1").arg(root.embed.provider)
                 }
