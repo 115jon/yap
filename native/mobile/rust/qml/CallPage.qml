@@ -40,15 +40,14 @@ Rectangle {
     // A landscape phone with video up: the state and status rows give their
     // room to it (what is wrong still shows).
     readonly property bool compact: videoShown && height < 480
-    // A list keeps its rows in place when its header grows or the page
-    // turns, which would leave the video above the view.
+    // A list keeps its rows in place when its header or itself grows, which
+    // would leave the video above the view. Both change in steps (the rows
+    // above go, then the tile's cap), so each step asks; not under a finger.
     function showVideo() {
-        if (videoShown)
+        if (videoShown && !roster.moving)
             Qt.callLater(roster.positionViewAtBeginning)
     }
     onVideoShownChanged: showVideo()
-    onWidthChanged: showVideo()
-    onHeightChanged: showVideo()
     // A DM call (Yap.Ui's model): ours ringing them, or one we are in.
     DmCallModel {
         id: dmCall
@@ -370,6 +369,7 @@ Rectangle {
 
     PlatformList {
         id: roster
+        onHeightChanged: root.showVideo()
         anchors.top: trouble.bottom
         anchors.bottom: dock.top
         // Listen Together's bar lies over the dock's edge: never over a row
@@ -387,6 +387,7 @@ Rectangle {
             readonly property bool hasVideo: callVideo.count > 0
             width: roster.width
             height: hasVideo ? callVideo.height + 12 : 0
+            onHeightChanged: root.showVideo()
             // The page reads this for its notes (root.videoShown).
             Binding {
                 target: root
