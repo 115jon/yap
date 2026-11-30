@@ -72,7 +72,9 @@ private:
 
 // `image://videoposter/<percent-encoded url>`: the first frame, scaled to
 // the requested size (the chat's box in device pixels), on a pool of two
-// threads (each grab holds a hardware decoder while it runs).
+// threads (each grab holds a hardware decoder while it runs). It always
+// answers: a grab ends within 15 s of its turn, and waits a minute for it at
+// most.
 class VideoPosterProvider : public QQuickAsyncImageProvider
 {
 public:

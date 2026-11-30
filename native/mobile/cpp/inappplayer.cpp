@@ -25,6 +25,11 @@ constexpr int kReady = 1;
 constexpr int kFailed = 2;
 constexpr int kFullScreen = 3;
 constexpr int kWindowed = 4;
+
+// Its drags' phases.
+constexpr int kDragBegan = 1;
+constexpr int kDragMoved = 2;
+constexpr int kDragEnded = 3;
 #endif
 
 // GUI thread only: the players by the id each play took.
@@ -62,6 +67,14 @@ void jniEvent(JNIEnv*, jclass, jlong id, jint event)
   }, Qt::QueuedConnection);
 }
 
+void jniDrag(JNIEnv*, jclass, jlong id, jint phase, jfloat a, jfloat b, jfloat c)
+{
+  QMetaObject::invokeMethod(qApp, [id, phase, a, b, c] {
+    if (InAppPlayer* player = players().value(qint64(id)))
+      player->onDrag(qint64(id), int(phase), a, b, c);
+  }, Qt::QueuedConnection);
+}
+
 void registerNatives()
 {
   static bool done = false;
@@ -71,6 +84,7 @@ void registerNatives()
   const JNINativeMethod methods[] = {
     { "nativeViewMade", "(JLandroid/view/View;)V", reinterpret_cast<void*>(jniViewMade) },
     { "nativeEvent", "(JI)V", reinterpret_cast<void*>(jniEvent) },
+    { "nativeDrag", "(JIFFF)V", reinterpret_cast<void*>(jniDrag) },
   };
   QJniEnvironment env;
   if (!env.registerNativeMethods(kShim, methods, std::size(methods)))
@@ -207,6 +221,7 @@ void InAppPlayer::stop()
   const qint64 id = m_id;
   m_id = 0;
   players().remove(id);
+  endDrag(0, true);
   // Qt takes the view off its window first (posted to Android's main
   // thread), then Java releases the player after it.
   dropWindow();
@@ -262,12 +277,14 @@ void InAppPlayer::onEvent(qint64 id, int event)
     break;
   case kFailed: {
     // The view is dead or never came: off the window.
+    endDrag(0, true);
     dropWindow();
     setFullScreen(false);
     setState(Failed);
     break;
   }
   case kFullScreen:
+    endDrag(0, true);
     setFullScreen(true);
     break;
   case kWindowed:
@@ -277,7 +294,40 @@ void InAppPlayer::onEvent(qint64 id, int event)
     break;
   }
 }
+
+void InAppPlayer::onDrag(qint64 id, int phase, qreal a, qreal b, qreal c)
+{
+  if (id != m_id)
+    return;
+  const qreal dpr = m_window ? m_window->devicePixelRatio() : qGuiApp->devicePixelRatio();
+  switch (phase) {
+  case kDragBegan:
+    if (m_dragging || m_fullScreen)
+      break;
+    m_dragging = true;
+    emit dragBegan(a / dpr, b / dpr, c / dpr);
+    break;
+  case kDragMoved:
+    if (m_dragging)
+      emit dragMoved(a / dpr);
+    break;
+  case kDragEnded:
+    endDrag(a / dpr, false);
+    break;
+  default:
+    endDrag(0, true);
+    break;
+  }
+}
 #endif
+
+void InAppPlayer::endDrag(qreal velocity, bool cancelled)
+{
+  if (!m_dragging)
+    return;
+  m_dragging = false;
+  emit dragEnded(velocity, cancelled);
+}
 
 void InAppPlayer::setState(State state)
 {

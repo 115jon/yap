@@ -421,8 +421,9 @@ Item {
 
             Spinner {
                 anchors.centerIn: parent
-                // Not over a picture that is up while its sharper copy loads.
-                running: page.status === Image.Loading && (page.animated || picture.implicitWidth === 0)
+                // Not over a picture that is up while its sharper copy loads,
+                // nor on a video: its disc plays it, poster or not.
+                running: !page.video && page.status === Image.Loading && (page.animated || picture.implicitWidth === 0)
                 onMedia: true
             }
             Column {

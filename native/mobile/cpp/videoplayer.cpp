@@ -3,8 +3,8 @@
 #include "videoplayer.h"
 
 #include <QtCore/QPointer>
-#include <QtCore/QRunnable>
 #include <QtCore/QThreadPool>
+#include <QtCore/QTimer>
 #include <QtCore/QUrl>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QImage>
@@ -14,6 +14,7 @@
 #include <future>
 #include <iterator>
 #include <memory>
+#include <mutex>
 #include <utility>
 
 #ifdef Q_OS_ANDROID
@@ -58,8 +59,9 @@ QString resolveBlocking(const QString& url)
   const QByteArray utf8 = url.toUtf8();
   yap_media_playable(utf8.constData(), size_t(utf8.size()), playableDone,
                      new Pending{ [answer](const QString& playable) { answer->set_value(playable); } });
-  // The grant request has its own timeouts; this only bounds a stuck one.
-  if (result.wait_for(std::chrono::seconds(30)) != std::future_status::ready)
+  // The grant request has its own timeouts; this only bounds a slow one
+  // (its grant is kept, for a later grab).
+  if (result.wait_for(std::chrono::seconds(8)) != std::future_status::ready)
     return {};
   return result.get();
 }
@@ -228,6 +230,13 @@ void VideoPlayer::setAudio(const QString& source, AudioState state)
 
 namespace {
 
+// A grab may wait this long for its turn, then run this long (its reads end
+// at 10 s, MediaShim.POSTER_MS; the rest is the grant and the decoder).
+constexpr int kQueueMs = 60000;
+constexpr int kGrabMs = 15000;
+// Grabs told to stop that have not yet, past which no thread is lent.
+constexpr int kMostStuck = 4;
+
 // Two grabs at once: each holds a hardware decoder and a connection.
 QThreadPool* posterPool()
 {
@@ -240,56 +249,174 @@ QThreadPool* posterPool()
   return pool;
 }
 
+class PosterResponse;
+
+// One grab, shared by its response (the image reader's thread) and the
+// pool thread that runs it: either may be gone before the other.
+struct Grab
+{
+  qint64 id = 0;
+  QString url;
+  QSize size;
+  std::atomic<bool> dropped{ false };
+  // The rest under the lock.
+  std::mutex lock;
+  PosterResponse* response = nullptr;
+  QImage image;
+  bool running = false;
+  // Another thread was lent to the pool in its place.
+  bool lent = false;
+};
+
+std::atomic<qint64> g_nextGrab{ 0 };
+std::atomic<int> g_stuck{ 0 };
+
+// Answers on its own thread, where a timer also answers for a grab that
+// does not come back: grabs without a limit filled the pool, and every
+// picture queued behind them loaded for ever.
 class PosterResponse : public QQuickImageResponse
 {
 public:
+  explicit PosterResponse(std::shared_ptr<Grab> grab)
+    : m_grab(std::move(grab))
+    , m_timer(new QTimer(this))
+  {
+    m_grab->response = this;
+    m_timer->setSingleShot(true);
+    connect(m_timer, &QTimer::timeout, this, [this] {
+      drop();
+      finish();
+    });
+    m_timer->start(kQueueMs);
+  }
+  ~PosterResponse() override
+  {
+    {
+      const std::lock_guard<std::mutex> held(m_grab->lock);
+      m_grab->response = nullptr;
+    }
+    drop();
+  }
+
   QQuickTextureFactory* textureFactory() const override
   {
     return QQuickTextureFactory::textureFactoryForImage(m_image);
   }
-  QString errorString() const override { return m_error; }
-  void cancel() override { m_cancelled.store(true); }
-
-  void run(const QString& url, QSize size)
+  QString errorString() const override
   {
-    if (!m_cancelled.load())
-      grab(url, size);
-    if (m_image.isNull() && m_error.isEmpty())
-      m_error = QStringLiteral("no poster");
-    emit finished();
+    return m_image.isNull() ? QStringLiteral("no poster") : QString();
+  }
+
+  // Scrolled away: its slot goes to the next one.
+  void cancel() override
+  {
+    drop();
+    postFinished();
+  }
+
+  // From any thread that keeps it alive (the pool's, under the grab's lock).
+  void postStarted()
+  {
+    QMetaObject::invokeMethod(this, [this] {
+      if (!m_done)
+        m_timer->start(kGrabMs);
+    }, Qt::QueuedConnection);
+  }
+  void postFinished()
+  {
+    QMetaObject::invokeMethod(this, [this] { finish(); }, Qt::QueuedConnection);
   }
 
 private:
-  void grab(const QString& url, QSize size)
+  void finish()
   {
+    if (m_done)
+      return;
+    m_done = true;
+    m_timer->stop();
+    {
+      const std::lock_guard<std::mutex> held(m_grab->lock);
+      m_image = m_grab->image;
+    }
+    // The last thing it does: the engine deletes it.
+    emit finished();
+  }
+
+  // Ends the grab. One that still runs lends its thread to the next until
+  // it comes back (a decoder that hangs never does).
+  void drop()
+  {
+    if (m_grab->dropped.exchange(true))
+      return;
+    {
+      const std::lock_guard<std::mutex> held(m_grab->lock);
+      if (!m_grab->running)
+        return;
+      if (g_stuck.fetch_add(1) < kMostStuck) {
+        m_grab->lent = true;
+        posterPool()->releaseThread();
+      } else {
+        g_stuck.fetch_sub(1);
+      }
+    }
 #ifdef Q_OS_ANDROID
-    const QString playable = isWeb(url) ? resolveBlocking(url) : QString();
-    if (playable.isEmpty() || m_cancelled.load())
-      return;
-    // Without a size: a chat box's worth.
-    const int w = size.width() > 0 ? size.width() : 960;
-    const int h = size.height() > 0 ? size.height() : 960;
-    QJniObject bytes = QJniObject::callStaticObjectMethod(
-      kShim, "poster", "(Ljava/lang/String;II)[B", QJniObject::fromString(playable).object<jstring>(), jint(w),
-      jint(h));
-    if (!bytes.isValid())
-      return;
-    QJniEnvironment env;
-    auto array = bytes.object<jbyteArray>();
-    const jsize len = env->GetArrayLength(array);
-    QByteArray jpeg(len, Qt::Uninitialized);
-    env->GetByteArrayRegion(array, 0, len, reinterpret_cast<jbyte*>(jpeg.data()));
-    m_image = QImage::fromData(jpeg, "JPEG");
-#else
-    Q_UNUSED(url);
-    Q_UNUSED(size);
+    QJniObject::callStaticMethod<void>(kShim, "cancelPoster", "(J)V", jlong(m_grab->id));
 #endif
   }
 
+  std::shared_ptr<Grab> m_grab;
+  QTimer* m_timer;
   QImage m_image;
-  QString m_error;
-  std::atomic<bool> m_cancelled{ false };
+  bool m_done = false;
 };
+
+QImage grabFrame(const Grab& grab)
+{
+#ifdef Q_OS_ANDROID
+  const QString playable = isWeb(grab.url) ? resolveBlocking(grab.url) : QString();
+  if (playable.isEmpty() || grab.dropped.load())
+    return {};
+  // Without a size: a chat box's worth.
+  const int w = grab.size.width() > 0 ? grab.size.width() : 960;
+  const int h = grab.size.height() > 0 ? grab.size.height() : 960;
+  QJniObject bytes = QJniObject::callStaticObjectMethod(
+    kShim, "poster", "(JLjava/lang/String;II)[B", jlong(grab.id),
+    QJniObject::fromString(playable).object<jstring>(), jint(w), jint(h));
+  if (!bytes.isValid())
+    return {};
+  QJniEnvironment env;
+  auto array = bytes.object<jbyteArray>();
+  const jsize len = env->GetArrayLength(array);
+  QByteArray jpeg(len, Qt::Uninitialized);
+  env->GetByteArrayRegion(array, 0, len, reinterpret_cast<jbyte*>(jpeg.data()));
+  return QImage::fromData(jpeg, "JPEG");
+#else
+  Q_UNUSED(grab);
+  return {};
+#endif
+}
+
+void runGrab(const std::shared_ptr<Grab>& grab)
+{
+  {
+    const std::lock_guard<std::mutex> held(grab->lock);
+    if (grab->dropped.load() || !grab->response)
+      return;
+    grab->running = true;
+    grab->response->postStarted();
+  }
+  QImage image = grabFrame(*grab);
+  const std::lock_guard<std::mutex> held(grab->lock);
+  grab->running = false;
+  if (grab->lent) {
+    // Takes the lent thread back.
+    posterPool()->reserveThread();
+    g_stuck.fetch_sub(1);
+  }
+  grab->image = std::move(image);
+  if (grab->response)
+    grab->response->postFinished();
+}
 
 } // namespace
 
@@ -298,11 +425,12 @@ VideoPosterProvider::~VideoPosterProvider() = default;
 
 QQuickImageResponse* VideoPosterProvider::requestImageResponse(const QString& id, const QSize& requestedSize)
 {
-  auto* response = new PosterResponse;
+  auto grab = std::make_shared<Grab>();
+  grab->id = ++g_nextGrab;
   // The id is the URL, percent-encoded by the QML (encodeURIComponent).
-  const QString url = QUrl::fromPercentEncoding(id.toUtf8());
-  // The engine deletes the response only after finished(), which run()
-  // emits last.
-  posterPool()->start([response, url, requestedSize] { response->run(url, requestedSize); });
+  grab->url = QUrl::fromPercentEncoding(id.toUtf8());
+  grab->size = requestedSize;
+  auto* response = new PosterResponse(grab);
+  posterPool()->start([grab] { runGrab(grab); });
   return response;
 }

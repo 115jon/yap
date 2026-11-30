@@ -8,8 +8,10 @@ import Yap.Ui
 // the player (InAppPlayer, cpp/inappplayer.h): Media3's PlayerView with its
 // own controls, or a WebView framing the player page as the desktop does.
 // Its view sits over the sheet's stage and moves with the sheet; back and a
-// drag on the handle close it like any sheet (a drag on the player is the
-// player's own), and closing it releases the player.
+// drag on the handle close it like any sheet, and closing it releases the
+// player. A vertical drag on the player moves the sheet too: the view takes
+// every touch there, so Android tells it apart and reports it
+// (media/SheetDragFrame.java).
 //
 // - The stage takes the media's shape across the sheet, never taller than
 //   the sheet shows at rest, so none of it hangs under the fold.
@@ -86,6 +88,9 @@ BottomSheet {
 
     InAppPlayer {
         id: player
+        onDragBegan: (at, press, threshold) => sheet.outerDragBegan(at, press, threshold)
+        onDragMoved: at => sheet.outerDragMoved(at)
+        onDragEnded: (velocity, cancelled) => sheet.outerDragEnded(velocity, cancelled)
         onStateChanged: {
             if (state === InAppPlayer.Ready)
                 sheet.played = true

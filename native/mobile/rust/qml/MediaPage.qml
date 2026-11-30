@@ -10,9 +10,11 @@ import Yap.Ui
 // conversation over "Media, links and files"; the Segmented rail under it
 // picks the tab, each loaded afresh as it shows.
 // - Media: a three-column grid of square tiles (pictures, a video's poster
-//   under the play disc, a GIF's still with its mark); a tap opens the
-//   viewer at that tile with every item (a video plays from there). A long
-//   press offers View and Jump to message.
+//   under the play disc, a GIF's still with its mark). A tap on a video
+//   plays it in the chat's player sheet (MediaLink), over this page; on a
+//   picture it opens the viewer there, which pages through every item,
+//   videos too, as the chat's does. A long press offers Play or View and
+//   Jump to message.
 // - Links: a row per message, the poster, when, then each link in accent
 //   ink; a tap opens the link (one of ours opens here), a long press
 //   offers Open, Copy, Share and Jump to message.
@@ -74,8 +76,24 @@ Rectangle {
             Qt.openUrlExternally(url)
     }
 
+    // The videos' shapes, from their posters as they load, by URL: the
+    // sheet opens at the video's own.
+    property var shapes: ({})
     function openMedia(index) {
+        const row = core.rows[index]
+        if (!row)
+            return
         Native.haptic(Native.Tick)
+        if (row.video === true && Player.available && core.isWeb(row.url)) {
+            MediaLink.playVideo({
+                source: row.url,
+                loop: row.gif === true,
+                title: row.name,
+                aspect: root.shapes[row.url] ?? 0,
+                link: row.url
+            })
+            return
+        }
         viewer.show(core.viewerItems(), index)
     }
 
@@ -246,16 +264,20 @@ Rectangle {
                     fillMode: Image.PreserveAspectCrop
                     asynchronous: true
                     Accessible.ignored: true
+                    onStatusChanged: if (tile.video && status === Image.Ready && implicitHeight > 0)
+                        root.shapes[tile.modelData.url] = implicitWidth / implicitHeight
                 }
-                // Loading: the spinner on tint-1; failed: the broken glyph.
+                // A picture loading: the spinner on tint-1; failed: the
+                // broken glyph. A video plays before its poster is in, and
+                // without one: the disc alone.
                 Spinner {
                     anchors.centerIn: parent
                     size: Theme.iconSm
-                    running: tile.still.length > 0 && picture.status === Image.Loading
+                    running: !tile.video && tile.still.length > 0 && picture.status === Image.Loading
                 }
                 Icon {
                     anchors.centerIn: parent
-                    visible: picture.status === Image.Error
+                    visible: !tile.video && picture.status === Image.Error
                     name: "imageBroken"
                     size: Theme.iconLg
                     color: Theme.ink3

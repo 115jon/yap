@@ -418,12 +418,14 @@ in Java (`android/src/dev/yap/qtproto/media`, Media3 1.8 in
   clip on repeat. The view is Android's, shown through Qt's foreign window
   (`QWindow::fromWinId`, QML's `WindowContainer`; `InAppPlayer`,
   `cpp/inappplayer.h`, and `media/InAppPlayers.java`), so it moves with the
-  sheet, and back or a drag on the handle closes the sheet and releases
+  sheet, and back or a drag on the handle or the video itself
+  (`media/SheetDragFrame.java`) closes the sheet and releases
   the player. Its full-screen key plays it in `PlayerActivity` from there
   (released in the background and made again where it was on return), and
   the sheet goes on from where full screen left it. In the chat a video is
   a poster: the card's, or the file's first frame from
-  `MediaMetadataRetriever` (`image://videoposter/<url>`, two grabs at a
+  `MediaMetadataRetriever` reading through `media/PosterSource.java`, which
+  has a deadline and a budget (`image://videoposter/<url>`, two grabs at a
   time, kept in memory only), so nothing in the list holds a decoder or a
   connection;
 - a web embed's player (YouTube, Spotify, TikTok's own player, X,
