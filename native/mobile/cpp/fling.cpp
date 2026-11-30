@@ -92,6 +92,23 @@ protected:
   {
     switch (event->type()) {
     case QEvent::TouchBegin:
+    case QEvent::TouchUpdate:
+    case QEvent::TouchEnd:
+    case QEvent::TouchCancel:
+      TouchInput::instance()->touched(double(static_cast<QTouchEvent*>(event)->timestamp()));
+      break;
+    default:
+      break;
+    }
+    if (event->type() == QEvent::TouchBegin) {
+      auto* touch = static_cast<QTouchEvent*>(event);
+      if (touch->pointCount() > 0)
+        TouchInput::instance()->down(touch->point(0).scenePosition());
+    } else if (event->type() == QEvent::TouchEnd || event->type() == QEvent::TouchCancel) {
+      TouchInput::instance()->up();
+    }
+    switch (event->type()) {
+    case QEvent::TouchBegin:
       m_described = false;
       ++m_touches;
       break;
@@ -198,6 +215,8 @@ private:
     const Lift lift = take();
     if (event->pointCount() != 1)
       return;
+    if (lift.valid)
+      TouchInput::instance()->lift(QPointF(lift.x, lift.y));
     // The last move may still wait for the next frame (Qt hands one move
     // per frame to the items): it goes out first, as Qt sends it before
     // the lift anyway, so the drag it may start is seen here.
@@ -304,6 +323,24 @@ private:
 };
 
 } // namespace
+
+TouchInput* TouchInput::instance()
+{
+  static TouchInput touch;
+  return &touch;
+}
+
+void TouchInput::touched(double time)
+{
+  m_time = time;
+  m_lifted = false;
+}
+
+void TouchInput::lift(QPointF velocity)
+{
+  m_lifted = true;
+  m_velocity = velocity;
+}
 
 void installFling(QQuickWindow* window)
 {

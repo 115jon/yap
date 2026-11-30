@@ -129,6 +129,8 @@ int main(int argc, char* argv[])
   qmlRegisterSingletonInstance("Yap.Chrome", 1, 0, "DesktopShell", shell);
   auto* native = new Native(&app);
   qmlRegisterSingletonInstance("Yap.Mobile", 1, 0, "Native", native);
+  // The last touch, for the drags that settle at its speed (fling.h).
+  qmlRegisterSingletonInstance("Yap.Mobile", 1, 0, "TouchInput", TouchInput::instance());
   // What TalkBack reaches while a sheet is up (a11y.h).
   installA11y();
   // Call video (seams/VideoSurface.qml draws with it). The hub is made here,

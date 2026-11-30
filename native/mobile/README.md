@@ -166,12 +166,16 @@ travel; a list that started scrolling first keeps its touch. `DragHandler`
 has no direction of its own, so a `PointHandler` beside it reads which way
 the touch set off (at 6dp) and switches the pan off until the finger lifts
 when it is the wrong way: from the chat only a rightward drag pans, from the
-drawer only a leftward one. On release a
-flick over 500dp/s decides the page, otherwise 35% of the way does, and
-DESIGN's panel spring finishes the move: critically damped (stiffness 360,
-no overshoot), about 250ms, started at the finger's velocity. Qt's
+drawer only a leftward one. On release the
+page the lift's speed carries it past 35% of the way to is picked (a flick
+over 500dp/s always goes on its way), and DESIGN's panel spring finishes the
+move. Bottom sheets and the image viewer's swipe drag and settle the same
+way: `DragSettle.qml`, on the numbers in `drag.mjs` (tested by Vitest,
+`drag.test.ts`). A drag's threshold moves nothing, the lift's speed is
+Android's own (`TouchInput`, `cpp/fling.h`), and the spring is critically
+damped, over within 300ms and takes a finger at any frame. Qt's
 `SpringAnimation` cannot start from a velocity, so the spring is a
-`FrameAnimation` integrator. Under Remove animations the page lands at
+`FrameAnimation`. Under Remove animations the page lands at
 once.
 
 | Width         | Layout                                                                                 |
