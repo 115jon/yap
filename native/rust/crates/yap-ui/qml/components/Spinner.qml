@@ -28,6 +28,7 @@ Item {
         if (held === turning)
             return
         held = turning
+        SpinnerClock.turn = Theme.durSpin
         SpinnerClock.hold(held)
     }
     onTurningChanged: sync()
