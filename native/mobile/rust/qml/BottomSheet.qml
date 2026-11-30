@@ -55,6 +55,7 @@ FocusScope {
             return
         closing = false
         thrown = false
+        listPulls = false
         back = 0
         up = true
         Qt.inputMethod.hide()
@@ -75,6 +76,7 @@ FocusScope {
             return
         closing = true
         thrown = byDrag
+        listPulls = false
         detent = 0
         Native.popBackLayer(sheet)
         Native.releaseDarkBars(sheet)
@@ -180,9 +182,11 @@ FocusScope {
     function caught() {
         if (!closing)
             return
+        // First: a layer that steps back over the sheet's (SoundboardSheet's)
+        // is pushed when `closing` clears, and must end up above it.
+        Native.pushBackLayer(sheet)
         closing = false
         thrown = false
-        Native.pushBackLayer(sheet)
         if (darkBars)
             Native.holdDarkBars(sheet)
     }

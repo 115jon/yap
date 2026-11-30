@@ -12,7 +12,8 @@ import "drag.mjs" as Drag
 // - The spring (drag.mjs) is critically damped, starts at the finger's speed
 //   and is over within 300 ms; a new target keeps the speed it has.
 // - The lift's speed is Android's own reading of the touch (TouchInput, from
-//   its samples' times), else the slope of the last samples.
+//   its samples' times), else the slope of the last samples (on the wall
+//   clock for a drag no touch event carried: a mouse, a stylus).
 // - Under reduced motion it is at its target at once.
 FrameAnimation {
     id: motion
@@ -39,6 +40,8 @@ FrameAnimation {
 
     property var samples: []
     property real origin: 0
+    // TouchInput's clock when the drag began.
+    property real touchStart: 0
     property real base: 0
     property real dragLow: 0
     property real dragHigh: 0
@@ -71,6 +74,7 @@ FrameAnimation {
         waiting = false
         velocity = 0
         held = true
+        touchStart = TouchInput.time()
         // Where it is now is where it sets off from, whatever the ends.
         dragLow = Math.min(low, position)
         dragHigh = position > high + give * 0.9 ? position : high
@@ -82,7 +86,7 @@ FrameAnimation {
     function follow(now) {
         if (!held)
             return
-        samples.push({ t: TouchInput.time(), at: now })
+        samples.push({ t: TouchInput.time(), w: Date.now(), at: now })
         if (samples.length > 64)
             samples.shift()
         position = Drag.bound(base + direction * (now - origin), dragLow, dragHigh, give)
@@ -90,9 +94,9 @@ FrameAnimation {
     // The drag is over: its speed, in the position's direction. Still held,
     // until its owner says where it goes.
     function release() {
-        const finger = TouchInput.lifted()
-            ? (vertical ? TouchInput.velocity().y : TouchInput.velocity().x)
-            : Drag.velocity(samples, TouchInput.time())
+        const lift = TouchInput.lifted() ? TouchInput.velocity() : null
+        const finger = Drag.liftSpeed(samples, touchStart, TouchInput.time(), Date.now(),
+                                      lift === null ? null : vertical ? lift.y : lift.x)
         const speed = finger * direction
         // At an end, or past it, it does not go on outward.
         released = (position >= dragHigh && speed > 0) || (position <= dragLow && speed < 0) ? 0 : speed

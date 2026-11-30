@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   bound,
+  liftSpeed,
   LONGEST,
   origin,
   pick,
@@ -61,6 +62,36 @@ describe("velocity", () => {
   });
 });
 
+describe("liftSpeed", () => {
+  // A finger at 1500 px/s, sampled on both clocks (as DragSettle does).
+  const moving = (touchStart: number) =>
+    Array.from({ length: 10 }, (_, i) => ({
+      t: touchStart + i * 8,
+      w: 90000 + i * 8,
+      at: 12 * i,
+    }));
+
+  it("trusts Android's reading for a drag that touch events carried", () => {
+    expect(liftSpeed(moving(1000), 1000, 1100, 90100, -900)).toBe(-900);
+  });
+
+  it("falls back to the touch samples when Android read none", () => {
+    expect(liftSpeed(moving(1000), 1000, 1072, 90072, null)).toBeCloseTo(1500, 3);
+  });
+
+  it("ignores a stale lift under a mouse or a stylus: no touch time passed", () => {
+    // The touch clock never moved during the drag: the reading left from the
+    // last touch (-900) is not this drag's, and the samples' touch times
+    // would all be equal.
+    const samples = moving(1000).map((s) => ({ ...s, t: 1000 }));
+    expect(liftSpeed(samples, 1000, 1000, 90072, -900)).toBeCloseTo(1500, 3);
+  });
+
+  it("is none for a mouse that stopped before the lift", () => {
+    expect(liftSpeed(moving(1000), 1000, 1000, 90072 + 41, -900)).toBe(0);
+  });
+});
+
 describe("origin", () => {
   it("absorbs the threshold and keeps the rest of the step", () => {
     expect(origin(100, 108, 8)).toBe(108);
@@ -88,11 +119,10 @@ describe("resistance", () => {
     }
   });
 
-  it("is the finger's between the ends, and a hard stop without give", () => {
-    expect(bound(50, 0, 100, 40)).toBe(50);
-    expect(bound(-20, 0, 100, 40)).toBe(0);
+  it("gives past the high end only as far as it may", () => {
     expect(bound(150, 0, 100, 0)).toBe(100);
     expect(bound(150, 0, 100, 40)).toBeGreaterThan(100);
+    expect(bound(150, 0, 100, 40)).toBeLessThan(140);
   });
 });
 

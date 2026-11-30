@@ -147,6 +147,8 @@ Rectangle {
         // As the chat's list: still under a sheet (its long press leaves
         // the list pressed, which then took the sheet's drags).
         interactive: !actions.shown
+        // Under the viewer nothing takes a touch (see ChatPage's list).
+        enabled: !viewer.shown
         // As the chat's list: a row has its height before it is placed.
         reuseItems: false
         bottomMargin: 8

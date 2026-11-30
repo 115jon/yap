@@ -39,6 +39,22 @@ export function velocity(samples, now) {
   return spread > 0 ? ((n * tat - t * at) / spread) * 1000 : 0;
 }
 
+// The finger's speed at a lift. Android's reading (`android`, null for
+// none) belongs to a drag that touch events carried: `since` is the touch
+// clock when the drag began, `touchNow` its reading at the lift, and they
+// differ only if a touch event came in between. A mouse or a stylus
+// delivers none, and the reading left over from the last touch is not
+// theirs: its samples are read on the wall clock (`w`) instead.
+export function liftSpeed(samples, since, touchNow, wallNow, android) {
+  if (touchNow === since) {
+    return velocity(
+      samples.map((sample) => ({ t: sample.w, at: sample.at })),
+      wallNow,
+    );
+  }
+  return android !== null ? android : velocity(samples, touchNow);
+}
+
 // Where a drag counts from: its threshold's travel moves nothing, what the
 // finger went past it does (a frame's step often lands well past it).
 export function origin(press, now, threshold) {

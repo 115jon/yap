@@ -159,7 +159,10 @@ Item {
     visible: shown
     // TalkBack reads only the viewer while it is up (cpp/a11y.h).
     A11y.modal: shown
-    enabled: shown && !exit.running
+    // Enabled all the way out: a disabled viewer lets the touch fall to the
+    // chat under it. Its list and bar are off from the moment it leaves
+    // (a thrown picture is not caught).
+    enabled: shown
 
     // In: the scrim fades and the picture grows from 0.94 (dur-3).
     NumberAnimation {
@@ -191,7 +194,7 @@ Item {
         low: -root.height
         high: root.height
         // A finger down on a picture on its way back stops it there.
-        surface: root.enabled && !root.zoomed ? root : null
+        surface: root.shown && !exit.running && !root.zoomed ? root : null
     }
     // The swipe is over: away past 120 px (where its speed carries it), or
     // back; a swipe something took away goes back.
@@ -222,6 +225,7 @@ Item {
     ListView {
         id: pager
         anchors.fill: parent
+        enabled: !exit.running
         orientation: ListView.Horizontal
         snapMode: ListView.SnapOneItem
         highlightRangeMode: ListView.StrictlyEnforceRange
@@ -465,6 +469,7 @@ Item {
     // the white keys read on any picture.
     Item {
         id: bar
+        enabled: !exit.running
         width: parent.width
         height: SafeArea.margins.top + 56
         opacity: (root.chrome ? 1 : 0) * root.enter * (1 - root.dragFraction)
