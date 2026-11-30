@@ -393,8 +393,13 @@ Rectangle {
                             samples.shift()
                         root.dragBy(activeTranslation.x)
                     }
+                    // Its drag holds the list still.
+                    property bool holding: false
                     onCanceled: lost = true
                     onActiveChanged: {
+                        // Set here, not bound: a binding that read `interactive`
+                        // would loop with the hold below.
+                        holding = active && root.clipTo !== null && "interactive" in root.clipTo
                         if (active) {
                             lost = false
                             samples = []
@@ -433,8 +438,7 @@ Rectangle {
                 // message's swipe to reply), whatever the finger drifts.
                 Binding {
                     target: root.clipTo
-                    // `in`, not a read: reading what this sets would be a loop.
-                    when: swipe.active && root.clipTo !== null && "interactive" in root.clipTo
+                    when: swipe.holding
                     property: "interactive"
                     value: false
                     restoreMode: Binding.RestoreBindingOrValue
