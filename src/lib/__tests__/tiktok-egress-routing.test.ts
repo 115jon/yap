@@ -168,6 +168,25 @@ describe("player API and page", () => {
     },
   );
 
+  it("retries a refused player API through the proxy for a photo post too, before asking the page", async () => {
+    const photoUrl =
+      "https://www.tiktok.com/@scout2015/photo/6718335390845095301";
+    const net = stubTikTokNetwork({
+      direct: {
+        player: () => new Response("Not Found", { status: 404 }),
+        page: () => htmlResponse(TIKTOK_FIXTURES.pageLive),
+      },
+      egress: { player: () => jsonResponse(TIKTOK_FIXTURES.playerItems) },
+    });
+
+    const lookup = await fetchTikTokProxyLookup(photoUrl);
+
+    expect(net.count("direct", "/player/api/v1/items")).toBe(1);
+    expect(net.count("egress", "/player/api/v1/items")).toBe(1);
+    expect(net.count("direct", "www.tiktok.com/@")).toBe(0);
+    expect(lookup.metadata?.authorHandle).toBe("scout2015");
+  });
+
   it("does not use the proxy for a player API that answered", async () => {
     const net = stubTikTokNetwork({
       direct: { player: () => jsonResponse(TIKTOK_FIXTURES.playerItems) },

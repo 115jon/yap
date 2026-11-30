@@ -18,9 +18,9 @@ import {
 } from "../embed-sources";
 
 describe("the plan", () => {
-  it("asks TikTok's player API, then tnktok (hedged), then tikwm, then the page", () => {
+  it("asks TikTok's player API, then tnktok (hedged), then the page, then tikwm", () => {
     expect(TIKTOK_SOURCE_PLAN.hedged).toEqual(["player-api", "tnktok"]);
-    expect(TIKTOK_SOURCE_PLAN.then).toEqual(["tikwm", "page"]);
+    expect(TIKTOK_SOURCE_PLAN.then).toEqual(["page", "tikwm"]);
     expect(HEDGE_DELAY_MS).toBe(700);
   });
 
@@ -150,12 +150,18 @@ describe("signed-URL expiry", () => {
 });
 
 describe("service promo", () => {
-  it("drops lines that name the service or pitch it", () => {
+  it("drops lines that name the service", () => {
     expect(
       stripServicePromo(
-        "A pretty historic day\nPowered by fxTikTok\nSupport us on Ko-fi",
+        "A pretty historic day\nPowered by fxTikTok\nDonate to tnktok on Ko-fi",
       ),
     ).toBe("A pretty historic day");
+  });
+
+  it("keeps a person's own lines that use words like sponsor, advert or Patreon", () => {
+    const caption =
+      "Thanks to my sponsor!\nNew advert is live\nSupport us on Patreon\nDonate here\nClick here for the recipe";
+    expect(stripServicePromo(caption)).toBe(caption);
   });
 
   it("drops a trailing 'via' credit naming the service", () => {
@@ -187,6 +193,25 @@ describe("pages that are not posts", () => {
     undefined,
   ])("%s", (text) => {
     expect(isNotAPostText(text)).toBe(true);
+  });
+
+  it.each([
+    "I can't believe this clip is no longer available on YouTube!",
+    "❌ no spoilers please",
+    "❌ My worst take ever",
+    "Got a legal request from my landlord today lol",
+    "Create an account or log in? Not for me, I just lurk",
+    "This is a notice to all my followers",
+  ])("does not mistake the caption %s for a wall", (text) => {
+    expect(isNotAPostText(text)).toBe(false);
+  });
+
+  it("still recognises Instagram's login wall description", () => {
+    expect(
+      isNotAPostText(
+        "Create an account or log in to Instagram - A simple, fun & creative way to capture, edit & share photos, videos & messages with friends & family.",
+      ),
+    ).toBe(true);
   });
 
   it("lets a real title through", () => {

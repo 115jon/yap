@@ -79,6 +79,30 @@ describe("X: api.vxtwitter.com's 200 HTML", () => {
     expect(result.embeds.some((e) => e.unavailable)).toBe(false);
   });
 
+  it("does not tombstone when the fxtwitter mirrors answered 200 JSON with nothing readable", async () => {
+    stub((url) => {
+      if (url.startsWith("https://api.vxtwitter.com"))
+        return htmlPage("<html>gone</html>");
+      if (url.startsWith("https://api.fxtwitter.com")) return json(null);
+      return new Response("nf", { status: 404 });
+    });
+    const result = await extractAndProcessEmbedsWithStatus(X_URL);
+    expect(result.embeds.some((e) => e.unavailable)).toBe(false);
+  });
+
+  it("tombstones on vx's HTML alone when the other mirrors only said no such tweet", async () => {
+    stub((url) => {
+      if (url.startsWith("https://api.vxtwitter.com"))
+        return htmlPage("<html>gone</html>");
+      if (url.startsWith("https://api.fxtwitter.com")) {
+        return json({ code: 404, message: "NOT_FOUND" });
+      }
+      return new Response("nf", { status: 404 });
+    });
+    const result = await extractAndProcessEmbedsWithStatus(X_URL);
+    expect(result.embeds[0]).toMatchObject({ unavailable: true });
+  });
+
   it("does not tombstone while a mirror is transiently down", async () => {
     stub((url) => {
       if (url.startsWith("https://api.vxtwitter.com"))
@@ -265,6 +289,80 @@ describe("Bluesky from the public AppView", () => {
     expect(embeds[0].media?.[0]).toMatchObject({ type: "image" });
   });
 
+  it("keeps only web links on a link card: no javascript:, data: or ftp: URI", async () => {
+    const withCard = (uri: string) => {
+      hoisted.store.clear();
+      stub((url) =>
+        url.includes("resolveHandle")
+          ? json({ did: "did:plc:abc" })
+          : json({
+              posts: [
+                {
+                  ...post,
+                  embed: {
+                    $type: "app.bsky.embed.external#view",
+                    external: { uri, title: "A", description: "d" },
+                  },
+                },
+              ],
+            }),
+      );
+      return extractAndProcessEmbedsWithStatus(BSKY_URL);
+    };
+    for (const uri of [
+      "javascript:alert(1)",
+      "data:text/html,<script>1</script>",
+      "ftp://example.com/a",
+      "not a url",
+    ]) {
+      const { embeds } = await withCard(uri);
+      expect(embeds[0].externalCard).toBeUndefined();
+    }
+    const { embeds } = await withCard("https://example.com/a");
+    expect(embeds[0].externalCard).toMatchObject({
+      url: "https://example.com/a",
+      domain: "example.com",
+    });
+  });
+
+  const freshFor = () => {
+    const [entry] = [...hoisted.store.values()];
+    return (entry.value as { freshUntil: number }).freshUntil - Date.now();
+  };
+
+  it("caches the page's stand-in card only briefly when the API was down for a moment", async () => {
+    stub((url) =>
+      url.includes("public.api.bsky.app")
+        ? new Response("slow down", { status: 429 })
+        : ogPage(),
+    );
+    const { embeds } = await extractAndProcessEmbedsWithStatus(BSKY_URL);
+    expect(embeds[0].rawDescription).toBe("from the page");
+    expect(freshFor()).toBeLessThanOrEqual(2 * 60_000);
+  });
+
+  it("keeps the usual freshness for the page's card when the author hid the post", async () => {
+    stub((url) =>
+      url.includes("resolveHandle")
+        ? json({ did: "did:plc:abc" })
+        : url.includes("getPosts")
+          ? json({
+              posts: [
+                {
+                  ...post,
+                  author: {
+                    ...post.author,
+                    labels: [{ val: "!no-unauthenticated" }],
+                  },
+                },
+              ],
+            })
+          : ogPage(),
+    );
+    await extractAndProcessEmbedsWithStatus(BSKY_URL);
+    expect(freshFor()).toBeGreaterThan(60 * 60_000);
+  });
+
   it("is not unavailable when the API is rate limited: it falls back to the page", async () => {
     const calls = stub((url) =>
       url.includes("public.api.bsky.app")
@@ -276,6 +374,64 @@ describe("Bluesky from the public AppView", () => {
     const { embeds } = await extractAndProcessEmbedsWithStatus(BSKY_URL);
     expect(embeds.some((e) => e.unavailable)).toBe(false);
     expect(calls.some((u) => u.startsWith("https://bsky.app/"))).toBe(true);
+  });
+});
+
+describe("Instagram's 'gone' against a file only kkinstagram had", () => {
+  const IG_URL = "https://www.instagram.com/p/DSW8Xx6jTQn/";
+  const gone = (url: string) =>
+    url.includes("oembed")
+      ? json({ message: "gone" }, 404)
+      : new Response("nf", { status: 404 });
+  const kkFile = {
+    videoUrl: "https://scontent.cdninstagram.com/v.mp4",
+    thumbnailUrl: null,
+    title: null,
+    durationSeconds: null,
+    media: [
+      {
+        type: "video",
+        url: "https://scontent.cdninstagram.com/v.mp4",
+        contentType: "video/mp4",
+      },
+    ],
+  };
+
+  it("is unavailable when oEmbed says 404 and the media came from kk alone", async () => {
+    hoisted.resolveInstagramVideoMetadataMock.mockResolvedValue({
+      ...kkFile,
+      mediaFromKkOnly: true,
+    });
+    stub(gone);
+    const { embeds } = await extractAndProcessEmbedsWithStatus(IG_URL);
+    expect(embeds[0]).toMatchObject({ unavailable: true });
+    expect(embeds[0].video).toBeUndefined();
+  });
+
+  it("still shows media Instagram's own pages described, whatever oEmbed says", async () => {
+    hoisted.resolveInstagramVideoMetadataMock.mockResolvedValue(kkFile);
+    stub(gone);
+    const { embeds } = await extractAndProcessEmbedsWithStatus(IG_URL);
+    expect(embeds[0].unavailable).toBeFalsy();
+    expect(embeds[0].video?.url).toBe(
+      "https://scontent.cdninstagram.com/v.mp4",
+    );
+  });
+
+  it("shows kk's file when oEmbed did not say gone", async () => {
+    hoisted.resolveInstagramVideoMetadataMock.mockResolvedValue({
+      ...kkFile,
+      mediaFromKkOnly: true,
+    });
+    stub((url) =>
+      url.includes("oembed")
+        ? new Response("busy", { status: 503 })
+        : new Response("nf", { status: 404 }),
+    );
+    const { embeds } = await extractAndProcessEmbedsWithStatus(IG_URL);
+    expect(embeds[0].video?.url).toBe(
+      "https://scontent.cdninstagram.com/v.mp4",
+    );
   });
 });
 
@@ -315,6 +471,33 @@ describe("embed cache lifetime", () => {
     const ttls = await run(20 * 60_000);
     expect(ttls.length).toBeGreaterThan(0);
     for (const ttl of ttls) expect(ttl).toBeLessThanOrEqual(15 * 60);
+  });
+
+  it("does not write an embed whose signature leaves under a minute, which KV would refuse", async () => {
+    // 30 s past the 5 minute margin.
+    await run(5 * 60_000 + 30_000);
+    expect(hoisted.store.size).toBe(0);
+  });
+
+  it("is bounded by media URLs only, not by what a post's text says", async () => {
+    stub((url) =>
+      url.includes("resolveHandle")
+        ? json({ did: "did:plc:abc" })
+        : json({
+            posts: [
+              {
+                uri: "at://did:plc:abc/app.bsky.feed.post/3kabcdefghij",
+                author: { handle: "alice.bsky.social", displayName: "Alice" },
+                record: {
+                  text: "see https://x.example/a.jpg?x-expires=1000000000&oe=00000001 for the old link",
+                },
+              },
+            ],
+          }),
+    );
+    await extractAndProcessEmbedsWithStatus(BSKY_URL);
+    const [entry] = [...hoisted.store.values()];
+    expect(entry?.ttl).toBeGreaterThan(24 * 60 * 60);
   });
 
   it("does not store an embed whose signature has already lapsed", async () => {

@@ -103,13 +103,18 @@ export const GET = async ({ request }: any) => {
     resolveError = error;
   }
 
-  if (hasInstagramContent(result)) {
+  // kkinstagram serves cached files for posts that are gone: its file alone
+  // does not outrank Instagram's own answer.
+  const trusted =
+    !result?.mediaFromKkOnly || !(await isInstagramPostGone(canonicalUrl));
+
+  if (trusted && hasInstagramContent(result)) {
     return Response.json(result, {
       headers: { "Cache-Control": instagramVideoCacheControl(result) },
     });
   }
 
-  if (await isInstagramPostGone(canonicalUrl)) {
+  if (!trusted || (await isInstagramPostGone(canonicalUrl))) {
     cacheSet(
       instagramGoneCacheKey(canonicalUrl),
       true,

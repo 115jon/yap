@@ -245,6 +245,28 @@ describe("fetchBlueskyPost", () => {
     });
   });
 
+  it.each([
+    ["an empty object", {}],
+    ["posts as an object", { posts: {} }],
+    ["posts as null", { posts: null }],
+    ["a JSON array", []],
+    ["JSON null", null],
+    ["an error body", { error: "InternalServerError" }],
+  ])("is unavailable, never gone, for a 200 with %s", async (_label, body) => {
+    responder = () => json(body);
+    expect(await fetchBlueskyPost("did:plc:abc", "3k")).toEqual({
+      status: "unavailable",
+      transient: true,
+    });
+  });
+
+  it("is unavailable when posts lists only entries it cannot read", async () => {
+    responder = () => json({ posts: ["junk", 3] });
+    expect((await fetchBlueskyPost("did:plc:abc", "3k")).status).toBe(
+      "unavailable",
+    );
+  });
+
   it("is unavailable, never gone, when the handle does not resolve", async () => {
     for (const status of [400, 404]) {
       responder = () => json({ error: "InvalidRequest" }, status);

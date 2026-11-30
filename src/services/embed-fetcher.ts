@@ -51,7 +51,13 @@ import {
   fetchBlueskyPost,
   parseBlueskyPostUrl,
 } from "@/lib/embed-fallback-sources";
-import { ttlSecondsBeforeExpiry } from "@/lib/embed-sources";
+import {
+  INSTAGRAM_MEDIA_HOSTS,
+  KV_MIN_TTL_SECONDS,
+  TIKTOK_MEDIA_HOSTS,
+  hostMatchesPolicy,
+  ttlSecondsBeforeExpiry,
+} from "@/lib/embed-sources";
 import {
   BlueskyEmbedView,
   blueskyMediaVisibility,
@@ -265,11 +271,45 @@ function isSocialEmbedUrl(url: string): boolean {
   }
 }
 
+/** Cards built from a source that failed in a way worth asking again soon. */
+const degradedEmbeds = new WeakSet<EmbedInfo>();
+/** How long such a card is served before the source is asked again. */
+const DEGRADED_EMBED_FRESH_SECONDS = 2 * 60;
+
 function embedFreshSeconds(url: string, embed: EmbedInfo): number {
   if (embed.unavailable) return UNAVAILABLE_EMBED_FRESH_SECONDS;
+  if (degradedEmbeds.has(embed)) return DEGRADED_EMBED_FRESH_SECONDS;
   return isSocialEmbedUrl(url)
     ? SOCIAL_EMBED_FRESH_SECONDS
     : EMBED_FRESH_SECONDS;
+}
+
+/**
+ * The media and thumbnail URLs of an embed that sit on a CDN that signs its
+ * links. Only these say how long the embed can be kept: the rest of the card
+ * (the link, the caption) is a user's text and can say anything.
+ */
+function signedMediaUrls(embed: EmbedInfo): string[] {
+  const urls = [
+    embed.thumbnail?.url,
+    embed.video?.url,
+    embed.audio?.url,
+    embed.audio?.artworkUrl,
+    embed.author?.iconURL,
+    ...(embed.media ?? []).flatMap((item) => [item.url, item.thumbnailUrl]),
+  ];
+  return urls.filter((candidate): candidate is string => {
+    if (typeof candidate !== "string") return false;
+    try {
+      const { hostname } = new URL(candidate);
+      return (
+        hostMatchesPolicy(hostname, INSTAGRAM_MEDIA_HOSTS) ||
+        hostMatchesPolicy(hostname, TIKTOK_MEDIA_HOSTS)
+      );
+    } catch {
+      return false;
+    }
+  });
 }
 
 const embedFlights = new Map<string, Promise<EmbedUrlOutcome>>();
@@ -322,7 +362,7 @@ async function resolveEmbedUrl(
         ? ttlSecondsBeforeExpiry(
             embedFreshSeconds(url, outcome.embed) +
               EMBED_CACHE_STALE_GRACE_SECONDS,
-            JSON.stringify(outcome.embed),
+            signedMediaUrls(outcome.embed).join("\n"),
             now,
           )
         : EMBED_NEGATIVE_CACHE_SECONDS;
@@ -342,7 +382,8 @@ async function resolveEmbedUrl(
     if (outcome.status === "none" && options?.cacheNegative === false) {
       return outcome;
     }
-    if (keepSeconds <= 0) return outcome;
+    // KV refuses a shorter lifetime: not worth keeping.
+    if (keepSeconds < KV_MIN_TTL_SECONDS) return outcome;
     const write = cacheSet(
       key,
       entry,
@@ -859,6 +900,13 @@ async function fetchTwitterData(url: string): Promise<EmbedInfo | null> {
         } else {
           sawUnexplainedFailure = true;
         }
+        continue;
+      }
+
+      if (data === null) {
+        // A 200 JSON answer with nothing readable is a mirror malfunctioning,
+        // not "no such tweet".
+        sawUnexplainedFailure = true;
         continue;
       }
 
@@ -1739,6 +1787,17 @@ function normalizeComparableUrlValue(value: string): string | null {
   }
 }
 
+/** A link a card may offer: any other scheme (`javascript:`, `data:`) is dropped. */
+function isHttpUrl(value: string | undefined): value is string {
+  if (!value) return false;
+  try {
+    const { protocol } = new URL(value);
+    return protocol === "https:" || protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
 function getDomainLabel(url?: string | null): string | undefined {
   if (!url) return undefined;
 
@@ -1811,7 +1870,13 @@ async function fetchInstagramData(url: string): Promise<EmbedInfo | null> {
       }),
     ),
   ]);
-  const videoData = videoOutcome.value;
+  // Instagram's own "gone" outranks a file only kkinstagram knew of: it
+  // serves cached media for posts that are no longer there.
+  const videoData =
+    videoOutcome.value?.mediaFromKkOnly &&
+    isUnavailableSocialStatus(oembedLookup.status)
+      ? null
+      : videoOutcome.value;
   const videoError = videoOutcome.error;
   const data = oembedLookup.metadata;
 
@@ -2030,15 +2095,17 @@ function buildBlueskyEmbed(url: string, post: BlueskyPostView): EmbedInfo {
     color: BLUESKY_COLOR,
     thumbnail,
     media: media.length ? media : undefined,
-    externalCard: external?.uri
-      ? {
-          url: external.uri,
-          title: external.title,
-          description: external.description,
-          domain: getDomainLabel(external.uri),
-          image: external.thumb ? { url: external.thumb } : undefined,
-        }
-      : undefined,
+    // The URI is the post author's: only a web link is offered.
+    externalCard:
+      external && isHttpUrl(external.uri)
+        ? {
+            url: external.uri,
+            title: external.title,
+            description: external.description,
+            domain: getDomainLabel(external.uri),
+            image: external.thumb ? { url: external.thumb } : undefined,
+          }
+        : undefined,
     timestamp: post.record?.createdAt ?? post.indexedAt,
     metrics:
       metrics.replies !== undefined ||
@@ -2066,7 +2133,13 @@ async function fetchBlueskyData(url: string): Promise<EmbedInfo | null> {
       color: BLUESKY_COLOR,
     });
   }
-  if (lookup.status === "unavailable") return await fetchOpenGraphData(url);
+  if (lookup.status === "unavailable") {
+    const card = await fetchOpenGraphData(url);
+    // The API was only briefly out of reach: the page's card is a stand-in
+    // to replace soon, not the answer for hours.
+    if (card && lookup.transient) degradedEmbeds.add(card);
+    return card;
+  }
   return buildBlueskyEmbed(url, lookup.post);
 }
 

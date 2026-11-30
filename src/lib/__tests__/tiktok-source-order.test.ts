@@ -144,7 +144,7 @@ describe("TikTok source order", () => {
     expect(upstream.has("tnktok.com")).toBe(false);
   });
 
-  it("falls to tikwm, then the page, when both hedged sources have nothing", async () => {
+  it("falls to the page, then tikwm, when both hedged sources have nothing", async () => {
     const upstream = stub({
       player: () => new Response("no", { status: 500 }),
       tnktok: () => htmlResponse("<title>Notice</title>"),
@@ -153,12 +153,58 @@ describe("TikTok source order", () => {
     });
     await fetchTikTokProxyLookup(freshUrl());
     expect(upstream.index("tnktok.com")).toBeGreaterThanOrEqual(0);
-    expect(upstream.index("tikwm.com/api/")).toBeGreaterThan(
+    expect(upstream.index("www.tiktok.com/@")).toBeGreaterThan(
       upstream.index("tnktok.com"),
     );
-    expect(upstream.index("www.tiktok.com/@")).toBeGreaterThan(
-      upstream.index("tikwm.com/api/"),
+    expect(upstream.index("tikwm.com/api/")).toBeGreaterThan(
+      upstream.index("www.tiktok.com/@"),
     );
+  });
+
+  it("asks the page even when tnktok gave a video, and its 'gone' wins over tnktok's file", async () => {
+    const upstream = stub({
+      player: () => new Response("no", { status: 500 }),
+      tnktok: withCdn,
+      page: () => htmlResponse(TIKTOK_FIXTURES.pageGone),
+    });
+    const lookup = await fetchTikTokProxyLookup(freshUrl());
+    expect(upstream.has("www.tiktok.com/@")).toBe(true);
+    expect(lookup.unavailable).toBe(true);
+    expect(lookup.metadata).toBeNull();
+  });
+
+  it("keeps the page's 'restricted' verdict when tnktok supplied a video", async () => {
+    stub({
+      player: () => jsonResponse(TIKTOK_FIXTURES.playerNilCoreData),
+      tnktok: withCdn,
+      page: () => htmlResponse(TIKTOK_FIXTURES.pageContentClassified),
+    });
+    const lookup = await fetchTikTokProxyLookup(freshUrl());
+    expect(lookup.restricted).toBe(true);
+    expect(lookup.unavailable).toBe(false);
+  });
+
+  it("does not ask the page when the player API answered, tnktok or not", async () => {
+    const upstream = stub({
+      player: () => jsonResponse(TIKTOK_FIXTURES.playerItems),
+      tnktok: withCdn,
+      page: () => htmlResponse(TIKTOK_FIXTURES.pageGone),
+    });
+    const lookup = await fetchTikTokProxyLookup(freshUrl());
+    expect(upstream.has("www.tiktok.com/@")).toBe(false);
+    expect(lookup.unavailable).toBe(false);
+  });
+
+  it("tombstones a dead link on the page's word without spending a tikwm request", async () => {
+    const upstream = stub({
+      player: () => jsonResponse(TIKTOK_FIXTURES.playerNilCoreData),
+      tnktok: () => new Response("not here", { status: 404 }),
+      tikwm: () => jsonResponse({ code: -1, msg: "Url parsing is failed!" }),
+      page: () => htmlResponse(TIKTOK_FIXTURES.pageGone),
+    });
+    const lookup = await fetchTikTokProxyLookup(freshUrl());
+    expect(lookup.unavailable).toBe(true);
+    expect(upstream.has("tikwm.com")).toBe(false);
   });
 
   it("never makes a post gone from a failing fallback: tnktok and tikwm 404s with a transient page are not a tombstone", async () => {

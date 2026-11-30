@@ -154,6 +154,99 @@ describe("fetchFollowingAllowlist", () => {
   });
 });
 
+describe("one deadline for the whole chain", () => {
+  /** A fetch that answers after `ms` and fails when its signal aborts. */
+  function slowFetch(ms: number, answer: (url: string) => Response) {
+    vi.mocked(fetch).mockImplementation(
+      (input, init) =>
+        new Promise((resolve, reject) => {
+          const url = typeof input === "string" ? input : input.toString();
+          const timer = setTimeout(() => resolve(answer(url)), ms);
+          init?.signal?.addEventListener("abort", () => {
+            clearTimeout(timer);
+            reject(new DOMException("aborted", "TimeoutError"));
+          });
+        }),
+    );
+  }
+
+  it("fails when the hops together outlast timeoutMs, though each is quicker", async () => {
+    let n = 0;
+    slowFetch(80, () =>
+      redirect(`https://scontent.cdninstagram.com/${(n += 1)}.jpg`),
+    );
+    await expect(
+      fetchFollowingAllowlist("https://kkinstagram.com/a", {
+        ...baseOptions,
+        provider: "kkinstagram:deadline-hops",
+        timeoutMs: 150,
+        maxRedirects: 5,
+      }),
+    ).rejects.toThrow();
+    expect(calls.length).toBeLessThanOrEqual(2);
+  });
+
+  it("still holds while the caller reads the body it was handed", async () => {
+    vi.mocked(fetch).mockImplementation(async (_input, init) => {
+      const signal = init?.signal;
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          signal?.addEventListener("abort", () =>
+            controller.error(new DOMException("aborted", "TimeoutError")),
+          );
+        },
+      });
+      return new Response(body, {
+        status: 200,
+        headers: { "content-type": "text/html" },
+      });
+    });
+    const { response } = await fetchFollowingAllowlist(
+      "https://kkinstagram.com/p/A/",
+      {
+        ...baseOptions,
+        provider: "kkinstagram:deadline-body",
+        timeoutMs: 100,
+      },
+    );
+    await expect(response.text()).rejects.toThrow();
+  });
+
+  it("is cut short by the caller's signal too", async () => {
+    slowFetch(500, () => media("image/jpeg"));
+    const controller = new AbortController();
+    const pending = fetchFollowingAllowlist("https://kkinstagram.com/p/A/", {
+      ...baseOptions,
+      provider: "kkinstagram:deadline-caller",
+      timeoutMs: 5_000,
+      signal: controller.signal,
+    });
+    controller.abort();
+    await expect(pending).rejects.toThrow();
+  });
+
+  it("counts the deadline passing as a failure of the service, not a hedge abort", async () => {
+    const options = {
+      ...baseOptions,
+      provider: "kkinstagram:deadline-circuit",
+      timeoutMs: 20,
+    };
+    slowFetch(500, () => media("image/jpeg"));
+    for (let i = 0; i < 8; i += 1) {
+      await fetchFollowingAllowlist(
+        "https://kkinstagram.com/p/A/",
+        options,
+      ).catch(() => undefined);
+    }
+    const before = vi.mocked(fetch).mock.calls.length;
+    await fetchFollowingAllowlist(
+      "https://kkinstagram.com/p/A/",
+      options,
+    ).catch(() => undefined);
+    expect(vi.mocked(fetch).mock.calls.length).toBe(before);
+  });
+});
+
 describe("resolveMediaRedirect", () => {
   const options = { ...baseOptions, mediaPolicy: INSTAGRAM_MEDIA_HOSTS };
 

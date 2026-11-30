@@ -27,12 +27,14 @@ export const HEDGE_GRACE_MS = 1_500;
  * second starts after {@link HEDGE_DELAY_MS}, or at once when the first fails
  * or comes back incomplete; the first complete answer wins and the loser is
  * aborted). The rest run one after another, each only while the post still
- * lacks something a card needs. The official oEmbed is asked by the caller,
- * beside the whole chain.
+ * lacks something a card needs. The page goes before tikwm: when the player
+ * API gave nothing it can say the post is gone, and a dead link then costs no
+ * tikwm quota. The official oEmbed is asked by the caller, beside the whole
+ * chain.
  */
 export const TIKTOK_SOURCE_PLAN = {
   hedged: ["player-api", "tnktok"],
-  then: ["tikwm", "page"],
+  then: ["page", "tikwm"],
 } as const;
 export type TikTokSourceId =
   | (typeof TIKTOK_SOURCE_PLAN.hedged)[number]
@@ -149,6 +151,9 @@ export const TIKTOK_SIGNED_LIFETIME_MS = 48 * 60 * 60_000;
 /** Cached data is dropped this long before a signed URL in it expires. */
 export const SIGNED_URL_MARGIN_MS = 5 * 60_000;
 
+/** Workers KV rejects a write whose `expirationTtl` is under this. */
+export const KV_MIN_TTL_SECONDS = 60;
+
 /**
  * Signed-URL expiries named in `text` (a URL, or JSON holding URLs), epoch ms:
  *   - `x-expires=<epoch s>` (TikTok image links);
@@ -198,12 +203,12 @@ export function ttlSecondsBeforeExpiry(
 
 const SERVICE_NAME_PATTERN =
   /\b(?:fx\s?tiktok|tnktok|kkinstagram|kkinsta|bskx|vxtiktok|tfxktok|vxinstagram|kirkstagram|eeinstagram|instagramez|rxddit|goyimx|fixupx|vxtwitter)\b/i;
-const PROMO_LINE_PATTERN =
-  /(?:powered by|made (?:with|by)|support (?:us|the (?:project|service))|donat(?:e|ion)|ko-?fi|patreon|buy me a coffee|join (?:our|the) discord|discord\.gg|invite (?:the )?bot|add (?:the )?bot|advert|sponsor|click here|visit (?:our|the) (?:site|website))/i;
 
 /**
- * A service's own promo and branding removed from text it sent: any line that
- * names the service or reads like a pitch, and a trailing `via <service>`.
+ * A service's own branding removed from text it sent: any line that names
+ * one of these services, and a trailing `via <service>`. A line is never
+ * dropped for its wording alone: "sponsor", "donate" or "Patreon" are words
+ * in people's own captions.
  */
 export function stripServicePromo(
   text: string | undefined,
@@ -214,10 +219,7 @@ export function stripServicePromo(
       SERVICE_NAME_PATTERN.test(match) ? "" : match,
     )
     .split(/\r?\n/)
-    .filter(
-      (line) =>
-        !SERVICE_NAME_PATTERN.test(line) && !PROMO_LINE_PATTERN.test(line),
-    )
+    .filter((line) => !SERVICE_NAME_PATTERN.test(line))
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
@@ -225,11 +227,13 @@ export function stripServicePromo(
 }
 
 /**
- * Titles and descriptions an ad, error, notice or login page carries instead
- * of a post. A page like that is never an embed.
+ * The whole title or description an ad, error, notice or login page carries
+ * instead of a post. Each must be the entire text (or, for Instagram's login
+ * wall, its fixed opening): a post may well say "no longer available" or
+ * start with a cross mark.
  */
 const NOT_A_POST_PATTERN =
-  /^(?:notice|video unavailable|❌.*|error|not found|page not found|access denied|just a moment\.{0,3}|log ?in(?:\s*[•·|-]\s*instagram)?|instagram|sign ?up|tiktok - make your day|this (?:post|video|content) (?:is|may be) (?:no longer available|unavailable)|.*no longer available.*|.*legal request.*|.*create an account or log in.*)$/i;
+  /^(?:notice|video unavailable|❌\s*(?:video|post|content)\s+(?:is\s+)?(?:unavailable|not found|deleted)\.?|error|not found|page not found|access denied|just a moment\.{0,3}|log ?in(?:\s*[•·|-]\s*instagram)?|instagram|sign ?up|tiktok - make your day|(?:this|the) (?:post|video|content|reel|page) (?:is|may be) (?:no longer available|unavailable)\.?(?:\s+it may have been (?:deleted|removed)\.?)?|due to a legal request, this service is no longer available\.?|create an account or log in to instagram\b[\s\S]*)$/i;
 
 export function isNotAPostText(text: string | undefined): boolean {
   const value = text?.trim();

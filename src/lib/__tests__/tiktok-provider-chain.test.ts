@@ -142,9 +142,9 @@ describe("TikTok provider chain", () => {
       unavailable: true,
       baseline: { id: GONE_ID, authorHandle: "scout2015" },
     });
-    // tikwm comes before the page in the plan: both hosts say nothing here,
-    // and only the page's verdict tombstones.
-    expect(upstream.count("tikwm")).toBe(2);
+    // The page comes before tikwm: its verdict ends the chain, and a dead
+    // link spends no tikwm quota.
+    expect(upstream.count("tikwm")).toBe(0);
   });
 
   it("costs one request for a public post the player API serves", async () => {

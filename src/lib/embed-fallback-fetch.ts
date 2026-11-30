@@ -13,7 +13,7 @@
 // The service is sent a canonical URL only: no query string, no cookies, no
 // user data. Callers build their headers from scratch.
 
-import { safeFetch } from "@/lib/safe-fetch";
+import { safeFetch, withTimeoutSignal } from "@/lib/safe-fetch";
 import { upstreamGuard } from "@/lib/upstream-guard";
 import {
   BlockedUrlError,
@@ -83,6 +83,10 @@ export interface FollowOptions {
   /** Hosts a redirect may land on, besides the service's own. */
   redirectPolicy: MediaHostPolicy;
   headers: Record<string, string>;
+  /**
+   * One deadline for the whole chain (every hop, and reading the body of the
+   * response returned), not for each hop.
+   */
   timeoutMs: number;
   signal?: AbortSignal;
   maxRedirects?: number;
@@ -103,23 +107,22 @@ function guardedServiceFetch(
   url: string,
   init: RequestInit,
   options: {
-    timeoutMs: number;
-    signal?: AbortSignal;
+    /** The chain's deadline, combined with the caller's signal. */
+    signal: AbortSignal;
+    callerSignal?: AbortSignal;
     tripOn?: ReadonlyArray<number>;
   },
 ): Promise<Response> {
   return upstreamGuard.run(
     provider,
     () =>
-      safeFetch(
-        url,
-        { ...init, redirect: "manual", signal: options.signal },
-        { timeoutMs: options.timeoutMs },
-      ),
+      safeFetch(url, { ...init, redirect: "manual", signal: options.signal }),
     {
       tripOn: options.tripOn,
-      // A hedge loser aborted on purpose says nothing about the service.
-      classifyError: () => (options.signal?.aborted ? "ignore" : "failure"),
+      // A hedge loser aborted on purpose says nothing about the service; the
+      // deadline passing does.
+      classifyError: () =>
+        options.callerSignal?.aborted ? "ignore" : "failure",
     },
   );
 }
@@ -139,6 +142,8 @@ export async function fetchFollowingAllowlist(
   const visited = new Set<string>();
   const hops: string[] = [];
   let current = startUrl;
+  // Still armed while the caller reads the body it is handed back.
+  const signal = withTimeoutSignal(options.signal, options.timeoutMs);
 
   for (let hop = 0; ; hop += 1) {
     const refusal = hopRefusal(current, {
@@ -158,17 +163,16 @@ export async function fetchFollowingAllowlist(
     const requestInit: RequestInit = { method: "GET", headers };
     const response =
       hop === 0
-        ? await guardedServiceFetch(
-            options.provider,
-            current,
-            requestInit,
-            options,
-          )
-        : await safeFetch(
-            current,
-            { ...requestInit, redirect: "manual", signal: options.signal },
-            { timeoutMs: options.timeoutMs },
-          );
+        ? await guardedServiceFetch(options.provider, current, requestInit, {
+            signal,
+            callerSignal: options.signal,
+            tripOn: options.tripOn,
+          })
+        : await safeFetch(current, {
+            ...requestInit,
+            redirect: "manual",
+            signal,
+          });
 
     const location = response.headers.get("location");
     if (!REDIRECT_STATUSES.has(response.status) || !location) {

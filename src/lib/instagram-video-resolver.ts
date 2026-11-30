@@ -16,6 +16,7 @@ import { fetchKkInstagramMedia } from "@/lib/embed-fallback-sources";
 import type { ResolvedMedia } from "@/lib/embed-fallback-fetch";
 import {
   INSTAGRAM_SIGNED_LIFETIME_MS,
+  KV_MIN_TTL_SECONDS,
   SIGNED_URL_MARGIN_MS,
   isNotAPostText,
   signedExpiriesMs,
@@ -49,6 +50,11 @@ export interface InstagramVideoResult {
   viewCount?: number | null;
   timestamp?: string | null;
   audio?: EmbedAudio | null;
+  /**
+   * Every file here came from kkinstagram alone: no Instagram page or API
+   * described the post. A third party's file does not show the post is live.
+   */
+  mediaFromKkOnly?: boolean;
 }
 
 function decodeInstagramXmlEntities(value: string): string {
@@ -1043,6 +1049,10 @@ async function fetchInstagramMedia(
   let missingAt: number[] = [];
   /** The only thing found was the post page's OpenGraph card. */
   let publicPageOnly = false;
+  /** The embed page said the post is removed or not public. */
+  let embedPageRemoved = false;
+  /** `best` is kkinstagram's file alone. */
+  let kkOnly = false;
   let firstError: Error | null = null;
   const satisfied = () => Boolean(best?.media?.length) && missingVideos === 0;
 
@@ -1055,6 +1065,8 @@ async function fetchInstagramMedia(
         missingAt = outcome.videoMissingAt ?? (outcome.videoMissing ? [0] : []);
         missingVideos =
           outcome.videoMissingCount ?? (outcome.videoMissing ? 1 : 0);
+      } else if (outcome.status === "removed") {
+        embedPageRemoved = true;
       }
     } catch (error) {
       firstError = error instanceof Error ? error : new Error(String(error));
@@ -1064,7 +1076,9 @@ async function fetchInstagramMedia(
   // kk's one file can only be the first item's video: with items in hand and
   // the first one not a video lacking its MP4, there is nothing to ask for.
   const kkCanFill = !best?.media?.length || missingAt.includes(0);
-  if (shortcode && !satisfied() && kkCanFill) {
+  // A removed post is Instagram's own verdict: kk's cached file must not
+  // contradict it.
+  if (shortcode && !satisfied() && kkCanFill && !embedPageRemoved) {
     try {
       const media = await fetchKkInstagramMedia({
         shortcode,
@@ -1075,6 +1089,7 @@ async function fetchInstagramMedia(
           ? fillFirstVideoFromKk(best, media, missingAt)
           : kkMediaToResult(media);
         if (filled) {
+          kkOnly = !best;
           best = filled;
           if (media.kind === "video") {
             missingVideos = Math.max(0, missingVideos - 1);
@@ -1092,6 +1107,7 @@ async function fetchInstagramMedia(
       const publicPage = await fetchInstagramPublicPageMetadata(canonicalUrl);
       if (publicPage) {
         publicPageOnly = !best;
+        kkOnly = false;
         best = best ? mergeInstagramResults(best, publicPage) : publicPage;
       }
     } catch (error) {
@@ -1116,7 +1132,7 @@ async function fetchInstagramMedia(
     }
   }
 
-  if (best) return best;
+  if (best) return kkOnly ? { ...best, mediaFromKkOnly: true } : best;
   throw firstError ?? new Error("Instagram metadata could not be resolved");
 }
 
@@ -1251,10 +1267,12 @@ export async function resolveInstagramVideoMetadata(
           INSTAGRAM_WEAK_FALLBACK_TTL,
           getInstagramMetadataCacheTtl(result),
         );
-        if (weakTtl > 0) void cacheSet(weakCacheKey, result, weakTtl);
+        if (weakTtl >= KV_MIN_TTL_SECONDS) {
+          void cacheSet(weakCacheKey, result, weakTtl);
+        }
       } else {
         const ttl = getInstagramMetadataCacheTtl(result);
-        if (ttl > 0) void cacheSet(cacheKey, result, ttl);
+        if (ttl >= KV_MIN_TTL_SECONDS) void cacheSet(cacheKey, result, ttl);
       }
     }
 

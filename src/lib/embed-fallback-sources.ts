@@ -14,7 +14,12 @@
 
 import { getBotUserAgent } from "@/lib/platform";
 import { parseHtmlMeta } from "@/lib/html-meta";
-import { readJsonCapped, readTextUntil, safeFetch } from "@/lib/safe-fetch";
+import {
+  readJsonCapped,
+  readTextCapped,
+  readTextUntil,
+  safeFetch,
+} from "@/lib/safe-fetch";
 import { safeParse } from "@/lib/schema";
 import { upstreamGuard } from "@/lib/upstream-guard";
 import {
@@ -329,14 +334,22 @@ export async function fetchBlueskyPost(
         transient: response.status === 429 || response.status >= 500,
       };
     }
-    const payload = await readJsonCapped(
-      response,
-      BlueskyGetPostsResponse,
-      SERVICE_BODY_MAX_BYTES,
+    // Checked on the raw payload: the schema reads a `posts` that is not an
+    // array as absent, which would look like a post that is gone.
+    const raw: unknown = JSON.parse(
+      await readTextCapped(response, SERVICE_BODY_MAX_BYTES),
     );
-    if (!payload) return { status: "unavailable", transient: true };
-    const post = payload.posts?.[0];
-    if (!post) return { status: "gone" };
+    const rawPosts =
+      typeof raw === "object" && raw !== null && "posts" in raw
+        ? raw.posts
+        : undefined;
+    if (!Array.isArray(rawPosts)) {
+      return { status: "unavailable", transient: true };
+    }
+    if (rawPosts.length === 0) return { status: "gone" };
+    const decoded = safeParse(BlueskyGetPostsResponse, raw);
+    const post = decoded.success ? decoded.data.posts?.[0] : undefined;
+    if (!post) return { status: "unavailable", transient: true };
     // The author opted out of logged-out viewing: the caller falls back to
     // the page's OpenGraph tags, which respect that. Not a verdict on the post.
     if (blueskyHidesFromLoggedOut(post)) {

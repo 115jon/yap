@@ -1259,6 +1259,31 @@ async function fetchTikTokTnktokSource(
   }
 }
 
+/**
+ * The player API, direct first; with the egress proxy configured, a request
+ * that got no answer (refused, unreachable) is asked again through it.
+ */
+async function fetchTikTokPlayerWithEgressRetry(
+  itemId: string,
+  url: string,
+  signal?: AbortSignal,
+): Promise<{ player: TikTokSourceResult; viaEgress: boolean }> {
+  let player = await fetchTikTokPlayerApiSource(itemId, url, "direct", signal);
+  if (
+    egressAvailable() &&
+    !player.metadata &&
+    player.unanswered &&
+    !signal?.aborted
+  ) {
+    player = settleViaEgress(
+      player,
+      await fetchTikTokPlayerApiSource(itemId, url, "egress", signal),
+    );
+    return { player, viaEgress: true };
+  }
+  return { player, viaEgress: false };
+}
+
 async function runTikTokLookupChain(url: string): Promise<TikTokProxyLookup> {
   const resolvedUrl = await resolveTikTokLookupUrl(url);
   const itemId =
@@ -1278,6 +1303,8 @@ async function runTikTokLookupChain(url: string): Promise<TikTokProxyLookup> {
       : undefined;
 
   let metadata: TikTokProxyMetadata | null = null;
+  /** What the player API alone found: the platform's own answer. */
+  let playerMetadata: TikTokProxyMetadata | null = null;
   let restricted = false;
   let transient = false;
   let playerViaEgress = false;
@@ -1292,25 +1319,13 @@ async function runTikTokLookupChain(url: string): Promise<TikTokProxyLookup> {
       (signal: AbortSignal) => Promise<TikTokSourceResult>
     > = {
       "player-api": async (signal) => {
-        let player = await fetchTikTokPlayerApiSource(
+        // Refused or unreachable from Cloudflare: try the proxy's network.
+        const { player, viaEgress } = await fetchTikTokPlayerWithEgressRetry(
           itemId,
           url,
-          "direct",
           signal,
         );
-        if (
-          egressOn &&
-          !player.metadata &&
-          player.unanswered &&
-          !signal.aborted
-        ) {
-          // Refused or unreachable from Cloudflare: try the proxy's network.
-          playerViaEgress = true;
-          player = settleViaEgress(
-            player,
-            await fetchTikTokPlayerApiSource(itemId, url, "egress", signal),
-          );
-        }
+        if (viaEgress) playerViaEgress = true;
         return player;
       },
       tnktok: (signal) => fetchTikTokTnktokSource(itemId, handle, signal),
@@ -1332,19 +1347,28 @@ async function runTikTokLookupChain(url: string): Promise<TikTokProxyLookup> {
       if (!answer.value) continue;
       metadata = mergeOptionalTikTokMetadata(metadata, answer.value.metadata);
       // Only the player API (the platform's own) can make the lookup transient.
-      if (answer.name === "player-api") transient ||= answer.value.transient;
+      if (answer.name === "player-api") {
+        playerMetadata = answer.value.metadata;
+        transient ||= answer.value.transient;
+      }
     }
   } else if (itemId) {
     // A photo post: the player API is the one source that lists its images.
-    const player = await fetchTikTokPlayerApiSource(itemId, url);
+    const { player, viaEgress } = await fetchTikTokPlayerWithEgressRetry(
+      itemId,
+      url,
+    );
+    playerViaEgress = viaEgress;
+    playerMetadata = player.metadata;
     metadata = player.metadata;
     transient ||= player.transient;
   }
 
   // The page is the one source that tells a deleted post from a gated one,
-  // so it is asked whenever the platform's own sources gave nothing, even if
-  // tikwm then supplied a file.
-  const platformGaveNothing = !metadata;
+  // so it is asked whenever the player API gave nothing. tnktok's answer
+  // (a third party's) does not count: it says nothing about the post being
+  // gone or gated, and must not hide that verdict.
+  const platformGaveNothing = !playerMetadata;
 
   // 2. The rest of the plan, in order, each only while something is missing.
   for (const step of TIKTOK_SOURCE_PLAN.then) {
@@ -1391,9 +1415,9 @@ async function runTikTokLookupChain(url: string): Promise<TikTokProxyLookup> {
 
     // Direct, the player API said "nil" and the page told us nothing: the
     // proxy's network may be served an item the Worker's is not.
-    if (egressOn && !metadata && !playerViaEgress) {
+    if (egressOn && !playerMetadata && !page.metadata && !playerViaEgress) {
       const retry = await fetchTikTokPlayerApiSource(itemId, url, "egress");
-      metadata = retry.metadata;
+      metadata = mergeOptionalTikTokMetadata(retry.metadata, metadata);
       transient ||= retry.transient;
     }
   }

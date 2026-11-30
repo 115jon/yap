@@ -18,6 +18,7 @@ import {
   type InstagramVideoResult,
 } from "../instagram-video-resolver";
 import { INSTAGRAM_SIGNED_LIFETIME_MS } from "../embed-sources";
+import { cacheSet } from "@/lib/cache";
 
 const workerEnv = env as unknown as Record<string, unknown>;
 const REEL_URL = "https://www.instagram.com/reel/DfajF1zvsbl/";
@@ -204,6 +205,124 @@ describe("Instagram source order", () => {
       bypassCache: true,
     }).catch(() => null);
     expect(result?.title ?? null).not.toBe("Login • Instagram");
+  });
+});
+
+describe("a removed post", () => {
+  it("does not ask kkinstagram once the embed page says the post is removed", async () => {
+    const calls = stubFetch((url) => {
+      if (url.includes("/embed/captioned/")) {
+        return html(fixture("embed-removed.html"));
+      }
+      if (url.startsWith("https://kkinstagram.com/")) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: KK_MEDIA },
+        });
+      }
+      if (url === KK_MEDIA) {
+        return new Response("v", {
+          status: 206,
+          headers: { "content-type": "video/mp4" },
+        });
+      }
+      return new Response("no", { status: 404 });
+    });
+    const result = await resolveInstagramVideoMetadata(REEL_URL, {
+      bypassCache: true,
+    }).catch(() => null);
+    expect(calls.some((u) => u.includes("kkinstagram"))).toBe(false);
+    expect(result?.videoUrl ?? null).toBeNull();
+  });
+});
+
+describe("kkinstagram's file standing alone", () => {
+  const kkRoute = (url: string) => {
+    if (url.includes("/embed/captioned/"))
+      return new Response("no", { status: 404 });
+    return (
+      kkAnswers(KK_MEDIA, "video/mp4")(url) ??
+      new Response("no", { status: 404 })
+    );
+  };
+
+  it("is marked as coming from kk alone when no Instagram page described the post", async () => {
+    stubFetch(kkRoute);
+    const result = await resolveInstagramVideoMetadata(REEL_URL, {
+      bypassCache: true,
+    });
+    expect(result?.videoUrl).toBe(KK_MEDIA);
+    expect(result?.mediaFromKkOnly).toBe(true);
+  });
+
+  it("is not marked when the embed page described the post and kk only filled its video", async () => {
+    stubFetch((url) =>
+      url.includes("/embed/captioned/")
+        ? withheld()
+        : (kkAnswers(KK_MEDIA, "video/mp4")(url) ??
+          new Response("no", { status: 404 })),
+    );
+    const result = await resolveInstagramVideoMetadata(REEL_URL, {
+      bypassCache: true,
+    });
+    expect(result?.videoUrl).toBe(KK_MEDIA);
+    expect(result?.authorName).toBe("instagram");
+    expect(result?.mediaFromKkOnly).toBeUndefined();
+  });
+
+  it("does not ask kk for a photo the embed page already showed, even without its author", async () => {
+    const context = {
+      gql_data: {
+        shortcode_media: {
+          is_video: false,
+          display_url: `${CDN}/photo.jpg`,
+        },
+      },
+    };
+    const calls = stubFetch((url) =>
+      url.includes("/embed/captioned/")
+        ? html(
+            `<html><body>"contextJSON":${JSON.stringify(JSON.stringify(context))}</body></html>`,
+          )
+        : new Response("no", { status: 404 }),
+    );
+    const result = await resolveInstagramVideoMetadata(POST_URL, {
+      bypassCache: true,
+    });
+    expect(result?.thumbnailUrl).toBe(`${CDN}/photo.jpg`);
+    expect(calls.some((u) => u.includes("kkinstagram"))).toBe(false);
+  });
+});
+
+describe("cache writes below KV's minimum lifetime", () => {
+  const hex = (ms: number) =>
+    Math.floor(ms / 1000)
+      .toString(16)
+      .toUpperCase();
+
+  async function resolveExpiringIn(ms: number) {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-28T00:00:00Z"));
+    vi.mocked(cacheSet).mockClear();
+    const file = `${CDN}/o1/v/kk.mp4?oe=${hex(Date.now() + ms)}`;
+    stubFetch((url) =>
+      url.includes("/embed/captioned/")
+        ? new Response("no", { status: 404 })
+        : (kkAnswers(file, "video/mp4")(url) ??
+          new Response("no", { status: 404 })),
+    );
+    await resolveInstagramVideoMetadata(REEL_URL, { bypassCache: true });
+  }
+
+  it("skips the write when only 1-59 seconds are left after the margin", async () => {
+    await resolveExpiringIn(5 * 60_000 + 30_000);
+    expect(cacheSet).not.toHaveBeenCalled();
+  });
+
+  it("still writes a result that lives long enough", async () => {
+    await resolveExpiringIn(20 * 60_000);
+    expect(cacheSet).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(cacheSet).mock.calls[0][2]).toBeGreaterThanOrEqual(60);
   });
 });
 
