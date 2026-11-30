@@ -33,7 +33,12 @@ Item {
     }
     onTurningChanged: sync()
     Component.onCompleted: sync()
-    Component.onDestruction: if (held) SpinnerClock.hold(false)
+    Component.onDestruction: {
+        if (!held)
+            return
+        held = false
+        SpinnerClock.hold(false)
+    }
 
     Rectangle {
         anchors.fill: parent

@@ -299,7 +299,8 @@ Rectangle {
             LoadingView {
                 id: cellsLoading
                 running: listHead.loading
-                label: qsTr("Loading the catalog")
+                // The band names this load while it is up; one name, not two.
+                label: band.visible ? "" : qsTr("Loading the catalog")
                 skeleton: Grid {
                     columns: grid.columns
                     spacing: 12

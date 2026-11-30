@@ -95,12 +95,16 @@ T.Button {
                 source: control.notched ? "image://dither/dots/45/" + Theme.hex(control.ink) + "/6/" + (control.size === "lg" ? 12 : 10) : ""
             }
         }
-        Spinner {
+        // Only while loading: a still key holds no spinner.
+        Loader {
             anchors.centerIn: parent
-            running: control.loading
-            size: Theme.iconSm
-            color: control.ink
-            Accessible.ignored: true
+            active: control.loading
+            sourceComponent: Spinner {
+                running: true
+                size: Theme.iconSm
+                color: control.ink
+                Accessible.ignored: true
+            }
         }
     }
 

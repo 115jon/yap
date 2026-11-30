@@ -7,10 +7,10 @@ import Yap.Ui
 // name is `label`. Bind `running`, never `visible`.
 //
 // It holds its room from the start, but shows only after 120 ms, so a fast
-// load never flashes. When `running` ends it gives up its room at once and
-// fades out over what took its place (at once under reduced motion). In a
-// Column the fade works because positioners skip an item of no height and
-// leave it where it was.
+// load never flashes. When `running` ends it is gone at once, room and
+// paint, so it never lies over what took its place. (A fade could not work
+// in a Column, Row or Grid: positioners cull an item of no height, so
+// nothing would paint, and elsewhere it would ghost over the new content.)
 //
 // The skeleton needs an implicitHeight. `fill` sizes it to the view instead
 // (an anchored view). A spinner's view is `spinnerRoom` high.
@@ -27,46 +27,30 @@ Item {
     property bool onMedia: false
     property color spinnerColor: onMedia ? "#ffffff" : Theme.ink3
 
-    readonly property bool shown: stage.opacity > 0
+    // Past its delay and still running: the skeleton or spinner is painted.
+    property bool revealed: false
+    readonly property bool shown: running && revealed
 
     width: parent ? parent.width : 0
     implicitHeight: !running || fill ? 0 : (stage.item as Item)?.implicitHeight ?? 0
-    visible: running || shown
+    visible: running
     z: 1
     Accessible.role: Accessible.StaticText
     Accessible.name: label
     Accessible.ignored: !running || label.length === 0
 
-    onRunningChanged: {
-        if (running) {
-            fade.stop()
-            stage.opacity = 0
-        } else if (stage.opacity > 0) {
-            if (Theme.reducedMotion)
-                stage.opacity = 0
-            else
-                fade.start()
-        }
-    }
+    onRunningChanged: if (!running) revealed = false
 
     Timer {
         interval: root.delay
-        running: root.running && root.visible && !root.shown
-        onTriggered: stage.opacity = 1
-    }
-    NumberAnimation {
-        id: fade
-        target: stage
-        property: "opacity"
-        to: 0
-        duration: Theme.dur2Exit
-        easing.type: Easing.Linear
+        running: root.running && root.visible && !root.revealed
+        onTriggered: root.revealed = true
     }
     Loader {
         id: stage
-        active: root.running || root.shown
+        active: root.running
         enabled: false
-        opacity: 0
+        visible: root.shown
         width: root.width
         height: root.fill ? root.height : (item as Item)?.implicitHeight ?? 0
         sourceComponent: root.skeleton ?? spinner

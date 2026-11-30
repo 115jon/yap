@@ -126,15 +126,12 @@ Rectangle {
             LoadingView {
                 running: !root.model.loaded && root.model.loading
                 label: qsTr("Loading connections")
+                // One provider so far (Steam), so one card.
                 skeleton: Column {
-                    spacing: body.spacing
-                    Repeater {
-                        model: 2
-                        SkeletonBlock {
-                            variant: "card"
-                            width: parent.width
-                            height: 180
-                        }
+                    SkeletonBlock {
+                        variant: "card"
+                        width: parent.width
+                        height: 180
                     }
                 }
             }

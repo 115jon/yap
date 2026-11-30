@@ -141,8 +141,7 @@ PlateDialog {
     // Recents, while they load or once there are some.
     Column {
         id: recents
-        // `shown`: the skeleton still fades after a load with no recents.
-        visible: dialog.media && (dialog.status.mediaLoading || dialog.status.recents.length > 0 || recentsLoading.shown)
+        visible: dialog.media && (dialog.status.mediaLoading || dialog.status.recents.length > 0)
         width: parent.width
         spacing: 12
 

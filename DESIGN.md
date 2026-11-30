@@ -443,10 +443,10 @@ C1 square (`ui/avatar`, `MiniAvatar` and every avatar in the app): 2px corners (
 
 **Loading (native apps).** Two more places, both only while something loads:
 
-- **Skeletons** (`SkeletonBlock`: `line`, `avatar`, `row`, `tile`, `card`; `SkeletonRows`) are a still dither in an ink tint over `tint-1`: `tint-3` cells for lines and faces, `tint-2` for large blocks. Each is painted once, in cells of 2dp rounded to whole device pixels and started on one. A line, row, tile or card is dense at its leading edge and thins to the trailing one; a face is even. It is the size of what replaces it, so nothing shifts when that arrives. It is never over or under text and never moves.
+- **Skeletons** (`SkeletonBlock`: `line`, `avatar`, `row`, `tile`, `card`; `SkeletonRows`) are a still dither in an ink tint over `tint-1`: `line-field` cells for lines and faces (about 3:1 on the base), `tint-3` for large blocks. Each is painted once, in cells of 2dp rounded to whole device pixels and started on one. A line, row, tile or card is dense at its leading edge and thins to the trailing one; a face is even. It is the size of what replaces it, so nothing shifts when that arrives. It is never over or under text and never moves.
 - **The spinner** (`Spinner`) is a ring of square cells whose light goes round through the dither in eight swapped frames per 700ms, never eased. All of them share one clock, which runs only while one is visible in the active window. It is one still frame under reduced motion. White on a dark disc over media.
 
-`LoadingView` holds either one with an accessible name and no visible "Loading" words. It keeps its room from the start, shows after 120ms, and crossfades out in 100ms (at once under reduced motion). Use a skeleton where the shape of what is coming is known, the spinner where it isn't, and words only for what a person has to act on or wait out (a call connecting, a rate limit, an upload).
+`LoadingView` holds either one with an accessible name and no visible "Loading" words. It keeps its room from the start, shows after 120ms, and goes at once when the load ends (no fade: a positioner skips an item of no height, and elsewhere it would ghost over the new content). Use a skeleton where the shape of what is coming is known, the spinner where it isn't, and words only for what a person has to act on or wait out (a call connecting, a rate limit, an upload).
 
 ### Public pages (C poster)
 
@@ -493,7 +493,7 @@ Instrument motion: only transform, opacity, translate, scale and rotate animate.
 
 ### Named Rules
 
-**The Quiet Loading Rule.** Loading is a shape or a spinner, never a line of text. Nothing shows for the first 120ms, a skeleton is the size of its content, and it leaves in at most 150ms.
+**The Quiet Loading Rule.** Loading is a shape or a spinner, never a line of text. Nothing shows for the first 120ms, a skeleton is the size of its content, and it leaves at once.
 
 **The Light Once Rule.** Everywhere a person appears in a call, the same LED lights at the same 60ms and decays over the same 220ms. No second speaking treatment.
 

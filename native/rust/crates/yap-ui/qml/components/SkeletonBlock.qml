@@ -13,8 +13,9 @@ import Yap.Ui
 //   tile    a picture or a grid cell, 96 square
 //   card    a plate with its hairline edge, 64 high
 //
-// Never under or over text. Lines and faces are lit a step more than the
-// large blocks, so all of them stay quiet.
+// Never under or over text. Lines and faces are lit in the field line
+// (about 3:1 on the base), the large blocks one tint step up (tint3), so
+// the big ones stay quiet.
 Rectangle {
     id: root
 
@@ -24,7 +25,7 @@ Rectangle {
     readonly property bool fades: variant !== "avatar"
     readonly property real dpr: Screen.devicePixelRatio > 0 ? Screen.devicePixelRatio : 1
     readonly property int cellPx: Math.max(1, Math.round(2 * dpr))
-    readonly property color ink: small ? Theme.tint3 : Theme.tint2
+    readonly property color ink: small ? Theme.lineField : Theme.tint3
     readonly property int edge: variant === "card" ? 1 : 0
     // How far the cells move in to start on a device pixel.
     property point nudge: Qt.point(0, 0)
