@@ -18,7 +18,7 @@ import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 
 import java.io.ByteArrayOutputStream;
-import java.util.HashMap;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Video and sound for the Qt app (cpp/videoplayer.cpp): every URL here is
@@ -123,16 +123,37 @@ public final class MediaShim {
     /**
      * The first frame of the video at `url`, scaled to fit `maxWidth` x
      * `maxHeight` and turned upright, as JPEG; null when it cannot be read.
-     * The retriever reads only what it needs over HTTP (the index and the
-     * first key frame) and holds one decoder while it runs.
+     * It reads only what it needs over HTTP (the index and the first key
+     * frame, {@link PosterSource}, for at most {@link #POSTER_MS}) and
+     * holds one decoder while it runs. {@link #cancelPoster} with `id`
+     * ends it.
      */
-    public static byte[] poster(String url, int maxWidth, int maxHeight) {
+    public static byte[] poster(long id, String url, int maxWidth, int maxHeight) {
+        PosterSource source = new PosterSource(url, POSTER_MS);
+        POSTERS.put(id, source);
+        try {
+            return poster(source, maxWidth, maxHeight);
+        } finally {
+            POSTERS.remove(id);
+            source.close();
+        }
+    }
+
+    /** From any thread: the grab's next read fails, and it with that. */
+    public static void cancelPoster(long id) {
+        PosterSource source = POSTERS.get(id);
+        if (source != null) source.close();
+    }
+
+    /** cpp/videoplayer.cpp gives a grab a little longer (kGrabMs). */
+    private static final long POSTER_MS = 10_000;
+    private static final ConcurrentHashMap<Long, PosterSource> POSTERS = new ConcurrentHashMap<>();
+
+    private static byte[] poster(PosterSource source, int maxWidth, int maxHeight) {
         MediaMetadataRetriever retriever = new MediaMetadataRetriever();
         Bitmap frame = null;
         try {
-            HashMap<String, String> headers = new HashMap<>();
-            headers.put("User-Agent", "YapMobile");
-            retriever.setDataSource(url, headers);
+            retriever.setDataSource(source);
             int width = parse(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH));
             int height = parse(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));
             int rotation = parse(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION));

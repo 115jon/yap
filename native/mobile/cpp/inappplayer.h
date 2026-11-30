@@ -62,14 +62,23 @@ public:
   // From Java, on this object's thread.
   void onViewMade(qint64 id, const QJniObject& view);
   void onEvent(qint64 id, int event);
+  void onDrag(qint64 id, int phase, qreal a, qreal b, qreal c);
 #endif
 
 signals:
   void windowChanged();
   void stateChanged();
   void fullScreenChanged();
+  // A vertical drag on the player's own view (SheetDragFrame.java), in dp
+  // on the screen: where the finger is, where it pressed and the travel
+  // that moves nothing. Each dragBegan has one dragEnded, also when the
+  // player goes under the finger (`cancelled`); `velocity` in dp/s, down.
+  void dragBegan(qreal at, qreal press, qreal threshold);
+  void dragMoved(qreal at);
+  void dragEnded(qreal velocity, bool cancelled);
 
 private:
+  void endDrag(qreal velocity, bool cancelled);
   void setState(State state);
   void setFullScreen(bool on);
   void dropWindow();
@@ -85,4 +94,5 @@ private:
   State m_state = Idle;
   bool m_fullScreen = false;
   bool m_away = false;
+  bool m_dragging = false;
 };

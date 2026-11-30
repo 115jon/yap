@@ -28,6 +28,9 @@ Item {
     property real dockHeight: 0
 
     readonly property bool up: sheet.up
+    // What the bar takes above the dock, for the page to leave free. Kept
+    // while the sheet is up, so the page under it does not jump.
+    readonly property real barSpace: shown && core.now !== null ? bar.height + 16 : 0
 
     ListenCore {
         id: core

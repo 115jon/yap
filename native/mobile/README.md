@@ -418,12 +418,14 @@ in Java (`android/src/dev/yap/qtproto/media`, Media3 1.8 in
   clip on repeat. The view is Android's, shown through Qt's foreign window
   (`QWindow::fromWinId`, QML's `WindowContainer`; `InAppPlayer`,
   `cpp/inappplayer.h`, and `media/InAppPlayers.java`), so it moves with the
-  sheet, and back or a drag on the handle closes the sheet and releases
+  sheet, and back or a drag on the handle or the video itself
+  (`media/SheetDragFrame.java`) closes the sheet and releases
   the player. Its full-screen key plays it in `PlayerActivity` from there
   (released in the background and made again where it was on return), and
   the sheet goes on from where full screen left it. In the chat a video is
   a poster: the card's, or the file's first frame from
-  `MediaMetadataRetriever` (`image://videoposter/<url>`, two grabs at a
+  `MediaMetadataRetriever` reading through `media/PosterSource.java`, which
+  has a deadline and a budget (`image://videoposter/<url>`, two grabs at a
   time, kept in memory only), so nothing in the list holds a decoder or a
   connection;
 - a web embed's player (YouTube, Spotify, TikTok's own player, X,
@@ -1150,7 +1152,13 @@ without libwebrtc. What is the phone's own:
   leaves the page, not the call. The account plate at the drawer's foot
   (`AccountPlate`) carries the call's segment while a call is up: the state,
   the clock and the channel (`CallStatusLine`), a tap opens the page; mic and
-  deafen sit on the plate's account row, as on the desktop's. The tree's voice rows are the
+  deafen sit on the plate's account row, as on the desktop's. The chat header
+  has no call label and the drawer's title no connection LED: the way back to
+  the page is the plate (the drawer is always docked side by side), the
+  call's voice row, and a DM call's strip. While no video is up and nobody
+  else is in the call, a line after the one row says so; it sits in the
+  roster's footer, so it never lies over a feed. A staged tile is no taller
+  than the list is high (a landscape phone sees it whole). The tree's voice rows are the
   desktop's (`TreeRow`), with the occupants and their LEDs. Mute, deafen
   and the route tick (`Native.haptic`).
 

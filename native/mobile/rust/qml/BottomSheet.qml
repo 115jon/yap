@@ -77,6 +77,7 @@ FocusScope {
         closing = true
         thrown = byDrag
         listPulls = false
+        outerDrag = false
         detent = 0
         Native.popBackLayer(sheet)
         Native.releaseDarkBars(sheet)
@@ -109,6 +110,7 @@ FocusScope {
         up = false
         closing = false
         thrown = false
+        outerDrag = false
         detent = 0
         closed()
     }
@@ -152,7 +154,7 @@ FocusScope {
     property real back: 0
     readonly property real shown: Math.max(0, extent)
 
-    readonly property bool dragging: drag.active || gripDrag.active
+    readonly property bool dragging: drag.active || gripDrag.active || outerDrag
     // How far above the ply's edge the grip takes a touch.
     readonly property real gripAbove: 14
 
@@ -175,8 +177,42 @@ FocusScope {
     }
 
     function dragBegan(handler) {
+        outerDrag = false
         caught()
         motion.grab(handler.centroid.scenePosition.y, handler.centroid.scenePressPosition.y, handler.dragThreshold)
+    }
+    // A drag Qt does not see: Android's, on a player's view over the ply
+    // (MediaSheet). It moves the sheet as the grip's does; its speed is
+    // Android's own (`velocity`, dp/s, down), and one taken away goes back.
+    property bool outerDrag: false
+    function outerDragBegan(at, press, threshold) {
+        if (!up || !takes || dragging)
+            return
+        outerDrag = true
+        caught()
+        motion.grab(at, press, threshold)
+    }
+    function outerDragMoved(at) {
+        if (outerDrag)
+            motion.follow(at)
+    }
+    function outerDragEnded(velocity, cancelled) {
+        if (!outerDrag)
+            return
+        outerDrag = false
+        // Closed, or taken by a handler, under the finger.
+        if (!up || closing || !motion.held || dragging)
+            return
+        if (cancelled) {
+            goTo(Math.max(1, detent), 0)
+            return
+        }
+        // DragSettle's rule: at an end it does not go on outward.
+        const speed = -velocity
+        const ended = (motion.position >= motion.dragHigh && speed > 0)
+            || (motion.position <= motion.dragLow && speed < 0)
+        motion.released = ended ? 0 : speed
+        release()
     }
     // A sheet a drag sent away, taken back. Its detent is the lift's to say.
     function caught() {

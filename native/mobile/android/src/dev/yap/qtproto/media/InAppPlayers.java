@@ -46,7 +46,8 @@ import java.util.regex.Pattern;
  * Players inside the app's window (cpp/inappplayer.cpp; the chat's player
  * sheet, MediaSheet.qml): Android views that Qt shows through a foreign
  * window (QWindow::fromWinId, QML's WindowContainer), so they ride with the
- * sheet, and back and a drag on its handle close it like any other sheet.
+ * sheet, and back and a drag on its handle, or on the player itself
+ * ({@link SheetDragFrame}, around each player), close it like any other.
  *
  * - {@link #video}: a video file on Media3's ExoPlayer in its PlayerView
  *   (on a TextureView, which moves with the sheet), with the player's own
@@ -75,6 +76,18 @@ public final class InAppPlayers {
     static native void nativeViewMade(long id, View view);
     /** cpp/inappplayer.cpp: READY, FAILED, FULL_SCREEN, WINDOWED. */
     static native void nativeEvent(long id, int event);
+
+    /**
+     * cpp/inappplayer.cpp: a drag on the player, in raw screen px. BEGAN:
+     * where it is, where it pressed, the slop. MOVED: where it is. ENDED:
+     * its speed. CANCELLED: nothing.
+     */
+    static native void nativeDrag(long id, int phase, float a, float b, float c);
+
+    static final int DRAG_BEGAN = 1;
+    static final int DRAG_MOVED = 2;
+    static final int DRAG_ENDED = 3;
+    static final int DRAG_CANCELLED = 4;
 
     static final int READY = 1;
     static final int FAILED = 2;
@@ -179,12 +192,27 @@ public final class InAppPlayers {
         }
     }
 
-    private abstract static class Holder {
+    private abstract static class Holder implements SheetDragFrame.Listener {
         final long id;
-        View root;
+        SheetDragFrame root;
 
         Holder(long id) {
             this.id = id;
+        }
+
+        @Override
+        public void began(float at, float press, float slop) {
+            nativeDrag(id, DRAG_BEGAN, at, press, slop);
+        }
+
+        @Override
+        public void moved(float at) {
+            nativeDrag(id, DRAG_MOVED, at, 0, 0);
+        }
+
+        @Override
+        public void ended(float velocity, boolean cancelled) {
+            nativeDrag(id, cancelled ? DRAG_CANCELLED : DRAG_ENDED, velocity, 0, 0);
         }
 
         abstract void background();
@@ -194,7 +222,9 @@ public final class InAppPlayers {
 
         /** Off its parent (Qt removes it first; this is the backstop). */
         void detach() {
-            if (root != null && root.getParent() instanceof ViewGroup) {
+            if (root == null) return;
+            root.release();
+            if (root.getParent() instanceof ViewGroup) {
                 ((ViewGroup) root.getParent()).removeView(root);
             }
         }
@@ -233,7 +263,7 @@ public final class InAppPlayers {
             if (title != null && !title.isEmpty()) view.setContentDescription(title);
             // Full screen: the same video in PlayerActivity, from here.
             view.setFullscreenButtonClickListener(on -> fullScreen());
-            root = view;
+            root = new SheetDragFrame(context, view, /* heeds= */ true, /* scrolls= */ false, this);
         }
 
         void start() {
@@ -339,7 +369,13 @@ public final class InAppPlayers {
         WebHolder(Context context, long id, String url, String title) {
             super(id);
             this.context = context;
-            web = new WebView(context);
+            web = new WebView(context) {
+                @Override
+                protected void onOverScrolled(int x, int y, boolean clampedX, boolean clampedY) {
+                    super.onOverScrolled(x, y, clampedX, clampedY);
+                    if (clampedY && root != null) root.overScrolled();
+                }
+            };
             web.setBackgroundColor(Color.BLACK);
             if (title != null && !title.isEmpty()) web.setContentDescription(title);
             WebSettings settings = web.getSettings();
@@ -400,7 +436,13 @@ public final class InAppPlayers {
                 }
             });
             web.loadDataWithBaseURL(BASE, page(url), "text/html", "utf-8", null);
-            root = web;
+            root = new SheetDragFrame(context, web, /* heeds= */ false, scrolls(url), this);
+        }
+
+        /** Pages that may be longer than the sheet's stage (the rest are a video). */
+        private static boolean scrolls(String url) {
+            return url.matches("https://(open\\.spotify\\.com/embed/(album|playlist|artist|show)/"
+                + "|(www\\.)?instagram\\.com/|(platform|syndication)\\.twitter\\.com/).*");
         }
 
         /**

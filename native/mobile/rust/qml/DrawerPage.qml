@@ -217,7 +217,7 @@ Item {
                     anchors.left: parent.left
                     anchors.leftMargin: 16
                     anchors.verticalCenter: parent.verticalCenter
-                    width: Math.min(implicitWidth, (searchKey.visible ? searchKey.x : status.x) - 12 - x - (caret.visible ? caret.width + 6 : 0))
+                    width: Math.min(implicitWidth, (searchKey.visible ? searchKey.x - 12 : titleBar.width - 16 - root.rightInset) - x - (caret.visible ? caret.width + 6 : 0))
                     textFormat: Text.PlainText
                     text: Nav.home ? qsTr("Direct messages")
                         : Nav.activeServerName.length > 0 ? Nav.activeServerName : qsTr("Yap")
@@ -254,22 +254,14 @@ Item {
                 // the search is the open conversation's).
                 IconKey {
                     id: searchKey
-                    anchors.right: status.left
-                    anchors.rightMargin: 8
+                    anchors.right: parent.right
+                    anchors.rightMargin: 8 + root.rightInset
                     anchors.verticalCenter: parent.verticalCenter
                     visible: titleBar.menu && Nav.activeChannelId.length > 0
                     iconName: "search"
                     tone: "ghost"
                     tip: qsTr("Search %1").arg(Nav.activeServerName)
                     onClicked: Router.open("SearchPage")
-                }
-                Led {
-                    id: status
-                    anchors.right: parent.right
-                    anchors.rightMargin: 16 + root.rightInset
-                    anchors.verticalCenter: parent.verticalCenter
-                    color: Nav.connected ? Theme.talk : Theme.idle
-                    lit: true
                 }
             }
             Rectangle {

@@ -49,6 +49,12 @@ Item {
     Component.onCompleted: syncIds()
 
     signal optionsRequested(string id, Item anchor)
+    // A photo widget's picture was tapped: every picture of the widget
+    // ({ url, name, mime, gif, kind }) and the tapped one's index. Only a
+    // host that opens its image viewer sets `photosOpen` (a picture is then
+    // a button; without it nothing is tappable); never while editing.
+    property bool photosOpen: false
+    signal photoRequested(var photos, int index)
 
     function cellRect(cell) {
         return Qt.rect(cell.col * (colWidth + gapX), cell.row * (unit + gapY),
@@ -127,7 +133,7 @@ Item {
             Component { id: c_quote; BoardQuote { widget: slot.held; boardData: rack.boardData; ctx: rack.ctx } }
             Component { id: c_guestbook; BoardGuestbook { widget: slot.held; boardData: rack.boardData; ctx: rack.ctx; boardState: rack.boardState } }
             Component { id: c_mood; BoardMood { widget: slot.held; boardData: rack.boardData; ctx: rack.ctx } }
-            Component { id: c_photos; BoardPhotos { widget: slot.held; boardData: rack.boardData; ctx: rack.ctx } }
+            Component { id: c_photos; BoardPhotos { widget: slot.held; boardData: rack.boardData; ctx: rack.ctx; interactive: rack.photosOpen && !rack.editing; onPhotoRequested: (photos, index) => rack.photoRequested(photos, index) } }
             Component { id: c_links; BoardLinks { widget: slot.held; boardData: rack.boardData; ctx: rack.ctx } }
             Component { id: c_countdown; BoardCountdown { widget: slot.held; boardData: rack.boardData; ctx: rack.ctx } }
             Component { id: c_custom; BoardCustom { widget: slot.held; boardData: rack.boardData; ctx: rack.ctx } }

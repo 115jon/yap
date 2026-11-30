@@ -35,6 +35,19 @@ Rectangle {
     readonly property real bottomInset: Math.max(SafeArea.margins.bottom, Native.gestureInset)
 
     readonly property bool inCall: Voice.channelId.length > 0
+    // Any camera or share tile is up (the roster's header sets it).
+    property bool videoShown: false
+    // A landscape phone with video up: the state and status rows give their
+    // room to it (what is wrong still shows).
+    readonly property bool compact: videoShown && height < 480
+    // A list keeps its rows in place when its header or itself grows, which
+    // would leave the video above the view. Both change in steps (the rows
+    // above go, then the tile's cap), so each step asks; not under a finger.
+    function showVideo() {
+        if (videoShown && !roster.moving)
+            Qt.callLater(roster.positionViewAtBeginning)
+    }
+    onVideoShownChanged: showVideo()
     // A DM call (Yap.Ui's model): ours ringing them, or one we are in.
     DmCallModel {
         id: dmCall
@@ -183,7 +196,8 @@ Rectangle {
         anchors.top: header.bottom
         x: root.leftInset
         width: parent.width - root.leftInset - root.rightInset
-        height: 40
+        height: root.compact ? 0 : 40
+        visible: !root.compact
         Accessible.role: Accessible.StaticText
         Accessible.name: root.quality.length > 0 ? qsTr("%1, %2").arg(root.word).arg(qualityWord.name) : root.word
 
@@ -231,7 +245,7 @@ Rectangle {
     // the sparkle) opens the vibe, the line the status (VoiceStatusSheet).
     Item {
         id: channelStatus
-        readonly property bool shown: root.inCall && !root.dmCallOn && root.calls.channelStatusEditable === true
+        readonly property bool shown: root.inCall && !root.compact && !root.dmCallOn && root.calls.channelStatusEditable === true
         readonly property string text: root.calls.channelStatus ?? ""
         readonly property string media: root.calls.channelStatusMedia ?? ""
         function edit(media) {
@@ -355,8 +369,12 @@ Rectangle {
 
     PlatformList {
         id: roster
+        onHeightChanged: root.showVideo()
         anchors.top: trouble.bottom
         anchors.bottom: dock.top
+        // Listen Together's bar lies over the dock's edge: never over a row
+        // or a feed.
+        anchors.bottomMargin: listen.barSpace
         x: root.leftInset
         width: parent.width - root.leftInset - root.rightInset
         topMargin: 8
@@ -365,13 +383,43 @@ Rectangle {
         model: VoiceRosterModel
         // Cameras and shares above everyone (nothing until one is on).
         header: Item {
+            id: videoHeader
+            readonly property bool hasVideo: callVideo.count > 0
             width: roster.width
-            height: callVideo.count > 0 ? callVideo.height + 12 : 0
+            height: hasVideo ? callVideo.height + 12 : 0
+            onHeightChanged: root.showVideo()
+            // The page reads this for its notes (root.videoShown).
+            Binding {
+                target: root
+                property: "videoShown"
+                value: videoHeader.hasVideo
+            }
             CallVideo {
                 id: callVideo
                 x: 16
                 width: parent.width - 32
                 height: implicitHeight
+                // Tiles and the stage fit what the list shows (landscape).
+                maxStage: Math.max(1, roster.height - roster.topMargin - roster.bottomMargin - 12)
+            }
+        }
+        // Alone so far: say so after the one row, in the list's flow, so it
+        // never lies over a row or a feed. Not once a video is on the page
+        // (ours or theirs): the page is plainly in use.
+        footer: Item {
+            width: roster.width
+            height: aloneNote.visible ? aloneNote.implicitHeight + 24 : 0
+            Text {
+                id: aloneNote
+                visible: root.inCall && roster.count <= 1 && root.settled && !root.videoShown
+                x: 16
+                y: 16
+                width: parent.width - 32
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                text: qsTr("Nobody else is here yet. The call stays open while you use the rest of Yap.")
+                color: Theme.ink3
+                font: Theme.type.description
             }
         }
 
@@ -487,64 +535,67 @@ Rectangle {
         }
     }
 
-    // Ringing them: who, with the ringing ring, until they answer.
-    Column {
+    // Ringing them: who, with the ringing ring, until they answer. In the
+    // room between the call's strips and the dock, so it never sits on
+    // either: the avatar gives way when that room is short (landscape,
+    // large text), and what still does not fit is cut at the dock.
+    Item {
+        id: ringing
         visible: root.ringingOut
         anchors.top: trouble.bottom
-        anchors.topMargin: 56
-        anchors.horizontalCenter: parent.horizontalCenter
-        width: parent.width - 48
-        spacing: 16
-        Item {
+        anchors.bottom: dock.top
+        anchors.bottomMargin: listen.barSpace
+        x: root.leftInset
+        width: parent.width - root.leftInset - root.rightInset
+        clip: true
+        readonly property real faceSize: Math.max(48, Math.min(96,
+            Math.floor(height - ringName.implicitHeight - ringColumn.spacing - 16 - 16)))
+        Column {
+            id: ringColumn
             anchors.horizontalCenter: parent.horizontalCenter
-            width: 112
-            height: 112
-            Avatar {
-                id: ringFace
-                anchors.centerIn: parent
-                size: 96
-                initials: dmCall.remote.name ?? ""
-                source: dmCall.remote.avatar ?? ""
-            }
-            Rectangle {
-                anchors.centerIn: ringFace
-                width: 112
-                height: 112
-                radius: Theme.radius + 4
-                color: "transparent"
-                border.width: 2
-                border.color: Theme.talk
-                SequentialAnimation on opacity {
-                    running: root.ringingOut && !Theme.reducedMotion
-                    loops: Animation.Infinite
-                    OpacityAnimator { from: 1; to: 0.15; duration: 900; easing.type: Easing.InOutSine }
-                    OpacityAnimator { from: 0.15; to: 1; duration: 900; easing.type: Easing.InOutSine }
+            y: Math.max(8, Math.min(56, Math.round((ringing.height - height) / 2)))
+            width: parent.width - 48
+            spacing: 16
+            Item {
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: ringing.faceSize + 16
+                height: ringing.faceSize + 16
+                Avatar {
+                    id: ringFace
+                    anchors.centerIn: parent
+                    size: ringing.faceSize
+                    initials: dmCall.remote.name ?? ""
+                    source: dmCall.remote.avatar ?? ""
+                }
+                Rectangle {
+                    anchors.centerIn: ringFace
+                    width: ringing.faceSize + 16
+                    height: ringing.faceSize + 16
+                    radius: Theme.radius + 4
+                    color: "transparent"
+                    border.width: 2
+                    border.color: Theme.talk
+                    SequentialAnimation on opacity {
+                        running: root.ringingOut && !Theme.reducedMotion
+                        loops: Animation.Infinite
+                        OpacityAnimator { from: 1; to: 0.15; duration: 900; easing.type: Easing.InOutSine }
+                        OpacityAnimator { from: 0.15; to: 1; duration: 900; easing.type: Easing.InOutSine }
+                    }
                 }
             }
+            Text {
+                id: ringName
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+                text: qsTr("Ringing %1").arg(dmCall.remote.name ?? "")
+                color: Theme.ink1
+                font: Theme.type.pageTitle
+            }
         }
-        Text {
-            width: parent.width
-            horizontalAlignment: Text.AlignHCenter
-            textFormat: Text.PlainText
-            wrapMode: Text.Wrap
-            text: qsTr("Ringing %1").arg(dmCall.remote.name ?? "")
-            color: Theme.ink1
-            font: Theme.type.pageTitle
-        }
-    }
-
-    // Alone so far: say so, rather than a one-row list and nothing else.
-    Text {
-        visible: root.inCall && roster.count <= 1 && root.settled
-        anchors.top: roster.top
-        anchors.topMargin: 8 + 56 + 16
-        x: 16 + root.leftInset
-        width: parent.width - 32 - root.leftInset - root.rightInset
-        textFormat: Text.PlainText
-        wrapMode: Text.Wrap
-        text: qsTr("Nobody else is here yet. The call stays open while you use the rest of Yap.")
-        color: Theme.ink3
-        font: Theme.type.description
     }
 
     // The dock: the call's controls, in this one place.

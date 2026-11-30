@@ -12,7 +12,9 @@ import Yap.Ui
 // further sideways than the list's own threshold before it counts, the list
 // stops scrolling while one runs, and nothing starts while the list moves,
 // so a scroll that drifts sideways stays a scroll. The system keeps its own
-// back gesture at the screen's edges.
+// back gesture at the screen's edges. A touch that began on a carousel that
+// swipes (CarouselClaims: a social embed's stage) is the carousel's: this
+// declines it, at its first and last picture too.
 Item {
     id: swipe
 
@@ -40,7 +42,10 @@ Item {
         // the right), the row moves along under the finger, which then
         // seemed not to have moved right at all, and this handler took the
         // pan's drag away from it.
-        xAxis.enabled: active || centroid.scenePosition.x <= centroid.scenePressPosition.x
+        // Nor a touch that began on a swiping carousel: decided at the press
+        // point, and read live from the stage's place (CarouselClaims).
+        xAxis.enabled: active || (centroid.scenePosition.x <= centroid.scenePressPosition.x
+            && !CarouselClaims.covers(centroid.scenePressPosition.x, centroid.scenePressPosition.y))
         dragThreshold: 16
         onActiveTranslationChanged: {
             if (!active)
