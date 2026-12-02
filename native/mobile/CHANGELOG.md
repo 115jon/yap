@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.17.1](https://github.com/115jon/yap/compare/qt-android-v0.17.0...qt-android-v0.17.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* **native:** 🐛 keep the sheet video playing through full screen ([#402](https://github.com/115jon/yap/issues/402)) ([e294b86](https://github.com/115jon/yap/commit/e294b86fafb5f10b011f8b9d7af429d4f94c17c2))
+
 ## [0.17.0](https://github.com/115jon/yap/compare/qt-android-v0.16.0...qt-android-v0.17.0) (2026-11-30)
 
 
