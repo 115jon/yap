@@ -11,6 +11,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
+import android.view.DisplayCutout;
 import android.view.KeyEvent;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -51,9 +52,9 @@ import java.util.regex.Pattern;
  *
  * - {@link #video}: a video file on Media3's ExoPlayer in its PlayerView
  *   (on a TextureView, which moves with the sheet), with the player's own
- *   controls; its full-screen key hands the video to {@link PlayerActivity}
- *   at the same point, and back in the sheet it carries on from where
- *   full screen left it. The URL is one the player loads as it is (public,
+ *   controls; its full-screen key moves the same player to a view over the
+ *   whole window, playing on (nothing loads again, the app stays in front),
+ *   and back or the key moves it back to the sheet. The URL is one the player loads as it is (public,
  *   or signed with a media cap); nothing is sent with it or kept on disk.
  * - {@link #web}: the web's embed players (YouTube, Spotify, TikTok's own,
  *   X, Instagram) in a WebView, framed as the desktop frames them
@@ -242,7 +243,18 @@ public final class InAppPlayers {
         private long position;
         private boolean playWhenReady = true;
         private boolean ready;
-        private boolean handedOff;
+        // Full screen: a second PlayerView over the whole window, which the
+        // same player moves to and back from.
+        private PlayerView full;
+        private FrameLayout fullFrame;
+        private OnBackInvokedCallback fullBack;
+        // What full screen changed, to put back on the way out.
+        private int contentA11y = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO;
+        private int legacyUi;
+        // Below Android 11: hide both bars, swipe shows them for a moment.
+        @SuppressWarnings("deprecation")
+        private static final int LEGACY_FULL_SCREEN = View.SYSTEM_UI_FLAG_FULLSCREEN
+            | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
 
         VideoHolder(Context context, long id, Uri uri, long positionMs, boolean loop, String title) {
             super(id);
@@ -251,19 +263,30 @@ public final class InAppPlayers {
             this.loop = loop;
             this.title = title;
             this.position = Math.max(0, positionMs);
-            // PlayerView on a TextureView (res/layout/yap_sheet_player.xml):
-            // a SurfaceView would sit behind Qt's own surface.
-            int layout = context.getResources().getIdentifier("yap_sheet_player", "layout", context.getPackageName());
-            view = (PlayerView) LayoutInflater.from(context).inflate(layout, null, false);
-            view.setBackgroundColor(Color.BLACK);
-            view.setShutterBackgroundColor(Color.BLACK);
-            view.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING);
-            view.setKeepContentOnPlayerReset(true);
-            if (loop) view.setControllerAutoShow(false);
-            if (title != null && !title.isEmpty()) view.setContentDescription(title);
-            // Full screen: the same video in PlayerActivity, from here.
+            view = playerView();
             view.setFullscreenButtonClickListener(on -> fullScreen());
             root = new SheetDragFrame(context, view, /* heeds= */ true, /* scrolls= */ false, this);
+        }
+
+        /**
+         * PlayerView on a TextureView (res/layout/yap_sheet_player.xml): a
+         * SurfaceView would sit behind Qt's own surface.
+         */
+        private PlayerView playerView() {
+            int layout = context.getResources().getIdentifier("yap_sheet_player", "layout", context.getPackageName());
+            PlayerView made = (PlayerView) LayoutInflater.from(context).inflate(layout, null, false);
+            made.setBackgroundColor(Color.BLACK);
+            made.setShutterBackgroundColor(Color.BLACK);
+            made.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING);
+            made.setKeepContentOnPlayerReset(true);
+            if (loop) made.setControllerAutoShow(false);
+            if (title != null && !title.isEmpty()) made.setContentDescription(title);
+            return made;
+        }
+
+        /** The view the player draws in: full screen's while it is up. */
+        private PlayerView shown() {
+            return full != null ? full : view;
         }
 
         void start() {
@@ -295,11 +318,12 @@ public final class InAppPlayers {
                 public void onPlayerError(PlaybackException error) {
                     if (player != made) return;
                     Log.w(TAG, "in-app video failed: " + error.getErrorCodeName());
+                    exitFullScreen();
                     stop();
                     nativeEvent(id, FAILED);
                 }
             });
-            view.setPlayer(made);
+            shown().setPlayer(made);
             made.setMediaItem(MediaItem.fromUri(uri), position);
             made.setPlayWhenReady(playWhenReady);
             made.prepare();
@@ -310,47 +334,132 @@ public final class InAppPlayers {
             if (player == null) return;
             position = Math.max(0, player.getCurrentPosition());
             playWhenReady = player.getPlayWhenReady();
-            view.setPlayer(null);
+            shown().setPlayer(null);
             player.release();
             player = null;
         }
 
+        /**
+         * The full-screen key: the same player, playing on, in a view over
+         * the whole window (as the web player's full screen covers it), so
+         * nothing loads again and the app stays in front. Back or the key
+         * brings it back to the sheet.
+         */
         private void fullScreen() {
-            if (player != null) {
-                position = Math.max(0, player.getCurrentPosition());
-                player.pause();
-            }
-            handedOff = true;
-            // The key toggles its own icon; the sheet is never full screen.
+            // The key toggles its own icon; the sheet's is never full screen.
             view.setFullscreenButtonState(false);
-            PlayerActivity.start(context, uri.toString(), position, loop, title);
+            if (full != null || !(context instanceof Activity)) return;
+            Activity activity = (Activity) context;
+            PlayerView made = playerView();
+            made.setFullscreenButtonState(true);
+            made.setFullscreenButtonClickListener(on -> exitFullScreen());
+            // Back leaves full screen, not the sheet: below Android 13 as a
+            // key anywhere in the frame (the player's controls take focus),
+            // from 13 on as a callback above the app's own (NativeShim's).
+            FrameLayout frame = new FrameLayout(activity) {
+                @Override
+                public boolean dispatchKeyEvent(KeyEvent event) {
+                    if (event.getKeyCode() != KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(event);
+                    if (event.getAction() == KeyEvent.ACTION_UP) exitFullScreen();
+                    return true;
+                }
+            };
+            frame.setBackgroundColor(Color.BLACK);
+            frame.setFocusable(true);
+            frame.setFocusableInTouchMode(true);
+            // As PlayerActivity did: the screen stays on while it is up.
+            frame.setKeepScreenOn(true);
+            // TalkBack names the pane; the PlayerView's own description is
+            // rewritten by its controller.
+            if (title != null && !title.isEmpty()) frame.setAccessibilityPaneTitle(title);
+            // Keep the video and its controls out of the display cutout.
+            frame.setOnApplyWindowInsetsListener((v, insets) -> {
+                DisplayCutout cut = insets.getDisplayCutout();
+                if (cut == null) v.setPadding(0, 0, 0, 0);
+                else v.setPadding(cut.getSafeInsetLeft(), cut.getSafeInsetTop(),
+                    cut.getSafeInsetRight(), cut.getSafeInsetBottom());
+                return insets;
+            });
+            frame.addView(made, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            ((ViewGroup) activity.getWindow().getDecorView()).addView(frame, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            frame.requestFocus();
+            // TalkBack must not reach the sheet and chat drawn under it.
+            View content = activity.findViewById(android.R.id.content);
+            if (content != null) {
+                contentA11y = content.getImportantForAccessibility();
+                content.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            }
+            if (Build.VERSION.SDK_INT >= 33) {
+                fullBack = this::exitFullScreen;
+                activity.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_OVERLAY, fullBack);
+            }
+            if (Build.VERSION.SDK_INT >= 30) {
+                WindowInsetsController bars = activity.getWindow().getInsetsController();
+                if (bars != null) {
+                    bars.hide(WindowInsets.Type.systemBars());
+                    bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                }
+            } else {
+                View decor = activity.getWindow().getDecorView();
+                legacyUi = decor.getSystemUiVisibility();
+                decor.setSystemUiVisibility(legacyUi | LEGACY_FULL_SCREEN);
+            }
+            full = made;
+            fullFrame = frame;
+            if (player != null) PlayerView.switchTargetView(player, view, made);
+            nativeEvent(id, FULL_SCREEN);
+        }
+
+        private void exitFullScreen() {
+            if (full == null) return;
+            Activity activity = (Activity) context;
+            if (fullBack != null && Build.VERSION.SDK_INT >= 33) {
+                activity.getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(fullBack);
+            }
+            fullBack = null;
+            if (Build.VERSION.SDK_INT >= 30) {
+                WindowInsetsController bars = activity.getWindow().getInsetsController();
+                if (bars != null) bars.show(WindowInsets.Type.systemBars());
+            } else {
+                View decor = activity.getWindow().getDecorView();
+                decor.setSystemUiVisibility((decor.getSystemUiVisibility() & ~LEGACY_FULL_SCREEN)
+                    | (legacyUi & LEGACY_FULL_SCREEN));
+            }
+            View content = activity.findViewById(android.R.id.content);
+            if (content != null) content.setImportantForAccessibility(contentA11y);
+            PlayerView gone = full;
+            FrameLayout frame = fullFrame;
+            full = null;
+            fullFrame = null;
+            if (player != null) PlayerView.switchTargetView(player, gone, view);
+            if (frame.getParent() instanceof ViewGroup) ((ViewGroup) frame.getParent()).removeView(frame);
+            nativeEvent(id, WINDOWED);
+        }
+
+        @Override
+        void windowed() {
+            exitFullScreen();
         }
 
         @Override
         void background() {
-            // Home or the screen off: paused when it comes back. Full
-            // screen: it goes on from where PlayerActivity leaves it.
+            // Home or the screen off: paused when it comes back (in full
+            // screen still, if it was).
             stop();
-            if (!handedOff) playWhenReady = false;
+            playWhenReady = false;
         }
 
         @Override
         void foreground() {
-            if (handedOff) {
-                handedOff = false;
-                PlayerActivity.Handoff back = PlayerActivity.takeHandoff(uri.toString());
-                if (back != null) {
-                    position = back.position;
-                    playWhenReady = back.playing;
-                } else {
-                    playWhenReady = false;
-                }
-            }
             start();
         }
 
         @Override
         void release() {
+            exitFullScreen();
             stop();
             detach();
         }

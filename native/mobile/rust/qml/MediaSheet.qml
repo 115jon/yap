@@ -15,9 +15,9 @@ import Yap.Ui
 //
 // - The stage takes the media's shape across the sheet, never taller than
 //   the sheet shows at rest, so none of it hangs under the fold.
-// - A video's full-screen key plays it in PlayerActivity from where it
-//   was, and the sheet goes on from where full screen left it. The web
-//   player's own full screen covers the app; back leaves it first.
+// - A video's full-screen key moves the same player over the whole window,
+//   playing on (nothing loads again), and the web player's own full screen
+//   covers the app too; back leaves full screen first.
 // - Out of the front (Home, the screen off) a video lets its decoder go and
 //   is paused when the app comes back; a web player closes.
 // - What cannot play here (a file that cannot be had, a page from another
