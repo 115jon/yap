@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
   effectiveTier,
@@ -31,6 +31,15 @@ const loud: Entitlement = {
   expires_at: "2026-12-01T00:00:00Z",
 };
 const lapsed: Entitlement = { ...loud, expires_at: "2026-11-01T00:00:00Z" };
+
+// Helpers that read the clock (uploadLimitFor, stream qualities) must see the
+// fixtures' NOW, or Loud's plan lapses once the real date passes expires_at.
+beforeAll(() => {
+  vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+});
+afterAll(() => {
+  vi.useRealTimers();
+});
 
 describe("hasPerk", () => {
   it("gives free nothing", () => {
