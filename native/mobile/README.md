@@ -420,9 +420,9 @@ in Java (`android/src/dev/yap/qtproto/media`, Media3 1.8 in
   `cpp/inappplayer.h`, and `media/InAppPlayers.java`), so it moves with the
   sheet, and back or a drag on the handle or the video itself
   (`media/SheetDragFrame.java`) closes the sheet and releases
-  the player. Its full-screen key plays it in `PlayerActivity` from there
-  (released in the background and made again where it was on return), and
-  the sheet goes on from where full screen left it. In the chat a video is
+  the player. Its full-screen key moves the same player to a view over the
+  whole window, playing on with nothing loaded again, and back (or the key)
+  moves it back to the sheet. In the chat a video is
   a poster: the card's, or the file's first frame from
   `MediaMetadataRetriever` reading through `media/PosterSource.java`, which
   has a deadline and a budget (`image://videoposter/<url>`, two grabs at a
