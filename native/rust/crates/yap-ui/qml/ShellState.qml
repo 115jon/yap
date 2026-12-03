@@ -44,6 +44,10 @@ QtObject {
     // participant whose camera or share it is (their share audio is
     // audible; set by the stage while the tile exists), and fullscreen.
     property string focusedTile: ""
+    // The tile the call view's Speaker layout puts on stage (the active
+    // speaker) while nothing is pinned; a pin (focusedTile) wins.
+    property string autoStageTile: ""
+    readonly property string stageTile: focusedTile.length > 0 ? focusedTile : autoStageTile
     property string stageParticipant: ""
     property bool stageFullscreen: false
     // A DM call's Expand call (DMCallRegion.tsx `isExpanded`): the call
@@ -120,6 +124,8 @@ QtObject {
         return best
     }
 
+    // A click on the tile on stage unpins it; on the speaker Speaker put
+    // there, pins them.
     function toggleFocus(tileId) {
         focusedTile = focusedTile === tileId ? "" : tileId
     }

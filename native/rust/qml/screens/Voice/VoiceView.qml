@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Templates as T
 import Yap.Chrome
 import com.yap.native
 import Yap.Ui
@@ -14,7 +15,21 @@ Rectangle {
 
     readonly property bool joined: Voice.channelId.length > 0 && Voice.channelId === Nav.voicePanelId
     readonly property int count: Nav.voicePanelCount
-    readonly property bool focused: joined && ShellState.focusedTile.length > 0
+    // A tile on stage: the one clicked (pinned), else Speaker's speaker.
+    readonly property bool focused: joined && ShellState.stageTile.length > 0
+    // The More options menu's layout: grid, speaker or mosaic.
+    readonly property string layoutMode: Audio.callLayout === "speaker" || Audio.callLayout === "mosaic"
+        ? Audio.callLayout : "grid"
+    // The tiles the layout shows ({ ids, index, count, anyVideo }).
+    readonly property var shownTiles: callLayout.visibleTiles(tileRows, Audio.callShowAudioTiles, Audio.callShowOwnTile)
+    // The call's tiles, { tileId, kind, me, video, videoKey }, in model
+    // order; who is speaking is read when Speaker needs it.
+    property var tileRows: []
+    // Speaker's follow state (CallLayout.speakerStep).
+    property var follow: callLayout.emptyFollow()
+    // When the More options menu last started closing, so its key's click
+    // does not reopen it.
+    property double layoutMenuClosedAt: 0
     // Our activity in this call (Daily Word takes the stage's place).
     readonly property string activity: joined ? (JSON.parse(Apps.state || "{}").activity ?? "") : ""
     // When a popover last closed, so its key's click does not reopen it.
@@ -42,12 +57,14 @@ Rectangle {
             soundboardPopup.item?.close()
             listenPopup.item?.close()
             activitiesPopup.item?.close()
+            layoutMenu.item?.close()
             ShellState.focusedTile = ""
             ShellState.stageFullscreen = false
         }
     }
     Component.onDestruction: {
         ShellState.focusedTile = ""
+        ShellState.autoStageTile = ""
         ShellState.stageFullscreen = false
         ShellState.stageParticipant = ""
         Voice.setStage("")
@@ -63,10 +80,16 @@ Rectangle {
             ShellState.stageRemoteStream = false
         }
     }
-    // Whose share audio is audible: the participant on stage.
+    // Whose share audio is audible: the participant the user pinned. Speaker's
+    // pick is only shown, never made audible (the audio is a choice to watch).
+    function syncStageAudio() {
+        Voice.setStage(ShellState.focusedTile.length > 0 ? ShellState.stageParticipant : "")
+    }
     Connections {
         target: ShellState
-        function onStageParticipantChanged() { Voice.setStage(ShellState.stageParticipant) }
+        function onStageParticipantChanged() { root.syncStageAudio() }
+        // After the stage's slot has followed the pin.
+        function onFocusedTileChanged() { Qt.callLater(root.syncStageAudio) }
     }
     Shortcut {
         enabled: ShellState.stageFullscreen
@@ -350,6 +373,94 @@ Rectangle {
         return Math.min(root.tileEnterRank, 5) * Theme.tileStagger
     }
 
+    // The layout logic (filter, mosaic cells, Speaker's follow).
+    CallLayout { id: callLayout }
+
+    // The call's tiles as plain rows, rebuilt (once per change burst) when
+    // a tile comes, goes or turns its video on or off; speaking is not in
+    // them, so talking does not refilter the tiles.
+    function refreshRows() {
+        const out = []
+        for (let i = 0; i < rowSource.count; i++) {
+            const o = rowSource.objectAt(i)
+            if (o)
+                out.push({ tileId: o.tileId, kind: o.kind, me: o.me, video: o.video, videoKey: o.videoKey })
+        }
+        root.tileRows = out
+        // A staged speaker leaving or a person joining: Speaker moves now.
+        if (speakerFollow.running)
+            root.followStep()
+    }
+    // The rows with who is speaking now, for Speaker.
+    function speakingRows() {
+        const out = []
+        for (let i = 0; i < rowSource.count; i++) {
+            const o = rowSource.objectAt(i)
+            if (o)
+                out.push({ tileId: o.tileId, kind: o.kind, me: o.me, video: o.video, videoKey: o.videoKey, speaking: o.speaking })
+        }
+        return out
+    }
+    Instantiator {
+        id: rowSource
+        model: root.joined ? VoiceTileModel : null
+        delegate: QtObject {
+            required property string tileId
+            required property string kind
+            required property bool me
+            required property bool video
+            required property string videoKey
+            required property bool speaking
+            onTileIdChanged: Qt.callLater(root.refreshRows)
+            onKindChanged: Qt.callLater(root.refreshRows)
+            onMeChanged: Qt.callLater(root.refreshRows)
+            onVideoChanged: Qt.callLater(root.refreshRows)
+            onVideoKeyChanged: Qt.callLater(root.refreshRows)
+        }
+        onObjectAdded: Qt.callLater(root.refreshRows)
+        onObjectRemoved: Qt.callLater(root.refreshRows)
+    }
+
+    // One step of Speaker's follow.
+    function followStep() {
+        root.follow = callLayout.speakerStep(root.follow,
+            callLayout.speakerCandidates(root.speakingRows(), root.shownTiles.ids), Date.now())
+    }
+    // Speaker: who is on stage follows the voices (CallLayout.speakerStep),
+    // never us; it goes on under a pin (which wins on stage), so unpinning
+    // lands on the current speaker. Daily Word takes the stage's place.
+    Timer {
+        id: speakerFollow
+        interval: 250
+        repeat: true
+        triggeredOnStart: true
+        running: root.joined && root.visible && root.layoutMode === "speaker" && root.activity !== "wordle"
+        onRunningChanged: if (!running) root.follow = callLayout.emptyFollow()
+        onTriggered: root.followStep()
+    }
+    Binding {
+        target: ShellState
+        property: "autoStageTile"
+        value: speakerFollow.running ? root.follow.current : ""
+        restoreMode: Binding.RestoreNone
+    }
+
+    // A new layout fades the stage in (none under reduced motion).
+    property real stageFade: 1
+    onLayoutModeChanged: {
+        if (!Theme.reducedMotion)
+            stageFadeIn.restart()
+    }
+    NumberAnimation {
+        id: stageFadeIn
+        target: root
+        property: "stageFade"
+        from: 0
+        to: 1
+        duration: Theme.dur2
+        easing.type: Easing.OutCubic
+    }
+
     // Watch stream from the sidebar's card: once that share's tile is in
     // the call, it goes on stage (`attemptPendingStreamFocus`); given up
     // after 10 s.
@@ -361,13 +472,10 @@ Rectangle {
         running: root.joined && ShellState.pendingStreamTile.length > 0
         onRunningChanged: tries = 0
         onTriggered: {
-            for (let i = 0; i < tiles.count; i++) {
-                const tile = tiles.itemAt(i)
-                if (tile && tile.tileId === ShellState.pendingStreamTile) {
-                    ShellState.focusedTile = tile.tileId
-                    ShellState.pendingStreamTile = ""
-                    return
-                }
+            if (root.tileRows.some(r => r.tileId === ShellState.pendingStreamTile)) {
+                ShellState.focusedTile = ShellState.pendingStreamTile
+                ShellState.pendingStreamTile = ""
+                return
             }
             if (++tries >= 50)
                 ShellState.pendingStreamTile = ""
@@ -376,10 +484,11 @@ Rectangle {
 
     Flickable {
         id: stage
-        visible: root.joined && !root.focused && root.activity !== "wordle"
+        visible: root.joined && !root.focused && root.layoutMode !== "mosaic" && root.activity !== "wordle"
+        opacity: root.stageFade
         anchors.fill: body
         anchors.margins: 16
-        readonly property var fit: root.fitGrid(width, height, tiles.count)
+        readonly property var fit: root.fitGrid(width, height, root.shownTiles.count)
         contentWidth: width
         contentHeight: Math.max(height, grid.height)
         interactive: fit.scrolls
@@ -399,7 +508,7 @@ Rectangle {
             // a positioner's move also runs on every resize.
             Repeater {
                 id: tiles
-                model: root.joined && !root.focused ? VoiceTileModel : null
+                model: root.joined && !root.focused && root.layoutMode !== "mosaic" ? VoiceTileModel : null
                 delegate: VoiceTile {
                     id: tile
                     transform: Scale {
@@ -413,9 +522,12 @@ Rectangle {
                         grow: grow
                     }
                     Component.onCompleted: enter.play(root.tileEnterDelay())
+                    // Filtered out by the More options menu: the Grid skips
+                    // an invisible tile.
+                    shown: root.shownTiles.index[tileId] !== undefined
                     width: stage.fit.tileW
                     height: stage.fit.tileH !== undefined ? stage.fit.tileH : Math.round(stage.fit.tileW * 9 / 16)
-                    solo: tiles.count === 1
+                    solo: root.shownTiles.count === 1
                     // Scrolled out of the stage: its share still is not decoded.
                     inView: grid.y + y + height > stage.contentY && grid.y + y < stage.contentY + stage.height
                 }
@@ -423,11 +535,54 @@ Rectangle {
         }
     }
 
-    // On stage: one slot per tile, only the focused one built. A focused
-    // tile that goes away (their share ended, they left) leaves the stage.
+    // Mosaic: the shown tiles edge to edge, 2 px apart and from the edge,
+    // in the column count whose cells come closest to 16:9; a short last
+    // row stretches its cells across the width.
+    Item {
+        id: mosaic
+        visible: root.joined && !root.focused && root.layoutMode === "mosaic" && root.activity !== "wordle"
+        opacity: root.stageFade
+        anchors.fill: body
+        anchors.margins: 2
+        readonly property int gap: 2
+        readonly property var fit: callLayout.mosaicFit(width, height, root.shownTiles.count, gap)
+        Repeater {
+            model: root.joined && !root.focused && root.layoutMode === "mosaic" ? VoiceTileModel : null
+            delegate: VoiceTile {
+                id: cell
+                readonly property int slot: root.shownTiles.index[tileId] ?? -1
+                readonly property var rect: slot >= 0
+                    ? callLayout.mosaicRect(slot, root.shownTiles.count, mosaic.fit, mosaic.width, mosaic.height, mosaic.gap)
+                    : ({ x: 0, y: 0, width: 0, height: 0 })
+                transform: Scale {
+                    id: cellGrow
+                    origin.x: cell.width / 2
+                    origin.y: cell.height / 2
+                }
+                TileEnter {
+                    id: cellEnter
+                    target: cell
+                    grow: cellGrow
+                }
+                Component.onCompleted: cellEnter.play(root.tileEnterDelay())
+                mosaic: true
+                shown: slot >= 0
+                x: rect.x
+                y: rect.y
+                width: rect.width
+                height: rect.height
+                solo: root.shownTiles.count === 1
+            }
+        }
+    }
+
+    // On stage: one slot per tile, only the one on stage built (pinned,
+    // else Speaker's speaker). A pinned tile that goes away (their share
+    // ended, they left) leaves the stage; Speaker moves on by itself.
     Item {
         id: focusArea
         visible: root.focused
+        opacity: root.stageFade
         anchors.fill: body
         anchors.margins: 16
         Repeater {
@@ -448,7 +603,7 @@ Rectangle {
                 required property bool hasAudio
                 required property string preview
                 anchors.fill: parent
-                active: tileId === ShellState.focusedTile
+                active: tileId === ShellState.stageTile
                 sourceComponent: FocusedStage { tile: slot }
             }
             onItemRemoved: (index, item) => {
@@ -483,6 +638,9 @@ Rectangle {
         width: parent.width
         height: root.focused && root.membersShown ? implicitHeight : 0
         visible: root.focused && root.membersShown
+        // The tile on stage is in the tray even when the filters hide it.
+        shownIds: ShellState.stageTile.length > 0 && root.shownTiles.ids.indexOf(ShellState.stageTile) < 0
+            ? root.shownTiles.ids.concat([ShellState.stageTile]) : root.shownTiles.ids
         z: 1
         Rectangle {
             anchors.fill: parent
@@ -632,13 +790,30 @@ Rectangle {
                 }
             }
         }
-        // Trailing (VoiceControls.tsx): fullscreen, then, with a tile on
-        // stage, "Hide members" / "Show members" last (showMembersToggle).
+        // Trailing (VoiceControls.tsx): More options (the layout), fullscreen,
+        // then, with a tile on stage, "Hide members" / "Show members" last
+        // (showMembersToggle).
         Row {
             anchors.right: parent.right
             anchors.rightMargin: 24
             anchors.verticalCenter: parent.verticalCenter
             spacing: 8
+            IconKey {
+                id: layoutKey
+                size: 48
+                iconName: "more"
+                tone: layoutMenu.item?.visible ? "toggled" : "rest"
+                tip: qsTr("More options")
+                Accessible.name: qsTr("More options")
+                // A press outside closes the menu first: that press's click
+                // must not open it again.
+                onClicked: {
+                    if (layoutMenu.item?.visible)
+                        layoutMenu.item.close()
+                    else if (Date.now() - root.layoutMenuClosedAt >= 300)
+                        root.openAbove(layoutMenu.load(), layoutKey)
+                }
+            }
             IconKey {
                 size: 48
                 iconName: ShellState.stageFullscreen ? "minimize" : "maximize"
@@ -664,6 +839,59 @@ Rectangle {
         defaultMediaType: "stickers"
     }
     VoiceDetailsPopup { id: details }
+
+    // A menu above its key, right edges aligned (CallPanel.qml openAbove):
+    // its height is known only once its rows are laid out, so the position
+    // follows it.
+    function openAbove(menu, key) {
+        if (!menu)
+            return
+        menu.parent = key
+        menu.x = Qt.binding(() => key.width - menu.width)
+        menu.y = Qt.binding(() => -menu.height - 8)
+        menu.open()
+    }
+    // More options: the layout and who it shows. Every row changes a
+    // setting in place and leaves the menu open; the choices are kept per
+    // account (Audio's voice settings).
+    LazyPopup {
+        id: layoutMenu
+        sourceComponent: MenuPanel {
+            // Grown from the corner at its key.
+            transformOrigin: T.Popup.BottomRight
+            onAboutToHide: root.layoutMenuClosedAt = Date.now()
+            MenuLabel { text: qsTr("Layout") }
+            MenuChoice {
+                text: qsTr("Grid")
+                selected: root.layoutMode === "grid"
+                onActivated: { ShellState.focusedTile = ""; Audio.changeCallLayout("grid") }
+            }
+            MenuChoice {
+                text: qsTr("Speaker")
+                selected: root.layoutMode === "speaker"
+                onActivated: { ShellState.focusedTile = ""; Audio.changeCallLayout("speaker") }
+            }
+            MenuChoice {
+                text: qsTr("Mosaic")
+                selected: root.layoutMode === "mosaic"
+                onActivated: { ShellState.focusedTile = ""; Audio.changeCallLayout("mosaic") }
+            }
+            MenuRule {}
+            MenuRow {
+                text: qsTr("Show people without video")
+                description: root.shownTiles.anyVideo ? "" : qsTr("Nobody has video on")
+                switchable: true
+                on: Audio.callShowAudioTiles
+                onActivated: Audio.changeCallShowAudioTiles(!Audio.callShowAudioTiles)
+            }
+            MenuRow {
+                text: qsTr("Show my own tile")
+                switchable: true
+                on: Audio.callShowOwnTile
+                onActivated: Audio.changeCallShowOwnTile(!Audio.callShowOwnTile)
+            }
+        }
+    }
 
     Loader {
         id: soundboardPopup

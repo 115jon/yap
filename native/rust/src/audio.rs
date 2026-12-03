@@ -79,6 +79,11 @@ pub mod qobject {
         /// "Always show stream preview" (off: our share's preview pauses
         /// while Yap isn't focused).
         #[qproperty(bool, always_show_stream_preview, cxx_name = "alwaysShowStreamPreview")]
+        /// The call view's layout (`grid`, `speaker` or `mosaic`), and
+        /// whether it shows people without video and our own tile.
+        #[qproperty(QString, call_layout, cxx_name = "callLayout")]
+        #[qproperty(bool, call_show_audio_tiles, cxx_name = "callShowAudioTiles")]
+        #[qproperty(bool, call_show_own_tile, cxx_name = "callShowOwnTile")]
         /// The camera background: `none`, `blur` or `image:<id>`.
         #[qproperty(QString, camera_background, cxx_name = "cameraBackground")]
         /// The account's uploaded backgrounds and their state, as JSON
@@ -222,6 +227,20 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "changeAlwaysShowStreamPreview"]
         fn set_always_show_stream_preview_from_ui(self: Pin<&mut Audio>, on: bool);
+
+        /// The call view's layout; anything but `grid`, `speaker` or
+        /// `mosaic` is ignored.
+        #[qinvokable]
+        #[cxx_name = "changeCallLayout"]
+        fn set_call_layout_from_ui(self: Pin<&mut Audio>, layout: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "changeCallShowAudioTiles"]
+        fn set_call_show_audio_tiles_from_ui(self: Pin<&mut Audio>, on: bool);
+
+        #[qinvokable]
+        #[cxx_name = "changeCallShowOwnTile"]
+        fn set_call_show_own_tile_from_ui(self: Pin<&mut Audio>, on: bool);
 
         /// Keeps the picker's choice for the next share
         /// (`setScreenShareDefaults`).
@@ -387,6 +406,9 @@ pub struct AudioRust {
     screen_share_quality: QString,
     screen_share_with_audio: bool,
     always_show_stream_preview: bool,
+    call_layout: QString,
+    call_show_audio_tiles: bool,
+    call_show_own_tile: bool,
     camera_background: QString,
     camera_backgrounds: QString,
 
@@ -525,6 +547,10 @@ impl qobject::Audio {
             .set_screen_share_with_audio(s.screen_share_with_audio);
         self.as_mut()
             .set_always_show_stream_preview(s.always_show_stream_preview);
+        self.as_mut()
+            .set_call_layout(QString::from(s.call_layout.as_str()));
+        self.as_mut().set_call_show_audio_tiles(s.call_show_audio_tiles);
+        self.as_mut().set_call_show_own_tile(s.call_show_own_tile);
         self.as_mut()
             .set_camera_background(QString::from(s.camera_background.key().as_str()));
         crate::camera::set_background_choice(s.camera_background.clone(), self.rust().dir.clone());
@@ -968,6 +994,21 @@ impl qobject::Audio {
 
     pub fn set_always_show_stream_preview_from_ui(self: Pin<&mut Self>, on: bool) {
         self.edit(|s| s.always_show_stream_preview = on);
+    }
+
+    pub fn set_call_layout_from_ui(self: Pin<&mut Self>, layout: &QString) {
+        let layout = layout.to_string();
+        if voice::CALL_LAYOUTS.contains(&layout.as_str()) {
+            self.edit(|s| s.call_layout = layout);
+        }
+    }
+
+    pub fn set_call_show_audio_tiles_from_ui(self: Pin<&mut Self>, on: bool) {
+        self.edit(|s| s.call_show_audio_tiles = on);
+    }
+
+    pub fn set_call_show_own_tile_from_ui(self: Pin<&mut Self>, on: bool) {
+        self.edit(|s| s.call_show_own_tile = on);
     }
 
     pub fn set_screen_share_defaults(self: Pin<&mut Self>, quality: &QString, with_audio: bool) {
