@@ -149,6 +149,10 @@ Rectangle {
 
         delegate: Rectangle {
             id: row
+            // Qt only culls a pooled delegate, and TalkBack still reads a culled
+            // item: hide it until the list reuses it.
+            ListView.onPooled: visible = false
+            ListView.onReused: visible = true
 
             required property var modelData
             readonly property int replies: modelData.replies ?? 0

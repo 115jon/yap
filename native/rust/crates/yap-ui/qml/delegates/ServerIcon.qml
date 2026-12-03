@@ -33,8 +33,10 @@ Item {
     // animate from the previous row's state.
     property bool animate: true
 
-    ListView.onPooled: animate = false
-    ListView.onReused: animate = true
+    // Qt only culls a pooled delegate, and TalkBack still reads a culled
+    // item: hide it until the list reuses it.
+    ListView.onPooled: { animate = false; visible = false }
+    ListView.onReused: { visible = true; animate = true }
 
     height: Theme.railTile
     Accessible.role: Accessible.Button
