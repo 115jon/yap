@@ -47,21 +47,21 @@ MenuPanel {
         height: visible ? implicitHeight : 0
         text: qsTr("Use server default")
         selected: root.ticked("")
-        onTriggered: root.choose("")
+        onActivated: root.choose("")
     }
     MenuChoice {
         text: qsTr("All messages")
         selected: root.ticked("all")
-        onTriggered: root.choose("all")
+        onActivated: root.choose("all")
     }
     MenuChoice {
         text: qsTr("Only @mentions")
         selected: root.ticked("mentions")
-        onTriggered: root.choose("mentions")
+        onActivated: root.choose("mentions")
     }
     MenuChoice {
         text: qsTr("Nothing")
         selected: root.ticked("none")
-        onTriggered: root.choose("none")
+        onActivated: root.choose("none")
     }
 }

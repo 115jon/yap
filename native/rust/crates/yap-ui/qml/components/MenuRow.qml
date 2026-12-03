@@ -13,6 +13,14 @@ import Yap.Ui
 // voice options' "Spatial audio…  On". `trailingIcon` (ContextMenu
 // `trailing`: a 16 px ink-2 glyph) and `badge` (RemoteMenu ID_BADGE: a
 // tint-2 chip, 11/600 ink-3) sit at the right end.
+//
+// A `keepOpen` row (every switchable row by default) changes a setting in
+// place: the menu stays open so its LED shows the new state, read back
+// from the model through `on` (never flipped here, so a toggle that fails
+// does not light). Such a row emits `activated`, not `triggered`: Menu
+// closes itself on every MenuItem's `triggered` (QQuickMenuPrivate::
+// onItemTriggered), so the row takes the click, Return/Enter/Space and the
+// accessible press before the button turns them into one.
 T.MenuItem {
     id: control
 
@@ -22,6 +30,15 @@ T.MenuItem {
     property bool danger: false
     property bool switchable: false
     property bool on: false
+    property bool keepOpen: switchable
+    // A keepOpen row's action (in place of `triggered`).
+    signal activated()
+    // A mnemonic key clicks the item (QQuickMenu): act in place there too.
+    onTriggered: if (keepOpen) activate()
+    function activate() {
+        if (control.enabled)
+            control.activated()
+    }
     // The menu's lead action (Watch stream): semibold.
     property bool bold: false
     // A second line under the label (12, ink-3), as StreamMenuEntries
@@ -52,6 +69,34 @@ T.MenuItem {
     Accessible.role: switchable ? Accessible.CheckBox : Accessible.MenuItem
     Accessible.checkable: switchable
     Accessible.checked: on
+    // Screen readers press or toggle the row: a keepOpen row acts in place.
+    Accessible.onPressAction: control.keepOpen ? control.activate() : control.click()
+    Accessible.onToggleAction: control.keepOpen ? control.activate() : control.click()
+
+    Keys.onPressed: event => {
+        if (!control.keepOpen || control.subMenu)
+            return
+        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+            event.accepted = true
+            if (!event.isAutoRepeat)
+                control.activate()
+        }
+    }
+    Keys.onReleased: event => {
+        if (control.keepOpen && !control.subMenu
+                && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space))
+            event.accepted = true
+    }
+
+    // The pointer's click on a keepOpen row, before the button sees it.
+    MouseArea {
+        id: keepOpenArea
+        anchors.fill: parent
+        z: 1
+        enabled: control.keepOpen && !control.subMenu && control.enabled
+        acceptedButtons: Qt.LeftButton
+        onClicked: control.activate()
+    }
 
     arrow: Icon {
         x: control.width - width - 12
@@ -176,6 +221,6 @@ T.MenuItem {
     }
     background: Rectangle {
         radius: Theme.radius
-        color: control.highlighted || control.down ? (control.danger ? Theme.dangerTint : Theme.tint2) : "transparent"
+        color: control.highlighted || control.down || keepOpenArea.pressed ? (control.danger ? Theme.dangerTint : Theme.tint2) : "transparent"
     }
 }

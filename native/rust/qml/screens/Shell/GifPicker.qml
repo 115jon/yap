@@ -1550,11 +1550,14 @@ Popup {
                         MenuChoice {
                             text: "KLIPY"
                             selected: core.provider === "klipy"
+                            // The footer names the provider in force.
+                            keepOpen: false
                             onTriggered: if (core.provider !== "klipy") root.changeProvider("klipy")
                         }
                         MenuChoice {
                             text: "Tenor"
                             selected: core.provider === "tenor"
+                            keepOpen: false
                             onTriggered: if (core.provider !== "tenor") root.changeProvider("tenor")
                         }
                     }

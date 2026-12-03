@@ -567,7 +567,7 @@ Rectangle {
                 text: qsTr("Stream audio")
                 switchable: true
                 on: Voice.shareAudio
-                onTriggered: Voice.changeShareAudio(!Voice.shareAudio)
+                onActivated: Voice.changeShareAudio(!Voice.shareAudio)
             }
             // VoiceDashboard.tsx 414-421 (Settings > Voice's switch).
             MenuRow {
@@ -575,7 +575,7 @@ Rectangle {
                 text: qsTr("Always show stream preview")
                 switchable: true
                 on: Audio.alwaysShowStreamPreview
-                onTriggered: Audio.changeAlwaysShowStreamPreview(!Audio.alwaysShowStreamPreview)
+                onActivated: Audio.changeAlwaysShowStreamPreview(!Audio.alwaysShowStreamPreview)
             }
             MenuRule {}
             MenuLabel { text: qsTr("Quality") }
@@ -588,7 +588,7 @@ Rectangle {
                     // (the web leaves "4k60" as it is).
                     text: /^4k(\d+)$/i.test(modelData) ? modelData.replace(/^4k/i, "4K ") : modelData.replace("p", "p ")
                     selected: Voice.shareQuality === modelData
-                    onTriggered: Voice.changeShareQuality(modelData)
+                    onActivated: Voice.changeShareQuality(modelData)
                 }
                 onObjectAdded: (index, object) => streamPanel.insertItem(index + 6, object)
                 onObjectRemoved: (index, object) => streamPanel.removeItem(object)

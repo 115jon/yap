@@ -278,7 +278,10 @@ T.Popup {
                     text: modelData.name
                     switchable: true
                     on: popup.memberRoleIds.includes(modelData.id)
-                    onTriggered: Admin.toggleMemberRole(Profile.userId, modelData.id)
+                    // One change at a time: the store drops a second while the
+                    // first is on its way.
+                    enabled: !(popup.admin?.acts?.["member-roles:" + Profile.userId]?.busy ?? false)
+                    onActivated: Admin.toggleMemberRole(Profile.userId, modelData.id)
                 }
                 onObjectAdded: (index, object) => roleMenu.insertItem(index + 4, object)
                 onObjectRemoved: (index, object) => roleMenu.removeItem(object)
