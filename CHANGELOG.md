@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.8.1](https://github.com/115jon/yap/compare/v4.8.0...v4.8.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **native:** fix three phone issues found in the e2e pass ([#405](https://github.com/115jon/yap/issues/405)) ([93218f9](https://github.com/115jon/yap/commit/93218f9f55e4d58d28c6da13b0ef3fef8e7701cf))
+
 ## [4.8.0](https://github.com/115jon/yap/compare/v4.7.0...v4.8.0) (2026-11-30)
 
 
