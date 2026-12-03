@@ -21,7 +21,8 @@ Rectangle {
     signal triggered()
 
     implicitWidth: 240
-    implicitHeight: Math.max(Theme.touch ? 44 : 36, label.implicitHeight + 12)
+    implicitHeight: Math.max(Theme.touch ? 44 : 36,
+        label.height + (stacked ? hintText.height : 0) + 12)
     radius: Theme.radius
     color: hover.hovered || tap.pressed ? (danger ? Theme.dangerTint : Theme.tint2)
         : selected ? Theme.tint1 : "transparent"
@@ -50,29 +51,36 @@ Rectangle {
             color: Theme.presenceLed(key.led)
         }
     }
-    // The label keeps its width; the hint takes what is left (at least 48).
+    // The label keeps its width and the hint sits beside it. When the two do
+    // not fit on one line (large text), the hint goes under the label and the
+    // label wraps to two lines, so neither is cut to a few letters.
     readonly property real end: trail.visible ? trail.x - 8 : width - 12
+    readonly property real textX: lead.x + lead.width + 12
+    readonly property bool stacked: hintText.visible
+        && label.implicitWidth + 8 + hintText.implicitWidth > end - textX
     Text {
         id: label
-        anchors.left: lead.right
-        anchors.leftMargin: 12
-        width: Math.min(implicitWidth, key.end - x - (hintText.visible ? 56 : 0))
-        anchors.verticalCenter: parent.verticalCenter
+        x: key.textX
+        y: Math.round((key.height - height - (key.stacked ? hintText.height : 0)) / 2)
+        // Hugs its text (right-to-left text stays by the glyph) and wraps
+        // only when the row runs out.
+        width: Math.min(implicitWidth, key.end - x
+            - (key.stacked || !hintText.visible ? 0 : 8 + hintText.implicitWidth))
         textFormat: Text.PlainText
         text: key.text
+        wrapMode: Text.Wrap
+        maximumLineCount: 2
         elide: Text.ElideRight
         color: key.danger ? Theme.dangerInk : key.quiet ? Theme.ink2 : Theme.ink1
         font: Theme.type.row
     }
     Text {
         id: hintText
-        anchors.left: label.right
-        anchors.leftMargin: 8
-        anchors.right: trail.visible ? trail.left : parent.right
-        anchors.rightMargin: trail.visible ? 8 : 12
-        anchors.verticalCenter: parent.verticalCenter
+        x: key.stacked ? key.textX : label.x + label.width + 8
+        y: key.stacked ? label.y + label.height : Math.round((key.height - height) / 2)
+        width: key.end - x
         visible: key.hint.length > 0
-        horizontalAlignment: Text.AlignRight
+        horizontalAlignment: key.stacked ? Text.AlignLeft : Text.AlignRight
         textFormat: Text.PlainText
         text: key.hint
         elide: Text.ElideRight

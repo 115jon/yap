@@ -11,6 +11,10 @@ import Yap.Ui
 // conversation's menu (the desktop's DmSidebar, the phone's NotifySheet).
 Rectangle {
     id: row
+    // Qt only culls a pooled delegate, and TalkBack still reads a culled
+    // item: hide it until the list reuses it.
+    ListView.onPooled: visible = false
+    ListView.onReused: visible = true
 
     required property string channelId
     required property string userId
