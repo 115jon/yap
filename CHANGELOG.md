@@ -1,5 +1,13 @@
 # Changelog
 
+## [4.9.0](https://github.com/115jon/yap/compare/v4.8.2...v4.9.0) (2026-12-03)
+
+
+### Features
+
+* **native:** add call layouts behind a more options key ([#413](https://github.com/115jon/yap/issues/413)) ([5da0898](https://github.com/115jon/yap/commit/5da0898ac48a7849d0717f26b8f72b0247c4fb43))
+* **native:** keep menu toggles open and open profiles from sidebar voice rows ([#411](https://github.com/115jon/yap/issues/411)) ([84e8241](https://github.com/115jon/yap/commit/84e82411fc358ad3c9a660fb77aff538b39202db))
+
 ## [4.8.2](https://github.com/115jon/yap/compare/v4.8.1...v4.8.2) (2026-12-03)
 
 
