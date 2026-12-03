@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.8.2](https://github.com/115jon/yap/compare/v4.8.1...v4.8.2) (2026-12-03)
+
+
+### Bug Fixes
+
+* **native:** 🐛 move off the yanked pin-project-lite ([#408](https://github.com/115jon/yap/issues/408)) ([8d68215](https://github.com/115jon/yap/commit/8d68215fb2922faa444d1f843b9bcb842a6f04d8))
+
 ## [4.8.1](https://github.com/115jon/yap/compare/v4.8.0...v4.8.1) (2026-12-03)
 
 
