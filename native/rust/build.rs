@@ -209,6 +209,7 @@ const QML: &[&str] = &[
     "qml/screens/Room/RoomLink.qml",
     "qml/screens/Room/RoomView.qml",
     "qml/screens/SignIn/SignInView.qml",
+    "qml/screens/Voice/CallLayout.qml",
     "qml/screens/Voice/FloatingStreamPreview.qml",
     "qml/screens/Voice/FocusedStage.qml",
     "qml/screens/Voice/MembersTray.qml",

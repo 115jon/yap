@@ -56,7 +56,11 @@ T.MenuItem {
     readonly property bool shiftHeld: (shiftHover.point.modifiers & Qt.ShiftModifier) !== 0
     HoverHandler { id: shiftHover }
 
-    implicitWidth: Math.max(200, implicitContentWidth + leftPadding + rightPadding)
+    // From the label's own width: the label is clamped to the row, so the
+    // content's implicit width never asks for more room than it has.
+    readonly property real leadWidth: glyph.length > 0 || image.toString().length > 0 || imageText.length > 0 ? 28 : 0
+    implicitWidth: Math.max(200, leadWidth + Math.max(rowLabel.implicitWidth,
+        rowSubtitle.visible ? rowSubtitle.implicitWidth : 0) + leftPadding + rightPadding)
     implicitHeight: description.length > 0 ? 36 + 16 + 6 : subtitle.length > 0 ? 44 : 36
     visible: subMenu ? subMenu.shown !== false : true
     height: visible ? implicitHeight : 0
@@ -191,10 +195,10 @@ T.MenuItem {
             anchors.verticalCenter: parent.verticalCenter
             spacing: 2
             Text {
+                id: rowLabel
                 // Truncates before the trailing LED, icon or badge, as the
                 // web's `truncate`.
-                width: Math.min(implicitWidth, Math.max(0, control.availableWidth
-                    - (control.glyph.length > 0 || control.image.toString().length > 0 || control.imageText.length > 0 ? 28 : 0)))
+                width: Math.min(implicitWidth, Math.max(0, control.availableWidth - control.leadWidth))
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
                 text: control.text
@@ -202,6 +206,7 @@ T.MenuItem {
                 font: control.bold ? Theme.type.panelTitle : Theme.type.row
             }
             Text {
+                id: rowSubtitle
                 visible: control.subtitle.length > 0
                 textFormat: Text.PlainText
                 text: control.subtitle

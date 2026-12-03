@@ -56,6 +56,11 @@ fn percent<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
 /// either (`isNoiseReductionProviderSupported` is false for it).
 pub const NOISE_REDUCTION_PROVIDERS: [&str; 2] = ["rnnoise", "krisp-browser"];
 
+/// The call view's layouts (native only): the fitted grid, the active
+/// speaker on stage with the others in the tray, and the edge-to-edge
+/// mosaic.
+pub const CALL_LAYOUTS: [&str; 3] = ["grid", "speaker", "mosaic"];
+
 /// The spatial placement modes (`SpatialPlacementMode`).
 pub const SPATIAL_PLACEMENTS: [&str; 4] = ["line", "arc", "grid", "manual"];
 
@@ -213,6 +218,13 @@ pub struct VoiceSettings {
     /// (its Communications setting). Off: the console defaults, as
     /// Chromium's "Default", and nothing is ducked. Native only.
     pub duck_other_apps: bool,
+    /// The call view's layout, one of [`CALL_LAYOUTS`] (native only).
+    pub call_layout: String,
+    /// The call view shows people without video (off: only tiles with
+    /// video, while anyone has it on). Native only.
+    pub call_show_audio_tiles: bool,
+    /// The call view shows our own tile. Native only.
+    pub call_show_own_tile: bool,
     /// By Yap user id; people at the defaults are left out.
     pub peer_settings: BTreeMap<String, PeerSettings>,
 }
@@ -250,6 +262,9 @@ impl Default for VoiceSettings {
             auto_sensitivity: true,
             output_volume: 100,
             duck_other_apps: false,
+            call_layout: CALL_LAYOUTS[0].into(),
+            call_show_audio_tiles: true,
+            call_show_own_tile: true,
             peer_settings: BTreeMap::new(),
         }
     }
@@ -286,6 +301,9 @@ impl VoiceSettings {
         }
         if !SHARE_QUALITIES.contains(&self.screen_share_quality.as_str()) {
             self.screen_share_quality = DEFAULT_SHARE_QUALITY.into();
+        }
+        if !CALL_LAYOUTS.contains(&self.call_layout.as_str()) {
+            self.call_layout = d.call_layout.clone();
         }
         if let CameraBackground::Blur { strength } = &mut self.camera_background {
             if strength != "light" && strength != "strong" {
@@ -496,6 +514,26 @@ mod tests {
             serde_json::from_value(serde_json::json!({ "alwaysShowStreamPreview": true }))
                 .expect("parses");
         assert!(on.always_show_stream_preview);
+    }
+
+    #[test]
+    fn the_call_layout_should_default_to_the_grid_with_every_tile_shown() {
+        let s = VoiceSettings::default();
+        assert_eq!(s.call_layout, "grid");
+        assert!(s.call_show_audio_tiles && s.call_show_own_tile);
+        let old: VoiceSettings = serde_json::from_value(serde_json::json!({})).expect("parses");
+        assert_eq!(old.call_layout, "grid");
+        let odd = VoiceSettings {
+            call_layout: "carousel".into(),
+            ..VoiceSettings::default()
+        }
+        .normalized();
+        assert_eq!(odd.call_layout, "grid");
+        let mosaic: VoiceSettings =
+            serde_json::from_value(serde_json::json!({ "callLayout": "mosaic", "callShowOwnTile": false }))
+                .expect("parses");
+        assert!(!mosaic.call_show_own_tile);
+        assert_eq!(mosaic.normalized().call_layout, "mosaic");
     }
 
     #[test]

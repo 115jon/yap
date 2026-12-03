@@ -17,7 +17,18 @@ T.Menu {
     property string subtitle: ""
     property bool shown: true
 
-    implicitWidth: Math.min(280, Math.max(200, contentItem.implicitWidth + leftPadding + rightPadding))
+    // As wide as its widest shown row (the list's own implicit width does
+    // not follow its rows), 200 to 280.
+    readonly property real widestRow: {
+        let w = 0
+        for (let i = 0; i < count; ++i) {
+            const row = itemAt(i)
+            if (row && row.visible)
+                w = Math.max(w, row.implicitWidth)
+        }
+        return w
+    }
+    implicitWidth: Math.min(280, Math.max(200, Math.max(contentItem.implicitWidth, widestRow) + leftPadding + rightPadding))
     implicitHeight: contentItem.implicitHeight + topPadding + bottomPadding
     padding: 4
     topPadding: 6

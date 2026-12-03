@@ -51,13 +51,21 @@ Item {
     // The tile is in the visible part of a scrolling grid: its still is
     // decoded only then.
     property bool inView: true
-    readonly property bool focused: ShellState.focusedTile === tileId
+    // The layout shows it (the More menu's "Show people without video" and
+    // "Show my own tile"): hidden, it takes no room and decodes nothing.
+    property bool shown: true
+    // A mosaic cell: edge to edge, a camera cropped to fill (a share stays
+    // letterboxed: cropping would hide what is shared), the nameplate only
+    // on hover or while speaking, the ring inside the edge.
+    property bool mosaic: false
+    readonly property bool focused: ShellState.stageTile === tileId
     readonly property bool screen: kind === "screen"
     // Our own share, and its preview paused.
     readonly property bool ownShare: screen && me
     readonly property bool previewPaused: ownShare && ShellState.sharePreviewPaused
-    // The tile on stage keeps only its avatar in the tray.
-    readonly property bool showsVideo: video && videoKey.length > 0 && !(tray && focused)
+    // The tile on stage keeps only its avatar in the tray, and a tray tile
+    // scrolled out of view decodes nothing.
+    readonly property bool showsVideo: shown && (!tray || inView) && video && videoKey.length > 0 && !(tray && focused)
         && (!screen || me || watching || focused) && !previewPaused
     readonly property bool watchPrompt: screen && !me && !watching && !focused && !tray
     readonly property bool playing: showsVideo && surface.item !== null && surface.item.hasFrame
@@ -101,6 +109,7 @@ Item {
             : h >= 1080 || w >= 1920 ? "1080" : h >= 720 || w >= 1280 ? "720" : String(h)
         return root.fps > 0 ? "%1P / %2 FPS".arg(res).arg(root.fps) : "%1P".arg(res)
     }
+    visible: shown
     Accessible.role: Accessible.Button
     Accessible.name: ownShare ? qsTr("Your stream") : screen ? qsTr("%1's stream").arg(name) : name
     Accessible.onPressAction: ShellState.toggleFocus(tileId)
@@ -271,7 +280,9 @@ Item {
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.verticalCenter: root.tray ? undefined : parent.verticalCenter
         y: root.tray ? 8 : 0
-        size: root.tray ? 40 : root.solo ? 80 : 64
+        // A mosaic cell can be small: at most half its height.
+        size: root.tray ? 40 : root.solo ? 80
+            : root.mosaic ? Math.max(24, Math.min(64, Math.floor(root.height / 2))) : 64
         initials: root.name
         source: root.avatar
         deco: root.deco
@@ -281,7 +292,7 @@ Item {
     Rectangle {
         visible: !root.screen
         anchors.fill: parent
-        anchors.margins: -2
+        anchors.margins: root.mosaic ? 0 : -2
         color: "transparent"
         radius: Theme.radius
         border.width: 2
@@ -290,8 +301,14 @@ Item {
         Behavior on opacity { NumberAnimation { duration: root.speaking ? Theme.speakOn : Theme.speakOff } }
     }
 
-    // Nameplate: h 24, px 6, on a black/60 chip over media.
+    // Nameplate: h 24, px 6, on a black/60 chip over media. In a mosaic,
+    // only while hovered, speaking or the tile's key has focus.
     Rectangle {
+        opacity: !root.mosaic || hover.hovered || root.speaking || moreKey.visualFocus ? 1 : 0
+        Behavior on opacity {
+            enabled: !Theme.reducedMotion
+            NumberAnimation { duration: Theme.dur2 }
+        }
         x: root.tray ? 4 : 8
         anchors.bottom: parent.bottom
         anchors.bottomMargin: root.tray ? 4 : 8
