@@ -65,7 +65,7 @@ MenuPanel {
                 : root.defaultName
             hint: index === 0 ? qsTr("Default") : ""
             selected: modelData === root.current || (index === 0 && root.ids.indexOf(root.current) < 0)
-            onTriggered: root.pick(modelData, name)
+            onActivated: root.pick(modelData, name)
         }
         onObjectAdded: (index, object) => root.insertItem(index + 1, object)
         onObjectRemoved: (index, object) => root.removeItem(object)

@@ -75,6 +75,8 @@ T.AbstractButton {
                 text: control.nameAt(index)
                 hint: control.firstIsDefault && index === 0 ? qsTr("Default") : ""
                 selected: index === control.currentIndex
+                // A picker: the field shows the choice, so it closes.
+                keepOpen: false
                 onTriggered: control.picked(modelData)
             }
             onObjectAdded: (index, object) => list.insertItem(index, object)
