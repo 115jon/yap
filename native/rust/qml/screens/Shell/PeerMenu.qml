@@ -35,6 +35,10 @@ MenuPanel {
     property bool fromOwnShare: false
     readonly property bool localPlain: local && !(fromOwnShare && Voice.sharing)
     readonly property bool localShare: local && fromOwnShare && Voice.sharing
+    // Our row in a call this client is in (the sidebar lists us when we
+    // sit in a call on another device too): only then Mute, Deafen, Leave.
+    readonly property bool localCall: localPlain && Voice.channelId.length > 0
+        && (channelId.length === 0 || channelId === Voice.channelId)
     // useVoiceChannel availableQualities (the call panel's list).
     // 1440p and 4K only with the hdStreams perk (useStreamQualities).
     readonly property var shareQualities: Settings.hdStreams ? ["720p30", "720p60", "1080p30", "1080p60", "1440p30", "1440p60", "4k30", "4k60"]
@@ -117,7 +121,7 @@ MenuPanel {
                 // `q.replace("p", "p ")`; 4K spaced the same way (CallPanel).
                 text: /^4k(\d+)$/i.test(modelData) ? modelData.replace(/^4k/i, "4K ") : modelData.replace("p", "p ")
                 selected: Voice.shareQuality === modelData
-                onTriggered: Voice.changeShareQuality(modelData)
+                onActivated: Voice.changeShareQuality(modelData)
             }
             onObjectAdded: (index, object) => qualityMenu.insertItem(index, object)
             onObjectRemoved: (index, object) => qualityMenu.removeItem(object)
@@ -129,7 +133,7 @@ MenuPanel {
         text: qsTr("Share stream audio")
         switchable: true
         on: Voice.shareAudio
-        onTriggered: Voice.changeShareAudio(!Voice.shareAudio)
+        onActivated: Voice.changeShareAudio(!Voice.shareAudio)
     }
     // LocalMenu.tsx 122-134: its own group, checked when on.
     MenuRule { visible: root.localShare; height: visible ? implicitHeight : 0 }
@@ -139,7 +143,7 @@ MenuPanel {
         text: qsTr("Always show stream preview")
         switchable: true
         on: Audio.alwaysShowStreamPreview
-        onTriggered: Audio.changeAlwaysShowStreamPreview(!Audio.alwaysShowStreamPreview)
+        onActivated: Audio.changeAlwaysShowStreamPreview(!Audio.alwaysShowStreamPreview)
     }
     MenuRule { visible: root.localShare; height: visible ? implicitHeight : 0 }
     MenuRow {
@@ -175,24 +179,24 @@ MenuPanel {
     MenuRule { visible: root.plain || root.localPlain; height: visible ? implicitHeight : 0 }
     // Ours: Mute, Deafen, then Leave call (LocalMenu.tsx).
     MenuRow {
-        visible: root.localPlain
+        visible: root.localCall
         height: visible ? implicitHeight : 0
         text: qsTr("Mute")
         switchable: true
         on: Voice.muted
-        onTriggered: Voice.requestMute(!Voice.muted)
+        onActivated: Voice.requestMute(!Voice.muted)
     }
     MenuRow {
-        visible: root.localPlain
+        visible: root.localCall
         height: visible ? implicitHeight : 0
         text: qsTr("Deafen")
         switchable: true
         on: Voice.deafened
-        onTriggered: Voice.requestDeafen(!Voice.deafened)
+        onActivated: Voice.requestDeafen(!Voice.deafened)
     }
-    MenuRule { visible: root.localPlain; height: visible ? implicitHeight : 0 }
+    MenuRule { visible: root.localCall; height: visible ? implicitHeight : 0 }
     MenuRow {
-        visible: root.localPlain
+        visible: root.localCall
         height: visible ? implicitHeight : 0
         text: qsTr("Leave call")
         danger: true
@@ -214,7 +218,7 @@ MenuPanel {
         text: qsTr("Mute")
         switchable: true
         on: Audio.peersRevision >= 0 && Audio.peerMuted(root.userId)
-        onTriggered: Audio.setPeerMuted(root.userId, !Audio.peerMuted(root.userId))
+        onActivated: Audio.setPeerMuted(root.userId, !Audio.peerMuted(root.userId))
     }
     MenuRow {
         visible: !root.local && (!root.sharing || root.watching)
@@ -222,7 +226,7 @@ MenuPanel {
         text: qsTr("Mute soundboard")
         switchable: true
         on: Audio.peersRevision >= 0 && Audio.peerSoundboardMuted(root.userId)
-        onTriggered: Audio.setPeerSoundboardMuted(root.userId, !Audio.peerSoundboardMuted(root.userId))
+        onActivated: Audio.setPeerSoundboardMuted(root.userId, !Audio.peerSoundboardMuted(root.userId))
     }
     VolumeSlider {
         visible: root.watching
@@ -239,7 +243,7 @@ MenuPanel {
         text: qsTr("Always hear stream audio")
         switchable: true
         on: Audio.peersRevision >= 0 && Audio.peerAlwaysHear(root.userId)
-        onTriggered: Audio.setPeerAlwaysHear(root.userId, !Audio.peerAlwaysHear(root.userId))
+        onActivated: Audio.setPeerAlwaysHear(root.userId, !Audio.peerAlwaysHear(root.userId))
     }
     MenuRule { visible: root.watching; height: visible ? implicitHeight : 0 }
     MenuRow {
@@ -250,7 +254,7 @@ MenuPanel {
         description: qsTr("Automatically reduce stream volume when people are talking.")
         switchable: true
         on: Audio.peersRevision >= 0 && Audio.peerAttenuation(root.userId)
-        onTriggered: Audio.setPeerAttenuation(root.userId, !Audio.peerAttenuation(root.userId))
+        onActivated: Audio.setPeerAttenuation(root.userId, !Audio.peerAttenuation(root.userId))
     }
     VolumeSlider {
         visible: root.watching && attenuationRow.on
