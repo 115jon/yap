@@ -12,8 +12,8 @@ import Yap.Platform
 Item {
     id: root
 
-    // The Yap user id, for their call menu (right click), and the voice
-    // channel they are in.
+    // The Yap user id, for their profile card (click) and call menu (right
+    // click), and the voice channel they are in.
     property string userId
     property string channelId
     required property string name
@@ -49,12 +49,33 @@ Item {
     Accessible.name: [name, me ? qsTr("you") : "", speaking ? qsTr("speaking") : "",
                       muted ? qsTr("muted") : "", deafened ? qsTr("deafened") : ""].filter(s => s.length > 0).join(", ")
 
+    // A click opens their profile card beside the row (the member list's
+    // popout), a right click their call menu: ours too (PeerMenu's own
+    // rows: Profile, Mute, Deafen, Leave call). The phone's drawer keeps
+    // its long press for the sheet and has no popout.
+    readonly property bool canOpen: root.userId.length > 0 && !Theme.touch
+    function openProfile() {
+        streamCard.item?.close()
+        ShellState.showProfile(root.userId, root, "right")
+    }
+    function openMenu(at) {
+        streamCard.item?.close()
+        ShellState.showPeerMenu(root.userId, root.name, root, at, root.channelId)
+    }
+    Accessible.onPressAction: if (root.canOpen) root.openProfile()
+    TapHandler {
+        enabled: root.canOpen
+        acceptedButtons: Qt.LeftButton
+        onTapped: root.openProfile()
+    }
     TapHandler {
         // Not under a finger: a touch carries no button, so its tap would
         // pass for a right click.
-        enabled: !Theme.touch && !root.me && root.userId.length > 0
+        enabled: root.canOpen
         acceptedButtons: Qt.RightButton
-        onTapped: eventPoint => ShellState.showPeerMenu(root.userId, root.name, root, eventPoint.position, root.channelId)
+        // A touchscreen's tap carries no button: only the left tap's.
+        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad | PointerDevice.Stylus
+        onTapped: eventPoint => root.openMenu(eventPoint.position)
     }
     // A finger's right click: a long press (the phone's drawer opens its
     // sheet on ShellState.peerMenuRequested).
@@ -175,7 +196,11 @@ Item {
             color: Theme.mutedState
         }
     }
-    HoverHandler { id: hover; enabled: Theme.hoverUi }
+    HoverHandler {
+        id: hover
+        enabled: Theme.hoverUi
+        cursorShape: root.canOpen ? Qt.PointingHandCursor : Qt.ArrowCursor
+    }
 
     // Someone live: their stream card while the row or the card is hovered
     // (VoiceStreamHoverCard.tsx); it closes 90 ms after both are left.
@@ -205,6 +230,11 @@ Item {
     Connections {
         target: hover
         function onHoveredChanged() {
+            // Resting on the row loads the profile for its popout.
+            // The next row's enter comes before this one's leave: leave
+            // cancels only our own prefetch.
+            if (root.canOpen && (hover.hovered || ShellState.prefetchId === root.userId))
+                ShellState.prefetchProfile(hover.hovered ? root.userId : "", root.avatar)
             if (hover.hovered && streamCard.item) {
                 cardClose.stop()
                 streamCard.item.open()
