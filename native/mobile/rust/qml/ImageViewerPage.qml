@@ -32,6 +32,10 @@ Item {
 
     readonly property var current: images.length > 0 ? images[Math.min(index, images.length - 1)] : null
     readonly property bool many: images.length > 1
+    // The page's insets. A key that read its own SafeArea in its anchors would
+    // move itself and change them (a binding loop in landscape).
+    readonly property real safeLeft: SafeArea.margins.left
+    readonly property real safeRight: SafeArea.margins.right
     readonly property bool zoomed: pager.currentItem ? pager.currentItem.zoomed : false
 
     function show(list, at) {
@@ -492,7 +496,7 @@ Item {
             IconKey {
                 id: closeKey
                 anchors.left: parent.left
-                anchors.leftMargin: 8 + SafeArea.margins.left
+                anchors.leftMargin: 8 + root.safeLeft
                 anchors.verticalCenter: parent.verticalCenter
                 tone: "onMedia"
                 iconName: "close"
@@ -544,7 +548,7 @@ Item {
             IconKey {
                 id: shareKey
                 anchors.right: parent.right
-                anchors.rightMargin: 8 + SafeArea.margins.right
+                anchors.rightMargin: 8 + root.safeRight
                 anchors.verticalCenter: parent.verticalCenter
                 tone: "onMedia"
                 iconName: "share"
