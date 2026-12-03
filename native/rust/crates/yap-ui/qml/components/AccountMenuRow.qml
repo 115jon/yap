@@ -61,9 +61,11 @@ Rectangle {
     Text {
         id: label
         x: key.textX
-        y: (key.height - height - (key.stacked ? hintText.height : 0)) / 2
-        width: key.stacked || !hintText.visible ? key.end - x
-            : Math.min(implicitWidth, key.end - x - 56)
+        y: Math.round((key.height - height - (key.stacked ? hintText.height : 0)) / 2)
+        // Hugs its text (right-to-left text stays by the glyph) and wraps
+        // only when the row runs out.
+        width: Math.min(implicitWidth, key.end - x
+            - (key.stacked || !hintText.visible ? 0 : 8 + hintText.implicitWidth))
         textFormat: Text.PlainText
         text: key.text
         wrapMode: Text.Wrap
@@ -75,7 +77,7 @@ Rectangle {
     Text {
         id: hintText
         x: key.stacked ? key.textX : label.x + label.width + 8
-        y: key.stacked ? label.y + label.height : (key.height - height) / 2
+        y: key.stacked ? label.y + label.height : Math.round((key.height - height) / 2)
         width: key.end - x
         visible: key.hint.length > 0
         horizontalAlignment: key.stacked ? Text.AlignLeft : Text.AlignRight
