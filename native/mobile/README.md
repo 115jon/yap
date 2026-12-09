@@ -1526,10 +1526,13 @@ How a release happens:
    the patch; `chore`, `refactor`, `build`, `ci`, `docs` and `test` release
    nothing. The desktop's package (".") excludes `native/mobile`,
    so a commit that touches only the app is not in the desktop's changelog;
-   one that also touches other paths counts for both. Changes the app picks
-   up from outside its folder (the shared crates under
-   `native/rust/`) do not bump it: release those with a commit in
-   the app's folder, or a `Release-As: x.y.z` footer on a commit there.
+   one that also touches other paths counts for both. The shared Android
+   layer (`native/android-common/`, `native/rust/crates/yap-android/`)
+   counts for the app too (`additional-paths`) and not for the desktop.
+   Other changes the app picks up from outside its folder (the rest of
+   the shared crates under `native/rust/`) do not bump it: release those
+   with a commit in the app's folder, or a `Release-As: x.y.z` footer on
+   a commit there.
 2. On every push to main, `.github/workflows/release-please.yml` opens or
    updates the app's release PR, "chore(main): release qt-android
    <x.y.z>" (branch `release-please--branches--main--components--qt-android`),

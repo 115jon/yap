@@ -35,10 +35,13 @@ Commits are conventional commits; release-please turns `feat`, `fix` and
 breaking changes on main into release PRs (`release-please-config.json`):
 
 - The root package is the desktop's semver line (`vX.Y.Z`, `CHANGELOG.md`).
-  It counts every commit except those that touch only
-  `native/mobile/`.
+  It counts every commit except those that touch only the Android app's
+  paths (`native/mobile/`, `native/android-common/`,
+  `native/rust/crates/yap-android/`).
 - The Qt Android app (`native/mobile/`, tags `qt-android-vX.Y.Z`,
-  its own `CHANGELOG.md`) counts the commits that touch that folder. Use
+  its own `CHANGELOG.md`) counts the commits that touch that folder or the
+  shared Android layer (`native/android-common/`,
+  `native/rust/crates/yap-android/`). Use
   scope `native`, as for anything under `native/`, e.g.
   `fix(native): keep the call bar above the keyboard on android`;
   `feat`/`fix` there release the app, other types release nothing. See
