@@ -15,7 +15,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use yap_protocol::rest::{Channel, Notification, ReadState, User};
+use yap_protocol::rest::{Channel, Message, Notification, ReadState, User};
 
 use super::state::Lru;
 use super::time::{local_date, parse_rfc3339, LocalOffset};
@@ -25,6 +25,8 @@ use crate::api::ApiError;
 
 /// The inbox's page (NotificationBell.tsx loads the 50 newest).
 pub const INBOX_LIMIT: usize = 50;
+/// Most DMs [`ExtrasCommand::LoadDmPreviews`] asks a newest message of.
+pub const DM_PREVIEW_LIMIT: usize = 20;
 /// The voice channel status text's limit (voice-channel-status.ts).
 pub const MAX_VOICE_STATUS_TEXT: usize = 120;
 /// The AI emoji prompt's limit (lib/emoji.ts `MAX_AI_EMOJI_PROMPT_LENGTH`).
@@ -147,6 +149,11 @@ pub enum ExtrasCommand {
     CheckUsername(String),
     SaveUsername(String),
     CancelUsername,
+    /// The home DM list's second line for DMs not seen yet this session:
+    /// their newest message, one request each (at most [`DM_PREVIEW_LIMIT`]
+    /// DMs, once per session). The read-state list names only times, so a
+    /// list that shows previews asks for this.
+    LoadDmPreviews,
     /// Settings → Account: legacy accounts that may be this person's.
     LoadClaims,
     Claim(String),
@@ -222,6 +229,10 @@ pub enum ExtrasRequest {
         username: String,
     },
     Claims,
+    /// The newest message of a channel (a DM's preview).
+    LatestMessage {
+        channel_id: String,
+    },
     Claim {
         legacy_user_id: String,
     },
@@ -244,6 +255,7 @@ impl ExtrasRequest {
             | Self::AvatarHistory
             | Self::Emojis
             | Self::CheckUsername { .. }
+            | Self::LatestMessage { .. }
             | Self::Claims => Method::Get,
             Self::ReadNotifications { .. }
             | Self::VoiceStatus { .. }
@@ -289,6 +301,9 @@ impl ExtrasRequest {
             }
             Self::SaveUsername { .. } => "/api/update-profile".into(),
             Self::Claims | Self::Claim { .. } => "/api/account-claims".into(),
+            Self::LatestMessage { channel_id } => {
+                format!("/api/channels/{channel_id}/messages?limit=1")
+            }
             Self::RevokeSession { .. } | Self::RevokeOtherSessions => "/api/sessions".into(),
             Self::ChannelInvite { server_id, .. } => format!("/api/servers/{server_id}/invites"),
         }
@@ -333,6 +348,7 @@ impl ExtrasRequest {
             | Self::AvatarHistory
             | Self::Emojis
             | Self::CheckUsername { .. }
+            | Self::LatestMessage { .. }
             | Self::Claims => Value::Null,
         }
     }
@@ -396,6 +412,12 @@ impl ExtrasRequest {
                     lenient(take(&mut body, "candidates"))
                 })
             }
+            // A page object, or (older servers) a bare array, as the chat's.
+            Self::LatestMessage { .. } => ExtrasResponse::Latest(if body.is_array() {
+                lenient(body)
+            } else {
+                lenient(take(&mut body, "messages"))
+            }),
             Self::ChannelInvite { .. } => ExtrasResponse::Invite(
                 body.get("code")
                     .and_then(Value::as_str)
@@ -448,6 +470,8 @@ pub enum ExtrasResponse {
     Shared(String),
     UsernameAvailable(bool),
     Claims(Vec<ClaimCandidate>),
+    /// A channel's newest message (the page it came in).
+    Latest(Vec<Message>),
     /// The invite's code.
     Invite(String),
     Done,
@@ -566,6 +590,8 @@ pub enum ExtrasOp {
     CheckUsername(String),
     SaveUsername(String),
     Claims,
+    /// A DM's newest message, for its preview.
+    DmPreview,
     Claim,
     RevokeSession(String),
     RevokeOtherSessions,

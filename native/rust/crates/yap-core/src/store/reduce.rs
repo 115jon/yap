@@ -2322,6 +2322,7 @@ impl State {
         self.read_states.clear();
         self.last_message_at.clear();
         self.last_preview.clear();
+        self.dm_previews_asked.clear();
         self.notifications.clear();
         self.reset_inbox(fx);
         self.members.clear();

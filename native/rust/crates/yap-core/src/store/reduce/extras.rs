@@ -11,7 +11,7 @@ use crate::api::ApiError;
 use crate::settings::describe_api_error;
 use crate::store::extras::{
     self as x, created_ms, ExtrasCommand, ExtrasOp, ExtrasRequest, ExtrasResponse, ExtrasView,
-    Fetch, MediaTab, UsernameCheck, ALL_OTHER_SESSIONS,
+    Fetch, MediaTab, UsernameCheck, ALL_OTHER_SESSIONS, DM_PREVIEW_LIMIT,
 };
 use crate::store::state::State;
 use crate::store::time::{format_rfc3339, parse_rfc3339};
@@ -225,6 +225,10 @@ impl State {
                 self.extras.username_checked.clear();
                 self.extras.username_error.clear();
             }
+            ExtrasCommand::LoadDmPreviews => {
+                self.dm_previews_wanted = true;
+                self.load_dm_previews(fx);
+            }
             ExtrasCommand::LoadClaims => {
                 self.extras_http(fx, ExtrasRequest::Claims, ExtrasOp::Claims);
             }
@@ -285,6 +289,31 @@ impl State {
             }
         }
         self.sync_extras(fx);
+    }
+
+    /// The newest message of the first DMs that have no preview yet, for a
+    /// list that shows them ([`ExtrasCommand::LoadDmPreviews`]): once per DM
+    /// and session, the list's first [`DM_PREVIEW_LIMIT`]. Called again when
+    /// the DM list arrives.
+    pub(super) fn load_dm_previews(&mut self, fx: &mut Effects) {
+        if !self.dm_previews_wanted {
+            return;
+        }
+        let ids: Vec<String> = self
+            .dms
+            .iter()
+            .take(DM_PREVIEW_LIMIT)
+            .map(|dm| dm.id.clone())
+            .filter(|id| !self.last_preview.contains_key(id))
+            .filter(|id| self.dm_previews_asked.insert(id.clone()))
+            .collect();
+        for channel_id in ids {
+            self.extras_http(
+                fx,
+                ExtrasRequest::LatestMessage { channel_id },
+                ExtrasOp::DmPreview,
+            );
+        }
     }
 
     fn extras_http(
@@ -1009,6 +1038,19 @@ impl State {
                     }
                 }
             }
+            (ExtrasOp::DmPreview, Ok(ExtrasResponse::Latest(messages))) => {
+                // The page's newest (its order is the server's).
+                let newest = messages
+                    .iter()
+                    .filter(|m| self.dm(&m.channel_id).is_some())
+                    .max_by(|a, b| a.created_at.cmp(&b.created_at));
+                if let Some(newest) = newest.cloned() {
+                    self.note_preview(&newest);
+                    self.sync_dms(fx);
+                }
+            }
+            // A DM that cannot say: its line stays empty.
+            (ExtrasOp::DmPreview, _) => {}
             (ExtrasOp::Claims, result) => {
                 // Optional discovery: a failed check shows nothing.
                 self.extras.claims = match result {

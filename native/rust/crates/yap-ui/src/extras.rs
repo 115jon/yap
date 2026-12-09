@@ -172,6 +172,12 @@ pub mod qobject {
         #[cxx_name = "cancelUsername"]
         fn cancel_username(self: &Extras);
 
+        /// The home DM list's second line: the newest message of the first
+        /// DMs with none yet (the watch's list).
+        #[qinvokable]
+        #[cxx_name = "loadDmPreviews"]
+        fn load_dm_previews(self: &Extras);
+
         #[qinvokable]
         #[cxx_name = "loadClaims"]
         fn load_claims(self: &Extras);
@@ -470,6 +476,10 @@ impl qobject::Extras {
 
     pub fn cancel_username(&self) {
         send(ExtrasCommand::CancelUsername);
+    }
+
+    pub fn load_dm_previews(&self) {
+        send(ExtrasCommand::LoadDmPreviews);
     }
 
     pub fn load_claims(&self) {

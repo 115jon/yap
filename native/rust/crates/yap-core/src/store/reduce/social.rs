@@ -474,6 +474,7 @@ impl State {
         self.forget_lost_dms();
         self.sync_social(fx);
         self.emit_active_dm(fx);
+        self.load_dm_previews(fx);
         // A DM asked for before the list was in (Command::OpenChannel).
         if let Some(id) = self.wanted_dm.take() {
             if self.dm(&id).is_some() {

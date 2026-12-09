@@ -24,9 +24,9 @@ Item {
     required property bool unread
     required property int mentions
     required property bool notifyMuted
-    // The last message in one line. Not a DmListModel role yet (DESIGN.md
-    // "Wiring"): until it is, the line falls back to what they play or
-    // their custom status.
+    // The last message in one line (DmListModel's preview role; empty until
+    // the core knows it): until then the line falls back to what they play
+    // or their custom status.
     readonly property string preview: model.preview ?? ""
     readonly property string second: preview.length > 0 ? preview
         : game.length > 0 ? qsTr("Playing %1").arg(game) : customStatus

@@ -1253,6 +1253,10 @@ pub struct State {
     /// list shows it: from the gateway and from a channel's loaded page
     /// (the read-state list names only times).
     pub(super) last_preview: HashMap<String, LastPreview>,
+    /// A list that shows previews asked for them
+    /// ([`ExtrasCommand::LoadDmPreviews`]), and the DMs already asked.
+    pub(super) dm_previews_wanted: bool,
+    pub(super) dm_previews_asked: HashSet<String>,
     /// Unread notifications; `mention` and `reply` ones are the badges.
     pub(super) notifications: Vec<Notification>,
     /// Members by server id, with their roles (the member panel, mention
@@ -1465,6 +1469,8 @@ impl State {
             read_states: HashMap::new(),
             last_message_at: HashMap::new(),
             last_preview: HashMap::new(),
+            dm_previews_wanted: false,
+            dm_previews_asked: HashSet::new(),
             notifications: Vec::new(),
             members: HashMap::new(),
             home: false,

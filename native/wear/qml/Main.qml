@@ -32,6 +32,9 @@ Window {
         // conversation restored in ambient counts as read.
         Chat.setFocused(!WearShell.ambient)
         Session.start()
+        // The list's second line: the DMs' newest messages (the read-state
+        // list names times only). Asked for the DMs as they load.
+        Extras.loadDmPreviews()
     }
 
     Connections {

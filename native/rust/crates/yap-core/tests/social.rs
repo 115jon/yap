@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 
 use serde_json::{json, Value};
+use yap_core::store::extras::{ExtrasCommand, ExtrasRequest};
 use yap_core::store::view::{DmRow, MemberListRow, ProfileView};
 use yap_core::store::{
     reduce, ApiRequest, CacheWrite, Command, Dispatch, Effect, GatewayEvent, Input, RequestId, Row,
@@ -586,6 +587,30 @@ fn a_dm_preview_should_load_with_the_open_channel() {
         json!([dm_message("m1", ME, "older", 1), dm_message("m2", ALICE, "newest", 2)]),
     );
     assert_eq!(client.dms[0].preview, "newest");
+}
+
+#[test]
+fn a_dm_preview_should_load_for_a_dm_not_seen_yet_once() {
+    let mut client = Client::online();
+    // The read-state list names times only: nothing fills the line.
+    assert_eq!(client.dms[0].preview, "");
+    let latest = ApiRequest::Extras(ExtrasRequest::LatestMessage {
+        channel_id: DM.into(),
+    });
+    // Not asked until a list that shows previews says so.
+    assert!(!client.asked.iter().any(|(_, r)| *r == latest));
+    let fx = client.command(Command::Extras(ExtrasCommand::LoadDmPreviews));
+    assert!(fx
+        .iter()
+        .any(|e| matches!(e, Effect::Http { request, .. } if *request == latest)));
+    client.respond(
+        &latest,
+        json!([dm_message("m1", ALICE, "see you at **8**", 1)]),
+    );
+    assert_eq!(client.dms[0].preview, "see you at 8");
+    // Once per DM and session; and none for one that has a line already.
+    let fx = client.command(Command::Extras(ExtrasCommand::LoadDmPreviews));
+    assert!(!fx.iter().any(|e| matches!(e, Effect::Http { .. })));
 }
 
 #[test]
