@@ -47,7 +47,8 @@ breaking changes on main into release PRs (`release-please-config.json`):
   `feat`/`fix` there release the app, other types release nothing. See
   `native/mobile/README.md`, "Releases".
 - The Wear OS app (`native/wear/`, tags `wear-vX.Y.Z`, its own
-  `CHANGELOG.md`) counts the commits that touch that folder, the same way.
+  `CHANGELOG.md`) counts the commits that touch that folder or the
+  shared Android layer, the same way.
   See `native/wear/README.md`, "Releases".
 
 Keep `feat`/`fix` for user-facing changes: a commit that touches both the

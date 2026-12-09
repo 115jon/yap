@@ -35,6 +35,10 @@
     "native/wear": {
       "release-type": "simple",
       "component": "wear",
+      "additional-paths": [
+        "native/android-common",
+        "native/rust/crates/yap-android"
+      ],
       "package-name": "wear",
       "version-file": "VERSION",
       "bump-minor-pre-major": true,
