@@ -1,0 +1,65 @@
+<?xml version="1.0"?>
+<!-- Qt 6.11's template (src/android/templates) with the Wear OS bits: a
+     watch feature, a standalone app (it needs no phone), the ambient wake
+     lock, a subclassed activity (crown, back, ambient, reply input), and
+     crash reports (android-common's CrashInit). No package attribute: the
+     application id is CMake's YAP_WEAR_APP_ID (Gradle's namespace). No
+     notification channel, no vibration, no sound permission: the watch app
+     never makes a noise (README, "Silence"). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    android:installLocation="auto"
+    android:versionCode="-- %%INSERT_VERSION_CODE%% --"
+    android:versionName="-- %%INSERT_VERSION_NAME%% --">
+    <uses-feature android:name="android.hardware.type.watch" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- NetworkState: the connection line says Reconnecting, not Offline,
+         while the app's own network is blocked in the background. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Ambient mode (androidx.wear AmbientLifecycleObserver). -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- %%INSERT_PERMISSIONS -->
+    <!-- %%INSERT_FEATURES -->
+    <supports-screens
+        android:anyDensity="true"
+        android:largeScreens="true"
+        android:normalScreens="true"
+        android:smallScreens="true" />
+    <application
+        android:name="org.qtproject.qt.android.bindings.QtApplication"
+        android:hardwareAccelerated="true"
+        android:label="-- %%INSERT_APP_NAME%% --"
+        android:icon="@android:drawable/sym_def_app_icon"
+        android:allowBackup="false"
+        android:enableOnBackInvokedCallback="false">
+        <meta-data
+            android:name="com.google.android.wearable.standalone"
+            android:value="true" />
+        <activity
+            android:name="dev.yap.wear.WearActivity"
+            android:configChanges="orientation|uiMode|screenLayout|screenSize|smallestScreenSize|layoutDirection|locale|fontScale|keyboard|keyboardHidden|navigation|mcc|mnc|density"
+            android:label="-- %%INSERT_APP_NAME%% --"
+            android:launchMode="singleTop"
+            android:screenOrientation="unspecified"
+            android:theme="@style/WearTheme"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="-- %%INSERT_APP_LIB_NAME%% --" />
+
+            <meta-data
+                android:name="android.app.arguments"
+                android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
+        </activity>
+        <!-- Crash reports (crash/CrashReports): set before any activity runs. -->
+        <provider
+            android:name="dev.yap.qtproto.crash.CrashInit"
+            android:authorities="${applicationId}.crashinit"
+            android:exported="false"
+            android:initOrder="1000" />
+    </application>
+</manifest>
