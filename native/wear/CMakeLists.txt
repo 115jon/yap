@@ -82,17 +82,26 @@ if(ANDROID)
   # packages), copied into the Gradle project (android/build.gradle adds
   # android-common/src to its sources), without push/: that package is the
   # phone's Firebase and notification code, which the watch has no use for
-  # (and which would make a sound). Every build, so an edit there reaches
-  # the next APK.
+  # (and which would make a sound). The copy reruns when a shared Java file
+  # changes (or one is added: the glob is rechecked at build time), and its
+  # stamp is a link dependency of yapwear, so the APK rule, which watches the
+  # binary, rebuilds.
   set(YAP_ANDROID_COMMON_JAVA ${NATIVE}/android-common/src)
-  add_custom_target(yap_android_common
+  file(GLOB_RECURSE YAP_ANDROID_COMMON_SOURCES CONFIGURE_DEPENDS
+    ${YAP_ANDROID_COMMON_JAVA}/*)
+  set(YAP_ANDROID_COMMON_STAMP ${CMAKE_CURRENT_BINARY_DIR}/android-common.stamp)
+  add_custom_command(OUTPUT ${YAP_ANDROID_COMMON_STAMP}
     COMMAND ${CMAKE_COMMAND} -E rm -rf ${CMAKE_CURRENT_BINARY_DIR}/android-build/android-common
     COMMAND ${CMAKE_COMMAND} -E copy_directory
       ${YAP_ANDROID_COMMON_JAVA} ${CMAKE_CURRENT_BINARY_DIR}/android-build/android-common/src
     COMMAND ${CMAKE_COMMAND} -E rm -rf
       ${CMAKE_CURRENT_BINARY_DIR}/android-build/android-common/src/dev/yap/qtproto/push
+    COMMAND ${CMAKE_COMMAND} -E touch ${YAP_ANDROID_COMMON_STAMP}
+    DEPENDS ${YAP_ANDROID_COMMON_SOURCES}
     VERBATIM)
+  add_custom_target(yap_android_common DEPENDS ${YAP_ANDROID_COMMON_STAMP})
   add_dependencies(yapwear yap_android_common)
+  set_property(TARGET yapwear APPEND PROPERTY LINK_DEPENDS ${YAP_ANDROID_COMMON_STAMP})
 endif()
 
 # --- Fonts ------------------------------------------------------------------
