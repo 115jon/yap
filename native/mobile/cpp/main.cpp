@@ -42,7 +42,7 @@
 extern "C" void yap_mobile_init(const char* data_dir, const char* device_name);
 
 #if defined(Q_OS_ANDROID) && defined(YAP_CRASH_TEST)
-// The debug crash trigger (YAP_CRASH_TEST=1 builds only; rust/src/crash.rs,
+// The debug crash trigger (YAP_CRASH_TEST=1 builds only; yap-android's src/crash.rs,
 // android/crash-test/dev/yap/qtproto/crash/CrashTest.java).
 extern "C" void yap_crash_test(int kind);
 

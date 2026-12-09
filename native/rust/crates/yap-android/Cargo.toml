@@ -1,0 +1,42 @@
+# The Android layer any Qt shell shares, Rust side: the platform the core
+# needs on Android (rustls HTTP, the stderr log in logcat, the session token
+# sealed with an Android Keystore key, the network's state), the core's start
+# and flush, Qt's network loads over the core's client, the panic hook for
+# crash reports, and the push token and notification actions. The phone
+# (native/mobile) is its first user; a watch app can be the next. Phone-only
+# code (voice, sound, video, camera, screen share, media caps) stays in
+# native/mobile/rust.
+#
+# Not in native/rust's workspace: it builds with the core on rustls, which
+# the desktop's members (native-tls) cannot unify with, and it lives in the
+# workspace of the app crate that links it (native/mobile/rust/Cargo.toml).
+[package]
+name = "yap-android"
+# Kept at the phone crate's version: the user agent is YapMobile/<this>.
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+description = "The Android layer shared by the Qt apps: rustls HTTP, Keystore-sealed session, logcat, crash hook, push FFI and Qt network loads over the core's client."
+workspace = "../../../mobile/rust"
+
+[dependencies]
+yap-core = { path = "../yap-core", default-features = false, features = ["rustls"] }
+yap-cache = { path = "../yap-cache" }
+# The view layer's shared runtime and the Platform trait (yap_ui::platform).
+yap-ui = { path = "../yap-ui" }
+# The session token's sealed file (client.rs).
+yap-mobile-vault = { path = "../../../mobile/vault" }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+webpki-roots = "1"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+libc = "0.2"
+
+[features]
+# The debug crash trigger (src/crash.rs; the app's CMake turns it on for
+# YAP_CRASH_TEST=1 builds through its own `crash-test`). Never in a release
+# build.
+crash-test = []

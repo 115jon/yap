@@ -1,21 +1,19 @@
-//! The mobile app's side of the shared view layer: rustls HTTP, the shared
-//! gateway task, voice calls and their video on Android (`voice.rs`,
-//! `video.rs`), the soundboard and UI sounds on Android (`sound.rs`), the
-//! session token
-//! sealed with an Android Keystore key, and the data folder and device name
-//! handed to the core.
+//! The phone's side of the shared view layer: its
+//! [`Platform`](yap_ui::platform::Platform), with voice calls and their video
+//! on Android (`voice.rs`, `video.rs`) and the soundboard and UI sounds
+//! (`sound.rs`). What every Android Qt shell needs (rustls HTTP, the session
+//! token sealed with an Android Keystore key, the data folder and device
+//! name handed to the core, the gateway task) is the `yap-android` crate's.
 
-use std::ffi::{c_char, CStr};
+use std::ffi::c_char;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use tokio::sync::mpsc::{self, UnboundedReceiver};
+use tokio::sync::mpsc::UnboundedReceiver;
 use yap_core::auth::TokenStore;
 use yap_core::{
-    Api, GatewayEvents, GatewayHandle, Realtime, Token, ViewUpdate, VoiceCommand, VoiceEvents,
-    VoiceTarget,
+    Api, GatewayEvents, GatewayHandle, Realtime, ViewUpdate, VoiceCommand, VoiceEvents, VoiceTarget,
 };
-use yap_ui::client::gateway;
 use yap_ui::platform::{self, Platform};
 
 struct MobileRealtime;
@@ -26,9 +24,7 @@ impl Realtime for MobileRealtime {
         // background), the room hears it left now.
         #[cfg(target_os = "android")]
         crate::voice::signed_in(&api, &user_id);
-        let (outgoing, rx) = mpsc::unbounded_channel();
-        let task = tokio::spawn(gateway::run(api, user_id, rx, events));
-        GatewayHandle { outgoing, task }
+        yap_android::client::spawn_gateway(api, user_id, events)
     }
 
     #[cfg(target_os = "android")]
@@ -69,132 +65,6 @@ impl Realtime for MobileRealtime {
     }
 }
 
-/// The session token on Android: sealed with an AES-GCM key in the Android
-/// Keystore (yap-mobile-vault, which also migrates an older build's plain
-/// file). The Java side opens the same file with the same key for a
-/// notification's Reply with the app killed (push/PushStore.java).
-#[cfg(target_os = "android")]
-mod keystore {
-    use std::ffi::c_void;
-
-    use yap_mobile_vault::{SealError, Sealer, Vault};
-
-    use super::{Token, TokenStore};
-
-    extern "C" {
-        /// cpp/keystore.cpp: TokenVault.java's seal (0), open (1) or reset
-        /// (2) of `len` bytes at `data`. The result goes to `sink(out, ...)`
-        /// before the call returns. [`OK`], [`INVALID`] (the bytes can never
-        /// open) or anything else (the Keystore could not be asked).
-        fn yap_mobile_keystore(
-            op: i32,
-            data: *const u8,
-            len: usize,
-            out: *mut c_void,
-            sink: extern "C" fn(*mut c_void, *const u8, usize),
-        ) -> i32;
-    }
-
-    const SEAL: i32 = 0;
-    const OPEN: i32 = 1;
-    const RESET: i32 = 2;
-
-    const OK: i32 = 0;
-    const INVALID: i32 = 1;
-
-    extern "C" fn sink(out: *mut c_void, data: *const u8, len: usize) {
-        if out.is_null() || data.is_null() || len == 0 {
-            return;
-        }
-        // SAFETY: `out` is the Vec `call` passes, alive and not otherwise
-        // borrowed during the call; `data` is `len` bytes the C++ side
-        // keeps alive until this returns.
-        let (out, bytes) = unsafe {
-            (
-                &mut *out.cast::<Vec<u8>>(),
-                std::slice::from_raw_parts(data, len),
-            )
-        };
-        out.extend_from_slice(bytes);
-    }
-
-    fn call(op: i32, input: &[u8]) -> Result<Vec<u8>, SealError> {
-        let mut out = Vec::new();
-        // SAFETY: `input` outlives the call; `sink` gets `out` back only
-        // while the call runs.
-        let status = unsafe {
-            yap_mobile_keystore(
-                op,
-                input.as_ptr(),
-                input.len(),
-                std::ptr::from_mut(&mut out).cast(),
-                sink,
-            )
-        };
-        match status {
-            OK => Ok(out),
-            INVALID => Err(SealError::Invalid("see yap-vault in the log".into())),
-            _ => Err(SealError::Unavailable("see yap-vault in the log".into())),
-        }
-    }
-
-    pub struct KeystoreSealer;
-
-    impl Sealer for KeystoreSealer {
-        fn seal(&self, plain: &[u8]) -> Result<Vec<u8>, SealError> {
-            call(SEAL, plain)
-        }
-
-        fn open(&self, sealed: &[u8]) -> Result<Vec<u8>, SealError> {
-            call(OPEN, sealed)
-        }
-
-        fn reset(&self) {
-            let _ = call(RESET, &[]);
-        }
-    }
-
-    pub struct SessionVault(pub Vault<KeystoreSealer>);
-
-    impl TokenStore for SessionVault {
-        fn load(&self) -> Option<Token> {
-            self.0.load().map(|token| Token::new(&token))
-        }
-
-        fn store(&self, token: &Token) {
-            self.0.store(token.as_str());
-        }
-
-        fn clear(&self) {
-            self.0.clear();
-        }
-    }
-}
-
-/// The iOS build is a compile and link check: the token in a plain file in
-/// the app's container until it has the Keychain.
-#[cfg(not(target_os = "android"))]
-struct FileVault(PathBuf);
-
-#[cfg(not(target_os = "android"))]
-impl TokenStore for FileVault {
-    fn load(&self) -> Option<Token> {
-        let text = std::fs::read_to_string(&self.0).ok()?;
-        let text = text.trim();
-        (!text.is_empty()).then(|| Token::new(text))
-    }
-
-    fn store(&self, token: &Token) {
-        if let Err(e) = std::fs::write(&self.0, token.as_str()) {
-            eprintln!("[session] could not keep the token: {e}");
-        }
-    }
-
-    fn clear(&self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
 /// The phone's platform. The desktop-only view updates (toasts, the tray
 /// badge, ...) are dropped: the phone has no such surfaces yet.
 struct Mobile {
@@ -203,7 +73,7 @@ struct Mobile {
 
 impl Platform for Mobile {
     fn http_client(&self) -> reqwest::Client {
-        crate::platform::http_client()
+        yap_android::platform::http_client()
     }
 
     fn realtime(&self) -> Box<dyn Realtime> {
@@ -211,35 +81,17 @@ impl Platform for Mobile {
     }
 
     fn token_store(&self) -> Arc<dyn TokenStore> {
-        #[cfg(target_os = "android")]
-        let store = keystore::SessionVault(yap_mobile_vault::Vault::in_dir(
-            keystore::KeystoreSealer,
-            &self.data,
-        ));
-        #[cfg(not(target_os = "android"))]
-        let store = FileVault(self.data.join(yap_mobile_vault::LEGACY_FILE));
-        Arc::new(store)
+        yap_android::client::token_store(&self.data)
     }
 
     fn started(&self, commands: &tokio::sync::mpsc::UnboundedSender<yap_core::Command>) {
-        crate::push::started(commands);
+        yap_android::push::started(commands);
     }
 
-    /// Android's own word on the network (cpp/native.cpp): in the
-    /// background the app's network is blocked while the device's is up.
+    /// Android's own word on the network (yap-android).
     #[cfg(target_os = "android")]
     fn network_up(&self) -> Option<bool> {
-        extern "C" {
-            /// NetworkState.get: 1 up (blocked for this app or not),
-            /// 0 none, -1 unknown.
-            fn yap_mobile_network_state() -> i32;
-        }
-        // SAFETY: no arguments; the C++ side attaches the calling thread.
-        match unsafe { yap_mobile_network_state() } {
-            1 => Some(true),
-            0 => Some(false),
-            _ => None,
-        }
+        yap_android::client::network_up()
     }
 
     /// The call's video surfaces (seams/VideoSurface.qml): what each
@@ -350,7 +202,7 @@ impl Platform for Mobile {
     fn on_update(&self, update: ViewUpdate) -> bool {
         // The session for private media (attachments, custom emoji).
         if let ViewUpdate::MediaAuth(token) = update {
-            crate::http::set_token(token);
+            yap_android::http::set_token(token);
             return true;
         }
         // UI sounds on the app's speaker (sound.rs).
@@ -378,62 +230,19 @@ impl Platform for Mobile {
     }
 }
 
-fn text(ptr: *const c_char) -> Option<String> {
-    if ptr.is_null() {
-        return None;
-    }
-    // SAFETY: main.cpp passes NUL-terminated UTF-8 that outlives the call.
-    let text = unsafe { CStr::from_ptr(ptr) }
-        .to_string_lossy()
-        .into_owned();
-    (!text.is_empty()).then_some(text)
-}
-
 /// Before QML loads (main.cpp): the app's private data folder (the snapshot
 /// cache, settings, the session file) and the device's name for Kova's
-/// approval page. Both go to the core as values, not through the
-/// environment the desktop reads. Installs the mobile [`Platform`].
+/// approval page go to the core (`yap_android::client::init`). Installs the
+/// phone's [`Platform`].
 #[no_mangle]
 pub extern "C" fn yap_mobile_init(data_dir: *const c_char, device_name: *const c_char) {
-    crate::platform::stderr_to_logcat();
-    crate::crash::install();
-    let data = text(data_dir).map_or_else(|| PathBuf::from("."), PathBuf::from);
-    yap_cache::profile::set_base(data.clone());
-    seed_theme();
-    let mut config = yap_core::config::Config::from_env();
-    config.platform = std::env::consts::OS.to_owned();
-    config.device_name = text(device_name);
-    // No hidden standby session on a voice landing: a phone joins when
-    // asked (and has no landing).
-    config.voice_standby = false;
-    let _ = yap_core::config::set(config);
+    // SAFETY: main.cpp passes NUL-terminated UTF-8 that outlives the call.
+    let (data_dir, device_name) = unsafe {
+        (
+            yap_android::client::c_text(data_dir),
+            yap_android::client::c_text(device_name),
+        )
+    };
+    let data = yap_android::client::init(data_dir, device_name);
     platform::install(Mobile { data });
-}
-
-/// A phone follows the system's light or dark mode until a theme is picked
-/// in Settings: before the first, this device's appearance file says
-/// `system` (the core's default is the desktop's `dark`).
-fn seed_theme() {
-    use yap_cache::settings::{self as prefs, AppearancePrefs, APPEARANCE_FILE};
-    let Some(dir) = prefs::app_dir() else {
-        return;
-    };
-    if dir.join(APPEARANCE_FILE).exists() {
-        return;
-    }
-    let seed = AppearancePrefs {
-        theme: "system".into(),
-    };
-    if let Err(error) = prefs::save_appearance(&dir, &seed) {
-        eprintln!("[settings] theme not seeded: {error}");
-    }
-}
-
-/// Commits the snapshot cache's pending write (the app going to the
-/// background may be the last chance).
-#[no_mangle]
-pub extern "C" fn yap_mobile_flush() {
-    if std::panic::catch_unwind(yap_core::shutdown).is_err() {
-        eprintln!("[quit] flush panicked");
-    }
 }

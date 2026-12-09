@@ -3253,6 +3253,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
+name = "yap-android"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "reqwest 0.13.5",
+ "rustls",
+ "tokio",
+ "webpki-roots 1.0.11",
+ "yap-cache",
+ "yap-core",
+ "yap-mobile-vault",
+ "yap-ui",
+]
+
+[[package]]
 name = "yap-anim"
 version = "4.9.0"
 dependencies = [
@@ -3394,17 +3409,14 @@ dependencies = [
  "cxx-qt-build",
  "cxx-qt-lib",
  "image",
- "libc",
  "reqwest 0.13.5",
  "ring",
- "rustls",
  "serde_json",
  "tokio",
- "webpki-roots 1.0.11",
+ "yap-android",
  "yap-audio",
  "yap-cache",
  "yap-core",
- "yap-mobile-vault",
  "yap-protocol",
  "yap-realtime",
  "yap-speaker",

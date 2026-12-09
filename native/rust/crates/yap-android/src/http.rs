@@ -1,6 +1,6 @@
 //! GETs for Qt's network loads (`Image`, `AnimatedPicture`) over the
 //! core's rustls stack: Qt Network's own HTTPS needs OpenSSL on Android,
-//! which Qt does not ship. `cpp/rustnetwork.cpp` turns each request into a
+//! which Qt does not ship. `cpp/rustnetwork.cpp` (this crate's) turns each request into a
 //! `QNetworkReply` fed by the callbacks in [`YapHttpSink`].
 //!
 //! The session goes only to the API's own private media (attachments,
@@ -16,8 +16,8 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION};
 use tokio::runtime::Runtime;
 use tokio::task::AbortHandle;
 
-// The session store is shared with the desktop; `client.rs` still reaches
-// it as `crate::http::set_token`.
+// The session store is shared with the desktop; the app's platform reaches
+// it as `yap_android::http::set_token`.
 pub use yap_ui::media::set_token;
 
 /// Larger than any picture the app shows (`AnimatedPicture` stops at
@@ -144,7 +144,7 @@ impl Drop for Sink {
 
 /// Its own two threads, apart from the core's (whose runtime is private):
 /// a burst of avatars must not queue behind the store's work.
-pub(crate) fn runtime() -> &'static Runtime {
+pub fn runtime() -> &'static Runtime {
     static RUNTIME: OnceLock<Runtime> = OnceLock::new();
     RUNTIME.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
@@ -159,7 +159,7 @@ pub(crate) fn runtime() -> &'static Runtime {
 /// The core's client settings (`platform::http_client`: rustls, the
 /// bundled roots) without its 30-second cap on the whole request: a large
 /// GIF on a slow link may take longer, so only a stalled read times out.
-pub(crate) fn client() -> &'static reqwest::Client {
+pub fn client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         // Installs the process's crypto provider, as the core's client does.

@@ -66,6 +66,10 @@ set(DESKTOP ${CMAKE_CURRENT_SOURCE_DIR}/..)
 # The C++ behind Yap.Ui (AnimatedPicture, the icon and dither providers),
 # shared with the desktop; it compiles in this target.
 include(${DESKTOP}/rust/crates/yap-ui/cpp/yap_ui.cmake)
+# The C++ every Android Qt shell needs (yap-android, with the Rust side it
+# calls): Qt's network loads over the core's client, the Keystore seal and
+# the network's state.
+include(${DESKTOP}/rust/crates/yap-android/cpp/yap_android.cmake)
 
 qt_add_executable(yapqt
   cpp/main.cpp
@@ -75,7 +79,6 @@ qt_add_executable(yapqt
   cpp/fling.cpp cpp/fling.h
   cpp/push.cpp
   cpp/links.cpp
-  cpp/keystore.cpp
   cpp/voice.cpp
   cpp/camera.cpp
   cpp/screen.cpp
@@ -86,8 +89,7 @@ qt_add_executable(yapqt
   # Video and sound previews on Android's player, video posters, and the
   # chat's player sheet (videos and web embed players in the app).
   cpp/videoplayer.cpp cpp/videoplayer.h
-  cpp/inappplayer.cpp cpp/inappplayer.h
-  cpp/rustnetwork.cpp cpp/rustnetwork.h)
+  cpp/inappplayer.cpp cpp/inappplayer.h)
 target_include_directories(yapqt PRIVATE cpp)
 if(YAP_CRASH_TEST)
   target_compile_definitions(yapqt PRIVATE YAP_CRASH_TEST)
@@ -96,6 +98,7 @@ target_link_libraries(yapqt PRIVATE
   yap_mobile_qml
   yap_ui_qml
   yap_ui_cpp
+  yap_android_cpp
   Qt::Gui Qt::Network Qt::Quick Qt::QuickControls2 Qt::Svg Qt::CorePrivate Qt::QuickPrivate)
 
 # --- Voice: libwebrtc on Android --------------------------------------------
@@ -263,7 +266,7 @@ endif()
 # The offscreen platform plugin (the android one draws) and the OpenSSL TLS
 # backend. Qt for Android ships no libssl, so the backend never loaded;
 # network pictures go through the core's rustls client instead
-# (cpp/rustnetwork.cpp, README "Gaps found").
+# (yap-android's cpp/rustnetwork.cpp, README "Gaps found").
 qt_import_plugins(yapqt
   EXCLUDE Qt::QOffscreenIntegrationPlugin Qt::QTlsBackendOpenSSLPlugin)
 

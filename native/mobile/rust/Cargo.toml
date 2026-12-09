@@ -5,7 +5,9 @@
 # crates patched in below (voice calls); the patched qt-build-utils is not
 # needed here.
 [workspace]
-members = ["."]
+# yap-android, the Android layer shared with other Qt shells, lives with the
+# crates (it names this workspace as its own, so one lock and one target).
+members = [".", "../../rust/crates/yap-android"]
 resolver = "2"
 
 [package]
@@ -30,20 +32,19 @@ yap-protocol = { path = "../../rust/crates/yap-protocol" }
 yap-realtime = { path = "../../rust/crates/yap-realtime", default-features = false, features = ["rustls"] }
 # The view layer shared with the desktop (the Yap.Ui QML module).
 yap-ui = { path = "../../rust/crates/yap-ui" }
-# The session token's sealed file (client.rs).
-yap-mobile-vault = { path = "../vault" }
+# The Android layer any Qt shell shares: rustls HTTP, the Keystore-sealed
+# session, logcat, the crash hook, Qt's network loads over the core's client
+# and the push FFI.
+yap-android = { path = "../../rust/crates/yap-android" }
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls-no-provider"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 # Media caps (src/mediacap.rs): HMAC-SHA256 from the ring rustls already
 # carries, base64url as the server writes it.
 ring = "0.17"
 base64 = "0.22"
-webpki-roots = "1"
 serde_json = "1.0.154"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
-libc = "0.2"
 # Voice calls: the desktop's call (state machine, sockets, SFU, libwebrtc
 # media, the store's driver) on rustls. Android only: the iOS build is a
 # compile and link check without voice.
@@ -58,9 +59,9 @@ yap-speaker = { path = "../../rust/crates/yap-speaker" }
 image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
 
 [features]
-# The debug crash trigger (src/crash.rs; CMake turns it on for
+# The debug crash trigger (yap-android's src/crash.rs; CMake turns it on for
 # YAP_CRASH_TEST=1 builds). Never in a release build.
-crash-test = []
+crash-test = ["yap-android/crash-test"]
 
 [build-dependencies]
 cxx-qt-build = "0.10"

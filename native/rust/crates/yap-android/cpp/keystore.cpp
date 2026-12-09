@@ -1,6 +1,6 @@
 // The session token's key in the Android Keystore, for the core
-// (rust/src/client.rs, keystore): seal, open and reset through
-// android/src/dev/yap/qtproto/TokenVault.java, which the push code uses
+// (this crate's src/client.rs, keystore): seal, open and reset through
+// android-common/src/dev/yap/qtproto/TokenVault.java, which the push code uses
 // with the app killed too. The core calls from its blocking threads, one
 // call at a time; QJniEnvironment attaches such a thread to the JVM, and
 // Qt's class loader finds the app's classes from it.

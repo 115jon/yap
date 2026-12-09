@@ -34,7 +34,7 @@ fn saved() -> DesktopSettings {
 pub fn spawn(http: reqwest::Client, events: AudioEvents) -> AudioHandle {
     // Strangers' clips (MyInstants) and the stream: the app's rustls roots.
     yap_audio::set_client_setup(|builder| {
-        builder.use_preconfigured_tls(crate::platform::tls_config())
+        builder.use_preconfigured_tls(yap_android::platform::tls_config())
     });
     let volume = || saved().sound_settings.soundboard_volume;
     yap_audio::player::spawn(http, events, Box::new(volume))

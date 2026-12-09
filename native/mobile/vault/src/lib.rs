@@ -1,6 +1,6 @@
 //! The Qt app's session token on disk, sealed by a key the platform keeps
-//! out of the app's files (the Android Keystore: client.rs's
-//! `KeystoreSealer` and android/src/dev/yap/qtproto/TokenVault.java).
+//! out of the app's files (the Android Keystore: yap-android's client.rs's
+//! `KeystoreSealer` and android-common/src/dev/yap/qtproto/TokenVault.java).
 //!
 //! The file holds only what [`Sealer::seal`] returned. A copy of the app's
 //! data folder without the device's key (a backup tool, a file copied off a

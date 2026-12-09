@@ -1,6 +1,6 @@
 // Native's push notifications: the Android shim
-// (android/src/dev/yap/qtproto/push/PushShim.java) and the core's side
-// (rust/src/push.rs). The shim hands over FCM's token, a notification's
+// (android-common/src/dev/yap/qtproto/push/PushShim.java) and the core's side
+// (yap-android's src/push.rs). The shim hands over FCM's token, a notification's
 // tap, and its Reply and Mark as read while the app runs; with the app
 // killed its service and receiver work on their own. Here: the
 // conversation on screen, the permission, and the tap's conversation for
