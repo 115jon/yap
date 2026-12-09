@@ -1,4 +1,5 @@
 {
   ".": "4.9.0",
-  "native/mobile": "0.17.2"
+  "native/mobile": "0.17.2",
+  "native/wear": "0.1.0"
 }
