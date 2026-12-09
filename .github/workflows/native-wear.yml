@@ -1,0 +1,181 @@
+name: "Native Wear OS"
+
+# The Wear OS app (native/wear/README.md): the Qt Quick app for armeabi-v7a,
+# the watches' 32-bit userspace, built on the phone's setup (native/mobile's
+# native-mobile.yml): Qt comes from download.qt.io, pinned by
+# native/mobile/qt-sdk.lock.json (the android-armv7 set and the Linux host
+# Qt), and the APK is signed with the public CI debug key as an artifact.
+# Anyone can sign with that key, so CI builds are their own app,
+# dev.yap.app.wear.ci ("Yap CI"): an APK signed with it can never update an
+# installed dev.yap.app.wear.
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/native-wear.yml"
+      - "native/wear/**"
+      # The Java shared with the other Android Qt shells (the Gradle project
+      # copies it in, without push/).
+      - "native/android-common/**"
+      # What the watch's crate depends on.
+      - "native/rust/crates/yap-core/**"
+      - "native/rust/crates/yap-ui/**"
+      - "native/rust/crates/yap-realtime/**"
+      - "native/rust/crates/yap-android/**"
+      - "native/mobile/qt-sdk.lock.json"
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/native-wear.yml"
+      - "native/wear/**"
+      - "native/android-common/**"
+      - "native/rust/crates/yap-core/**"
+      - "native/rust/crates/yap-ui/**"
+      - "native/rust/crates/yap-realtime/**"
+      - "native/rust/crates/yap-android/**"
+      - "native/mobile/qt-sdk.lock.json"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-wear-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+  # The app id for CI builds (never the release app's dev.yap.app.wear).
+  YAP_CI_APP_ID: dev.yap.app.wear.ci
+  BUILD_TOOLS: 36.0.0
+  # The NDK Qt 6.11.3 for Android was built with (r27c).
+  NDK_VERSION: 27.2.12479018
+
+jobs:
+  wear-android:
+    name: wear-android (armeabi-v7a)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      YAPM: ${{ github.workspace }}/.yapm
+      QT_HOST_PATH: ${{ github.workspace }}/.yapm/qt/gcc_64
+      QT_TARGET_ROOT: ${{ github.workspace }}/.yapm/qt/android_armv7
+      # cc-rs otherwise targets arm-none-linux-android (ARMv5); Qt's
+      # armeabi-v7a is ARMv7, API 30 (the manifest's minSdk). build.sh sets
+      # the same; stated here so a change to either shows in review.
+      CFLAGS_armv7_linux_androideabi: --target=armv7a-linux-androideabi30
+      CXXFLAGS_armv7_linux_androideabi: --target=armv7a-linux-androideabi30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Rust
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable (2026-10-16)
+        with:
+          targets: armv7-linux-androideabi
+
+      - name: JDK 17
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Ninja and 7-Zip
+        # Skipped when the image has both. Otherwise retried: an unreachable
+        # mirror (security.ubuntu.com has failed to resolve on the runners)
+        # must not fail the build when the main archive answers.
+        run: |
+          if command -v ninja >/dev/null && command -v 7z >/dev/null; then
+            ninja --version; exit 0
+          fi
+          for attempt in 1 2 3 4; do
+            sudo apt-get update -qq -o Acquire::Retries=3 || true
+            if sudo apt-get install -y -qq -o Acquire::Retries=3 ninja-build p7zip-full; then
+              exit 0
+            fi
+            sleep $((attempt * 15))
+          done
+          exit 1
+
+      - name: Host Qt's libraries
+        # The host Qt's tools (moc, qmlcachegen) link QtGui, which loads EGL,
+        # OpenGL, X11, xkbcommon and fontconfig even with no display. Retried
+        # like the step above.
+        run: |
+          for attempt in 1 2 3 4; do
+            sudo apt-get update -qq -o Acquire::Retries=3 || true
+            if sudo apt-get install -y -qq -o Acquire::Retries=3 \
+                libegl1 libgl1 libopengl0 libxkbcommon0 libfontconfig1 libfreetype6 libx11-6; then
+              exit 0
+            fi
+            sleep $((attempt * 15))
+          done
+          exit 1
+
+      - name: Android NDK, platform and build tools
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            "ndk;$NDK_VERSION" "platforms;android-36" "build-tools;$BUILD_TOOLS" >/dev/null
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >>"$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$NDK_VERSION" >>"$GITHUB_ENV"
+
+      # The archives only (about 50 MB per set); unpacking them is quick.
+      - name: Cache the Qt archives
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .yapm/qt-download
+          key: qt-sdk-android-armv7-host-linux-${{ hashFiles('native/mobile/qt-sdk.lock.json') }}
+
+      - name: Qt 6.11.3 (host and target)
+        shell: pwsh
+        run: |
+          ./native/mobile/fetch-qt.ps1 -Dest .yapm/qt -DownloadDir .yapm/qt-download `
+            -Set host-linux,android-armv7
+
+      # Swatinem/rust-cache v2.9.3. Corrosion's target folder is inside the
+      # CMake build tree (build.sh: $YAPM/build/wear-armv7-<config>).
+      - name: Cargo cache
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          # A re-pinned Qt invalidates cxx-qt's compiled objects too.
+          key: wear-armv7-${{ hashFiles('native/mobile/qt-sdk.lock.json') }}
+          workspaces: native/wear/rust -> ../../../.yapm/build/wear-armv7-MinSizeRel/cargo/build
+
+      # build.sh signs with sign.sh, which reads YAP_KEYSTORE: the public CI
+      # debug key (native/mobile/ci/README.md), so one run's APK installs
+      # over another's (dev.yap.app.wear.ci only). Not a release key. No
+      # Firebase: the watch has no push.
+      - name: Build and sign the APK (armeabi-v7a)
+        env:
+          RUN: ${{ github.run_number }}
+          # The commit actually built: on a pull request, the merge ref.
+          SHA: ${{ github.sha }}
+          YAP_KEYSTORE: ${{ github.workspace }}/native/mobile/ci/debug.keystore
+          YAP_BUILD_TOOLS: ${{ env.BUILD_TOOLS }}
+          YAP_WEAR_OUT: ${{ github.workspace }}/out/yap-wear-armeabi-v7a.apk
+        run: |
+          base="$(head -n 1 native/wear/VERSION)"
+          bash native/wear/build.sh MinSizeRel \
+            -DYAP_WEAR_APP_ID="$YAP_CI_APP_ID" \
+            -DYAP_WEAR_APP_NAME="Yap CI" \
+            -DYAP_WEAR_VERSION_CODE="$(( 100000 + RUN ))" \
+            -DYAP_WEAR_VERSION_NAME="$base-ci.$RUN+${SHA::7}" \
+            -DYAP_ANDROID_COMPILE_SDK=android-36 \
+            -DYAP_ANDROID_BUILD_TOOLS="$BUILD_TOOLS"
+
+      - name: Sizes
+        run: |
+          apk=out/yap-wear-armeabi-v7a.apk
+          echo "APK $(stat -c %s "$apk") bytes, gzip -9 $(gzip -9 -c "$apk" | wc -c) bytes"
+          unzip -lv "$apk" | awk 'NR > 3 && $8 ~ /\.(so|dex)$/ { printf "%10d %10d  %s\n", $1, $3, $8 }' | sort -rn
+
+      - name: Upload the APK
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: yap-wear-armeabi-v7a
+          path: |
+            out/yap-wear-armeabi-v7a.apk
+            out/yap-wear-armeabi-v7a.apk.sha256
+          retention-days: 14
