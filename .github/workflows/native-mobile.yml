@@ -25,6 +25,9 @@ on:
     paths:
       - ".github/workflows/native-mobile.yml"
       - "native/mobile/**"
+      # The Java shared with the other Android Qt shells (the Gradle project
+      # copies it in).
+      - "native/android-common/**"
       - "native/rust/Cargo.toml"
       - "native/rust/Cargo.lock"
       - "native/rust/crates/**"
@@ -76,9 +79,11 @@ jobs:
             qt:
               - '.github/workflows/native-mobile.yml'
               - 'native/mobile/**'
+              - 'native/android-common/**'
               - 'native/rust/Cargo.toml'
               - 'native/rust/Cargo.lock'
-              # The crates include yap-ui (the shared Yap.Ui QML and C++).
+              # The crates include yap-ui (the shared Yap.Ui QML and C++) and
+              # yap-android (the Android layer the Qt shells share).
               - 'native/rust/crates/**'
               - 'native/patches/**'
               - 'native/rust/qml/**'
@@ -88,6 +93,7 @@ jobs:
               - '.github/workflows/native-mobile.yml'
               - 'native/mobile/**'
               - 'native/rust/crates/yap-ui/**'
+              - 'native/rust/crates/yap-android/**'
               - 'native/patches/**'
               - 'native/shaders/**'
 
@@ -198,15 +204,16 @@ jobs:
         run: cargo test --locked --manifest-path native/mobile/vault/Cargo.toml
 
       # The crash report's redaction and tombstone reader (plain Java, no
-      # Android or JUnit): native/mobile/android/test.
+      # Android or JUnit): native/mobile/android/test, on the classes in
+      # native/android-common.
       - name: Crash report tests
         if: ${{ matrix.abi == 'x86_64' }}
         working-directory: native/mobile/android
         run: |
           out="$RUNNER_TEMP/crash-tests"
           javac -Xlint:all -Werror -d "$out" \
-            src/dev/yap/qtproto/crash/Redactor.java \
-            src/dev/yap/qtproto/crash/Tombstone.java \
+            ../../android-common/src/dev/yap/qtproto/crash/Redactor.java \
+            ../../android-common/src/dev/yap/qtproto/crash/Tombstone.java \
             test/dev/yap/qtproto/crash/CrashReportTest.java
           java -cp "$out" dev.yap.qtproto.crash.CrashReportTest
 
