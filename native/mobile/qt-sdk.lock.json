@@ -62,6 +62,32 @@
         }
       ]
     },
+    "android-armv7": {
+      "dir": "android_armv7",
+      "path": "all_os/android/qt6_6113/qt6_6113_armv7",
+      "packages": [
+        "qt.qt6.6113.android_armv7",
+        "qt.qt6.6113.addons.qtimageformats.android_armv7"
+      ],
+      "archives": [
+        {
+          "url": "https://download.qt.io/online/qtsdkrepository/all_os/android/qt6_6113/qt6_6113_armv7/qt.qt6.6113.android_armv7/6.11.3-0-202610220312qtbase-Windows-Windows_11_24H2-Clang-Android-Android_ANY-ARMv7.7z",
+          "sha256": "ab16f9075dedfd5a0b6314ac36883ffe1d7db3ba6df2b692a4fe4dc6e9401885"
+        },
+        {
+          "url": "https://download.qt.io/online/qtsdkrepository/all_os/android/qt6_6113/qt6_6113_armv7/qt.qt6.6113.android_armv7/6.11.3-0-202610220312qtsvg-Windows-Windows_11_24H2-Clang-Android-Android_ANY-ARMv7.7z",
+          "sha256": "915da6678f6d0d86875c51469a7df1047231aeab2f64513b595dc17c5347b6a7"
+        },
+        {
+          "url": "https://download.qt.io/online/qtsdkrepository/all_os/android/qt6_6113/qt6_6113_armv7/qt.qt6.6113.android_armv7/6.11.3-0-202610220312qtdeclarative-Windows-Windows_11_24H2-Clang-Android-Android_ANY-ARMv7.7z",
+          "sha256": "5c7063b498edf29d9015d35b449b3ff988b590be59233043b310ade600410800"
+        },
+        {
+          "url": "https://download.qt.io/online/qtsdkrepository/all_os/android/qt6_6113/qt6_6113_armv7/qt.qt6.6113.addons.qtimageformats.android_armv7/6.11.3-0-202610220312qtimageformats-Windows-Windows_11_24H2-Clang-Android-Android_ANY-ARMv7.7z",
+          "sha256": "26bcabfe20be59b30789399a5fa66a97e60918098355418da5edd40d08915e56"
+        }
+      ]
+    },
     "host-linux": {
       "dir": "gcc_64",
       "path": "linux_x64/desktop/qt6_6113/qt6_6113",

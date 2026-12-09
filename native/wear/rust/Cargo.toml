@@ -1,0 +1,46 @@
+# The Wear OS app's Rust side (native/wear/README.md): yap-core behind the
+# same cxx-qt QML singletons and list models the phone and desktop use
+# (yap-ui, the Yap.Ui module), with the watch's QML module, Yap.Wear
+# (native/wear/qml), on top. Its own workspace, like native/mobile/rust:
+# the core builds on rustls here, which the desktop's workspace cannot
+# unify with. No voice, camera or sound: the watch is a remote and a
+# reader.
+[workspace]
+members = ["."]
+resolver = "2"
+
+[package]
+name = "yap_wear_qt"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+name = "yap_wear_qt"
+
+[dependencies]
+cxx = "1"
+cxx-qt = "0.10"
+cxx-qt-lib = "0.10"
+yap-core = { path = "../../rust/crates/yap-core", default-features = false, features = ["rustls"] }
+yap-ui = { path = "../../rust/crates/yap-ui" }
+# The Android layer any Qt shell shares: rustls HTTP, the Keystore-sealed
+# session, logcat, the crash hook, Qt's network loads over the core's client
+# and the push FFI.
+yap-android = { path = "../../rust/crates/yap-android" }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls-no-provider"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+# The sign-in QR (src/qr.rs): modules only, no image.
+qrcode = { version = "0.14", default-features = false }
+
+[build-dependencies]
+cxx-qt-build = "0.10"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+opt-level = "s"
+panic = "abort"
+strip = "symbols"
