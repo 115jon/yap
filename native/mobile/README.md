@@ -123,8 +123,9 @@ One crate, one QML module, two consumers. No file is copied:
     core's start and flush, the Keystore-sealed session token and the
     gateway task (`client.rs`), Qt's network loads over the core's client
     (`http.rs`), the panic hook for crash reports (`crash.rs`) and the push
-    token and notification actions (`push.rs`). `rust/src/lib.rs` re-exports
-    its `#[no_mangle]` C symbols so the staticlib keeps them.
+    token and notification actions (`push.rs`). The staticlib keeps their
+    `#[no_mangle]` C symbols because the C++ names them; `rust/src/lib.rs`
+    re-exports them so the phone crate's C ABI is listed in one place.
   - **Its C++** (`yap-android/cpp`, `yap_android.cmake`, an INTERFACE
     library like `yap_ui_cpp`): `rustnetwork.*` (the `QNetworkReply` over the
     core's client), `keystore.cpp` (the Keystore seal) and `network.cpp`
