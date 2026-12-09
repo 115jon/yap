@@ -11,8 +11,9 @@ import Yap.Ui
 // `boost: true` is the per-user volume (0-400 %): a tick marks 100 %, the
 // range past 200 % lights idle amber (DESIGN.md: amber is the warning
 // light), and so does the percentage. A drag snaps to 100 % within a few
-// pixels of it; the keys step 5 % (PageUp/PageDown 25 %, Home/End the
-// ends). While it moves it emits `percentMoved` (apply it live, cheaply)
+// pixels of it; Left/Right step 5 % (PageUp/PageDown 25 %, Home/End the
+// ends). Up/Down pass through, so a menu holding it still moves between
+// its rows. While it moves it emits `percentMoved` (apply it live, cheaply)
 // and, on release or 400 ms after the last key, `committed` (save it); the
 // handle follows `pending` meanwhile, so `value` stays the caller's binding.
 T.Slider {
@@ -97,10 +98,8 @@ T.Slider {
         const down = (s) => (Math.ceil(now / s - 1e-6) - 1) * s;
         let next;
         switch (event.key) {
-        case Qt.Key_Right:
-        case Qt.Key_Up: next = up(5); break;
-        case Qt.Key_Left:
-        case Qt.Key_Down: next = down(5); break;
+        case Qt.Key_Right: next = up(5); break;
+        case Qt.Key_Left: next = down(5); break;
         case Qt.Key_PageUp: next = up(25); break;
         case Qt.Key_PageDown: next = down(25); break;
         case Qt.Key_Home: next = control.from; break;
