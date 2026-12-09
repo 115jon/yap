@@ -17,11 +17,18 @@ on:
       # copies it in, without push/).
       - "native/android-common/**"
       # What the watch's crate depends on.
-      - "native/rust/crates/yap-core/**"
-      - "native/rust/crates/yap-ui/**"
-      - "native/rust/crates/yap-realtime/**"
-      - "native/rust/crates/yap-android/**"
+      # The watch's crate takes the core's crates by path (and, through
+      # yap-ui, the embedded fonts and icons); its version is the
+      # workspace's, which release-please bumps.
+      - "native/rust/Cargo.toml"
+      - "native/rust/crates/**"
+      - "native/assets/**"
       - "native/mobile/qt-sdk.lock.json"
+      # What the build and sign steps run.
+      - "native/mobile/fetch-qt.ps1"
+      - "native/mobile/sign.sh"
+      - "native/mobile/ci/**"
+      - "native/mobile/vault/**"
   push:
     branches:
       - main
@@ -29,11 +36,18 @@ on:
       - ".github/workflows/native-wear.yml"
       - "native/wear/**"
       - "native/android-common/**"
-      - "native/rust/crates/yap-core/**"
-      - "native/rust/crates/yap-ui/**"
-      - "native/rust/crates/yap-realtime/**"
-      - "native/rust/crates/yap-android/**"
+      # The watch's crate takes the core's crates by path (and, through
+      # yap-ui, the embedded fonts and icons); its version is the
+      # workspace's, which release-please bumps.
+      - "native/rust/Cargo.toml"
+      - "native/rust/crates/**"
+      - "native/assets/**"
       - "native/mobile/qt-sdk.lock.json"
+      # What the build and sign steps run.
+      - "native/mobile/fetch-qt.ps1"
+      - "native/mobile/sign.sh"
+      - "native/mobile/ci/**"
+      - "native/mobile/vault/**"
   workflow_dispatch:
 
 permissions:
