@@ -138,7 +138,11 @@ android {
     sourceSets {
         main {
             manifest.srcFile 'AndroidManifest.xml'
-            java.srcDirs = [qtAndroidDir + '/src', 'src', 'java', crashTestSrc]
+            // 'android-common/src': native/android-common's Java, shared with
+            // the other Qt shells, which CMakeLists.txt copies into this
+            // project (yap_android_common): a path outside it would not
+            // resolve in a staged project (bundle.sh).
+            java.srcDirs = [qtAndroidDir + '/src', 'src', 'java', crashTestSrc, 'android-common/src']
             kotlin.srcDirs = [qtAndroidDir + '/src', 'src', 'kotlin']
             aidl.srcDirs = [qtAndroidDir + '/src', 'src', 'aidl']
             res.srcDirs = [qtAndroidDir + '/res', 'res', firebaseRes]

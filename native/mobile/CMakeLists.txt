@@ -144,6 +144,19 @@ if(ANDROID)
       -Cargo ${Rust_CARGO_CACHED}
     VERBATIM)
   add_dependencies(yapqt yap_licenses)
+
+  # The Java shared with the other Qt shells (native/android-common, the
+  # same packages), copied into the Gradle project (android/build.gradle
+  # adds android-common/src to its sources). A copy, not a path: the project
+  # moves (bundle.sh stages it for the AAB), and its folder is not under the
+  # source tree. Every build, so an edit there reaches the next APK.
+  set(YAP_ANDROID_COMMON_JAVA ${CMAKE_CURRENT_SOURCE_DIR}/../android-common/src)
+  add_custom_target(yap_android_common
+    COMMAND ${CMAKE_COMMAND} -E rm -rf ${CMAKE_CURRENT_BINARY_DIR}/android-build/android-common
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+      ${YAP_ANDROID_COMMON_JAVA} ${CMAKE_CURRENT_BINARY_DIR}/android-build/android-common/src
+    VERBATIM)
+  add_dependencies(yapqt yap_android_common)
 endif()
 
 # The application id and version: the packaging block at the end.

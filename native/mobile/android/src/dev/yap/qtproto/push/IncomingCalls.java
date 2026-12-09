@@ -241,7 +241,7 @@ public final class IncomingCalls {
     }
 
     /** Signed out: the ring and the call notifications go with the account. */
-    static void forget(Context context) {
+    public static void forget(Context context) {
         Context app = context.getApplicationContext();
         main.post(() -> {
             if (ring != null) tearDown(app, ring.call.callId);
