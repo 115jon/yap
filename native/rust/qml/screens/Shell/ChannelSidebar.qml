@@ -21,6 +21,8 @@ Rectangle {
     property bool dragVoice: false
     property string dropId: ""
     property real dropY: -1
+    // The open channel (text, or a voice channel's view).
+    readonly property string openId: Nav.voicePanelId.length > 0 ? Nav.voicePanelId : Nav.activeChannelId
 
     function dragTo(scene) {
         const at = list.mapFromItem(null, scene.x, scene.y)
@@ -205,6 +207,113 @@ Rectangle {
         interactive: root.dragId.length === 0
         reuseItems: true
 
+        // Roving focus: the tree is one Tab stop, and the keys move
+        // `currentIndex` over the visible rows. The view's own key
+        // navigation is off, or it would step again.
+        activeFocusOnTab: true
+        keyNavigationEnabled: false
+        highlightFollowsCurrentItem: false
+        // A press clears the ring (keyboard focus only); a key brings it back.
+        property bool pointer: false
+        readonly property bool ring: activeFocus && !pointer
+        // The Menu key's popup takes the focus and gives it back: the cursor
+        // stays where it was.
+        property bool resume: false
+        onActiveFocusChanged: {
+            if (!activeFocus)
+                return
+            if (resume) {
+                resume = false
+                return
+            }
+            pointer = false
+            enter()
+        }
+
+        // The row's delegate, laid out first when it is out of view.
+        function rowAt(i) {
+            let row = itemAtIndex(i)
+            if (!row) {
+                positionViewAtIndex(i, ListView.Contain)
+                row = itemAtIndex(i)
+            }
+            return row
+        }
+        // The first row from `from` on, stepping `dir` (1 or -1), that a
+        // collapsed category has not folded away; -1 when there is none.
+        function visibleFrom(from, dir) {
+            for (let i = from; i >= 0 && i < count; i += dir) {
+                const row = rowAt(i)
+                if (row && !row.hidden)
+                    return i
+            }
+            return -1
+        }
+        function moveTo(i) {
+            if (i < 0)
+                return
+            currentIndex = i
+            positionViewAtIndex(i, ListView.Contain)
+        }
+        // On entry the cursor is on the open channel, else the first row.
+        function enter() {
+            const open = indexOfId(root.openId)
+            const row = open >= 0 ? itemAtIndex(open) : null
+            moveTo(row && !row.hidden ? open : visibleFrom(0, 1))
+        }
+        // The row under the cursor, unless it is folded away.
+        function cursorRow() {
+            const row = currentIndex >= 0 && currentIndex < count ? rowAt(currentIndex) : null
+            return row && !row.hidden ? row : null
+        }
+        readonly property var treeKeys: [Qt.Key_Up, Qt.Key_Down, Qt.Key_Home, Qt.Key_End,
+            Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space, Qt.Key_Menu, Qt.Key_F10]
+        Keys.onPressed: event => {
+            const plain = !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
+            event.accepted = plain && list.treeKeys.includes(event.key)
+            if (!event.accepted)
+                return
+            // After a model reset: pick the cursor up again first.
+            if (currentIndex < 0 || currentIndex >= count)
+                enter()
+            resume = false
+            switch (event.key) {
+            case Qt.Key_Up:
+                moveTo(visibleFrom(currentIndex - 1, -1))
+                break
+            case Qt.Key_Down:
+                moveTo(visibleFrom(currentIndex + 1, 1))
+                break
+            case Qt.Key_Home:
+                moveTo(visibleFrom(0, 1))
+                break
+            case Qt.Key_End:
+                moveTo(visibleFrom(count - 1, -1))
+                break
+            // Exactly what a left click does.
+            case Qt.Key_Return:
+            case Qt.Key_Enter:
+            case Qt.Key_Space:
+                if (!event.isAutoRepeat)
+                    cursorRow()?.activate()
+                break
+            // What a right click does, at the row's left edge.
+            case Qt.Key_Menu:
+                resume = true
+                cursorRow()?.openMenuAt()
+                break
+            case Qt.Key_F10:
+                if (event.modifiers & Qt.ShiftModifier) {
+                    resume = true
+                    cursorRow()?.openMenuAt()
+                } else {
+                    event.accepted = false
+                }
+                break
+            }
+            pointer = false
+        }
+
         // Rows that join after the tree has painted (someone entering a
         // voice channel, a new channel, a category opening) fade in and
         // rise 4 px (tree.tsx join motion, motion.css list-row). Never on
@@ -268,8 +377,9 @@ Rectangle {
         delegate: TreeRow {
             id: treeRow
             width: list.width - list.leftMargin
-            activeId: Nav.voicePanelId.length > 0 ? Nav.voicePanelId : Nav.activeChannelId
+            activeId: root.openId
             callId: Voice.channelId
+            current: list.activeFocus && list.currentIndex === treeRow.index
             onSelected: channelId => root.openChannel(channelId, treeRow.voice, treeRow.name)
             function remember() {
                 if (treeRow.kind === "channel" && treeRow.voice)
@@ -317,6 +427,20 @@ Rectangle {
                 root.dragTo(scene)
             }
             onDragEnded: root.endDrag()
+
+            // The keyboard cursor: 2 px, inset 1 px, on the row proper.
+            Rectangle {
+                visible: list.ring && treeRow.current && !treeRow.hidden && treeRow.part !== null
+                x: (treeRow.part?.x ?? 0) + 1
+                y: (treeRow.part?.y ?? 0) + 1
+                z: 1
+                width: (treeRow.part?.width ?? 0) - 2
+                height: (treeRow.part?.height ?? 0) - 2
+                radius: Theme.radius
+                color: "transparent"
+                border.width: 2
+                border.color: Theme.focus
+            }
         }
 
         // Where a dragged channel lands (in content coordinates).
@@ -328,6 +452,15 @@ Rectangle {
             width: list.width - list.leftMargin
             height: 2
             color: Theme.accentInk
+        }
+    }
+
+    // A press of the pointer hides the focus ring until the next key.
+    PointHandler {
+        acceptedButtons: Qt.AllButtons
+        onActiveChanged: if (active) {
+            list.pointer = true
+            list.resume = false
         }
     }
 

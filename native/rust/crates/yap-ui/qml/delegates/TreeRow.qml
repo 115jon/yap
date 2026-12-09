@@ -63,6 +63,14 @@ Loader {
     // A drag of this channel: where the pointer is (scene), and its end.
     signal dragMoved(point scene)
     signal dragEnded(bool dropped)
+    // The row the tree's keyboard cursor is on, while the tree has focus.
+    property bool current: false
+
+    // The keyboard's click and right click (ChannelSidebar's roving focus).
+    function activate() { item?.activate() }
+    function openMenuAt() { item?.openMenuAt() }
+    // The row proper (not the status under it), for the focus ring.
+    readonly property Item part: item?.part ?? null
 
     sourceComponent: kind === "label" ? labelRow : kind === "member" ? memberRow : channelRow
 
@@ -88,6 +96,7 @@ Loader {
             name: cell.name
             first: cell.index === 0
             collapsed: cell.folded
+            Accessible.focused: cell.current
             onMenuRequested: (row, at) => cell.menuRequested(row, at)
             onToggled: {
                 ShellState.foldStarted()
@@ -104,8 +113,13 @@ Loader {
             clip: cell.openness < 1
             opacity: cell.openness
             visible: cell.openness > 0
+            function activate() { leaf.activate() }
+            function openMenuAt() { leaf.openMenuAt() }
+            readonly property Item part: leaf
             MemberRow {
+                id: leaf
                 width: cell.width
+                Accessible.focused: cell.current
                 // Member rows are keyed `<channel>/<user>`.
                 userId: cell.itemId.slice(cell.itemId.indexOf("/") + 1)
                 channelId: cell.itemId.slice(0, cell.itemId.indexOf("/"))
@@ -137,8 +151,13 @@ Loader {
             clip: cell.openness < 1
             opacity: cell.openness
             visible: cell.openness > 0
+            function activate() { leaf.activate() }
+            function openMenuAt() { leaf.openMenuAt() }
+            readonly property Item part: leaf
             ChannelRow {
+                id: leaf
                 width: cell.width
+                Accessible.focused: cell.current
                 name: cell.name
                 voice: cell.voice
                 active: cell.itemId === cell.activeId

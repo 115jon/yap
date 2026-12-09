@@ -15,6 +15,12 @@ Item {
     property bool collapsed: false
     signal menuRequested(Item row, point at)
     signal toggled()
+    // The keyboard's click and right click (the tree's roving focus): the
+    // menu opens at the line's left, vertically centred.
+    function activate() { toggled() }
+    function openMenuAt() { menuRequested(root, Qt.point(0, hit.y + hit.height / 2)) }
+    // The line proper, for the focus ring.
+    readonly property Item part: hit
 
     // The list puts 2 px between rows; the gap above makes up the rest.
     height: Theme.branchLabel + (first ? 8 : 14)
