@@ -25,6 +25,9 @@ cxx = "1"
 cxx-qt = "0.10"
 cxx-qt-lib = "0.10"
 yap-core = { path = "../../rust/crates/yap-core", default-features = false, features = ["rustls"] }
+# The gateway socket on rustls too: without the feature it has no TLS and
+# never connects (wss only).
+yap-realtime = { path = "../../rust/crates/yap-realtime", default-features = false, features = ["rustls"] }
 yap-ui = { path = "../../rust/crates/yap-ui" }
 # The Android layer any Qt shell shares: rustls HTTP, the Keystore-sealed
 # session, logcat, the crash hook, Qt's network loads over the core's client
