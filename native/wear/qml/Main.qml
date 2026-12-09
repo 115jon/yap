@@ -27,8 +27,19 @@ Window {
         }
     }
 
+    Component.onCompleted: {
+        // The core starts out focused; say so before anything loads, or a
+        // conversation restored in ambient counts as read.
+        Chat.setFocused(!WearShell.ambient)
+        Session.start()
+    }
+
     Connections {
         target: WearShell
+        function onAmbientChanged(): void {
+            // An open conversation counts as read only while it is lit.
+            Chat.setFocused(!WearShell.ambient)
+        }
         function onCrown(dp: real): void {
             app.crown(dp)
         }
