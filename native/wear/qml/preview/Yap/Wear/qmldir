@@ -1,0 +1,20 @@
+module Yap.Wear
+singleton WatchTheme 1.0 ../../../WatchTheme.qml
+singleton WatchClock 1.0 ../../../WatchClock.qml
+AmbientView 1.0 ../../../AmbientView.qml
+CallEntryRow 1.0 ../../../CallEntryRow.qml
+ConversationListPage 1.0 ../../../ConversationListPage.qml
+ConversationPage 1.0 ../../../ConversationPage.qml
+ConversationRow 1.0 ../../../ConversationRow.qml
+DialList 1.0 ../../../DialList.qml
+MessageRow 1.0 ../../../MessageRow.qml
+QrPlate 1.0 ../../../QrPlate.qml
+RoundPage 1.0 ../../../RoundPage.qml
+RuleHeader 1.0 ../../../RuleHeader.qml
+SignInPage 1.0 ../../../SignInPage.qml
+SkeletonRow 1.0 ../../../SkeletonRow.qml
+TimeText 1.0 ../../../TimeText.qml
+UnreadMark 1.0 ../../../UnreadMark.qml
+WatchAvatar 1.0 ../../../WatchAvatar.qml
+WatchKey 1.0 ../../../WatchKey.qml
+WearApp 1.0 ../../../WearApp.qml
