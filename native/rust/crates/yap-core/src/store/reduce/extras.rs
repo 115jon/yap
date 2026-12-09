@@ -293,7 +293,8 @@ impl State {
 
     /// The newest message of the first DMs that have no preview yet, for a
     /// list that shows them ([`ExtrasCommand::LoadDmPreviews`]): once per DM
-    /// and session, the list's first [`DM_PREVIEW_LIMIT`]. Called again when
+    /// and session (an ask that failed is forgotten, so the next list asks
+    /// again), the list's first [`DM_PREVIEW_LIMIT`]. Called again when
     /// the DM list arrives.
     pub(super) fn load_dm_previews(&mut self, fx: &mut Effects) {
         if !self.dm_previews_wanted {
@@ -308,11 +309,20 @@ impl State {
             .filter(|id| self.dm_previews_asked.insert(id.clone()))
             .collect();
         for channel_id in ids {
-            self.extras_http(
-                fx,
-                ExtrasRequest::LatestMessage { channel_id },
-                ExtrasOp::DmPreview,
-            );
+            let op = ExtrasOp::DmPreview(channel_id.clone());
+            // Not asked after all (no session): the next list asks again.
+            if self
+                .extras_http(
+                    fx,
+                    ExtrasRequest::LatestMessage {
+                        channel_id: channel_id.clone(),
+                    },
+                    op,
+                )
+                .is_none()
+            {
+                self.dm_previews_asked.remove(&channel_id);
+            }
         }
     }
 
@@ -1038,7 +1048,7 @@ impl State {
                     }
                 }
             }
-            (ExtrasOp::DmPreview, Ok(ExtrasResponse::Latest(messages))) => {
+            (ExtrasOp::DmPreview(_), Ok(ExtrasResponse::Latest(messages))) => {
                 // The page's newest (its order is the server's).
                 let newest = messages
                     .iter()
@@ -1049,8 +1059,12 @@ impl State {
                     self.sync_dms(fx);
                 }
             }
-            // A DM that cannot say: its line stays empty.
-            (ExtrasOp::DmPreview, _) => {}
+            // A DM that could not say: its line stays empty, and the next
+            // list that shows previews asks again (a 401 never gets here).
+            (ExtrasOp::DmPreview(channel_id), Err(_)) => {
+                self.dm_previews_asked.remove(&channel_id);
+            }
+            (ExtrasOp::DmPreview(_), Ok(_)) => {}
             (ExtrasOp::Claims, result) => {
                 // Optional discovery: a failed check shows nothing.
                 self.extras.claims = match result {

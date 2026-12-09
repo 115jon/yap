@@ -11,6 +11,7 @@ use yap_core::store::{
     reduce, ApiRequest, CacheWrite, Command, Dispatch, Effect, GatewayEvent, Input, RequestId, Row,
     State, ViewDiff, ViewUpdate,
 };
+use yap_core::ApiError;
 use yap_protocol::GatewayOp;
 
 const BASE: &str = "https://api.fixture.invalid";
@@ -101,6 +102,14 @@ impl Client {
         let id = self.id_of(request);
         let result = request.decode(body);
         self.input(Input::Http { id, result })
+    }
+
+    fn fail(&mut self, request: &ApiRequest, error: ApiError) -> Vec<Effect> {
+        let id = self.id_of(request);
+        self.input(Input::Http {
+            id,
+            result: Err(error),
+        })
     }
 
     fn dispatch(&mut self, event: &str, data: Value) -> Vec<Effect> {
@@ -570,8 +579,53 @@ fn a_dm_preview_should_follow_an_edit_and_a_delete_of_its_message() {
         json!({ "id": "m1", "channel_id": DM, "content": "first, edited" }),
     );
     assert_eq!(client.dms[0].preview, "first, edited");
+    // No list shows previews: the line stays empty.
     client.dispatch("MESSAGE_DELETE", json!({ "id": "m1", "channel_id": DM }));
     assert_eq!(client.dms[0].preview, "");
+}
+
+#[test]
+fn a_deleted_preview_should_be_refilled_for_a_list_that_shows_previews() {
+    let mut client = Client::online();
+    let latest = ApiRequest::Extras(ExtrasRequest::LatestMessage {
+        channel_id: DM.into(),
+    });
+    client.command(Command::Extras(ExtrasCommand::LoadDmPreviews));
+    client.respond(&latest, json!([dm_message("m1", ALICE, "older", 1)]));
+    client.dispatch("MESSAGE_CREATE", dm_message("m2", ALICE, "newest", 2));
+    assert_eq!(client.dms[0].preview, "newest");
+    // The previewed message goes: the line asks again and shows what is left.
+    let fx = client.dispatch("MESSAGE_DELETE", json!({ "id": "m2", "channel_id": DM }));
+    assert!(fx
+        .iter()
+        .any(|e| matches!(e, Effect::Http { request, .. } if *request == latest)));
+    assert_eq!(client.dms[0].preview, "");
+    client.respond(&latest, json!([dm_message("m1", ALICE, "older", 1)]));
+    assert_eq!(client.dms[0].preview, "older");
+}
+
+#[test]
+fn a_failed_dm_preview_should_be_asked_again_by_the_next_list() {
+    let mut client = Client::online();
+    let latest = ApiRequest::Extras(ExtrasRequest::LatestMessage {
+        channel_id: DM.into(),
+    });
+    client.command(Command::Extras(ExtrasCommand::LoadDmPreviews));
+    // A server error is not a sign-out: the line stays empty.
+    client.fail(
+        &latest,
+        ApiError::Http {
+            status: 500,
+            message: String::new(),
+        },
+    );
+    assert_eq!(client.dms[0].preview, "");
+    let fx = client.command(Command::Extras(ExtrasCommand::LoadDmPreviews));
+    assert!(fx
+        .iter()
+        .any(|e| matches!(e, Effect::Http { request, .. } if *request == latest)));
+    client.respond(&latest, json!([dm_message("m1", ALICE, "back", 1)]));
+    assert_eq!(client.dms[0].preview, "back");
 }
 
 #[test]

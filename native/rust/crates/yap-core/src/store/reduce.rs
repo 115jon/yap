@@ -35,8 +35,8 @@ use yap_protocol::rest::{ChannelType, Message, MessagePatch, ReplyTo, Server, Us
 use yap_protocol::{Frame, GatewayOp};
 
 use super::state::{
-    pending_id, Boot, Divider, LastPreview, MessageLog, Outgoing, Pending, Phase, ServerChannels, Session,
-    Standby, Startup, State, Typer, VoiceCall, VoicePrefs, SCROLL_BOTTOM,
+    pending_id, Boot, Divider, LastPreview, MessageLog, Outgoing, Pending, Phase, ServerChannels,
+    Session, Standby, Startup, State, Typer, VoiceCall, VoicePrefs, SCROLL_BOTTOM,
 };
 use super::time::{is_after, parse_rfc3339, Stamp};
 use super::view::{
@@ -1411,12 +1411,23 @@ impl State {
         true
     }
 
-    /// A deleted message's preview goes (the line stays empty until the
-    /// channel loads or speaks again). Whether one went.
-    fn forget_preview(&mut self, id: &str) -> bool {
-        let before = self.last_preview.len();
-        self.last_preview.retain(|_, last| last.id != id);
-        self.last_preview.len() != before
+    /// A deleted message's preview goes, and a list that shows previews
+    /// asks for the channel's newest message again. Whether one went.
+    fn forget_preview(&mut self, fx: &mut Effects, id: &str) -> bool {
+        let gone: Vec<String> = self
+            .last_preview
+            .iter()
+            .filter(|(_, last)| last.id == id)
+            .map(|(channel_id, _)| channel_id.clone())
+            .collect();
+        for channel_id in &gone {
+            self.last_preview.remove(channel_id);
+            self.dm_previews_asked.remove(channel_id);
+        }
+        if !gone.is_empty() {
+            self.load_dm_previews(fx);
+        }
+        !gone.is_empty()
     }
 
     /// Marks a channel read up to `at` (its newest message by default),
@@ -4103,7 +4114,7 @@ impl State {
             Dispatch::ReactionAdd(event) => self.on_reaction_event(fx, &event, true),
             Dispatch::ReactionRemove(event) => self.on_reaction_event(fx, &event, false),
             Dispatch::MessageDelete(delete) => {
-                if self.forget_preview(&delete.id) {
+                if self.forget_preview(fx, &delete.id) {
                     self.sync_dms(fx);
                 }
                 let here = delete.channel_id.as_deref().is_none_or(|c| c == active);

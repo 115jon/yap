@@ -590,8 +590,8 @@ pub enum ExtrasOp {
     CheckUsername(String),
     SaveUsername(String),
     Claims,
-    /// A DM's newest message, for its preview.
-    DmPreview,
+    /// A DM's newest message, for its preview (the channel asked).
+    DmPreview(String),
     Claim,
     RevokeSession(String),
     RevokeOtherSessions,
