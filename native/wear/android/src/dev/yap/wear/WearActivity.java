@@ -6,6 +6,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.InputDevice;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.ViewConfiguration;
 
@@ -155,6 +156,63 @@ public class WearActivity extends QtActivity implements LifecycleOwner {
         lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY);
         if (current.get() == this) current = new WeakReference<>(null);
         super.onDestroy();
+    }
+
+    /*
+     * Back reaches QML from two places, both taken before Qt sees them:
+     * - The back key. Qt's activity consumes KEYCODE_BACK itself and closes
+     *   the app, so a conversation could never close with it.
+     * - A rightward swipe from the left edge. The theme turns the system's
+     *   swipe-to-dismiss off, since it ends the activity outright, so this
+     *   stands in for it and goes through the same back path.
+     */
+    private float edgeDownX = -1f, edgeDownY;
+    private boolean edgeSwiping;
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+            if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled())
+                onBackPressed();
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        final float width = getWindow().getDecorView().getWidth();
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                edgeSwiping = false;
+                edgeDownX = event.getX() < width * 0.12f ? event.getX() : -1f;
+                edgeDownY = event.getY();
+                break;
+            case MotionEvent.ACTION_MOVE:
+                if (edgeDownX >= 0f && !edgeSwiping) {
+                    final float dx = event.getX() - edgeDownX;
+                    final float dy = Math.abs(event.getY() - edgeDownY);
+                    if (dx > width * 0.25f && dx > dy * 2f) {
+                        // Ours from here: Qt gets a cancel, not a tap.
+                        edgeSwiping = true;
+                        MotionEvent cancel = MotionEvent.obtain(event);
+                        cancel.setAction(MotionEvent.ACTION_CANCEL);
+                        super.dispatchTouchEvent(cancel);
+                        cancel.recycle();
+                        onBackPressed();
+                    }
+                }
+                break;
+            default:
+                break;
+        }
+        if (edgeSwiping) {
+            final int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)
+                edgeSwiping = false;
+            return true;
+        }
+        return super.dispatchTouchEvent(event);
     }
 
     @Override

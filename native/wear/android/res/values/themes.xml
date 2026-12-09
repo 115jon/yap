@@ -4,5 +4,8 @@
     <style name="WearTheme" parent="@android:style/Theme.DeviceDefault.NoActionBar">
         <item name="android:windowBackground">@android:color/black</item>
         <item name="android:windowNoTitle">true</item>
+        <!-- Off: it ends the activity outright. WearActivity turns an edge
+             swipe into back instead, so a conversation closes first. -->
+        <item name="android:windowSwipeToDismiss">false</item>
     </style>
 </resources>
