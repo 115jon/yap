@@ -1,0 +1,53 @@
+import QtQuick
+import Yap.Ui
+import Yap.Shell
+import Yap.Wear
+
+// The watch's window: WearApp, and the shell's calls into it
+// (cpp/wearshell.h: the crown, back, the ambient minute) and out of it (the
+// sign-in QR, the reply input). native/wear/DESIGN.md, "Wiring".
+Window {
+    id: root
+
+    visible: true
+    color: WatchTheme.ground
+    title: "Yap"
+
+    // The conversation the reply input was started for.
+    property string replyChannel: ""
+
+    WearApp {
+        id: app
+        anchors.fill: parent
+        ambient: WearShell.ambient
+        signInQr: Session.phase === Session.DeviceCode ? WearShell.qr(Session.verificationUrl) : ""
+        onReplyRequested: channelId => {
+            root.replyChannel = channelId
+            WearShell.requestReply(qsTr("Reply"))
+        }
+    }
+
+    Connections {
+        target: WearShell
+        function onCrown(dp: real): void {
+            app.crown(dp)
+        }
+        function onBackRequested(): void {
+            // Asynchronous end to end: Java queued this, and finish() only
+            // posts to Android's thread.
+            if (!app.back())
+                WearShell.finish()
+        }
+        function onTick(): void {
+            app.tick()
+        }
+        function onReplied(text: string): void {
+            const channel = root.replyChannel
+            root.replyChannel = ""
+            // Only to the conversation it was written for, still open.
+            if (text.length > 0 && channel.length > 0 && app.openId === channel
+                    && Nav.activeChannelId === channel)
+                Chat.sendMessage(text, "")
+        }
+    }
+}
