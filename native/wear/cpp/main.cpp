@@ -30,6 +30,8 @@
 // The watch's Rust side (native/wear/rust: lib.rs, qr.rs).
 extern "C" void yap_wear_init(const char* data_dir, const char* device_name);
 extern "C" size_t yap_wear_qr(const char* text, char* out, size_t cap);
+// yap-android's: commits the snapshot cache's pending write.
+extern "C" void yap_mobile_flush();
 
 namespace {
 
@@ -106,6 +108,11 @@ QString WearShell::qr(const QString& url) const
   const QByteArray text = url.toUtf8();
   const size_t length = yap_wear_qr(text.constData(), rows, sizeof rows);
   return length == 0 ? QString() : QString::fromLatin1(rows, static_cast<qsizetype>(length));
+}
+
+void WearShell::flushCache() const
+{
+  yap_mobile_flush();
 }
 
 void WearShell::finish() const

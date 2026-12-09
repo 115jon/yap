@@ -24,6 +24,9 @@ public:
   // The sign-in QR of `url` (yap-wear's qr.rs): rows of 0 and 1 joined by
   // "\n", or empty when it does not fit the plate.
   Q_INVOKABLE QString qr(const QString& url) const;
+  // Commits the snapshot cache's pending write (the app going to the
+  // background may be the last chance), as the phone's Native.flushCache.
+  Q_INVOKABLE void flushCache() const;
   // Ends the activity (when back was not used).
   Q_INVOKABLE void finish() const;
   // Starts Wear's reply input (voice, keyboard); the text comes back as

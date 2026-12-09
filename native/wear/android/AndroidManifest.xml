@@ -5,7 +5,9 @@
      crash reports (android-common's CrashInit). No package attribute: the
      application id is CMake's YAP_WEAR_APP_ID (Gradle's namespace). No
      notification channel, no vibration, no sound permission: the watch app
-     never makes a noise (README, "Silence"). -->
+     never makes a noise (README, "Silence"). No android.app.background_running
+     (the phone sets it for voice calls with the screen off): the watch has no
+     voice, so Qt stops its event loops in the background and the app idles. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     android:installLocation="auto"
     android:versionCode="-- %%INSERT_VERSION_CODE%% --"

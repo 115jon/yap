@@ -27,10 +27,28 @@ Window {
         }
     }
 
+    // The open conversation counts as read only while the app is in front
+    // and lit (not ambient).
+    readonly property bool reading: Qt.application.state === Qt.ApplicationActive
+        && !WearShell.ambient
+    onReadingChanged: Chat.setFocused(reading)
+
+    // Foreground / background: the core keeps the gateway as for a shown
+    // window, and the snapshot cache is committed on the way out.
+    Connections {
+        target: Qt.application
+        function onStateChanged(): void {
+            const active = Qt.application.state === Qt.ApplicationActive
+            Session.setVisible(active)
+            if (!active)
+                WearShell.flushCache()
+        }
+    }
+
     Component.onCompleted: {
         // The core starts out focused; say so before anything loads, or a
         // conversation restored in ambient counts as read.
-        Chat.setFocused(!WearShell.ambient)
+        Chat.setFocused(reading)
         Session.start()
         // The list's second line: the DMs' newest messages (the read-state
         // list names times only). Asked for the DMs as they load.
@@ -39,10 +57,6 @@ Window {
 
     Connections {
         target: WearShell
-        function onAmbientChanged(): void {
-            // An open conversation counts as read only while it is lit.
-            Chat.setFocused(!WearShell.ambient)
-        }
         function onCrown(dp: real): void {
             app.crown(dp)
         }
