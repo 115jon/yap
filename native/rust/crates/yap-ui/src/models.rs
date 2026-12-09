@@ -15,6 +15,9 @@ pub mod qobject {
         include!("cxx-qt-lib/qhash.h");
         type QHash_i32_QByteArray = cxx_qt_lib::QHash<cxx_qt_lib::QHashPair_i32_QByteArray>;
 
+        include!("cxx-qt-lib/qstring.h");
+        type QString = cxx_qt_lib::QString;
+
         include!("cxx-qt-lib/qvariant.h");
         type QVariant = cxx_qt_lib::QVariant;
 
@@ -650,6 +653,11 @@ pub mod qobject {
         #[cxx_override]
         #[cxx_name = "rowCount"]
         fn row_count(self: &ChannelTreeModel, parent: &QModelIndex) -> i32;
+        /// The row with this `itemId`, or -1 (the keyboard cursor finds its
+        /// row again after a reset, whether or not the list has built it).
+        #[qinvokable]
+        #[cxx_name = "indexOfId"]
+        fn index_of_id(self: &ChannelTreeModel, id: &QString) -> i32;
 
         #[qinvokable]
         #[cxx_override]
@@ -1059,6 +1067,18 @@ list_model!(PinnedMessageModel, PinnedMessageModelRust, MessageRow, pins);
 impl ListModel for qobject::ServerListModel {
     type Row = ServerRow;
     list_model_ops!(ServerRow, servers);
+}
+
+impl qobject::ChannelTreeModel {
+    pub fn index_of_id(&self, id: &QString) -> i32 {
+        let id = id.to_string();
+        gui::with_rows(|rows| {
+            rows.tree
+                .iter()
+                .position(|row| row.id == id)
+                .map_or(-1, qt_index)
+        })
+    }
 }
 
 impl ListModel for qobject::ChannelTreeModel {

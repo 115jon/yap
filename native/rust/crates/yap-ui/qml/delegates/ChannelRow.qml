@@ -37,6 +37,9 @@ Rectangle {
     // The pointer rested on a text channel that is not open (120 ms): its
     // newest page can be fetched ahead of the click.
     signal rested()
+    // The keyboard's click and right click (the tree's roving focus).
+    function activate() { selected() }
+    function openMenuAt() { menuRequested(row, Qt.point(0, row.height / 2)) }
 
     height: Theme.treeRow
     radius: Theme.radius

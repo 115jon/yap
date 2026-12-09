@@ -64,6 +64,14 @@ Loader {
     signal dragMoved(point scene)
     signal dragEnded(bool dropped)
 
+    // The keyboard's click and right click (ChannelSidebar's roving focus).
+    function activate() { item?.activate() }
+    function openMenuAt() { item?.openMenuAt() }
+    // The row proper (not the status under it), for the focus ring.
+    readonly property Item part: item?.part ?? null
+    // The part that carries the role and name: where the keyboard focus sits.
+    readonly property Item stop: kind === "label" ? (item as Item) : part
+
     sourceComponent: kind === "label" ? labelRow : kind === "member" ? memberRow : channelRow
 
     // Collapse (ChannelSidebar.tsx `hidden`, motion.css rm-collapse): a row
@@ -104,7 +112,11 @@ Loader {
             clip: cell.openness < 1
             opacity: cell.openness
             visible: cell.openness > 0
+            function activate() { leaf.activate() }
+            function openMenuAt() { leaf.openMenuAt() }
+            readonly property Item part: leaf
             MemberRow {
+                id: leaf
                 width: cell.width
                 // Member rows are keyed `<channel>/<user>`.
                 userId: cell.itemId.slice(cell.itemId.indexOf("/") + 1)
@@ -137,7 +149,11 @@ Loader {
             clip: cell.openness < 1
             opacity: cell.openness
             visible: cell.openness > 0
+            function activate() { leaf.activate() }
+            function openMenuAt() { leaf.openMenuAt() }
+            readonly property Item part: leaf
             ChannelRow {
+                id: leaf
                 width: cell.width
                 name: cell.name
                 voice: cell.voice
