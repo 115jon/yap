@@ -1,0 +1,6 @@
+/target
+# Written by cxx-qt-build for the QML language server.
+/.qmlls.ini
+# build.rs mirrors ../qml here: cxx-qt-build wants a module's files under
+# the crate.
+/qml

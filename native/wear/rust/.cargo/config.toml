@@ -1,0 +1,6 @@
+# Every crate of the graph links for Android through the NDK's clang, as
+# native/mobile/rust does. The watch is 32-bit (Wear OS 4 watches ship
+# armeabi-v7a userspace), so no 16 KB page flag: a 32-bit library has no
+# such requirement.
+[target.armv7-linux-androideabi]
+rustflags = ["-C", "link-arg=--target=armv7a-linux-androideabi30", "-C", "link-arg=-fuse-ld=lld"]

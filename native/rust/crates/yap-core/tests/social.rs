@@ -5,11 +5,13 @@
 use std::path::PathBuf;
 
 use serde_json::{json, Value};
+use yap_core::store::extras::{ExtrasCommand, ExtrasRequest};
 use yap_core::store::view::{DmRow, MemberListRow, ProfileView};
 use yap_core::store::{
     reduce, ApiRequest, CacheWrite, Command, Dispatch, Effect, GatewayEvent, Input, RequestId, Row,
     State, ViewDiff, ViewUpdate,
 };
+use yap_core::ApiError;
 use yap_protocol::GatewayOp;
 
 const BASE: &str = "https://api.fixture.invalid";
@@ -100,6 +102,14 @@ impl Client {
         let id = self.id_of(request);
         let result = request.decode(body);
         self.input(Input::Http { id, result })
+    }
+
+    fn fail(&mut self, request: &ApiRequest, error: ApiError) -> Vec<Effect> {
+        let id = self.id_of(request);
+        self.input(Input::Http {
+            id,
+            result: Err(error),
+        })
     }
 
     fn dispatch(&mut self, event: &str, data: Value) -> Vec<Effect> {
@@ -520,6 +530,141 @@ fn a_new_dm_message_should_mark_the_dm_unread_and_put_it_on_the_rail() {
     );
     let row = &client.dms[0];
     assert_eq!((row.unread, row.rail, row.rail_count), (true, 0, 1));
+}
+
+/// A DM message at `minute` past 13:00.
+fn dm_message(id: &str, author: &str, content: &str, minute: u32) -> Value {
+    json!({ "id": id, "channel_id": DM, "author_id": author, "content": content,
+            "created_at": format!("2026-11-04T13:{minute:02}:00.000Z") })
+}
+
+#[test]
+fn a_dm_row_should_preview_the_last_message_as_one_plain_line() {
+    let mut client = Client::online();
+    assert_eq!(client.dms[0].preview, "");
+    client.dispatch(
+        "MESSAGE_CREATE",
+        dm_message("m1", ALICE, "**see**\n  `this`   now", 1),
+    );
+    assert_eq!(client.dms[0].preview, "see this now");
+    // Ours says so; the newest wins.
+    client.dispatch("MESSAGE_CREATE", dm_message("m2", ME, "on my way", 2));
+    assert_eq!(client.dms[0].preview, "You: on my way");
+    // An older message arriving late does not take its place.
+    client.dispatch("MESSAGE_CREATE", dm_message("m0", ALICE, "earlier", 0));
+    assert_eq!(client.dms[0].preview, "You: on my way");
+}
+
+#[test]
+fn a_dm_preview_should_name_attachments_and_stop_at_80_characters() {
+    let mut client = Client::online();
+    let mut files = dm_message("m1", ALICE, "", 1);
+    files["attachments"] = json!([{ "filename": "cat.png", "content_type": "image/png",
+                                    "url": "https://cdn.fixture.invalid/cat.png" }]);
+    client.dispatch("MESSAGE_CREATE", files);
+    assert_eq!(client.dms[0].preview, "Attachment");
+    client.dispatch("MESSAGE_CREATE", dm_message("m2", ALICE, &"word ".repeat(40), 2));
+    let line = &client.dms[0].preview;
+    assert_eq!(line.chars().count(), 80);
+    assert!(line.ends_with("word\u{2026}"), "{line}");
+}
+
+#[test]
+fn a_dm_preview_should_follow_an_edit_and_a_delete_of_its_message() {
+    let mut client = Client::online();
+    client.dispatch("MESSAGE_CREATE", dm_message("m1", ALICE, "first", 1));
+    // An edit is a patch: the id, the channel and the new text.
+    client.dispatch(
+        "MESSAGE_UPDATE",
+        json!({ "id": "m1", "channel_id": DM, "content": "first, edited" }),
+    );
+    assert_eq!(client.dms[0].preview, "first, edited");
+    // No list shows previews: the line stays empty.
+    client.dispatch("MESSAGE_DELETE", json!({ "id": "m1", "channel_id": DM }));
+    assert_eq!(client.dms[0].preview, "");
+}
+
+#[test]
+fn a_deleted_preview_should_be_refilled_for_a_list_that_shows_previews() {
+    let mut client = Client::online();
+    let latest = ApiRequest::Extras(ExtrasRequest::LatestMessage {
+        channel_id: DM.into(),
+    });
+    client.command(Command::Extras(ExtrasCommand::LoadDmPreviews));
+    client.respond(&latest, json!([dm_message("m1", ALICE, "older", 1)]));
+    client.dispatch("MESSAGE_CREATE", dm_message("m2", ALICE, "newest", 2));
+    assert_eq!(client.dms[0].preview, "newest");
+    // The previewed message goes: the line asks again and shows what is left.
+    let fx = client.dispatch("MESSAGE_DELETE", json!({ "id": "m2", "channel_id": DM }));
+    assert!(fx
+        .iter()
+        .any(|e| matches!(e, Effect::Http { request, .. } if *request == latest)));
+    assert_eq!(client.dms[0].preview, "");
+    client.respond(&latest, json!([dm_message("m1", ALICE, "older", 1)]));
+    assert_eq!(client.dms[0].preview, "older");
+}
+
+#[test]
+fn a_failed_dm_preview_should_be_asked_again_by_the_next_list() {
+    let mut client = Client::online();
+    let latest = ApiRequest::Extras(ExtrasRequest::LatestMessage {
+        channel_id: DM.into(),
+    });
+    client.command(Command::Extras(ExtrasCommand::LoadDmPreviews));
+    // A server error is not a sign-out: the line stays empty.
+    client.fail(
+        &latest,
+        ApiError::Http {
+            status: 500,
+            message: String::new(),
+        },
+    );
+    assert_eq!(client.dms[0].preview, "");
+    let fx = client.command(Command::Extras(ExtrasCommand::LoadDmPreviews));
+    assert!(fx
+        .iter()
+        .any(|e| matches!(e, Effect::Http { request, .. } if *request == latest)));
+    client.respond(&latest, json!([dm_message("m1", ALICE, "back", 1)]));
+    assert_eq!(client.dms[0].preview, "back");
+}
+
+#[test]
+fn a_dm_preview_should_load_with_the_open_channel() {
+    let mut client = Client::online();
+    client.command(Command::SelectChannel(DM.into()));
+    let page = ApiRequest::Messages {
+        channel_id: DM.into(),
+        before: None,
+    };
+    client.respond(
+        &page,
+        json!([dm_message("m1", ME, "older", 1), dm_message("m2", ALICE, "newest", 2)]),
+    );
+    assert_eq!(client.dms[0].preview, "newest");
+}
+
+#[test]
+fn a_dm_preview_should_load_for_a_dm_not_seen_yet_once() {
+    let mut client = Client::online();
+    // The read-state list names times only: nothing fills the line.
+    assert_eq!(client.dms[0].preview, "");
+    let latest = ApiRequest::Extras(ExtrasRequest::LatestMessage {
+        channel_id: DM.into(),
+    });
+    // Not asked until a list that shows previews says so.
+    assert!(!client.asked.iter().any(|(_, r)| *r == latest));
+    let fx = client.command(Command::Extras(ExtrasCommand::LoadDmPreviews));
+    assert!(fx
+        .iter()
+        .any(|e| matches!(e, Effect::Http { request, .. } if *request == latest)));
+    client.respond(
+        &latest,
+        json!([dm_message("m1", ALICE, "see you at **8**", 1)]),
+    );
+    assert_eq!(client.dms[0].preview, "see you at 8");
+    // Once per DM and session; and none for one that has a line already.
+    let fx = client.command(Command::Extras(ExtrasCommand::LoadDmPreviews));
+    assert!(!fx.iter().any(|e| matches!(e, Effect::Http { .. })));
 }
 
 #[test]

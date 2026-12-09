@@ -8,6 +8,7 @@
       "include-component-in-tag": false,
       "exclude-paths": [
         "native/mobile",
+        "native/wear",
         "native/android-common",
         "native/rust/crates/yap-android"
       ],
@@ -27,6 +28,18 @@
         "native/rust/crates/yap-android"
       ],
       "package-name": "qt-android",
+      "version-file": "VERSION",
+      "bump-minor-pre-major": true,
+      "prerelease": true
+    },
+    "native/wear": {
+      "release-type": "simple",
+      "component": "wear",
+      "additional-paths": [
+        "native/android-common",
+        "native/rust/crates/yap-android"
+      ],
+      "package-name": "wear",
       "version-file": "VERSION",
       "bump-minor-pre-major": true,
       "prerelease": true

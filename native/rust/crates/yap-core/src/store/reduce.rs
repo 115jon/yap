@@ -35,8 +35,8 @@ use yap_protocol::rest::{ChannelType, Message, MessagePatch, ReplyTo, Server, Us
 use yap_protocol::{Frame, GatewayOp};
 
 use super::state::{
-    pending_id, Boot, Divider, MessageLog, Outgoing, Pending, Phase, ServerChannels, Session,
-    Standby, Startup, State, Typer, VoiceCall, VoicePrefs, SCROLL_BOTTOM,
+    pending_id, Boot, Divider, LastPreview, MessageLog, Outgoing, Pending, Phase, ServerChannels,
+    Session, Standby, Startup, State, Typer, VoiceCall, VoicePrefs, SCROLL_BOTTOM,
 };
 use super::time::{is_after, parse_rfc3339, Stamp};
 use super::view::{
@@ -1369,6 +1369,67 @@ impl State {
         }
     }
 
+    /// Keeps the newest message's preview per channel (`bump_last_message`'s
+    /// partner: the DM list's second line). A call record shows none.
+    fn note_preview(&mut self, message: &Message) {
+        if is_pending(message) || message.created_at.is_empty() {
+            return;
+        }
+        let newer = self
+            .last_preview
+            .get(&message.channel_id)
+            .is_none_or(|last| !is_after(&last.at, &message.created_at));
+        if !newer {
+            return;
+        }
+        let mine = self.me().is_some_and(|me| me.id == message.author_id);
+        let files = !message.attachments.is_empty();
+        let line = if message.kind.as_deref() == Some("call") {
+            String::new()
+        } else {
+            view::preview_line(&message.content, files, mine)
+        };
+        self.last_preview.insert(
+            message.channel_id.clone(),
+            LastPreview {
+                id: message.id.clone(),
+                at: message.created_at.clone(),
+                mine,
+                files,
+                line,
+            },
+        );
+    }
+
+    /// An edit of the message a preview shows changes it. Whether the edit
+    /// reached a preview.
+    fn edit_preview(&mut self, id: &str, content: &str) -> bool {
+        let Some(last) = self.last_preview.values_mut().find(|last| last.id == id) else {
+            return false;
+        };
+        last.line = view::preview_line(content, last.files, last.mine);
+        true
+    }
+
+    /// A deleted message's preview goes, and a list that shows previews
+    /// asks for the channel's newest message again. Whether one went.
+    fn forget_preview(&mut self, fx: &mut Effects, id: &str) -> bool {
+        let gone: Vec<String> = self
+            .last_preview
+            .iter()
+            .filter(|(_, last)| last.id == id)
+            .map(|(channel_id, _)| channel_id.clone())
+            .collect();
+        for channel_id in &gone {
+            self.last_preview.remove(channel_id);
+            self.dm_previews_asked.remove(channel_id);
+        }
+        if !gone.is_empty() {
+            self.load_dm_previews(fx);
+        }
+        !gone.is_empty()
+    }
+
     /// Marks a channel read up to `at` (its newest message by default),
     /// optimistically; skipped when it already is (chat-actions.ts).
     fn mark_read(&mut self, fx: &mut Effects, channel_id: &str, at: Option<&str>) {
@@ -2271,6 +2332,8 @@ impl State {
         self.jump_anchors.clear();
         self.read_states.clear();
         self.last_message_at.clear();
+        self.last_preview.clear();
+        self.dm_previews_asked.clear();
         self.notifications.clear();
         self.reset_inbox(fx);
         self.members.clear();
@@ -3141,7 +3204,9 @@ impl State {
         }
         if let Some(newest) = log.iter().rev().find(|m| !is_pending(m)) {
             let at = newest.created_at.clone();
+            let newest = newest.clone();
             self.bump_last_message(channel_id, &at);
+            self.note_preview(&newest);
         }
         // Where the channel was left (useChatArea.ts restore), unless a
         // jump into it waits: a saved message in this page lands at the top
@@ -3981,9 +4046,19 @@ impl State {
             Dispatch::MessageCreate(message) => self.on_message_create(fx, *message),
             Dispatch::MessageUpdate(message) => {
                 self.remember_author(&message);
+                if self.edit_preview(&message.id, &message.content) {
+                    self.sync_dms(fx);
+                }
                 self.upsert_if_open(fx, *message);
             }
             Dispatch::MessagePatch(patch) => {
+                let edited = patch
+                    .content
+                    .as_deref()
+                    .is_some_and(|content| self.edit_preview(&patch.id, content));
+                if edited {
+                    self.sync_dms(fx);
+                }
                 if patch.channel_id.as_deref() == Some(active.as_str()) {
                     self.apply_patch(fx, &patch);
                 } else {
@@ -4039,6 +4114,9 @@ impl State {
             Dispatch::ReactionAdd(event) => self.on_reaction_event(fx, &event, true),
             Dispatch::ReactionRemove(event) => self.on_reaction_event(fx, &event, false),
             Dispatch::MessageDelete(delete) => {
+                if self.forget_preview(fx, &delete.id) {
+                    self.sync_dms(fx);
+                }
                 let here = delete.channel_id.as_deref().is_none_or(|c| c == active);
                 let Some(at) = self
                     .messages
@@ -4253,6 +4331,7 @@ impl State {
             self.emit_typing(fx);
         }
         self.bump_last_message(&channel, &at);
+        self.note_preview(&message);
         let open = self
             .messages
             .as_ref()

@@ -409,6 +409,9 @@ rows! {
         deco: String => Deco "deco",
         /// The recipient's display-name style ([`name_style`]), or empty.
         name_style: String => NameStyle "nameStyle",
+        /// The conversation's last message as one plain line
+        /// ([`preview_line`]), or empty when unknown.
+        preview: String => Preview "preview",
     }
     key(row) -> String { row.id.clone() }
 
@@ -2342,6 +2345,36 @@ pub(super) struct DmBadge {
     pub notifications: i64,
     /// Muted (notification settings); `unread` and `has_unread` are false.
     pub muted: bool,
+    /// The last message as one line ([`preview_line`]).
+    pub preview: String,
+}
+
+/// Longest [`preview_line`], in characters.
+const PREVIEW_MAX: usize = 80;
+
+/// A conversation's last message as one plain line, for a list that has
+/// room for no more: markdown markers and line breaks gone, `You: ` before
+/// our own, `Attachment` for a message that is only files, and at most
+/// [`PREVIEW_MAX`] characters (an ellipsis closes a cut one). Empty for a
+/// message with nothing to show.
+pub(super) fn preview_line(content: &str, has_files: bool, mine: bool) -> String {
+    let text = crate::search::strip_markdown(content)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let body = match (text.is_empty(), has_files) {
+        (false, _) => text,
+        (true, true) => "Attachment".to_owned(),
+        (true, false) => return String::new(),
+    };
+    let line = if mine { format!("You: {body}") } else { body };
+    if line.chars().count() <= PREVIEW_MAX {
+        return line;
+    }
+    let mut cut: String = line.chars().take(PREVIEW_MAX - 1).collect();
+    cut.truncate(cut.trim_end().len());
+    cut.push('\u{2026}');
+    cut
 }
 
 /// The home DM list in `/api/dms` order, and how many of them are unread
@@ -2393,6 +2426,7 @@ pub(super) fn dm_rows(
                 rail_count: badge.notifications.max(1),
                 deco: collectibles::decoration_url(user.avatar_display.as_ref()),
                 name_style: name_style(user.display_name_style.as_ref()),
+                preview: badge.preview,
             }
         })
         .collect();

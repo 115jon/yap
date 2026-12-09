@@ -1,0 +1,6 @@
+module Yap.Ui
+singleton Theme 1.0 ../../../../../rust/crates/yap-ui/qml/Theme.qml
+singleton Session 1.0 Session.qml
+singleton Nav 1.0 Nav.qml
+singleton DmListModel 1.0 DmListModel.qml
+singleton MessageListModel 1.0 MessageListModel.qml
