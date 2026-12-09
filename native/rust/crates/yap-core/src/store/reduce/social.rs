@@ -70,6 +70,7 @@ impl State {
                 mentions: self.dm_mentions(id),
                 notifications: self.dm_notifications(id),
                 muted,
+                preview: self.preview_of(id),
             }
         });
         for diff in view::ordered_diff(&self.view.dms, &rows) {

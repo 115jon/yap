@@ -1019,6 +1019,17 @@ pub enum GifOp {
     Terms { query: String, autocomplete: bool },
 }
 
+/// The newest message of a channel, as the home DM list's second line.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct LastPreview {
+    pub id: String,
+    /// Its time (RFC 3339), to keep the newest.
+    pub at: String,
+    pub mine: bool,
+    pub files: bool,
+    pub line: String,
+}
+
 /// A message this client posted that the server has not confirmed. Its row
 /// is `pending-<nonce>` until the echo (or the POST answer) replaces it.
 #[derive(Debug, Clone, PartialEq)]
@@ -1238,6 +1249,10 @@ pub struct State {
     pub(super) read_states: HashMap<String, String>,
     /// Newest message time by channel.
     pub(super) last_message_at: HashMap<String, String>,
+    /// The newest message's one-line preview by channel, as the home DM
+    /// list shows it: from the gateway and from a channel's loaded page
+    /// (the read-state list names only times).
+    pub(super) last_preview: HashMap<String, LastPreview>,
     /// Unread notifications; `mention` and `reply` ones are the badges.
     pub(super) notifications: Vec<Notification>,
     /// Members by server id, with their roles (the member panel, mention
@@ -1449,6 +1464,7 @@ impl State {
             typing_generation: 0,
             read_states: HashMap::new(),
             last_message_at: HashMap::new(),
+            last_preview: HashMap::new(),
             notifications: Vec::new(),
             members: HashMap::new(),
             home: false,
@@ -1803,6 +1819,14 @@ impl State {
     }
 
     /// Unread DM, mention and reply notifications of a DM (DMListPanel.tsx).
+    /// The channel's last message as one line, empty when none is known.
+    pub(super) fn preview_of(&self, channel_id: &str) -> String {
+        self.last_preview
+            .get(channel_id)
+            .map(|last| last.line.clone())
+            .unwrap_or_default()
+    }
+
     pub fn dm_mentions(&self, channel_id: &str) -> i64 {
         let n = self
             .notifications
