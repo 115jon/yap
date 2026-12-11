@@ -30,7 +30,7 @@ export const YapData = Effect.gen(function* () {
   const { stage } = yield* Alchemy.Stack;
   const { dev } = yield* Alchemy.AlchemyContext;
   if (!isThrowawayStage(stage)) {
-    // Adopting prod and preview data is phase 1 (docs/alchemy.md).
+    // Prod and preview data are adopted in a later change.
     return yield* Effect.die(
       new Error(
         `Stage '${stage}' is not deployable yet: only scratch and pr-<n> stages are.`,

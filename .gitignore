@@ -110,7 +110,6 @@ NUL
 showcase/
 
 !/docs/deploy.md
-!/docs/alchemy.md
 !/docs/user-id-rename.md
 !/docs/design-system.md
 !/docs/design-audit.md

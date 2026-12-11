@@ -31,8 +31,7 @@ export const COMPATIBILITY = {
 export const CRONS = ["0 */6 * * *", "17 * * * *", "*/10 * * * *"];
 
 /**
- * Logs and traces record request URLs without their query strings: media
- * capabilities (`?cap=`) and stale web tabs' legacy `?token=` ride there.
+ * Logs and traces record request URLs without their query strings.
  */
 export const OBSERVABILITY = {
   enabled: true,
@@ -105,7 +104,7 @@ export const YapWorker = (data: Data) =>
         BUCKET: data.bucket,
         BACKGROUND_TASKS: data.backgroundTasks,
         // Binding names and classes match wrangler.toml, which is what lets
-        // adoption reuse the live namespaces (docs/alchemy.md, phase 0).
+        // adoption reuse the live namespaces.
         MEETING_ROOM: Cloudflare.DurableObject("MeetingRoom", {
           className: "RootMeetingRoom",
         }),
