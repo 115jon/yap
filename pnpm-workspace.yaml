@@ -33,6 +33,6 @@ patchedDependencies:
   # A failed Artifacts.cached effect hangs every later caller:
   # https://github.com/alchemy-run/alchemy/issues/2981 (same fix as t3code).
   # The Vite bundler also drops a wasm file imported both by URL and as a
-  # module, which the Worker needs (docs/alchemy.md).
+  # module, which the Worker needs.
   alchemy@2.0.0-beta.85: patches/alchemy@2.0.0-beta.85.patch
   partytracks@0.0.56: patches/partytracks@0.0.56.patch

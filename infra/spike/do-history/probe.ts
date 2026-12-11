@@ -1,4 +1,4 @@
-// Throwaway probe (rev 2) for the Durable Object adoption spike (docs/alchemy.md).
+// Throwaway probe (rev 2) for the Durable Object adoption spike .
 // Each class keeps one value in SQLite storage so a lost or replaced
 // namespace shows up as a missing value.
 import { DurableObject } from "cloudflare:workers";

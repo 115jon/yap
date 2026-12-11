@@ -1,4 +1,4 @@
-// Yap's infrastructure as code. See docs/alchemy.md for stages and phases.
+// Yap's infrastructure as code (Alchemy). Stages are in infra/stages.ts.
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Alchemy from "alchemy";
 import * as Effect from "effect/Effect";
