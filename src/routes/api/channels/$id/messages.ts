@@ -121,10 +121,10 @@ export const POST = async ({ request, params }: any) => {
   const accessResult = await requireChannelAccess(userId, channelId);
   if (accessResult instanceof Response) return accessResult;
 
-  // Enforce SEND_MESSAGES permission for server channels
-  const { serverId } = accessResult as { serverId: string | null };
+  // Enforce SEND_MESSAGES permission for server channels. The access check
+  // already computed the final bitfield (roles + overrides): no second query.
+  const { serverId, permissions: perms } = accessResult;
   if (serverId) {
-    const perms = await getUserChannelPermissions(serverId, channelId, userId);
     if (perms === null || !hasPermission(perms, PERMISSIONS.SEND_MESSAGES)) {
       return apiError(
         "You do not have permission to send messages in this channel",
@@ -177,21 +177,42 @@ export const POST = async ({ request, params }: any) => {
     revision,
     notify: true,
   } as const;
-  // Broadcast MESSAGE_CREATE immediately (without embeds) — Discord-style
-  if (serverId) {
-    await broadcastToServerMembers(serverId, "MESSAGE_CREATE", message);
-  } else {
-    // DM: broadcast to channel subscribers (sender) + each recipient
-    await broadcastToChannel(channelId, "MESSAGE_CREATE", message);
-    const recipients = await getDMRecipients(db, channelId, userId);
-    for (const recipientId of recipients) {
-      await broadcastToUser(recipientId, "MESSAGE_CREATE", message);
+  // Broadcast MESSAGE_CREATE (without embeds) — Discord-style. The response
+  // does not wait on the gateway DO: the client already has the message in
+  // it. Postprocessing is chained after the fan-out so embed and notification
+  // events still follow MESSAGE_CREATE, as when this was awaited inline.
+  const fanOut = (async () => {
+    if (serverId) {
+      await broadcastToServerMembers(serverId, "MESSAGE_CREATE", message);
+    } else {
+      // DM: broadcast to channel subscribers (sender) + each recipient
+      const [recipients] = await Promise.all([
+        getDMRecipients(db, channelId, userId),
+        broadcastToChannel(channelId, "MESSAGE_CREATE", message),
+      ]);
+      await Promise.all(
+        recipients.map((recipientId) =>
+          broadcastToUser(recipientId, "MESSAGE_CREATE", message),
+        ),
+      );
     }
-  }
-
-  scheduleMessagePostprocessing(getEnv(), postprocessingTask, waitUntil, {
-    outboxRecorded: true,
+  })().catch((error: unknown) => {
+    console.error({
+      level: "ERROR",
+      message: "message.broadcast_failed",
+      timestamp: new Date().toISOString(),
+      channelId,
+      messageId,
+      error: error instanceof Error ? error.name : "unknown",
+    });
   });
+  waitUntil(
+    fanOut.then(() =>
+      scheduleMessagePostprocessing(getEnv(), postprocessingTask, waitUntil, {
+        outboxRecorded: true,
+      }),
+    ),
+  );
 
   return apiSuccess(message, 201);
 };
