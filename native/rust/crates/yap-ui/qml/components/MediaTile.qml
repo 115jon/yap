@@ -84,7 +84,10 @@ Rectangle {
         smooth: true
         mipmap: !root.hidden
         fillMode: root.fill || root.hidden ? Image.PreserveAspectCrop : Image.PreserveAspectFit
-        source: root.animated && !(root.viaPicture && !root.fill) ? "" : root.item.url
+        // A JPEG or PNG loads the server's scaled copy (`preview`, w=1280);
+        // `url` stays the original for the viewer, the menu and animations.
+        source: root.animated && !(root.viaPicture && !root.fill) ? ""
+            : (root.item.preview || root.item.url)
         // A sensitive picture decodes at 16 px: scaled up, that is the blur.
         // A fitted one decodes at its own size (a cap would scale small
         // pictures up, and the learnt size must be the real one).
