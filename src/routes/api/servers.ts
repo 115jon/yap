@@ -14,7 +14,7 @@ import { fetchUserServers } from "@/services/boot-reads.service";
 import { createServer } from "@/services/server.service";
 
 // GET /api/servers — list servers the current user is a member of
-const GET = async ({ request, params: _params }: any) => {
+export const GET = async ({ request, params: _params }: any) => {
   const authResult = await requireAuth(request);
   if (authResult instanceof Response) return authResult;
   const { userId } = authResult;

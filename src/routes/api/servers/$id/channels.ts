@@ -18,7 +18,7 @@ import {
 } from "@/services/service-helpers";
 
 // GET /api/servers/:id/channels — list channels in a server
-const GET = async ({ request, params }: any) => {
+export const GET = async ({ request, params }: any) => {
   const authResult = await requireAuth(request);
   if (authResult instanceof Response) return authResult;
   const { userId } = authResult;
