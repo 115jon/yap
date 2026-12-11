@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   attachmentCacheKeyUrl,
   attachmentPreviewUrl,
+  isAnimatedPng,
   isThumbnailableType,
   snapThumbnailWidth,
   THUMBNAIL_WIDTHS,
@@ -116,5 +117,86 @@ describe("attachmentPreviewUrl", () => {
       `${url}?v=2`,
     );
     expect(attachmentPreviewUrl("blob:abc", "image/png", 640)).toBe("blob:abc");
+  });
+});
+
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+function chunk(type: string, data: number[]): number[] {
+  const length = data.length;
+  return [
+    (length >>> 24) & 0xff,
+    (length >>> 16) & 0xff,
+    (length >>> 8) & 0xff,
+    length & 0xff,
+    ...[...type].map((character) => character.charCodeAt(0)),
+    ...data,
+    0,
+    0,
+    0,
+    0, // checksum: not read
+  ];
+}
+
+const IHDR = chunk("IHDR", [0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]);
+const ACTL = chunk("acTL", [0, 0, 0, 2, 0, 0, 0, 0]);
+const IDAT = chunk("IDAT", [1, 2, 3, 4]);
+const IEND = chunk("IEND", []);
+
+/** A PNG, split into reads of `step` bytes. */
+function pngStream(bytes: number[], step = bytes.length || 1) {
+  let offset = 0;
+  return new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (offset >= bytes.length) {
+        controller.close();
+        return;
+      }
+      controller.enqueue(new Uint8Array(bytes.slice(offset, offset + step)));
+      offset += step;
+    },
+  });
+}
+
+describe("isAnimatedPng", () => {
+  const still = [...PNG_SIGNATURE, ...IHDR, ...IDAT, ...IEND];
+  const animated = [...PNG_SIGNATURE, ...IHDR, ...ACTL, ...IDAT, ...IEND];
+
+  it("is true for a PNG with an acTL chunk before its image data", async () => {
+    expect(await isAnimatedPng(pngStream(animated))).toBe(true);
+  });
+
+  it("is false for a plain PNG", async () => {
+    expect(await isAnimatedPng(pngStream(still))).toBe(false);
+  });
+
+  it("gives the same answer when the bytes arrive a few at a time", async () => {
+    expect(await isAnimatedPng(pngStream(animated, 3))).toBe(true);
+    expect(await isAnimatedPng(pngStream(still, 3))).toBe(false);
+  });
+
+  it("looks past other chunks that come before acTL", async () => {
+    const profile = chunk("iCCP", new Array<number>(5000).fill(7));
+    const bytes = [...PNG_SIGNATURE, ...IHDR, ...profile, ...ACTL, ...IDAT];
+    expect(await isAnimatedPng(pngStream(bytes, 700))).toBe(true);
+  });
+
+  it("does not read an acTL that follows the image data", async () => {
+    const bytes = [...PNG_SIGNATURE, ...IHDR, ...IDAT, ...ACTL, ...IEND];
+    expect(await isAnimatedPng(pngStream(bytes))).toBe(false);
+  });
+
+  it("is false for bytes that are not a PNG, or are cut short", async () => {
+    expect(await isAnimatedPng(pngStream([1, 2, 3, 4, 5, 6, 7, 8, 9]))).toBe(
+      false,
+    );
+    expect(await isAnimatedPng(pngStream([]))).toBe(false);
+    expect(await isAnimatedPng(pngStream(animated.slice(0, 20)))).toBe(false);
+  });
+
+  it("reports a PNG whose image data is not reached in the first megabyte as animated, so it is not flattened", async () => {
+    const huge = chunk("iCCP", new Array<number>(2 * 1024 * 1024).fill(0));
+    const bytes = [...PNG_SIGNATURE, ...IHDR, ...huge, ...IDAT];
+    expect(await isAnimatedPng(pngStream(bytes, 64 * 1024))).toBe(true);
   });
 });

@@ -69,6 +69,33 @@ function body(bytes = [1, 2, 3]) {
   });
 }
 
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+function pngChunk(type: string, data: number[]): number[] {
+  return [
+    0,
+    0,
+    0,
+    data.length,
+    ...[...type].map((character) => character.charCodeAt(0)),
+    ...data,
+    0,
+    0,
+    0,
+    0,
+  ];
+}
+
+const IHDR = pngChunk("IHDR", [0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]);
+// Animation control: the chunk that makes a PNG an APNG.
+const ACTL = pngChunk("acTL", [0, 0, 0, 2, 0, 0, 0, 0]);
+const IDAT = pngChunk("IDAT", [1, 2, 3, 4]);
+const IEND = pngChunk("IEND", []);
+
+function pngStream(bytes: number[]) {
+  return body(bytes);
+}
+
 function r2Object(
   contentType: string,
   extra: Record<string, unknown> = {},
@@ -434,6 +461,155 @@ describe("attachment GET", () => {
     });
   });
 
+  describe("range and precondition boundaries, against a bucket that follows R2's rules", () => {
+    const ETAG = '"etag-1"';
+    const MODIFIED = Date.parse("2026-01-01T00:00:00Z");
+
+    /** Ranges resolve as R2 does; one it cannot satisfy throws. */
+    function bucketOf(length: number) {
+      const bytes = new Uint8Array(length).map((_, index) => index);
+      const get = vi.fn(
+        async (
+          _key: string,
+          options?: {
+            range?: { offset?: number; length?: number; suffix?: number };
+            onlyIf?: Headers;
+          },
+        ) => {
+          const base = {
+            httpEtag: ETAG,
+            size: length,
+            httpMetadata: { contentType: "text/plain" },
+            writeHttpMetadata: (headers: Headers) =>
+              headers.set("Content-Type", "text/plain"),
+          };
+          const onlyIf = options?.onlyIf;
+          const noneMatch = onlyIf?.get("If-None-Match");
+          const match = onlyIf?.get("If-Match");
+          const modifiedSince = onlyIf?.get("If-Modified-Since");
+          if (
+            (noneMatch && (noneMatch === ETAG || noneMatch === "*")) ||
+            (match && match !== ETAG && match !== "*") ||
+            (modifiedSince && Date.parse(modifiedSince) >= MODIFIED)
+          ) {
+            return base; // a failed precondition: the object, no body
+          }
+          let offset = 0;
+          let count = length;
+          const range = options?.range;
+          if (range) {
+            if (range.suffix !== undefined) {
+              if (length === 0) throw new Error("not satisfiable (10039)");
+              count = Math.min(range.suffix, length);
+              offset = length - count;
+            } else {
+              offset = range.offset ?? 0;
+              if (offset >= length) throw new Error("not satisfiable (10039)");
+              count = Math.min(
+                range.length ?? length - offset,
+                length - offset,
+              );
+            }
+          }
+          const served = {
+            ...base,
+            body: body([...bytes.slice(offset, offset + count)]),
+            range: { offset, length: count },
+          };
+          if (!range) delete (served as { range?: unknown }).range;
+          return served;
+        },
+      );
+      const bucket = { head: vi.fn(async () => ({ size: length })), get };
+      mocks.getBucket.mockReturnValue(bucket);
+      return bucket;
+    }
+
+    it.each([
+      ["bytes=0-0", "bytes 0-0/12", "1"],
+      ["bytes=-4", "bytes 8-11/12", "4"],
+      ["bytes=-100", "bytes 0-11/12", "12"],
+      ["bytes=4-", "bytes 4-11/12", "8"],
+      ["bytes=11-", "bytes 11-11/12", "1"],
+      ["bytes=0-99", "bytes 0-11/12", "12"],
+    ])("serves %s as 206 %s", async (range, contentRange, contentLength) => {
+      bucketOf(12);
+
+      const response = await call("file.txt", { headers: { Range: range } });
+
+      expect(response.status).toBe(206);
+      expect(response.headers.get("Content-Range")).toBe(contentRange);
+      expect(response.headers.get("Content-Length")).toBe(contentLength);
+      expect((await response.arrayBuffer()).byteLength).toBe(
+        Number(contentLength),
+      );
+    });
+
+    it.each(["bytes=12-", "bytes=99-", "bytes=12-20"])(
+      "answers 416 for %s, which starts at or past the end",
+      async (range) => {
+        bucketOf(12);
+
+        const response = await call("file.txt", { headers: { Range: range } });
+
+        expect(response.status).toBe(416);
+        expect(response.headers.get("Content-Range")).toBe("bytes */12");
+      },
+    );
+
+    it.each(["bytes=0-0", "bytes=0-", "bytes=-1", "bytes=-100"])(
+      "answers 416 for %s on a 0-byte object",
+      async (range) => {
+        bucketOf(0);
+
+        const response = await call("file.txt", { headers: { Range: range } });
+
+        expect(response.status).toBe(416);
+        expect(response.headers.get("Content-Range")).toBe("bytes */0");
+      },
+    );
+
+    it("serves a 0-byte object without a range as an empty 200", async () => {
+      bucketOf(0);
+
+      const response = await call("file.txt");
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get("Content-Length")).toBe("0");
+      expect((await response.arrayBuffer()).byteLength).toBe(0);
+    });
+
+    it("answers 304 for a matching If-None-Match and for If-Modified-Since at or after the last change", async () => {
+      bucketOf(12);
+
+      const byEtag = await call("file.txt", {
+        headers: { "If-None-Match": ETAG },
+      });
+      const byDate = await call("file.txt", {
+        headers: { "If-Modified-Since": "Thu, 01 Jan 2026 00:00:00 GMT" },
+      });
+      const changed = await call("file.txt", {
+        headers: { "If-Modified-Since": "Wed, 31 Dec 2025 00:00:00 GMT" },
+      });
+
+      expect(byEtag.status).toBe(304);
+      expect(byDate.status).toBe(304);
+      expect(changed.status).toBe(200);
+    });
+
+    it("answers 412 for an If-Match that does not match, and serves one that does", async () => {
+      bucketOf(12);
+
+      const mismatch = await call("file.txt", {
+        headers: { "If-Match": '"other"' },
+      });
+      const match = await call("file.txt", { headers: { "If-Match": ETAG } });
+
+      expect(mismatch.status).toBe(412);
+      expect(match.status).toBe(200);
+    });
+  });
+
   describe("previews (?w=)", () => {
     function images(output: Promise<unknown> | (() => Promise<unknown>)) {
       const transform = vi.fn();
@@ -493,6 +669,100 @@ describe("attachment GET", () => {
       expect(response.headers.get("Content-Type")).toBe("image/png");
       expect(response.headers.get("Content-Length")).toBe("12");
       expect(get).toHaveBeenCalledTimes(2);
+      // A failure that may not repeat: neither the edge cache nor the
+      // client keeps the original under the preview's URL.
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+      expect(cachePut).not.toHaveBeenCalled();
+    });
+
+    it("does not keep the original under the preview key when there is no Images binding", async () => {
+      dbReturning(PNG_KEY, "pic.png");
+      mocks.getEnv.mockReturnValue({});
+      mocks.getBucket.mockReturnValue({
+        head: vi.fn(),
+        get: vi.fn().mockResolvedValue(r2Object("image/png")),
+      });
+
+      const response = await call("pic.png", undefined, "?w=320");
+
+      expect(response.headers.get("Content-Type")).toBe("image/png");
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+      expect(cachePut).not.toHaveBeenCalled();
+    });
+
+    it("keeps a type that is never scaled under the preview key, as it is the same every time", async () => {
+      dbReturning("attachments/channel-1/attachment-1/a.gif", "a.gif");
+      mocks.getEnv.mockReturnValue({ IMAGES: images(scaled).binding });
+      mocks.getBucket.mockReturnValue({
+        head: vi.fn(),
+        get: vi.fn().mockResolvedValue(r2Object("image/gif")),
+      });
+
+      const response = await call("a.gif", undefined, "?w=320");
+
+      expect(response.headers.get("Cache-Control")).toBe(
+        "private, max-age=31536000, immutable",
+      );
+      const keyRequest = cachePut.mock.calls[0][0] as Request;
+      expect(new URL(keyRequest.url).search).toBe("?w=320&f=source");
+    });
+
+    it("serves an animated PNG as stored, without transforming it, and keeps that under the preview key", async () => {
+      dbReturning(PNG_KEY, "pic.png");
+      const fake = images(scaled);
+      mocks.getEnv.mockReturnValue({ IMAGES: fake.binding });
+      const get = vi.fn().mockImplementation(async () =>
+        r2Object("image/png", {
+          body: pngStream([
+            ...PNG_SIGNATURE,
+            ...IHDR,
+            ...ACTL,
+            ...IDAT,
+            ...IEND,
+          ]),
+        }),
+      );
+      mocks.getBucket.mockReturnValue({ head: vi.fn(), get });
+
+      const response = await call("pic.png", undefined, "?w=320");
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get("Content-Type")).toBe("image/png");
+      expect(response.headers.get("Content-Length")).toBe("12");
+      expect(fake.input).not.toHaveBeenCalled();
+      expect(get).toHaveBeenCalledTimes(1);
+      const served = new Uint8Array(await response.arrayBuffer());
+      expect(served).toHaveLength(
+        PNG_SIGNATURE.length +
+          IHDR.length +
+          ACTL.length +
+          IDAT.length +
+          IEND.length,
+      );
+      expect(response.headers.get("Cache-Control")).toBe(
+        "private, max-age=31536000, immutable",
+      );
+      const keyRequest = cachePut.mock.calls[0][0] as Request;
+      expect(new URL(keyRequest.url).search).toBe("?w=320&f=source");
+    });
+
+    it("scales a plain PNG that has real PNG chunks", async () => {
+      dbReturning(PNG_KEY, "pic.png");
+      const fake = images(scaled);
+      mocks.getEnv.mockReturnValue({ IMAGES: fake.binding });
+      mocks.getBucket.mockReturnValue({
+        head: vi.fn(),
+        get: vi.fn().mockResolvedValue(
+          r2Object("image/png", {
+            body: pngStream([...PNG_SIGNATURE, ...IHDR, ...IDAT, ...IEND]),
+          }),
+        ),
+      });
+
+      const response = await call("pic.png", undefined, "?w=320");
+
+      expect(fake.input).toHaveBeenCalledTimes(1);
+      expect(response.headers.get("Content-Type")).toBe("image/webp");
     });
 
     it("leaves GIFs and requests without the binding as the original", async () => {

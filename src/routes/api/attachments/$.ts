@@ -2,6 +2,7 @@ import { waitUntil } from "cloudflare:workers";
 import { apiError, getBucket, getDB, getEnv } from "@/lib/api-helpers";
 import {
   attachmentCacheKeyUrl,
+  isAnimatedPng,
   isThumbnailableType,
   MAX_EDGE_CACHED_BYTES,
   MAX_THUMBNAIL_SOURCE_BYTES,
@@ -236,42 +237,67 @@ export const GET = async ({ request, params }: any) => {
   let isPreview = false;
 
   // ── Scaled copy for an inline preview ──────────────────────────────
-  const images = getEnv().IMAGES;
-  if (
-    width !== null &&
-    images &&
-    isThumbnailableType(contentType) &&
-    object.size <= MAX_THUMBNAIL_SOURCE_BYTES
-  ) {
-    try {
-      const scaled = await images
-        .input(body as ReadableStream<Uint8Array>)
-        .transform({ width, fit: "scale-down" })
-        .output({
-          format:
-            format === "webp"
-              ? "image/webp"
-              : contentType.toLowerCase().startsWith("image/png")
-                ? "image/png"
-                : "image/jpeg",
-          quality: 85,
-        });
-      body = scaled.image();
-      contentType = scaled.contentType();
-      contentLength = null;
-      isPreview = true;
-      // The stored encoding described the original's bytes, not these.
-      headers.delete("Content-Encoding");
-    } catch (error) {
-      // An image the transformer cannot read (or no transformer): the
-      // original, read again because the first body is spent.
-      log.warn("Preview failed, serving the original", {
-        message: error instanceof Error ? error.message : String(error),
-      });
-      const again = await bucket.get(key);
-      if (!again?.body) return apiError("File not found", 404);
-      body = again.body;
-      object = again;
+  // A `?w=` request that does not end as a scaled copy is answered with the
+  // original. Whether that answer may be kept under the preview's cache key
+  // depends on why:
+  //   - "stable": the same every time for this object (a type that is not
+  //     scaled, an object too large to scale, an animated PNG). Kept.
+  //   - "transient": the transformer is missing or failed, which a later
+  //     request may not repeat. Never kept, and the client is told not to
+  //     keep it either.
+  let originalFallback: "stable" | "transient" | null = null;
+  if (width !== null) {
+    const images = getEnv().IMAGES;
+    if (
+      !isThumbnailableType(contentType) ||
+      object.size > MAX_THUMBNAIL_SOURCE_BYTES
+    ) {
+      originalFallback = "stable";
+    } else if (!images) {
+      originalFallback = "transient";
+    } else {
+      // An APNG is stored as `image/png`; scaling it would leave a still.
+      let animated = false;
+      if (contentType.split(";", 1)[0].trim().toLowerCase() === "image/png") {
+        const [probe, rest] = body.tee();
+        body = rest;
+        animated = await isAnimatedPng(probe);
+      }
+      if (animated) {
+        originalFallback = "stable";
+      } else {
+        try {
+          const scaled = await images
+            .input(body as ReadableStream<Uint8Array>)
+            .transform({ width, fit: "scale-down" })
+            .output({
+              format:
+                format === "webp"
+                  ? "image/webp"
+                  : contentType.toLowerCase().startsWith("image/png")
+                    ? "image/png"
+                    : "image/jpeg",
+              quality: 85,
+            });
+          body = scaled.image();
+          contentType = scaled.contentType();
+          contentLength = null;
+          isPreview = true;
+          // The stored encoding described the original's bytes, not these.
+          headers.delete("Content-Encoding");
+        } catch (error) {
+          // An image the transformer cannot read: the original, read again
+          // because the first body is spent.
+          log.warn("Preview failed, serving the original", {
+            message: error instanceof Error ? error.message : String(error),
+          });
+          originalFallback = "transient";
+          const again = await bucket.get(key);
+          if (!again?.body) return apiError("File not found", 404);
+          body = again.body;
+          object = again;
+        }
+      }
     }
   }
 
@@ -314,7 +340,12 @@ export const GET = async ({ request, params }: any) => {
     // assets keep the long cache since they don't need seeking.
     const isMedia =
       contentType.startsWith("video/") || contentType.startsWith("audio/");
-    headers.set("Cache-Control", isMedia ? "no-store" : IMMUTABLE_PRIVATE);
+    headers.set(
+      "Cache-Control",
+      isMedia || originalFallback === "transient"
+        ? "no-store"
+        : IMMUTABLE_PRIVATE,
+    );
     if (!isPreview) headers.set("Accept-Ranges", "bytes");
   }
   if (contentLength !== null) {
@@ -332,6 +363,7 @@ export const GET = async ({ request, params }: any) => {
   if (
     edgeCache &&
     status === 200 &&
+    originalFallback !== "transient" &&
     contentType.startsWith("image/") &&
     (isPreview || size <= MAX_EDGE_CACHED_BYTES)
   ) {
