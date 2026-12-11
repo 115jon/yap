@@ -1,5 +1,6 @@
 import { getAuthAssetUrl } from "@/lib/platform";
 import { getAttachmentUrl } from "@/lib/attachment-url";
+import { attachmentPreviewUrl } from "@/lib/attachment-thumbnail";
 import { createAttachmentGifFavorite } from "@/lib/gif-favorite-item";
 import { shouldBlurSensitiveAttachment } from "@/lib/media-safety";
 import { isAnimatedMedia } from "@/lib/media";
@@ -134,6 +135,17 @@ export const ImageGrid: React.FC<ImageGridProps> = ({
   const getRawUrl = (att: Attachment) =>
     att.url || getAttachmentUrl(att.file_key);
   const getUrl = (att: Attachment) => getAuthAssetUrl(getRawUrl(att));
+  // Inline tiles load a scaled copy (a lone image fills up to 640 px, at 2x
+  // density 1280; a grid tile is at most 520 px). The viewer, the menu and
+  // downloads keep the original's URL.
+  const getPreviewUrl = (att: Attachment) =>
+    getAuthAssetUrl(
+      attachmentPreviewUrl(
+        getRawUrl(att),
+        att.content_type,
+        count === 1 ? 1280 : 640,
+      ),
+    );
   const getFavorite = (att: Attachment) => {
     if (!isAnimatedMedia(att.content_type, att.isGif, att.url || att.file_key))
       return null;
@@ -210,7 +222,7 @@ export const ImageGrid: React.FC<ImageGridProps> = ({
             >
               {renderViewerButton(att, idx, interactive)}
               <img
-                src={url}
+                src={getPreviewUrl(att)}
                 alt={att.filename}
                 width={options.width}
                 height={options.height}
@@ -373,7 +385,7 @@ export const ImageGrid: React.FC<ImageGridProps> = ({
                 >
                   {renderViewerButton(att, idx, interactive)}
                   <img
-                    src={getUrl(att)}
+                    src={getPreviewUrl(att)}
                     alt={att.filename}
                     width={isFirst ? 550 : 180}
                     height={isFirst ? 250 : 180}

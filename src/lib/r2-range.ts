@@ -4,7 +4,7 @@ export interface R2ByteRange {
   suffix?: number;
 }
 
-interface ParsedR2ByteRange {
+export interface ParsedR2ByteRange {
   range?: R2ByteRange;
   requested: boolean;
   invalid: boolean;
@@ -49,7 +49,9 @@ function parseNonNegativeSafeInteger(value: string): number | null {
   return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
 }
 
-function parseR2ByteRangeHeader(header: string | null): ParsedR2ByteRange {
+export function parseR2ByteRangeHeader(
+  header: string | null,
+): ParsedR2ByteRange {
   const value = header?.trim();
   if (!value) return { requested: false, invalid: false };
 
@@ -139,4 +141,47 @@ export function resolveR2ByteRangeHeader(
     offset,
     length,
   };
+}
+
+/**
+ * The bytes a ranged `bucket.get` served, for `Content-Range`: what R2
+ * reports in `range` when it does, else the requested range resolved against
+ * the object's size (a suffix is the last N bytes, an open end runs to the
+ * end, an end past the object is clamped). Null when nothing in the object
+ * matches, which the caller answers with 416.
+ */
+export function resolveServedR2Range(
+  served: R2Range | undefined,
+  requested: R2ByteRange | undefined,
+  objectSize: number,
+): { offset: number; length: number } | null {
+  if (!Number.isSafeInteger(objectSize) || objectSize <= 0) return null;
+  const reported = getR2ObjectRangeBounds(served);
+  let offset = reported.offset;
+  let length = reported.length;
+
+  if (offset === undefined || length === undefined) {
+    if (requested?.suffix !== undefined) {
+      length = Math.min(requested.suffix, objectSize);
+      offset = objectSize - length;
+    } else {
+      offset = requested?.offset ?? 0;
+      length = Math.min(
+        requested?.length ?? objectSize - offset,
+        objectSize - offset,
+      );
+    }
+  }
+
+  if (
+    !Number.isSafeInteger(offset) ||
+    !Number.isSafeInteger(length) ||
+    offset < 0 ||
+    offset >= objectSize ||
+    length <= 0 ||
+    offset + length > objectSize
+  ) {
+    return null;
+  }
+  return { offset, length };
 }

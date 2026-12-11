@@ -113,6 +113,14 @@ id = "0ee41653bb684978af83430e53623019"
 binding = "BUCKET"
 bucket_name = "ralph-chat-attachments"
 
+# ── Images ───────────────────────────────────────────────────────────
+# Scaled previews of attachments (`?w=` on /api/attachments, see
+# src/lib/attachment-thumbnail.ts). Optional in code: without the binding
+# (named environments, Previews) the original is served.
+
+[images]
+binding = "IMAGES"
+
 # Optional background task channel. Named environments below intentionally do
 # not inherit this binding, so local/mobile runs use the KV fallback.
 [[queues.producers]]
