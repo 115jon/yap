@@ -154,12 +154,67 @@ describe("session cache", () => {
     const hash = await hashCredentials(bearer);
     expect(hash).toMatch(/^[0-9a-f]{64}$/);
     const [url] = [...world.store.keys()];
-    expect(url).toBe(`https://kova-session-cache.internal/${hash}`);
+    expect(url).toBe(`https://kova-session-cache.internal/v2/${hash}`);
     expect(url).not.toContain("secret-token-1");
     const stored = world.store.get(url);
     expect(stored?.headers.get("cache-control")).toBe(
       `max-age=${KOVA_SESSION_CACHE_TTL_S}`,
     );
+  });
+
+  it("keeps only the fields callers read, never the token, address or client string", async () => {
+    const world = fakeWorld();
+    const kova = fakeKova(
+      Response.json({
+        user: { id: "user-1", email: "a@example.test", username: "ada" },
+        session: {
+          id: "session-1",
+          token: "session-token-value",
+          ipAddress: "203.0.113.9",
+          userAgent: "Test/1.0",
+          expiresAt: "2030-01-01T00:00:00.000Z",
+        },
+      }),
+    );
+
+    await lookup(kova.options, createSessionCache(world.deps));
+    const [url] = [...world.store.keys()];
+    const text = await world.store.get(url)!.clone().text();
+
+    expect(text).not.toContain("session-token-value");
+    expect(text).not.toContain("203.0.113.9");
+    expect(text).not.toContain("Test/1.0");
+
+    // What a later lookup gets from the cache still serves its readers.
+    const again = await lookup(kova.options, createSessionCache(world.deps));
+    expect(again).toMatchObject({
+      ok: true,
+      identity: {
+        user: { id: "user-1", email: "a@example.test", username: "ada" },
+        session: { id: "session-1", expiresAt: "2030-01-01T00:00:00.000Z" },
+      },
+    });
+    expect(kova.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not read an entry stored under the earlier key shape", async () => {
+    const world = fakeWorld();
+    const kova = fakeKova(Response.json(SIGNED_IN));
+    const hash = await hashCredentials(bearer);
+    await world.deps.edge!()!.put(
+      `https://kova-session-cache.internal/${hash}`,
+      Response.json({
+        identity: {
+          user: { id: "user-1" },
+          session: { id: "session-1", token: "old-token" },
+        },
+        cachedAt: world.clock.ms,
+      }),
+    );
+
+    await lookup(kova.options, createSessionCache(world.deps));
+
+    expect(kova.fetch).toHaveBeenCalledTimes(1);
   });
 
   it("hashes authorization + newline + cookie", async () => {
@@ -297,6 +352,25 @@ describe("session cache", () => {
       // A third isolate, empty memory: the colo cache entry is refused.
       await lookup(kova.options, createSessionCache(world.deps));
 
+      expect(kova.fetch).toHaveBeenCalledTimes(2);
+    });
+
+    it("asks Kova when a revocation marker cannot be read, instead of trusting the colo entry", async () => {
+      const world = fakeWorld();
+      const kova = fakeKova(Response.json(SIGNED_IN));
+
+      await lookup(kova.options, createSessionCache(world.deps));
+      // A third isolate: empty memory, so the marker is read from KV.
+      const kvGet = vi.fn(async () => {
+        throw new Error("KV is down");
+      });
+      const result = await lookup(
+        kova.options,
+        createSessionCache({ ...world.deps, kvGet }),
+      );
+
+      expect(kvGet).toHaveBeenCalled();
+      expect(result).toMatchObject({ ok: true, identity: SIGNED_IN });
       expect(kova.fetch).toHaveBeenCalledTimes(2);
     });
 

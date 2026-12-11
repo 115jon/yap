@@ -72,15 +72,15 @@ export const CacheKey = {
 // ── KV edge cache ───────────────────────────────────────────────────────
 
 /**
- * KV `cacheTtl` (seconds; 60 is the minimum KV accepts): the colo keeps a
- * value it read for this long instead of asking the store again. The cost is
- * staleness: a write or delete (invalidation below) reaches a reader in the
- * same colo up to this much later.
+ * KV `cacheTtl` (seconds; 60 is the minimum KV accepts): a value a read
+ * returned is reused for this long instead of asking the store again. The
+ * cost is staleness: a write or delete (invalidation below) reaches such a
+ * reader up to this much later.
  */
 export const KV_EDGE_CACHE_SECONDS = 60;
 
 interface CacheReadOptions {
-  /** Let the colo reuse this read for KV_EDGE_CACHE_SECONDS. */
+  /** Let this read be reused for KV_EDGE_CACHE_SECONDS. */
   edgeCache?: boolean;
 }
 
@@ -125,6 +125,19 @@ export async function cacheGet<T>(
     log.warn(`GET error for key="${key}":`, e);
     return null;
   }
+}
+
+/**
+ * Read from KV cache, but let a failed read throw. For a value whose absence
+ * means "allowed" (a revocation marker): the caller must tell "not there"
+ * from "could not look". No KV binding at all is "not there": nothing could
+ * have been written either.
+ */
+export async function cacheGetStrict<T>(key: string): Promise<T | null> {
+  const kv = getKV();
+  if (!kv) return null;
+  const value = await kv.get(key, kvJsonReadOptions());
+  return value as T | null;
 }
 
 /**
@@ -212,9 +225,9 @@ export async function cacheDelMany(keys: string[]): Promise<void> {
  * @param key     - KV cache key
  * @param ttl     - TTL in seconds
  * @param fetcher - async function that fetches from D1
- * @param options - `edgeCache: true` (default off) reads through KV's colo
- *                  cache, so an invalidation can take up to
- *                  KV_EDGE_CACHE_SECONDS longer to reach readers there. Only
+ * @param options - `edgeCache: true` (default off) lets a read be reused for
+ *                  KV_EDGE_CACHE_SECONDS, so an invalidation can take up to
+ *                  that much longer to reach readers. Only
  *                  for read-mostly entries nobody edits and re-reads.
  * @returns The cached or freshly-fetched data
  *
@@ -245,7 +258,7 @@ export async function cacheFetch<T>(
   }
 
   return singleFlight(cacheFetchFlights, key, async () => {
-    // Past the colo cache: this read confirms the miss against the store.
+    // Not from a reused read: this confirms the miss against the store.
     const cachedAgain = await cacheGet<T>(key);
     if (cachedAgain !== null) {
       return cachedAgain;

@@ -1,9 +1,9 @@
 // ── Kova session cache ──────────────────────────────────────────────────────
-// A get-session call to Kova costs 300-700 ms and every authenticated request
-// makes one. A found session is kept for `KOVA_SESSION_CACHE_TTL_S`:
+// Every authenticated request asks Kova (get-session) who it is, a network
+// call of its own. A found session is kept for `KOVA_SESSION_CACHE_TTL_S`:
 //
 //   layer 1  isolate memory, an LRU of `KOVA_SESSION_CACHE_MAX_ENTRIES`
-//   layer 2  `caches.default`, per colo, under a synthetic URL
+//   layer 2  `caches.default` (shared by isolates), under a synthetic URL
 //
 // Only found identities are stored. `Unauthenticated` and `AuthUnavailable`
 // are never cached: a sign-in must work on the next request, and an outage
@@ -19,22 +19,63 @@
 // Layer 2 reads check KV; layer 1 reads check memory only, so a revocation
 // handled by another isolate reaches this one within the 60 s TTL, not
 // sooner. A sign-out Kova alone performs is not seen until the entry expires.
+// A layer 2 read whose marker lookup fails (KV unreachable) is a miss: Kova is
+// asked, since the entry may belong to a session that was signed out.
+//
+// What is stored is the projection in `storable`: the identity fields that
+// callers read, never the session token, address or client string.
 
-import { cacheGet, cacheSet } from "@/lib/cache";
-import type { KovaIdentity, SessionHeaders } from "@/server/kova-auth";
+import { cacheGetStrict, cacheSet } from "@/lib/cache";
+import type {
+  KovaAuthSession,
+  KovaAuthUser,
+  KovaIdentity,
+  SessionHeaders,
+} from "@/server/kova-auth";
 import type { TimingCollector } from "@/server/timing";
 
 export const KOVA_SESSION_CACHE_TTL_S = 60;
 export const KOVA_SESSION_CACHE_MAX_ENTRIES = 5000;
 export const KOVA_REVOCATION_TTL_S = 600;
 
-const EDGE_CACHE_ORIGIN = "https://kova-session-cache.internal";
+// The path carries the shape of what is stored: a change to it starts a new
+// key space, and entries of the old shape are never read.
+const EDGE_CACHE_ORIGIN = "https://kova-session-cache.internal/v2";
 
 interface Marker {
   /** When the revocation happened, ms. Entries cached after it are fine. */
   at: number;
   /** For a user marker: the one session that stays valid. */
   except?: string;
+}
+
+/**
+ * What is kept of an identity: only the fields something reads. Never the
+ * session token, its address or its client string, which no caller needs
+ * and which must not sit in a shared cache.
+ */
+function storable(identity: KovaIdentity): KovaIdentity {
+  const { user, session } = identity;
+  const kept: KovaAuthUser = {
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    image: user.image,
+    imageUrl: user.imageUrl,
+    username: user.username,
+    firstName: user.firstName,
+    lastName: user.lastName,
+    bio: user.bio,
+    primaryEmailAddress: user.primaryEmailAddress
+      ? { emailAddress: user.primaryEmailAddress.emailAddress }
+      : user.primaryEmailAddress,
+  };
+  const keptSession: KovaAuthSession = {
+    id: session.id,
+    expiresAt: session.expiresAt,
+    createdAt: session.createdAt,
+  };
+  return { user: kept, session: keptSession };
 }
 
 interface Entry {
@@ -51,6 +92,7 @@ export interface SessionCacheDeps {
   readonly now: () => number;
   /** Layer 2. Null where the Cache API does not exist. */
   readonly edge: () => Cache | null;
+  /** Throws when the store cannot be read; null is "no marker". */
   readonly kvGet: (key: string) => Promise<Marker | null>;
   readonly kvSet: (key: string, value: Marker, ttlS: number) => Promise<void>;
 }
@@ -97,7 +139,8 @@ function liveEdge(): Cache | null {
 const liveDeps: SessionCacheDeps = {
   now: () => Date.now(),
   edge: liveEdge,
-  kvGet: (key) => cacheGet<Marker>(key),
+  // A failed KV read throws: a marker that could not be read is not "absent".
+  kvGet: (key) => cacheGetStrict<Marker>(key),
   kvSet: (key, value, ttlS) => cacheSet(key, value, ttlS),
 };
 
@@ -253,11 +296,20 @@ export function createSessionCache(
 
       const warm = await readEdge(hash);
       if (!warm) return null;
-      if (
-        now >= warm.cachedAt + ttlMs ||
-        refusedInMemory(warm) ||
-        (await refusedInKv(warm, timing))
-      ) {
+      if (now >= warm.cachedAt + ttlMs || refusedInMemory(warm)) {
+        await evictEdge(hash);
+        return null;
+      }
+      let refused: boolean;
+      try {
+        refused = await refusedInKv(warm, timing);
+      } catch {
+        // Revocation markers could not be read: this entry may be of a
+        // signed-out session. A miss, so Kova is asked; the entry is kept
+        // for when the markers can be read again.
+        return null;
+      }
+      if (refused) {
         await evictEdge(hash);
         return null;
       }
@@ -265,8 +317,8 @@ export function createSessionCache(
       return structuredClone(warm.identity);
     },
 
-    async set(hash, identity) {
-      const entry: Entry = { identity, cachedAt: deps.now() };
+    async set(hash, given) {
+      const entry: Entry = { identity: storable(given), cachedAt: deps.now() };
       remember(hash, entry);
       try {
         await deps.edge()?.put(
