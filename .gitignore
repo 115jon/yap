@@ -110,6 +110,7 @@ NUL
 showcase/
 
 !/docs/deploy.md
+!/docs/alchemy.md
 !/docs/user-id-rename.md
 !/docs/design-system.md
 !/docs/design-audit.md
@@ -121,3 +122,6 @@ showcase/
 # Built by pnpm core-wasm:build; the JS glue next to it is committed.
 /src/lib/yap-core-wasm/pkg/*.wasm
 /src/lib/yap-core-wasm/pkg/*.wasm.d.ts
+
+# Alchemy local state, logs and build cache
+.alchemy/
