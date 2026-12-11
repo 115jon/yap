@@ -7,10 +7,7 @@ import { safeParse } from "@/lib/schema";
 import { readJsonBody } from "@/lib/validate-body";
 import { ServiceError } from "@/lib/service-error";
 import { reorderChannels } from "@/services/channel.service";
-import {
-  executeBroadcast,
-  executeInvalidation,
-} from "@/services/service-helpers";
+import { executeBroadcast } from "@/services/service-helpers";
 
 import { Schema } from "effect";
 
@@ -72,7 +69,6 @@ export const PATCH = async ({ request, params }: any) => {
 
   try {
     const result = await reorderChannels(db, serverId, parsed.data);
-    await executeInvalidation(result.cacheKeysToInvalidate);
     await executeBroadcast(result.broadcast);
     return apiSuccess({ reordered: true });
   } catch (e) {

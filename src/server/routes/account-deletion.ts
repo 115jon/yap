@@ -36,7 +36,6 @@ import {
   restoreAccount,
   type DeletionEffects,
 } from "@/services/account-deletion.service";
-import { executeInvalidation } from "@/services/service-helpers";
 import { disconnectUserEverywhere } from "@/services/user-sockets.service";
 
 const RATE_LIMIT = { limit: 10, windowMs: 60 * 60 * 1000 };
@@ -57,9 +56,6 @@ const applyEffects = Effect.fn("accountDeletion.effects")(function* (
   effects: DeletionEffects,
 ) {
   const gateway = yield* Gateway;
-  yield* Effect.promise(() =>
-    executeInvalidation(effects.cacheKeysToInvalidate).catch(() => undefined),
-  );
   for (const broadcast of effects.broadcasts) yield* gateway.send(broadcast);
 });
 

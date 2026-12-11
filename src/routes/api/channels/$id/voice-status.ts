@@ -15,11 +15,7 @@ import { ServiceError } from "@/lib/service-error";
 import { validateBody } from "@/lib/validate-body";
 import { Schema } from "effect";
 import { updateVoiceChannelStatus } from "@/services/channel.service";
-import {
-  executeAuditLog,
-  executeBroadcast,
-  executeInvalidation,
-} from "@/services/service-helpers";
+import { executeAuditLog, executeBroadcast } from "@/services/service-helpers";
 
 // Structure only; `sanitizeVoiceChannelStatus` still normalizes text and media.
 const voiceStatusUpdateSchema = Schema.Struct({
@@ -86,7 +82,6 @@ export const PATCH = async ({ request, params }: any) => {
       voice_status,
     );
 
-    await executeInvalidation(result.cacheKeysToInvalidate);
     await executeBroadcast(result.broadcast);
     await executeAuditLog(db, result.auditLog);
 

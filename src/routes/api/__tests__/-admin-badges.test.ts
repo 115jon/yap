@@ -4,7 +4,6 @@ const mocks = vi.hoisted(() => ({
   env: {} as Record<string, unknown>,
   requireAuth: vi.fn(),
   setManualBadge: vi.fn(),
-  cacheDel: vi.fn(),
 }));
 
 vi.mock("@/lib/api-helpers", () => ({
@@ -14,11 +13,6 @@ vi.mock("@/lib/api-helpers", () => ({
   getDB: () => ({}),
   getEnv: () => mocks.env,
   requireAuth: mocks.requireAuth,
-}));
-
-vi.mock("@/lib/cache", () => ({
-  CacheKey: { userProfile: (id: string) => `profile:${id}` },
-  cacheDel: mocks.cacheDel,
 }));
 
 vi.mock("@/services/badge.service", () => ({
@@ -82,7 +76,7 @@ describe("POST /api/admin/badges", () => {
     expect(mocks.setManualBadge).not.toHaveBeenCalled();
   });
 
-  it("awards for an admin and clears the cached profile", async () => {
+  it("awards for an admin", async () => {
     const response = await post({ user_id: "u-1", badge_id: "bug-hunter" });
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({
@@ -100,7 +94,6 @@ describe("POST /api/admin/badges", () => {
         action: "award",
       }),
     );
-    expect(mocks.cacheDel).toHaveBeenCalledWith("profile:u-1");
   });
 
   it("passes on the service's refusal", async () => {

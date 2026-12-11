@@ -30,35 +30,15 @@ const CACHE_VERSION = "v1";
 // ── TTL constants (seconds) ─────────────────────────────────────────────
 
 export const CacheTTL = {
-  /** User's server list — moderate change frequency */
-  USER_SERVERS: 300, // 5 minutes
-  /** Server metadata — rarely changes */
-  SERVER: 600, // 10 minutes
   /** Server soundboard catalog — low write frequency */
   SERVER_SOUNDBOARD: 300, // 5 minutes
-  /** Channel list for a server — rarely changes */
-  SERVER_CHANNELS: 300, // 5 minutes
-  /** Member list for a server — moderately changes */
-  SERVER_MEMBERS: 120, // 2 minutes
-  /** User profile data — rarely changes */
-  USER_PROFILE: 600, // 10 minutes
-  /** Invite code lookup — rarely changes, expires naturally */
-  INVITE: 300, // 5 minutes
 } as const;
 
 // ── Cache key builders ──────────────────────────────────────────────────
 
 export const CacheKey = {
-  userServers: (userId: string) => `${CACHE_VERSION}:user:servers:${userId}`,
-  server: (serverId: string) => `${CACHE_VERSION}:server:${serverId}`,
   serverSoundboard: (serverId: string) =>
     `${CACHE_VERSION}:server:soundboard:${serverId}`,
-  serverChannels: (serverId: string) =>
-    `${CACHE_VERSION}:server:channels:${serverId}`,
-  serverMembers: (serverId: string) =>
-    `${CACHE_VERSION}:server:members:${serverId}`,
-  userProfile: (userId: string) => `${CACHE_VERSION}:user:${userId}`,
-  invite: (code: string) => `${CACHE_VERSION}:invite:${code}`,
 } as const;
 
 // ── KV edge cache ───────────────────────────────────────────────────────
@@ -245,9 +225,9 @@ export async function cacheDelMany(keys: string[]): Promise<void> {
  *
  * Example:
  * ```ts
- * const servers = await cacheFetch(
- *   CacheKey.userServers(userId),
- *   CacheTTL.USER_SERVERS,
+ * const sounds = await cacheFetch(
+ *   CacheKey.serverSoundboard(serverId),
+ *   CacheTTL.SERVER_SOUNDBOARD,
  *   () => db.prepare("SELECT ...").bind(userId).all().then(r => r.results)
  * );
  * ```
@@ -261,7 +241,7 @@ export async function cacheFetch<T>(
   options?: CacheReadOptions,
 ): Promise<T> {
   // Off unless the caller asks: entries users edit and re-read at once
-  // (servers, channels, members, soundboard) must see their own writes.
+  // (the soundboard) must see their own writes.
   const cached = await cacheGet<T>(key, { edgeCache: options?.edgeCache });
   if (cached !== null) {
     return cached;

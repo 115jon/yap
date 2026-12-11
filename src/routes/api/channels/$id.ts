@@ -7,11 +7,7 @@ import { ServiceError } from "@/lib/service-error";
 import { validateBody } from "@/lib/validate-body";
 import { Schema } from "effect";
 import { deleteChannel, updateChannel } from "@/services/channel.service";
-import {
-  executeAuditLog,
-  executeBroadcast,
-  executeInvalidation,
-} from "@/services/service-helpers";
+import { executeAuditLog, executeBroadcast } from "@/services/service-helpers";
 
 const channelUpdateSchema = Schema.Struct({
   name: Schema.optional(Schema.String),
@@ -64,7 +60,6 @@ export const PATCH = async ({ request, params }: any) => {
       allow_public_shares,
     });
 
-    await executeInvalidation(result.cacheKeysToInvalidate);
     await executeBroadcast(result.broadcast);
     await executeAuditLog(db, result.auditLog);
 
@@ -115,7 +110,6 @@ const DELETE = async ({ request: _request, params }: any) => {
     // Fill in the actorId for audit log
     result.auditLog.actorId = userId;
 
-    await executeInvalidation(result.cacheKeysToInvalidate);
     await executeBroadcast(result.broadcast);
     await executeAuditLog(db, result.auditLog);
 

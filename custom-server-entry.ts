@@ -635,7 +635,6 @@ const worker = {
     await consumeBackgroundTaskBatch(batch, {
       DB: env.DB,
       BUCKET: env.BUCKET,
-      CACHE: env.CACHE,
       MEETING_ROOM: env.MEETING_ROOM,
       BACKGROUND_TASKS: env.BACKGROUND_TASKS,
       FCM_SERVICE_ACCOUNT: env.FCM_SERVICE_ACCOUNT,

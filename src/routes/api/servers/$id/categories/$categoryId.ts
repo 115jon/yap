@@ -5,10 +5,7 @@ import { PERMISSIONS } from "@/lib/permissions";
 import { requirePermission } from "@/lib/require-permission";
 import { ServiceError } from "@/lib/service-error";
 import { deleteCategory } from "@/services/category.service";
-import {
-  executeBroadcast,
-  executeInvalidation,
-} from "@/services/service-helpers";
+import { executeBroadcast } from "@/services/service-helpers";
 
 // DELETE /api/servers/:id/categories/:categoryId — delete a category
 const DELETE = async ({ request: _request, params }: any) => {
@@ -29,7 +26,6 @@ const DELETE = async ({ request: _request, params }: any) => {
   try {
     const result = await deleteCategory(db, serverId, userId, categoryId);
 
-    await executeInvalidation(result.cacheKeysToInvalidate);
     await executeBroadcast(result.broadcast);
 
     return apiSuccess({ deleted: true });

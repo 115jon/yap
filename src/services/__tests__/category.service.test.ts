@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { anyId, createMockD1 } from "../../lib/__tests__/mock-d1";
-import { CacheKey } from "../../lib/cache";
 import { createCategory, deleteCategory } from "../category.service";
 
 // ─── Fixtures ────────────────────────────────────────────────────────────────
@@ -42,9 +41,6 @@ describe("createCategory", () => {
       2,
     ]);
     db.assertCalledWith(/SELECT COALESCE\(MAX\(rank\)/, [SERVER_ID]);
-    expect(result.cacheKeysToInvalidate).toEqual([
-      CacheKey.serverChannels(SERVER_ID),
-    ]);
     expect(result.broadcast).toEqual({
       type: "server",
       target: SERVER_ID,
@@ -101,9 +97,6 @@ describe("deleteCategory", () => {
       CATEGORY_ID,
     ]);
     db.assertCalledWith(/DELETE FROM categories/, [CATEGORY_ID, SERVER_ID]);
-    expect(result.cacheKeysToInvalidate).toEqual([
-      CacheKey.serverChannels(SERVER_ID),
-    ]);
     expect(result.broadcast).toEqual({
       type: "server",
       target: SERVER_ID,

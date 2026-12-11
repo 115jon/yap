@@ -7,11 +7,7 @@ import { looseStruct } from "@/lib/schema";
 import { ServiceError } from "@/lib/service-error";
 import { validateBody } from "@/lib/validate-body";
 import { banUser, listBans, unbanUser } from "@/services/ban.service";
-import {
-  executeAuditLog,
-  executeBroadcast,
-  executeInvalidation,
-} from "@/services/service-helpers";
+import { executeAuditLog, executeBroadcast } from "@/services/service-helpers";
 
 export const banCreateBodySchema = looseStruct({
   user_id: Schema.optional(Schema.String),
@@ -71,7 +67,6 @@ const POST = async ({ request, params }: any) => {
       reason: body.reason,
     });
 
-    await executeInvalidation(result.cacheKeysToInvalidate);
     for (const broadcast of result.broadcasts) {
       await executeBroadcast(broadcast);
     }

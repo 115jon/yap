@@ -40,7 +40,6 @@ export interface AuditLogDescriptor {
 
 export interface ServiceResult<T> {
   data: T;
-  cacheKeysToInvalidate: string[];
   broadcast?: BroadcastDescriptor;
   auditLog?: AuditLogDescriptor;
 }
@@ -109,7 +108,6 @@ export async function createServer(
     icon_url: string | null;
     created_at: string;
   };
-  cacheKeysToInvalidate: string[];
   broadcasts: BroadcastDescriptor[];
 }> {
   const name = input.name.trim();
@@ -195,7 +193,6 @@ export async function createServer(
 
   return {
     server,
-    cacheKeysToInvalidate: [CacheKey.userServers(userId)],
     broadcasts: [
       {
         type: "user",
@@ -273,22 +270,8 @@ export async function updateServer(
     ? normalizeServerRecord(serverRow as Record<string, unknown>)
     : null;
 
-  // Fetch member IDs for cache invalidation
-  const { results: memberRows } = await db
-    .prepare(`SELECT user_id FROM server_members WHERE server_id = ?`)
-    .bind(serverId)
-    .all();
-
-  const cacheKeysToInvalidate = [
-    CacheKey.server(serverId),
-    ...(memberRows ?? []).map((r: Record<string, unknown>) =>
-      CacheKey.userServers(r.user_id as string),
-    ),
-  ];
-
   return {
     data: { server },
-    cacheKeysToInvalidate,
     broadcast: {
       type: "server",
       target: serverId,
@@ -353,15 +336,7 @@ export async function deleteServer(
   await db.prepare(`DELETE FROM servers WHERE id = ?`).bind(serverId).run();
 
   return {
-    cacheKeysToInvalidate: [
-      CacheKey.server(serverId),
-      CacheKey.serverChannels(serverId),
-      CacheKey.serverMembers(serverId),
-      CacheKey.serverSoundboard(serverId),
-      ...(memberRows ?? []).map((r: Record<string, unknown>) =>
-        CacheKey.userServers(r.user_id as string),
-      ),
-    ],
+    cacheKeysToInvalidate: [CacheKey.serverSoundboard(serverId)],
     broadcasts: (memberRows ?? []).map((row: Record<string, unknown>) => ({
       type: "user",
       target: row.user_id as string,
@@ -376,9 +351,14 @@ export async function deleteServer(
 
 // ─── listServerMembers ───────────────────────────────────────────────────────
 
+/**
+ * `defaultStatus` is what a member with no stored status reads as (default
+ * "offline").
+ */
 export async function listServerMembers(
   db: D1Database,
   serverId: string,
+  options?: { defaultStatus?: string },
 ): Promise<
   Array<{
     joined_at: unknown;
@@ -489,7 +469,7 @@ export async function listServerMembers(
         profile_banner_color: profileTheme.profile_banner_color,
         created_at: row.created_at,
         bio: row.bio,
-        status: (row.status as string) ?? "offline",
+        status: (row.status as string) ?? options?.defaultStatus ?? "offline",
         custom_status: row.custom_status,
       },
     };
@@ -505,7 +485,6 @@ export async function kickMember(
   targetUserId: string,
 ): Promise<{
   kicked: boolean;
-  cacheKeysToInvalidate: string[];
   broadcasts: BroadcastDescriptor[];
   auditLog: AuditLogDescriptor;
 }> {
@@ -586,10 +565,6 @@ export async function kickMember(
 
   return {
     kicked: true,
-    cacheKeysToInvalidate: [
-      CacheKey.serverMembers(serverId),
-      CacheKey.userServers(targetUserId),
-    ],
     broadcasts: [
       {
         type: "server",
@@ -627,7 +602,6 @@ export async function leaveServer(
   userId: string,
 ): Promise<{
   left: boolean;
-  cacheKeysToInvalidate: string[];
   broadcasts: BroadcastDescriptor[];
 }> {
   const server = (await db
@@ -667,10 +641,6 @@ export async function leaveServer(
 
   return {
     left: true,
-    cacheKeysToInvalidate: [
-      CacheKey.serverMembers(serverId),
-      CacheKey.userServers(userId),
-    ],
     broadcasts: [
       {
         type: "server",

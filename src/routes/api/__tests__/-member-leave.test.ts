@@ -1,13 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // DELETE /api/servers/:id/members/@me through the real handler: the caller
-// leaves, the broadcasts and cache keys the service returned are executed, and
+// leaves, the broadcasts the service returned are executed, and
 // a refused leave (the owner) is a ServiceError response with no side effects.
 
 const mocks = vi.hoisted(() => ({
   executeAuditLog: vi.fn(),
   executeBroadcast: vi.fn(),
-  executeInvalidation: vi.fn(),
   getDB: vi.fn(),
   kickMember: vi.fn(),
   leaveServer: vi.fn(),
@@ -28,7 +27,6 @@ vi.mock("@/services/server.service", () => ({
 vi.mock("@/services/service-helpers", () => ({
   executeAuditLog: mocks.executeAuditLog,
   executeBroadcast: mocks.executeBroadcast,
-  executeInvalidation: mocks.executeInvalidation,
 }));
 
 import { ServiceError } from "@/lib/service-error";
@@ -58,7 +56,6 @@ describe("DELETE /api/servers/:id/members/@me", () => {
     ];
     mocks.leaveServer.mockResolvedValue({
       left: true,
-      cacheKeysToInvalidate: ["k1"],
       broadcasts,
     });
 
@@ -68,7 +65,6 @@ describe("DELETE /api/servers/:id/members/@me", () => {
     await expect(response.json()).resolves.toEqual({ left: true });
     expect(mocks.leaveServer).toHaveBeenCalledWith({}, "server-1", "user-1");
     expect(mocks.kickMember).not.toHaveBeenCalled();
-    expect(mocks.executeInvalidation).toHaveBeenCalledWith(["k1"]);
     expect(mocks.executeBroadcast.mock.calls).toEqual(
       broadcasts.map((broadcast) => [broadcast]),
     );
@@ -91,7 +87,6 @@ describe("DELETE /api/servers/:id/members/@me", () => {
   it("still routes another user's id to the kick", async () => {
     mocks.kickMember.mockResolvedValue({
       kicked: true,
-      cacheKeysToInvalidate: [],
       broadcasts: [],
       auditLog: {},
     });

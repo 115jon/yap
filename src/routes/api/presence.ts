@@ -1,9 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { waitUntil } from "cloudflare:workers";
 import { Schema } from "effect";
 
-import { apiSuccess, getDB, getEnv, requireAuth } from "@/lib/api-helpers";
-import { scheduleServerMemberCacheInvalidation } from "@/lib/background-tasks";
+import { apiSuccess, getDB, requireAuth } from "@/lib/api-helpers";
 import { looseStruct, withDefault } from "@/lib/schema";
 import { ServiceError } from "@/lib/service-error";
 import { validateBody } from "@/lib/validate-body";
@@ -44,18 +42,6 @@ export const POST = async ({ request, params: _params }: any) => {
       status: body.status,
       custom_status: body.custom_status,
     });
-
-    if (result.presenceChanged) {
-      const scheduleArgs = [
-        getEnv(),
-        result.cacheInvalidationServerIds,
-      ] as const;
-      if (typeof waitUntil === "function") {
-        scheduleServerMemberCacheInvalidation(...scheduleArgs, waitUntil);
-      } else {
-        await scheduleServerMemberCacheInvalidation(...scheduleArgs);
-      }
-    }
 
     for (const broadcast of result.broadcasts) {
       await executeBroadcast(broadcast);

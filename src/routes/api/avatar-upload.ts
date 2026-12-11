@@ -8,7 +8,6 @@ import {
   getDB,
   requireAuth,
 } from "@/lib/api-helpers";
-import { cacheDel, CacheKey } from "@/lib/cache";
 import { validateImageBuffer } from "@/lib/image-validation";
 import {
   metadataResponseFields,
@@ -190,14 +189,6 @@ const POST = async ({ request, params: _params }: any) => {
             : String(cleanupError),
       });
     }
-  }
-
-  // ── Cache invalidation ──────────────────────────────────────────
-  await cacheDel(CacheKey.userProfile(userId));
-  if (result.serverIds.length) {
-    await Promise.all(
-      result.serverIds.map((sid) => cacheDel(CacheKey.serverMembers(sid))),
-    );
   }
 
   // ── Broadcast to all connected clients ──────────────────────────

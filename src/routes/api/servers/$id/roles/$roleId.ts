@@ -11,10 +11,7 @@ import { looseStruct } from "@/lib/schema";
 import { ServiceError } from "@/lib/service-error";
 import { validateBody } from "@/lib/validate-body";
 import { deleteRole, updateRole } from "@/services/role.service";
-import {
-  executeAuditLog,
-  executeInvalidation,
-} from "@/services/service-helpers";
+import { executeAuditLog } from "@/services/service-helpers";
 
 export const roleUpdateBodySchema = looseStruct({
   name: Schema.optional(Schema.String),
@@ -38,7 +35,6 @@ const PATCH = async ({ request, params }: any) => {
   try {
     const result = await updateRole(db, serverId, roleId, userId, updates);
 
-    await executeInvalidation(result.cacheKeysToInvalidate);
     // A role's permissions decide who may see which channel: tell the
     // gateway to drop what it cached about this server (nothing is sent on).
     await broadcastToServerMembers(serverId, "ACCESS_INVALIDATE", {
@@ -72,7 +68,6 @@ const DELETE = async ({ request: _request, params }: any) => {
   try {
     const result = await deleteRole(db, serverId, roleId, userId);
 
-    await executeInvalidation(result.cacheKeysToInvalidate);
     // Members lose the role's permissions: see PATCH.
     await broadcastToServerMembers(serverId, "ACCESS_INVALIDATE", {
       server_id: serverId,

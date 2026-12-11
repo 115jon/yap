@@ -42,7 +42,6 @@
 // purged (its row stays for the site admin); the sweep tries it last.
 
 import { DELETED_USER_DISPLAY_NAME } from "@/lib/account-deletion";
-import { CacheKey } from "@/lib/cache";
 import { PROFILE_ASSET_PREFIX } from "@/lib/profile-assets";
 import { widgetAssetPrefix } from "@/lib/profile-board";
 import { ServiceError } from "@/lib/service-error";
@@ -105,9 +104,8 @@ interface DeletionRow {
   attempts: number;
 }
 
-/** What a route does after a service call: cache keys and broadcasts. */
+/** What a route does after a service call: broadcasts. */
 export interface DeletionEffects {
-  cacheKeysToInvalidate: string[];
   broadcasts: BroadcastDescriptor[];
 }
 
@@ -187,7 +185,6 @@ export async function requestAccountDeletion(
     return {
       status: statusOf(existing),
       serverIds: [],
-      cacheKeysToInvalidate: [],
       broadcasts: [],
     };
   }
@@ -278,11 +275,6 @@ export async function requestAccountDeletion(
       purging: false,
     },
     serverIds,
-    cacheKeysToInvalidate: [
-      CacheKey.userProfile(userId),
-      CacheKey.userServers(userId),
-      ...serverIds.map((id) => CacheKey.serverMembers(id)),
-    ],
     broadcasts: serverIds.flatMap((serverId): BroadcastDescriptor[] => [
       // Open member lists drop the account, and its old messages there
       // re-render as "Deleted user".
@@ -363,7 +355,6 @@ export async function restoreAccount(
     return {
       status: { status: "active" },
       serverIds: [],
-      cacheKeysToInvalidate: [],
       broadcasts: [],
     };
   }
@@ -487,11 +478,6 @@ export async function restoreAccount(
   return {
     status: { status: "active" },
     serverIds,
-    cacheKeysToInvalidate: [
-      CacheKey.userProfile(userId),
-      CacheKey.userServers(userId),
-      ...serverIds.map((id) => CacheKey.serverMembers(id)),
-    ],
     broadcasts: [
       ...(await Promise.all(
         serverIds.map((serverId) => memberAdded(db, serverId, userId, shown)),
