@@ -88,11 +88,23 @@ const vars = {
   REALTIME_ALLOWED_ORIGINS: "http://localhost:5173",
 };
 
+/**
+ * Pin the Worker to a cloud region (`<provider>:<region>`) next to Postgres.
+ * Off unless `YAP_PLACEMENT_REGION` is set: until hot reads move to Postgres,
+ * D1 paths are faster from the user's own colo. A region hint moves the
+ * Worker at once; `host`/`hostname` hints depend on probing the origin,
+ * which a locked-down origin does not answer.
+ */
+const placementRegion = Config.option(
+  Config.NonEmptyString("YAP_PLACEMENT_REGION"),
+);
+
 /** The Yap Worker: TanStack Start built by Vite, with its Durable Objects. */
 export const YapWorker = (data: Data) =>
   Effect.gen(function* () {
     const { stage } = yield* Alchemy.Stack;
     const secrets = yield* presentSecrets.pipe(Effect.orDie);
+    const region = yield* placementRegion.pipe(Effect.orDie);
     const web = yield* Cloudflare.Website.Vite("Web", {
       main: "custom-server-entry.ts",
       compatibility: COMPATIBILITY,
@@ -118,6 +130,10 @@ export const YapWorker = (data: Data) =>
       crons: CRONS,
       observability: OBSERVABILITY,
       domain: stageDomain(stage),
+      ...Option.match(region, {
+        onNone: () => ({}),
+        onSome: (value) => ({ placement: { region: value } }),
+      }),
       workersDev: true,
     });
 

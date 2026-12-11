@@ -28,8 +28,8 @@ export const POSTGRES_STACK = "YapPostgres";
 export const POSTGRES_STAGE = "prod";
 
 /** Connections Hyperdrive may open per config. */
-export const FRESH_CONNECTION_LIMIT = 20;
-export const CACHED_CONNECTION_LIMIT = 10;
+export const FRESH_CONNECTION_LIMIT = 40;
+export const CACHED_CONNECTION_LIMIT = 20;
 
 export const CACHED_MAX_AGE_SECONDS = 60;
 
