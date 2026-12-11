@@ -11,8 +11,8 @@
  * - `PG_CACHED` caches reads for up to a minute, for read-mostly queries.
  *
  * Hyperdrive pools connections, so there is no external pooler. Each config
- * keeps its own pool; together they stay well under `max_connections`, sized
- * for a small (2 vCPU) server. Clients use `prepare: false` (postgres.js).
+ * keeps its own pool; together they stay well under `max_connections`.
+ * Clients use `prepare: false` (postgres.js).
  *
  * This stack (`infra/postgres.run.ts`) owns the resources; the Worker stack
  * binds them by reference.
