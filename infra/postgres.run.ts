@@ -1,4 +1,4 @@
-// Postgres origin for Yap: tunnel, Access gate and Hyperdrive configs.
+// Postgres origin for Yap: the Hyperdrive configs in front of it.
 // Deploy: alchemy deploy -c infra/postgres.run.ts --stage prod
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Alchemy from "alchemy";
@@ -16,9 +16,8 @@ export default Alchemy.Stack(
         new Error(`The Postgres stack has one stage: ${POSTGRES_STAGE}.`),
       );
     }
-    const { tunnel, fresh, cached } = yield* YapPostgres;
+    const { fresh, cached } = yield* YapPostgres;
     return {
-      tunnelId: tunnel.tunnelId,
       hyperdriveId: fresh.hyperdriveId,
       cachedHyperdriveId: cached.hyperdriveId,
     };
