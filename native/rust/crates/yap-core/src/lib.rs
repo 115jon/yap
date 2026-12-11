@@ -46,6 +46,8 @@ pub mod runtime;
 pub mod search;
 pub mod settings;
 pub mod shell;
+#[cfg(feature = "runtime")]
+pub mod shrink;
 pub mod site_config;
 pub mod store;
 pub mod synth;

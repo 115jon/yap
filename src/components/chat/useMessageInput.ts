@@ -11,6 +11,7 @@ import {
   prefetchEmbeds,
 } from "@/lib/embed-prefetch";
 import { parseCustomEmojiToken } from "@/lib/emoji";
+import { compressImageForUpload } from "@/lib/image-compress";
 import {
   MAX_GIF_UPLOAD_BYTES,
   type GifPickerItem,
@@ -718,7 +719,9 @@ export function useMessageInput({
         }));
       }
 
-      for (const file of fits) {
+      for (const original of fits) {
+        // A JPEG or PNG over 2 MB goes up re-encoded, at most 2560 px.
+        const file = await compressImageForUpload(original);
         const tempId = crypto.randomUUID();
         const previewUrl =
           file.type.startsWith("image/") || file.type.startsWith("video/")

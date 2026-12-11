@@ -38,6 +38,7 @@ import {
 import { RateLimiter } from "./realtime/rate-limiter";
 import {
   consumeBackgroundTaskBatch,
+  pruneSettledMessagePostprocessingJobs,
   retryMessagePostprocessing,
   type BackgroundTaskEnvelope,
 } from "./src/lib/background-tasks";
@@ -464,6 +465,16 @@ export default {
           {
             name: "R2 cleanup retry",
             run: () => retryR2Cleanup(env.DB, env.BUCKET),
+          },
+          {
+            // Jobs that used up their attempts stay for a week, then go.
+            name: "Settled postprocessing job prune",
+            run: async () => {
+              const deleted = await pruneSettledMessagePostprocessingJobs(
+                env.DB,
+              );
+              console.info("Postprocessing jobs pruned", { deleted });
+            },
           },
         ],
       },

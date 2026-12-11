@@ -10,6 +10,9 @@ const cleanupStalePendingUploads = vi.hoisted(() =>
 const retryMessagePostprocessing = vi.hoisted(() =>
   vi.fn(async () => undefined),
 );
+const pruneSettledMessagePostprocessingJobs = vi.hoisted(() =>
+  vi.fn(async () => 0),
+);
 const runCollectiblesCatalogCron = vi.hoisted(() =>
   vi.fn(async () => ({
     source: "yapper" as const,
@@ -70,6 +73,7 @@ vi.mock("../../../realtime/partytracks-proxy", () => ({
 
 vi.mock("../../../src/lib/background-tasks", () => ({
   consumeBackgroundTaskBatch,
+  pruneSettledMessagePostprocessingJobs,
   retryMessagePostprocessing,
 }));
 
@@ -178,6 +182,7 @@ describe("custom server soundboard media rate limiting", () => {
     retryR2Cleanup.mockClear();
     retryMessagePostprocessing.mockClear();
     cleanupStalePendingUploads.mockClear();
+    pruneSettledMessagePostprocessingJobs.mockClear();
     const waitUntil = vi.fn();
     const env = { DB: {} } as Parameters<typeof server.scheduled>[1];
 
@@ -191,7 +196,24 @@ describe("custom server soundboard media rate limiting", () => {
     expect(retryR2Cleanup).toHaveBeenCalledWith(env.DB, undefined);
     expect(retryMessagePostprocessing).toHaveBeenCalledWith(env);
     expect(cleanupStalePendingUploads).toHaveBeenCalledWith(env.DB, undefined);
-    expect(waitUntil).toHaveBeenCalledTimes(4);
+    expect(waitUntil).toHaveBeenCalledTimes(5);
+  });
+
+  it("prunes settled postprocessing jobs on the 6-hour cron only", async () => {
+    pruneSettledMessagePostprocessingJobs.mockClear();
+    const env = { DB: {} } as Parameters<typeof server.scheduled>[1];
+    const run = async (cron: string) => {
+      const waitUntil = vi.fn();
+      await server.scheduled({ cron } as ScheduledController, env, {
+        waitUntil,
+      } as unknown as ExecutionContext);
+      await Promise.all(waitUntil.mock.calls.map(([work]) => work));
+    };
+
+    await run("17 * * * *");
+    expect(pruneSettledMessagePostprocessingJobs).not.toHaveBeenCalled();
+    await run("0 */6 * * *");
+    expect(pruneSettledMessagePostprocessingJobs).toHaveBeenCalledWith(env.DB);
   });
 
   it("runs the Deadlock stats sweep alone on its 10-minute cron", async () => {

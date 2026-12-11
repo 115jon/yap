@@ -4065,6 +4065,7 @@ name = "yap-core"
 version = "4.9.0"
 dependencies = [
  "futures-util",
+ "image",
  "keyring",
  "reqwest 0.13.5",
  "rusty-leveldb",

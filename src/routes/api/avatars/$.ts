@@ -7,6 +7,7 @@ import {
   getDB,
   requireAuth,
 } from "@/lib/api-helpers";
+import { avatarCacheControl } from "@/lib/avatar-cache";
 import { logger } from "@/lib/logger";
 import { safeParse } from "@/lib/schema";
 import { readJsonBody } from "@/lib/validate-body";
@@ -52,8 +53,9 @@ const GET = async ({ request, params }: any) => {
 
   const headers = new Headers();
   headers.set("Content-Type", contentType);
-  // Short cache since key is reused on update — rely on R2 ETag for revalidation
-  headers.set("Cache-Control", "public, max-age=0, must-revalidate");
+  // A per-upload URL never changes; the legacy `{userId}.ext` key is reused
+  // on update, so it revalidates by ETag (lib/avatar-cache).
+  headers.set("Cache-Control", avatarCacheControl(splatPath));
   headers.set("ETag", object.etag);
   // Security headers
   headers.set("X-Content-Type-Options", "nosniff");

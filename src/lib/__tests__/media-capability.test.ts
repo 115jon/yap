@@ -181,3 +181,61 @@ describe("media capabilities", () => {
     expect(isMediaCap(null)).toBe(false);
   });
 });
+
+describe("what a media capability scopes", () => {
+  const PHOTO = "https://yap.test/api/attachments/c1/a1/photo.jpg";
+
+  it("names one URL: the preview, the original and another attachment each need their own", () => {
+    const { url: preview } = signed(`${PHOTO}?w=640`);
+    const cap = capOf(preview);
+    const at = NOW + 1000;
+    expect(verifyMediaCap(cap, preview, SECRET, at).ok).toBe(true);
+    for (const other of [
+      PHOTO,
+      `${PHOTO}?w=1280`,
+      `${PHOTO}?w=640&x=1`,
+      "https://yap.test/api/attachments/c1/a2/photo.jpg?w=640",
+    ]) {
+      expect(verifyMediaCap(cap, new URL(other), SECRET, at)).toEqual({
+        ok: false,
+        reason: "signature",
+      });
+    }
+  });
+
+  it("is dead at its expiry and not before", () => {
+    const { grant, url } = signed();
+    const cap = capOf(url);
+    expect(verifyMediaCap(cap, url, SECRET, grant.expiresAt - 1).ok).toBe(true);
+    expect(verifyMediaCap(cap, url, SECRET, grant.expiresAt)).toEqual({
+      ok: false,
+      reason: "expired",
+    });
+  });
+
+  it("is bound to its user: another user's id on the same signature fails", () => {
+    const { url } = signed(ATTACHMENT, "user-1");
+    const [version, , expiry, signature] = capOf(url).split(".");
+    const forged = [
+      version,
+      btoa("user-2").replace(/=+$/, ""),
+      expiry,
+      signature,
+    ].join(".");
+    expect(verifyMediaCap(forged, url, SECRET, NOW + 1000).ok).toBe(false);
+  });
+
+  it("proves who is asking, not that they may read the channel: the client signs any path", () => {
+    // The grant key is the user's for every URL, so a cap for a channel the
+    // user is not in verifies. This is why the attachment route still checks
+    // channel membership and the attachment row for every cap.
+    const grant = issueMediaGrant(SECRET, "user-1", NOW);
+    const foreign = new URL(
+      "https://yap.test/api/attachments/not-my-channel/a9/x.png",
+    );
+    const signedForeign = withMediaCap(grant, foreign);
+    expect(
+      verifyMediaCap(capOf(signedForeign), signedForeign, SECRET, NOW + 1000),
+    ).toEqual({ ok: true, userId: "user-1", expiresAt: grant.expiresAt });
+  });
+});

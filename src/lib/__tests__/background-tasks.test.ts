@@ -18,6 +18,7 @@ import {
   consumeBackgroundTaskBatch,
   scheduleMessagePostprocessing,
   retryMessagePostprocessing,
+  pruneSettledMessagePostprocessingJobs,
   messagePostprocessingRetryDelayMs,
   type MessagePostprocessingTask,
   scheduleServerMemberCacheInvalidation,
@@ -753,5 +754,57 @@ describe("background task queue", () => {
       sql.includes("ON CONFLICT(message_id, revision) DO UPDATE SET"),
     );
     expect(upsert?.args[3]).toBe(3);
+  });
+});
+
+describe("pruneSettledMessagePostprocessingJobs", () => {
+  function pruneDb(changesPerCall: number[]) {
+    const calls: Array<{ sql: string; args: unknown[] }> = [];
+    const db = {
+      prepare(sql: string) {
+        return {
+          bind: (...args: unknown[]) => ({
+            run: async () => {
+              calls.push({ sql, args });
+              return { meta: { changes: changesPerCall.shift() ?? 0 } };
+            },
+          }),
+        };
+      },
+    } as unknown as D1Database;
+    return { db, calls };
+  }
+
+  const NOW = Date.UTC(2026, 11, 11, 12, 0, 0);
+
+  it("deletes only jobs out of attempts and older than 7 days", async () => {
+    const { db, calls } = pruneDb([3]);
+    const deleted = await pruneSettledMessagePostprocessingJobs(db, NOW);
+
+    expect(deleted).toBe(3);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].sql).toContain("DELETE FROM message_postprocessing_jobs");
+    expect(calls[0].sql).toContain("attempts >= ?");
+    expect(calls[0].sql).toContain("created_at < ?");
+    // attempts cap, the cutoff in SQLite's datetime format, the chunk size.
+    expect(calls[0].args).toEqual([10, "2026-12-04 12:00:00", 500]);
+  });
+
+  it("keeps going while chunks come back full, then stops", async () => {
+    const { db, calls } = pruneDb([500, 500, 12]);
+    expect(await pruneSettledMessagePostprocessingJobs(db, NOW)).toBe(1012);
+    expect(calls).toHaveLength(3);
+  });
+
+  it("stops at the per-run chunk limit", async () => {
+    const { db, calls } = pruneDb(new Array(50).fill(500));
+    expect(await pruneSettledMessagePostprocessingJobs(db, NOW)).toBe(20 * 500);
+    expect(calls).toHaveLength(20);
+  });
+
+  it("does nothing more after an empty first chunk", async () => {
+    const { db, calls } = pruneDb([0]);
+    expect(await pruneSettledMessagePostprocessingJobs(db, NOW)).toBe(0);
+    expect(calls).toHaveLength(1);
   });
 });

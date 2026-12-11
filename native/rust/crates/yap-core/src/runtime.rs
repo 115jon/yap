@@ -1164,6 +1164,31 @@ async fn upload_attachment(
         .await
         .map_err(|error| crate::api::ApiError::Network(error.to_string()))?;
     let size = meta.len();
+    // A big JPEG or PNG goes up re-encoded (src/shrink.rs), as one request
+    // from memory; anything it cannot or need not shrink goes on as it is.
+    if crate::shrink::is_candidate(&job.content_type, size) {
+        check_size(&job.path, job.limit).await?;
+        let (path, name, content_type) =
+            (job.path.clone(), job.name.clone(), job.content_type.clone());
+        let shrunk =
+            tokio::task::spawn_blocking(move || crate::shrink::shrink(&path, &name, &content_type))
+                .await
+                .ok()
+                .flatten();
+        if let Some(shrunk) = shrunk {
+            let target = format!("/api/channels/{}/messages/upload", job.channel_id);
+            return upload_bytes(
+                &job.api,
+                &target,
+                shrunk.bytes,
+                shrunk.name,
+                shrunk.content_type.to_owned(),
+                job.id,
+                inbox,
+            )
+            .await;
+        }
+    }
     if !crate::limits::uses_multipart(size) {
         let cap = job.limit.min(crate::limits::WORKER_UPLOAD_CAP);
         let target = format!("/api/channels/{}/messages/upload", job.channel_id);
@@ -1256,7 +1281,6 @@ async fn upload(
     cap: u64,
     inbox: &UnboundedSender<Input>,
 ) -> Result<Value, crate::api::ApiError> {
-    use futures_util::StreamExt;
     check_size(&path, cap).await?;
     let read = tokio::task::spawn_blocking(move || std::fs::read(path)).await;
     let bytes = match read {
@@ -1264,6 +1288,21 @@ async fn upload(
         Ok(Err(error)) => return Err(crate::api::ApiError::Network(error.to_string())),
         Err(error) => return Err(crate::api::ApiError::Network(error.to_string())),
     };
+    upload_bytes(api, target, bytes, name, content_type, id, inbox).await
+}
+
+/// Posts `bytes` as multipart `file`, reporting the bytes handed to the
+/// connection as they go.
+async fn upload_bytes(
+    api: &Api,
+    target: &str,
+    bytes: Vec<u8>,
+    name: String,
+    content_type: String,
+    id: RequestId,
+    inbox: &UnboundedSender<Input>,
+) -> Result<Value, crate::api::ApiError> {
+    use futures_util::StreamExt;
     let total = bytes.len() as u64;
     let chunks: Vec<Vec<u8>> = bytes.chunks(UPLOAD_CHUNK).map(<[u8]>::to_vec).collect();
     let progress = inbox.clone();
