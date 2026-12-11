@@ -10,7 +10,10 @@
 //   dms            GET /api/dms
 //   friends        GET /api/friends
 //   notifySettings GET /api/notification-settings
-//   active         the open server: channels (GET /api/servers/:id/channels),
+//   channelsByServer  server id -> the body of GET /api/servers/:id/channels,
+//                  for every server the caller is in (a server whose tree is
+//                  empty to them is left out, so a client asks for it itself)
+//   active         the open server: channels (the same tree as above),
 //                  members (.../members) and the newest page of one text
 //                  channel (GET /api/channels/:id/messages), when there is one
 //
@@ -48,6 +51,9 @@ const PAGE_LIMIT = 50;
 const NOTIFICATION_LIMIT = 100;
 
 type Channels = Awaited<ReturnType<typeof fetchVisibleChannels>>;
+
+/** Each server's tree, already started, by server id. */
+type Trees = ReadonlyMap<string, Promise<Channels>>;
 
 /**
  * The first text channel in the order clients show the tree: by category
@@ -87,11 +93,26 @@ export function firstTextChannel(channels: Channels): string | undefined {
     .sort(compare)[0]?.id;
 }
 
+/**
+ * The trees by server id. A tree with no visible channel is left out: it is
+ * what a server the caller has left (the server list is cached) reads as,
+ * and it must not hand out that server's categories.
+ */
+async function visibleTrees(trees: Trees): Promise<Record<string, Channels>> {
+  const entries = await Promise.all(
+    [...trees].map(async ([id, tree]) => [id, await tree] as const),
+  );
+  return Object.fromEntries(
+    entries.filter(([, tree]) => tree.channels.length > 0),
+  );
+}
+
 /** The open server's tree, members and newest page; undefined when none opens. */
 async function loadActive(
   db: D1Database,
   userId: string,
   servers: ReadonlyArray<Record<string, unknown>>,
+  trees: Trees,
   wantedServer: string | null,
   wantedChannel: string | null,
 ) {
@@ -103,9 +124,11 @@ async function loadActive(
 
   // The server list is cached; membership is read for real before anything
   // only members may see (the members list) goes out.
+  const tree = trees.get(serverId);
+  if (tree === undefined) return undefined;
   const [member, channels] = await Promise.all([
     isServerMember(db, serverId, userId),
-    fetchVisibleChannels(db, serverId, userId),
+    tree,
   ]);
   if (!member) return undefined;
 
@@ -155,9 +178,19 @@ const bootstrap = Effect.fn("bootstrap.get")(function* (request: Request) {
 
   const outcome = yield* service(async () => {
     // Everything that does not wait on anything else starts at once; the
-    // open server follows the server list and runs alongside the rest.
+    // trees and the open server follow the server list and run alongside
+    // the rest.
     const servers = fetchUserServers(db, userId);
-    const [me, rest, active] = await Promise.all([
+    const trees = servers.then((list): Trees => {
+      const started = new Map<string, Promise<Channels>>();
+      for (const server of list) {
+        if (typeof server.id === "string") {
+          started.set(server.id, fetchVisibleChannels(db, server.id, userId));
+        }
+      }
+      return started;
+    });
+    const [me, rest, channelsByServer, active] = await Promise.all([
       readMe(request, db, userId),
       Promise.all([
         servers,
@@ -170,11 +203,12 @@ const bootstrap = Effect.fn("bootstrap.get")(function* (request: Request) {
         listRelationships(db, userId),
         listNotificationSettings(db, userId),
       ]),
-      servers.then((list) =>
-        loadActive(db, userId, list, wantedServer, wantedChannel),
+      trees.then(visibleTrees),
+      Promise.all([servers, trees]).then(([list, started]) =>
+        loadActive(db, userId, list, started, wantedServer, wantedChannel),
       ),
     ]);
-    return { me, rest, active };
+    return { me, rest, channelsByServer, active };
   });
 
   // No profile (sign-ups paused, nothing to sync): the answer `/api/users/me`
@@ -191,6 +225,7 @@ const bootstrap = Effect.fn("bootstrap.get")(function* (request: Request) {
     dms,
     friends,
     notifySettings: { settings, server_time: new Date().toISOString() },
+    channelsByServer: outcome.channelsByServer,
     ...(outcome.active ? { active: outcome.active } : {}),
   });
 });

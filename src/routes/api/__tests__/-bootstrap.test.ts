@@ -83,6 +83,7 @@ const CHANNELS = {
 interface BootBody {
   notifySettings: { server_time: unknown };
   servers: unknown[];
+  channelsByServer: Record<string, unknown>;
   active?: {
     serverId: string;
     channelId: string | null;
@@ -139,6 +140,7 @@ describe("GET /api/bootstrap", () => {
       dms: [{ id: "dm-1" }],
       friends: [{ type: 1 }],
       notifySettings: { settings: [] },
+      channelsByServer: { "srv-1": CHANNELS, "srv-2": CHANNELS },
       active: {
         serverId: "srv-1",
         channelId: "first",
@@ -197,6 +199,40 @@ describe("GET /api/bootstrap", () => {
     expect(lookup).toHaveBeenCalledTimes(1);
   });
 
+  it("answers every server's tree, reading each once", async () => {
+    const trees: Record<string, unknown> = {
+      "srv-1": CHANNELS,
+      "srv-2": { categories: [], channels: [CHANNELS.channels[2]] },
+    };
+    mocks.fetchVisibleChannels.mockImplementation(
+      async (_db: unknown, serverId: string) => trees[serverId],
+    );
+
+    const res = await routes().GET({ request: request("?server=srv-2") });
+
+    const body = await bodyOf(res);
+    expect(body.channelsByServer).toEqual(trees);
+    expect(body.active?.serverId).toBe("srv-2");
+    expect(
+      mocks.fetchVisibleChannels.mock.calls.map((c) => c[1]).sort(),
+    ).toEqual(["srv-1", "srv-2"]);
+  });
+
+  it("leaves a server with no visible channel out of channelsByServer", async () => {
+    mocks.fetchVisibleChannels.mockImplementation(
+      async (_db: unknown, serverId: string) =>
+        serverId === "srv-2"
+          ? { categories: [{ id: "x" }], channels: [] }
+          : CHANNELS,
+    );
+
+    const res = await routes().GET({ request: request() });
+
+    expect(Object.keys((await bodyOf(res)).channelsByServer)).toEqual([
+      "srv-1",
+    ]);
+  });
+
   it("opens the server named by ?server= and the channel named by ?channel=", async () => {
     const res = await routes().GET({
       request: request("?server=srv-2&channel=second"),
@@ -247,6 +283,7 @@ describe("GET /api/bootstrap", () => {
     const body = await bodyOf(res);
     expect(body.active).toBeUndefined();
     expect(body.servers).toEqual([]);
+    expect(body.channelsByServer).toEqual({});
     expect(mocks.fetchVisibleChannels).not.toHaveBeenCalled();
   });
 
