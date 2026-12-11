@@ -164,18 +164,15 @@ pub(crate) fn client() -> &'static reqwest::Client {
     CLIENT.get_or_init(|| {
         // Installs the process's crypto provider, as the core's client does.
         drop(crate::platform::http_client());
-        let roots = rustls::RootCertStore {
-            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-        };
-        let mut tls = rustls::ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        tls.alpn_protocols = vec![b"http/1.1".to_vec()];
         reqwest::Client::builder()
-            .use_preconfigured_tls(tls)
+            .use_preconfigured_tls(crate::platform::tls_config())
             .user_agent(concat!("YapMobile/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(Duration::from_secs(20))
+            .pool_idle_timeout(Duration::from_secs(90))
+            .tcp_keepalive(Duration::from_secs(30))
+            .http2_keep_alive_interval(Duration::from_secs(20))
+            .http2_keep_alive_while_idle(true)
             .build()
             .expect("media HTTP client")
     })

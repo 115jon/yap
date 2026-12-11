@@ -254,6 +254,12 @@ pub fn http_client() -> reqwest::Result<Client> {
         .user_agent(concat!("YapNative/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(std::time::Duration::from_secs(10))
         .timeout(std::time::Duration::from_secs(30))
+        // One h2 connection serves the boot fan-out and later calls; the
+        // pings keep it alive through NATs while the app sits idle.
+        .pool_idle_timeout(std::time::Duration::from_secs(90))
+        .tcp_keepalive(std::time::Duration::from_secs(30))
+        .http2_keep_alive_interval(std::time::Duration::from_secs(20))
+        .http2_keep_alive_while_idle(true)
         .build()
 }
 

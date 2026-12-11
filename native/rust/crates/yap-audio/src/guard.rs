@@ -132,6 +132,10 @@ impl Resolve for PublicResolver {
 pub(crate) fn public_client_builder() -> reqwest::ClientBuilder {
     crate::client_setup(reqwest::Client::builder())
         .connect_timeout(Duration::from_secs(10))
+        .pool_idle_timeout(Duration::from_secs(90))
+        .tcp_keepalive(Duration::from_secs(30))
+        .http2_keep_alive_interval(Duration::from_secs(20))
+        .http2_keep_alive_while_idle(true)
         .dns_resolver(PublicResolver)
         .redirect(public_redirect_policy())
 }
