@@ -136,11 +136,12 @@ impl ApiError {
     }
 
     /// `GET /api/bootstrap` is not served here: a 405, or a 404 that is
-    /// not the route's own JSON answer (a refusal says why in `error`), or
-    /// a 200 that is not the bundle (a page for an unknown route).
+    /// not the route's own JSON answer (a refusal says why in `error`).
+    /// Any other failure (a body that does not decode, a 5xx, the network)
+    /// is a bad moment, not a missing route, so it is not remembered.
     pub fn is_bootstrap_unsupported(&self) -> bool {
         match self {
-            Self::Http { status: 405, .. } | Self::Decode(_) => true,
+            Self::Http { status: 405, .. } => true,
             Self::Http {
                 status: 404,
                 message,
@@ -601,22 +602,52 @@ pub const BOOTSTRAP_UNSUPPORTED_FOR: std::time::Duration = std::time::Duration::
 
 /// Remembers, until `BOOTSTRAP_UNSUPPORTED_FOR` passes, that the server
 /// does not serve `/api/bootstrap`, so each launch in the window goes
-/// straight to the individual reads.
+/// straight to the individual reads. The memory belongs to one API base and
+/// one session: [`Unsupported::reset`] drops it when the session changes,
+/// and a different base never matches it.
 #[derive(Debug, Default)]
-pub struct Unsupported(std::sync::Mutex<Option<std::time::Instant>>);
+pub struct Unsupported(std::sync::Mutex<Memory>);
+
+#[derive(Debug, Default)]
+struct Memory {
+    /// Bumped by every reset, so an answer that was in flight across a
+    /// session change cannot be remembered into the new one.
+    epoch: u64,
+    seen: Option<(std::time::Instant, String)>,
+}
 
 impl Unsupported {
-    pub fn remember(&self, now: std::time::Instant) {
-        if let Ok(mut at) = self.0.lock() {
-            *at = Some(now);
+    /// The session the next [`Self::remember`] belongs to.
+    pub fn epoch(&self) -> u64 {
+        self.0.lock().map_or(0, |memory| memory.epoch)
+    }
+
+    /// Notes that `base` does not serve it, for the session of `epoch`.
+    pub fn remember(&self, base: &str, epoch: u64, now: std::time::Instant) {
+        if let Ok(mut memory) = self.0.lock() {
+            if memory.epoch == epoch {
+                memory.seen = Some((now, base.to_owned()));
+            }
         }
     }
 
-    pub fn is_remembered(&self, now: std::time::Instant) -> bool {
-        self.0.lock().ok().and_then(|at| *at).is_some_and(|at| {
-            now.checked_duration_since(at)
-                .is_none_or(|age| age < BOOTSTRAP_UNSUPPORTED_FOR)
+    pub fn is_remembered(&self, base: &str, now: std::time::Instant) -> bool {
+        self.0.lock().is_ok_and(|memory| {
+            memory.seen.as_ref().is_some_and(|(at, seen)| {
+                seen == base
+                    && now
+                        .checked_duration_since(*at)
+                        .is_none_or(|age| age < BOOTSTRAP_UNSUPPORTED_FOR)
+            })
         })
+    }
+
+    /// Forgets it: the session changed, so the server is asked again.
+    pub fn reset(&self) {
+        if let Ok(mut memory) = self.0.lock() {
+            memory.epoch += 1;
+            memory.seen = None;
+        }
     }
 }
 
@@ -634,22 +665,55 @@ mod tests {
         };
         assert!(http(404, "request failed").is_bootstrap_unsupported());
         assert!(http(405, "request failed").is_bootstrap_unsupported());
-        assert!(ApiError::Decode("bootstrap: not a JSON object".into()).is_bootstrap_unsupported());
         // The route's own answers: its profile read said there is none.
         assert!(!http(404, "User profile not found.").is_bootstrap_unsupported());
         assert!(!http(500, "request failed").is_bootstrap_unsupported());
         assert!(!ApiError::Unauthorized.is_bootstrap_unsupported());
         assert!(!ApiError::Network("dns error".into()).is_bootstrap_unsupported());
+        // A body that does not decode is a bad answer, not a missing route.
+        assert!(
+            !ApiError::Decode("bootstrap: not a JSON object".into()).is_bootstrap_unsupported()
+        );
     }
+
+    const API: &str = "https://api.test";
 
     #[test]
     fn unsupported_should_be_remembered_for_thirty_minutes() {
         let memory = Unsupported::default();
         let start = Instant::now();
-        assert!(!memory.is_remembered(start));
-        memory.remember(start);
-        assert!(memory.is_remembered(start + Duration::from_secs(29 * 60)));
-        assert!(!memory.is_remembered(start + BOOTSTRAP_UNSUPPORTED_FOR));
+        assert!(!memory.is_remembered(API, start));
+        memory.remember(API, memory.epoch(), start);
+        assert!(memory.is_remembered(API, start + Duration::from_secs(29 * 60)));
+        assert!(!memory.is_remembered(API, start + BOOTSTRAP_UNSUPPORTED_FOR));
+    }
+
+    #[test]
+    fn unsupported_should_be_forgotten_when_the_session_changes() {
+        let memory = Unsupported::default();
+        let now = Instant::now();
+        memory.remember(API, memory.epoch(), now);
+        memory.reset();
+        assert!(!memory.is_remembered(API, now));
+    }
+
+    #[test]
+    fn unsupported_should_not_carry_over_to_another_api_base() {
+        let memory = Unsupported::default();
+        let now = Instant::now();
+        memory.remember(API, memory.epoch(), now);
+        assert!(!memory.is_remembered("https://other.test", now));
+        assert!(memory.is_remembered(API, now));
+    }
+
+    #[test]
+    fn unsupported_should_ignore_an_answer_that_outlived_its_session() {
+        let memory = Unsupported::default();
+        let now = Instant::now();
+        let asked_in = memory.epoch();
+        memory.reset();
+        memory.remember(API, asked_in, now);
+        assert!(!memory.is_remembered(API, now));
     }
 
     const BASE: &str = "https://yap.test";
