@@ -16,6 +16,7 @@ import {
   type KovaIdentity,
   type SessionHeaders,
 } from "@/server/kova-auth";
+import { RequestTiming, type TimingCollector } from "@/server/timing";
 
 export type { KovaAuthSession, KovaAuthUser } from "@/server/kova-auth";
 
@@ -35,6 +36,7 @@ function settle(
     Unauthenticated | AuthUnavailable,
     KovaAuth
   >,
+  timing?: TimingCollector,
 ): Promise<KovaSessionCheck> {
   return Effect.runPromise(
     lookup.pipe(
@@ -53,6 +55,9 @@ function settle(
           }),
       }),
       Effect.provide(KovaAuth.layer),
+      // The request's timing, when it has one: the `kova` segment.
+      (effect) =>
+        timing ? Effect.provideService(effect, RequestTiming, timing) : effect,
     ),
   );
 }
@@ -93,8 +98,9 @@ export async function checkKovaAuthSession(
 /** The full check `requireAuth` makes: request headers, then the bearer alone. */
 export async function checkCredentials(
   credentials: Credentials,
+  timing?: TimingCollector,
 ): Promise<KovaSessionCheck> {
-  return settle(authenticate(credentials));
+  return settle(authenticate(credentials), timing);
 }
 
 /** The session, or null when there is none or Kova could not be reached. */

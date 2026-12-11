@@ -1,0 +1,390 @@
+import { Effect } from "effect";
+import { describe, expect, it, vi } from "vitest";
+
+import { AuthUnavailable, Unauthenticated } from "@/server/errors";
+import {
+  authenticate,
+  KovaAuth,
+  type Credentials,
+  type KovaOptions,
+} from "@/server/kova-auth";
+import {
+  createSessionCache,
+  hashCredentials,
+  KOVA_SESSION_CACHE_MAX_ENTRIES,
+  KOVA_SESSION_CACHE_TTL_S,
+  type SessionCacheDeps,
+} from "@/server/kova-session-cache";
+
+const SIGNED_IN = {
+  user: { id: "user-1" },
+  session: { id: "session-1" },
+};
+
+const bearer: Credentials = {
+  authorization: "Bearer secret-token-1",
+  cookie: null,
+};
+
+const cookieOnly: Credentials = {
+  authorization: null,
+  cookie: "kova.session=abc",
+};
+
+/** A Cache API stand-in: a map by URL. Shared between caches to model a colo. */
+function fakeEdge() {
+  const store = new Map<string, Response>();
+  const edge = {
+    match: async (url: string) => store.get(url)?.clone(),
+    put: async (url: string, response: Response) => {
+      store.set(url, response);
+    },
+    delete: async (url: string) => store.delete(url),
+  } as unknown as Cache;
+  return { edge, store };
+}
+
+function fakeWorld() {
+  const clock = { ms: 1_000_000 };
+  const { edge, store } = fakeEdge();
+  const kv = new Map<string, unknown>();
+  const deps: Partial<SessionCacheDeps> = {
+    now: () => clock.ms,
+    edge: () => edge,
+    kvGet: async (key) => (kv.get(key) as never) ?? null,
+    kvSet: async (key, value) => {
+      kv.set(key, value);
+    },
+  };
+  return { clock, store, kv, deps };
+}
+
+/** A fake Kova: answers each call in turn, the last one forever. */
+function fakeKova(...answers: Array<Response | Error>) {
+  let calls = 0;
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => {
+    const answer = answers[Math.min(calls++, answers.length - 1)];
+    if (answer instanceof Error) throw answer;
+    return answer.clone();
+  });
+  const options: KovaOptions = {
+    url: "https://kova.test",
+    publishableKey: "pk_test",
+    timeout: "1 second",
+    fetch,
+  };
+  return { fetch, options };
+}
+
+function lookup(
+  options: KovaOptions,
+  cache: ReturnType<typeof createSessionCache>,
+  credentials: Credentials = bearer,
+) {
+  return Effect.runPromise(
+    authenticate(credentials).pipe(
+      Effect.map((identity) => ({ ok: true as const, identity })),
+      Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+      Effect.provide(KovaAuth.layerWith(options, { cached: cache })),
+    ),
+  );
+}
+
+describe("session cache", () => {
+  it("answers a repeat lookup without asking Kova", async () => {
+    const world = fakeWorld();
+    const kova = fakeKova(Response.json(SIGNED_IN));
+    const cache = createSessionCache(world.deps);
+
+    const first = await lookup(kova.options, cache);
+    const second = await lookup(kova.options, cache);
+
+    expect(first).toMatchObject({ ok: true, identity: SIGNED_IN });
+    expect(second).toMatchObject({ ok: true, identity: SIGNED_IN });
+    expect(kova.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("stays uncached unless asked", async () => {
+    const kova = fakeKova(Response.json(SIGNED_IN));
+    const run = () =>
+      Effect.runPromise(
+        authenticate(bearer).pipe(
+          Effect.provide(KovaAuth.layerWith(kova.options)),
+        ),
+      );
+
+    await run();
+    await run();
+
+    expect(kova.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps keys apart by credentials", async () => {
+    const world = fakeWorld();
+    const kova = fakeKova(Response.json(SIGNED_IN));
+    const cache = createSessionCache(world.deps);
+
+    await lookup(kova.options, cache, bearer);
+    await lookup(kova.options, cache, {
+      authorization: "Bearer other",
+      cookie: null,
+    });
+
+    expect(kova.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("serves another isolate's entry from the colo cache", async () => {
+    const world = fakeWorld();
+    const kova = fakeKova(Response.json(SIGNED_IN));
+
+    await lookup(kova.options, createSessionCache(world.deps));
+    // A new isolate: empty memory, the same Cache API and KV.
+    const other = await lookup(kova.options, createSessionCache(world.deps));
+
+    expect(other).toMatchObject({ ok: true, identity: SIGNED_IN });
+    expect(kova.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("stores the identity under a hash, never under the token", async () => {
+    const world = fakeWorld();
+    const kova = fakeKova(Response.json(SIGNED_IN));
+
+    await lookup(kova.options, createSessionCache(world.deps));
+
+    const hash = await hashCredentials(bearer);
+    expect(hash).toMatch(/^[0-9a-f]{64}$/);
+    const [url] = [...world.store.keys()];
+    expect(url).toBe(`https://kova-session-cache.internal/${hash}`);
+    expect(url).not.toContain("secret-token-1");
+    const stored = world.store.get(url);
+    expect(stored?.headers.get("cache-control")).toBe(
+      `max-age=${KOVA_SESSION_CACHE_TTL_S}`,
+    );
+  });
+
+  it("hashes authorization + newline + cookie", async () => {
+    const expected = new Uint8Array(
+      await crypto.subtle.digest(
+        "SHA-256",
+        new TextEncoder().encode("Bearer t\nkova.session=abc"),
+      ),
+    );
+    await expect(
+      hashCredentials({
+        authorization: "Bearer t",
+        cookie: "kova.session=abc",
+      }),
+    ).resolves.toBe(
+      Array.from(expected, (b) => b.toString(16).padStart(2, "0")).join(""),
+    );
+  });
+
+  describe("expiry", () => {
+    it("asks Kova again once the entry is older than the TTL", async () => {
+      const world = fakeWorld();
+      const kova = fakeKova(Response.json(SIGNED_IN));
+      const cache = createSessionCache(world.deps);
+
+      await lookup(kova.options, cache);
+      world.clock.ms += (KOVA_SESSION_CACHE_TTL_S - 1) * 1000;
+      await lookup(kova.options, cache);
+      expect(kova.fetch).toHaveBeenCalledTimes(1);
+
+      world.clock.ms += 2000;
+      await lookup(kova.options, cache);
+      expect(kova.fetch).toHaveBeenCalledTimes(2);
+    });
+
+    it("ignores an expired colo entry even if the cache still holds it", async () => {
+      const world = fakeWorld();
+      const kova = fakeKova(Response.json(SIGNED_IN));
+
+      await lookup(kova.options, createSessionCache(world.deps));
+      world.clock.ms += (KOVA_SESSION_CACHE_TTL_S + 1) * 1000;
+      await lookup(kova.options, createSessionCache(world.deps));
+
+      expect(kova.fetch).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe("failures", () => {
+    it("never caches Unauthenticated", async () => {
+      const world = fakeWorld();
+      const kova = fakeKova(
+        new Response("no", { status: 401 }),
+        Response.json(SIGNED_IN),
+      );
+      const cache = createSessionCache(world.deps);
+
+      const first = await lookup(kova.options, cache, cookieOnly);
+      const second = await lookup(kova.options, cache, cookieOnly);
+
+      expect(!first.ok && first.error).toBeInstanceOf(Unauthenticated);
+      expect(second).toMatchObject({ ok: true });
+      expect(kova.fetch).toHaveBeenCalledTimes(2);
+    });
+
+    it("never caches AuthUnavailable", async () => {
+      const world = fakeWorld();
+      const kova = fakeKova(
+        new Response("down", { status: 503 }),
+        new TypeError("fetch failed"),
+        Response.json(SIGNED_IN),
+      );
+      const cache = createSessionCache(world.deps);
+
+      const first = await lookup(kova.options, cache, cookieOnly);
+      const second = await lookup(kova.options, cache, cookieOnly);
+      const third = await lookup(kova.options, cache, cookieOnly);
+
+      expect(!first.ok && first.error).toBeInstanceOf(AuthUnavailable);
+      expect(!second.ok && second.error).toBeInstanceOf(AuthUnavailable);
+      expect(third).toMatchObject({ ok: true });
+      expect(kova.fetch).toHaveBeenCalledTimes(3);
+      expect(world.store.size).toBe(1);
+    });
+
+    it("does not ask Kova or the cache without credentials", async () => {
+      const world = fakeWorld();
+      const kova = fakeKova(Response.json(SIGNED_IN));
+
+      const result = await lookup(
+        kova.options,
+        createSessionCache(world.deps),
+        { authorization: null, cookie: null },
+      );
+
+      expect(!result.ok && result.error).toBeInstanceOf(Unauthenticated);
+      expect(kova.fetch).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("eviction", () => {
+    it("evictSession drops both layers", async () => {
+      const world = fakeWorld();
+      const kova = fakeKova(Response.json(SIGNED_IN));
+      const cache = createSessionCache(world.deps);
+
+      await lookup(kova.options, cache);
+      await cache.evict(await hashCredentials(bearer));
+      expect(world.store.size).toBe(0);
+
+      await lookup(kova.options, cache);
+      expect(kova.fetch).toHaveBeenCalledTimes(2);
+    });
+
+    it("revokeSession refuses this isolate's cached identity", async () => {
+      const world = fakeWorld();
+      const kova = fakeKova(Response.json(SIGNED_IN));
+      const cache = createSessionCache(world.deps);
+
+      await lookup(kova.options, cache);
+      world.clock.ms += 10;
+      await cache.revokeSession("session-1");
+      await lookup(kova.options, cache);
+
+      expect(kova.fetch).toHaveBeenCalledTimes(2);
+      expect([...world.kv.keys()]).toEqual(["kova-revoked:session:session-1"]);
+    });
+
+    it("revokeSession reaches another isolate through KV", async () => {
+      const world = fakeWorld();
+      const kova = fakeKova(Response.json(SIGNED_IN));
+
+      await lookup(kova.options, createSessionCache(world.deps));
+      world.clock.ms += 10;
+      await createSessionCache(world.deps).revokeSession("session-1");
+      // A third isolate, empty memory: the colo cache entry is refused.
+      await lookup(kova.options, createSessionCache(world.deps));
+
+      expect(kova.fetch).toHaveBeenCalledTimes(2);
+    });
+
+    it("trusts an identity Kova gave after the revocation", async () => {
+      const world = fakeWorld();
+      const kova = fakeKova(Response.json(SIGNED_IN));
+      const cache = createSessionCache(world.deps);
+
+      await cache.revokeSession("session-1");
+      world.clock.ms += 10;
+      await lookup(kova.options, cache);
+      await lookup(kova.options, cache);
+
+      expect(kova.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it("revokeUser refuses every session of the user but the one kept", async () => {
+      const world = fakeWorld();
+      const cache = createSessionCache(world.deps);
+      const mine = await hashCredentials(bearer);
+      const theirs = await hashCredentials({
+        authorization: "Bearer phone",
+        cookie: null,
+      });
+
+      await cache.set(mine, SIGNED_IN);
+      await cache.set(theirs, {
+        user: { id: "user-1" },
+        session: { id: "session-2" },
+      });
+      world.clock.ms += 10;
+      await cache.revokeUser("user-1", "session-1");
+
+      expect(await cache.get(mine)).toMatchObject({
+        session: { id: "session-1" },
+      });
+      expect(await cache.get(theirs)).toBeNull();
+      // Another isolate reading the colo cache refuses it too.
+      const elsewhere = createSessionCache(world.deps);
+      expect(await elsewhere.get(theirs)).toBeNull();
+      expect(await elsewhere.get(mine)).toMatchObject({
+        session: { id: "session-1" },
+      });
+    });
+
+    it("revokeUser with no exception refuses all of them", async () => {
+      const world = fakeWorld();
+      const cache = createSessionCache(world.deps);
+      const hash = await hashCredentials(bearer);
+
+      await cache.set(hash, { user: { id: "user-1" }, session: {} });
+      world.clock.ms += 10;
+      await cache.revokeUser("user-1");
+
+      expect(await cache.get(hash)).toBeNull();
+      expect(await createSessionCache(world.deps).get(hash)).toBeNull();
+    });
+  });
+
+  it("keeps at most the cap, dropping the least recently used", async () => {
+    const cache = createSessionCache({
+      now: () => 1,
+      edge: () => null,
+      kvGet: async () => null,
+      kvSet: async () => undefined,
+    });
+
+    await cache.set("first", SIGNED_IN);
+    for (let i = 0; i < KOVA_SESSION_CACHE_MAX_ENTRIES - 1; i += 1) {
+      await cache.set(`key-${i}`, SIGNED_IN);
+    }
+    // Reading `first` makes it the most recent: the next one in goes after key-0.
+    expect(await cache.get("first")).not.toBeNull();
+    await cache.set("one-more", SIGNED_IN);
+
+    expect(await cache.get("key-0")).toBeNull();
+    expect(await cache.get("first")).not.toBeNull();
+    expect(await cache.get("one-more")).not.toBeNull();
+  });
+
+  it("hands each caller its own copy", async () => {
+    const world = fakeWorld();
+    const cache = createSessionCache(world.deps);
+    await cache.set("k", { user: { id: "u" }, session: { id: "s" } });
+
+    const first = await cache.get("k");
+    if (first) first.user.id = "mutated";
+
+    expect(await cache.get("k")).toMatchObject({ user: { id: "u" } });
+  });
+});
