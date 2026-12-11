@@ -3,7 +3,7 @@
 // for a web sign-in, the app's HTTP client's for a device sign-in (the Qt
 // apps send `YapNative/<version>` and `YapMobile/<version>`, see
 // native/rust/crates/yap-core/src/api.rs and
-// native/mobile/rust/src/platform.rs). When Kova also stores what the
+// native/rust/crates/yap-android/src/platform.rs). When Kova also stores what the
 // device sign-in reported (platform, hostname), that wins over the guess.
 //
 // The shape is the one the clients already read (`deviceType`,

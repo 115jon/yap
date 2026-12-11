@@ -27,7 +27,7 @@
 //   push           FCM's token for the core, a notification's tap, Reply and
 //                  Mark as read, the conversation on screen (its pushes stay
 //                  quiet) and the notification permission (cpp/push.cpp,
-//                  android/src/dev/yap/qtproto/push)
+//                  android-common/src/dev/yap/qtproto/push)
 //   links          the web's invite and chat links and yap:// links the
 //                  app was opened with, held until the QML takes them
 //                  (cpp/links.cpp, android/src/dev/yap/qtproto/LinkShim)

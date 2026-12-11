@@ -1,5 +1,5 @@
 //! A Rust panic's message, kept for the next launch's crash report
-//! (android/src/dev/yap/qtproto/crash/CrashReports.java). Android's exit
+//! (native/android-common/src/dev/yap/qtproto/crash/CrashReports.java). Android's exit
 //! record says the process died of SIGABRT; this file says why. The hook
 //! writes `rust-<pid>.txt` into the crash folder the activity named in
 //! `YAP_CRASH_DIR` and hands over to the default hook (the logcat line). A

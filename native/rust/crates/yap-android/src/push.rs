@@ -1,7 +1,7 @@
-//! Push notifications, the core's side (cpp/push.cpp calls these): the FCM
+//! Push notifications, the core's side (the phone's cpp/push.cpp calls these): the FCM
 //! token for `/api/push-tokens`, a notification's tap, and its Reply and
 //! Mark as read while the app is in front. Otherwise (in the background or
-//! killed) the Java side (android/src/dev/yap/qtproto/push) calls the server
+//! killed) the Java side (native/android-common/src/dev/yap/qtproto/push) calls the server
 //! itself.
 
 use std::ffi::{c_char, CStr, CString};

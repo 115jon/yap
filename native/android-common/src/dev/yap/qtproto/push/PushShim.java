@@ -14,6 +14,8 @@ import androidx.core.app.NotificationManagerCompat;
 import com.google.firebase.FirebaseApp;
 import com.google.firebase.messaging.FirebaseMessaging;
 
+import java.util.function.Consumer;
+
 /**
  * The push side of `Native` (cpp/push.cpp): the FCM token, a notification's
  * tap, Reply and Mark as read into the core while the app is in front, the
@@ -40,6 +42,8 @@ public final class PushShim {
     private static Intent pending;
     /** The conversation on screen, with the app in front (else null). */
     private static volatile String active;
+    /** What else an app forgets at sign-out (the phone's call notifications). */
+    private static volatile Consumer<Activity> forgetMore;
 
     /**
      * After the natives are registered: where the core keeps its session
@@ -183,10 +187,20 @@ public final class PushShim {
         });
     }
 
+    /**
+     * What the app forgets at sign-out besides the messages' notifications
+     * (the phone's activity sets its call notifications' here): shells
+     * without calls set nothing.
+     */
+    public static void onForgetNotifications(Consumer<Activity> forget) {
+        forgetMore = forget;
+    }
+
     /** Signed out: no notification or shortcut outlives the account. */
     public static void forgetNotifications() {
         if (activity == null) return;
         MessageNotifier.forgetAll(activity.getApplicationContext());
-        IncomingCalls.forget(activity);
+        Consumer<Activity> more = forgetMore;
+        if (more != null) more.accept(activity);
     }
 }

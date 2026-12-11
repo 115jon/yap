@@ -21,9 +21,11 @@ on:
     paths:
       - ".github/workflows/native-validation.yml"
       - "native/**"
-      # The mobile apps build in native-mobile.yml; the crates they
-      # share with the desktop are under native/rust and stay in.
+      # The mobile apps build in native-mobile.yml (the Java the Qt shells
+      # share, native/android-common, included); the crates they share with
+      # the desktop are under native/rust and stay in.
       - "!native/mobile/**"
+      - "!native/android-common/**"
       - "!native/**/*.md"
   push:
     branches:
@@ -32,6 +34,7 @@ on:
       - ".github/workflows/native-validation.yml"
       - "native/**"
       - "!native/mobile/**"
+      - "!native/android-common/**"
       - "!native/**/*.md"
   workflow_dispatch:
 

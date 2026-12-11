@@ -1,5 +1,5 @@
-//! What the mobile app (this crate; the archived UniFFI baseline shared
-//! this file) needs from the platform under the unchanged
+//! What an Android Qt app (the phone's, `native/mobile`; the archived UniFFI
+//! baseline shared this file) needs from the platform under the unchanged
 //! core: an HTTP client on rustls (Android has no system OpenSSL for
 //! native-tls) and the core's stderr log in logcat.
 

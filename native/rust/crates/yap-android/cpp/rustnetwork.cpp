@@ -10,7 +10,7 @@
 #include <algorithm>
 #include <cstring>
 
-// rust/src/http.rs
+// This crate's src/http.rs
 extern "C" {
 struct YapHttpSink
 {

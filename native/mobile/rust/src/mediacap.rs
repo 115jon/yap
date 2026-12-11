@@ -154,7 +154,7 @@ async fn playable(url: String) -> Option<String> {
     }
     let token = yap_ui::media::token_for(&url)?;
     let endpoint = format!("{}/api/media/grant", api_base.trim_end_matches('/'));
-    let answer = crate::http::client()
+    let answer = yap_android::http::client()
         .post(endpoint)
         .header(AUTHORIZATION, format!("Bearer {}", token.as_str()))
         .json(&serde_json::json!({}))
@@ -211,7 +211,7 @@ pub unsafe extern "C" fn yap_media_playable(
             .map(str::to_owned)
     };
     let context = Context(context);
-    crate::http::runtime().spawn(async move {
+    yap_android::http::runtime().spawn(async move {
         let context = context;
         let answer = match url {
             Some(url) => playable(url).await,

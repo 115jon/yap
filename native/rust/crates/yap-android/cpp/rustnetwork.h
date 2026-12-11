@@ -1,7 +1,7 @@
 #pragma once
 
 // Qt's network loads (QML Image, AnimatedPicture) over the Rust core's
-// rustls client (rust/src/http.rs): Qt Network's own HTTPS needs OpenSSL
+// rustls client (this crate's src/http.rs): Qt Network's own HTTPS needs OpenSSL
 // on Android, which Qt does not ship. GETs over http(s) become RustReply;
 // everything else (qrc:, file:, image providers) stays Qt's.
 

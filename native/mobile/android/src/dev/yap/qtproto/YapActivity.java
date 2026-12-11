@@ -31,6 +31,9 @@ public class YapActivity extends QtActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         shown = this;
+        // Signed out: the ring and the call notifications go with the
+        // messages' (PushShim.forgetNotifications).
+        PushShim.onForgetNotifications(IncomingCalls::forget);
         CrashReports.install(this);
         applyOverLock();
         // A recreated activity (restored state, or started again from

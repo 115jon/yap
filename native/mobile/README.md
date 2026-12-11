@@ -114,6 +114,39 @@ One crate, one QML module, two consumers. No file is copied:
 - The desktop's slim QML (bytecode only, sources discarded) is the
   `slim-qml` feature of yap-ui, which `yap_native` turns on; it needs the
   desktop's patched qt-build-utils and is off here.
+- **The Android layer** is shared among the Qt apps for Android, so a watch
+  app can reuse it (the phone is its first user). It is three pieces, none
+  copied:
+  - **`yap-android`** (`native/rust/crates/yap-android`, an rlib; in
+    this folder's cargo workspace, not the desktop's, since it builds the
+    core on rustls): the rustls HTTP client and logcat (`platform.rs`), the
+    core's start and flush, the Keystore-sealed session token and the
+    gateway task (`client.rs`), Qt's network loads over the core's client
+    (`http.rs`), the panic hook for crash reports (`crash.rs`) and the push
+    token and notification actions (`push.rs`). The staticlib keeps their
+    `#[no_mangle]` C symbols because the C++ names them; `rust/src/lib.rs`
+    re-exports them so the phone crate's C ABI is listed in one place.
+  - **Its C++** (`yap-android/cpp`, `yap_android.cmake`, an INTERFACE
+    library like `yap_ui_cpp`): `rustnetwork.*` (the `QNetworkReply` over the
+    core's client), `keystore.cpp` (the Keystore seal) and `network.cpp`
+    (the network's state).
+  - **The Java** (`native/android-common/src`, the same packages as the
+    phone's `dev.yap.qtproto`): `TokenVault`, `NetworkState`, `crash/`
+    (`CrashReports`, `CrashInit`, `Redactor`, `Tombstone`) and the push code
+    that needs no call or voice class (`PushShim`, `PushApi`, `PushStore`,
+    `MessageNotifier`, `Conversation`, `NotificationActionReceiver`,
+    `YapPush`). CMake copies the folder into the Gradle project
+    (`yap_android_common`) and `android/build.gradle` adds it to
+    `java.srcDirs`: a copy, because the project is staged and moved
+    (`bundle.sh`) and has no fixed path to the source tree.
+  - What stays here: the phone's `Platform` (`rust/src/client.rs`: voice,
+    sound, video), `yap_mobile_init`, `push.cpp` and `native.*` (they feed
+    the `Native` singleton), and the Java for calls (`IncomingCalls`,
+    `CallNotifier`, `YapMessagingService`), voice, media and the activities.
+    `PushShim.onForgetNotifications` is the one hook: the activity gives it
+    the call notifications to clear at sign-out. `crash/CrashTest` is made
+    by `build.gradle` per build (a stub unless `YAP_CRASH_TEST=1`), so a
+    shell using `CrashReports` makes its own.
 
 ## Native look and feel on Qt Quick 6.11
 
@@ -474,9 +507,9 @@ video codecs an audio-only phone never runs.
   `AnimatedPicture` load avatars, server icons, attachments and GIFs
   through Qt Network, whose HTTPS needs OpenSSL on Android, which Qt does
   not ship (`CMakeLists.txt` drops Qt's OpenSSL TLS plugin). The
-  engine's `QQmlNetworkAccessManagerFactory` (`cpp/rustnetwork.cpp`)
+  engine's `QQmlNetworkAccessManagerFactory` (yap-android's `cpp/rustnetwork.cpp`)
   answers every http(s) GET with a `QNetworkReply` fed by the core's
-  rustls client (`rust/src/http.rs`, its own two-thread runtime, bodies
+  rustls client (yap-android's `src/http.rs`, its own two-thread runtime, bodies
   capped at 32 MiB); `qrc:`, `file:` and image providers stay Qt's. The
   session goes only to the API's private media (`media_needs_auth`, the
   desktop's rule, from `ViewUpdate::MediaAuth` in the mobile `Platform`),
@@ -604,12 +637,13 @@ These are open questions for the owner, written up here, not decided:
 native/mobile/            Qt Quick app (dev.yap.app)
 ├── rust/                cxx-qt crate yap_mobile_qt: the mobile Platform
 │   │                    (client.rs) and the com.yap.mobile module; links yap-ui
-│   ├── src/platform.rs  rustls client and the logcat bridge
 │   └── qml/             mobile shell, pager and pages; seams/ (Yap.Platform types)
 ├── vault/               crate yap-mobile-vault: the sealed session file, migration
-├── cpp/                 main.cpp, native.* (the platform shim), push.cpp, keystore.cpp
-├── android/             manifest, NativeShim.java, TokenVault.java, push/ (FCM), icon and splash,
-│                        build.gradle (R8, Firebase)
+├── cpp/                 main.cpp, native.* (the platform shim), push.cpp (the rest of the
+│                        Android layer's C++ is yap-android's cpp/)
+├── android/             manifest, NativeShim.java, push/ (calls, the FCM service), icon and
+│                        splash, build.gradle (R8, Firebase); TokenVault, crash/ and the
+│                        message push code are in ../android-common
 ├── build.sh             Qt + cxx-qt-cmake → APK (Android), AAB (both ABIs) or .app (iOS simulator)
 ├── bundle.sh            the per-ABI Gradle projects → one App Bundle (AAB)
 ├── check-16k.sh         16 KB page checks: ELF LOAD alignment, zipalign -c -P 16
@@ -709,7 +743,7 @@ and a DM call's ring (`kind: call_ring | call_ring_stop`,
 `src/services/call.service.ts`; "DM calls" below).
 
 - **Token.** At each start the shim asks FCM for the token
-  (`push/PushShim.java`) and hands it to the core (`rust/src/push.rs`,
+  (`push/PushShim.java`) and hands it to the core (yap-android's `src/push.rs`,
   `Command::RegisterPush`), which registers it once the session's `me` is
   known, and again for each account signed in later (a failed try again at
   the next gateway Ready). A rotated token
@@ -793,8 +827,9 @@ builds.
 The core keeps the session token in `session.sealed` in the app's data
 folder, sealed with AES-256-GCM under a key in the Android Keystore
 (`vault`, the `yap-mobile-vault` crate: the file, its migration and
-failures; `android/src/dev/yap/qtproto/TokenVault.java`: the key, seal and
-open; `cpp/keystore.cpp`: the JNI call from the core's blocking thread).
+failures; `android-common/src/dev/yap/qtproto/TokenVault.java`: the key,
+seal and open; yap-android's `cpp/keystore.cpp`: the JNI call from the
+core's blocking thread).
 The push code opens the same file with the same key for a Reply with the
 app killed (`PushStore` → `TokenVault.readToken`); it never writes it. Each
 write goes to a temporary file that is synced and renamed over the old one,
@@ -1312,12 +1347,12 @@ CallKit in place of the service).
 
 Kept on the phone, as the desktop keeps its minidumps
 (`native/rust/src/crash.rs`): the app uploads nothing and has no crash
-SDK. `android/src/dev/yap/qtproto/crash`:
+SDK. `android-common/src/dev/yap/qtproto/crash`:
 
 - `CrashReports` (started by the `CrashInit` provider, before any
   activity, service or receiver of the process runs) writes an
   uncaught Java exception's stack to `files/crashes/java-<pid>.txt`; the
-  Rust panic hook (`rust/src/crash.rs`) writes a panic's message and
+  Rust panic hook (yap-android's `src/crash.rs`) writes a panic's message and
   location to `rust-<pid>.txt` (the folder comes in `YAP_CRASH_DIR`).
   Native crashes and ANRs need no handler: the next launch reads Android's
   exit records (`ApplicationExitInfo`, API 30+), the tombstone (API 31+,
@@ -1335,7 +1370,7 @@ SDK. `android/src/dev/yap/qtproto/crash`:
 
   ```sh
   cd native/mobile/android
-  javac -d /tmp/ct src/dev/yap/qtproto/crash/{Redactor,Tombstone}.java test/dev/yap/qtproto/crash/CrashReportTest.java
+  javac -d /tmp/ct ../../android-common/src/dev/yap/qtproto/crash/{Redactor,Tombstone}.java test/dev/yap/qtproto/crash/CrashReportTest.java
   java -cp /tmp/ct dev.yap.qtproto.crash.CrashReportTest
   ```
 
@@ -1492,10 +1527,13 @@ How a release happens:
    the patch; `chore`, `refactor`, `build`, `ci`, `docs` and `test` release
    nothing. The desktop's package (".") excludes `native/mobile`,
    so a commit that touches only the app is not in the desktop's changelog;
-   one that also touches other paths counts for both. Changes the app picks
-   up from outside its folder (the shared crates under
-   `native/rust/`) do not bump it: release those with a commit in
-   the app's folder, or a `Release-As: x.y.z` footer on a commit there.
+   one that also touches other paths counts for both. The shared Android
+   layer (`native/android-common/`, `native/rust/crates/yap-android/`)
+   counts for the app too (`additional-paths`) and not for the desktop.
+   Other changes the app picks up from outside its folder (the rest of
+   the shared crates under `native/rust/`) do not bump it: release those
+   with a commit in the app's folder, or a `Release-As: x.y.z` footer on
+   a commit there.
 2. On every push to main, `.github/workflows/release-please.yml` opens or
    updates the app's release PR, "chore(main): release qt-android
    <x.y.z>" (branch `release-please--branches--main--components--qt-android`),

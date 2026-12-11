@@ -6,7 +6,11 @@
     ".": {
       "release-type": "node",
       "include-component-in-tag": false,
-      "exclude-paths": ["native/mobile"],
+      "exclude-paths": [
+        "native/mobile",
+        "native/android-common",
+        "native/rust/crates/yap-android"
+      ],
       "extra-files": [
         {
           "type": "toml",
@@ -18,6 +22,10 @@
     "native/mobile": {
       "release-type": "simple",
       "component": "qt-android",
+      "additional-paths": [
+        "native/android-common",
+        "native/rust/crates/yap-android"
+      ],
       "package-name": "qt-android",
       "version-file": "VERSION",
       "bump-minor-pre-major": true,
