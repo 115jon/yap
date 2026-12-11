@@ -18,7 +18,7 @@ declare global {
     DB: D1Database;
     BUCKET: R2Bucket;
     CACHE: KVNamespace;
-    /** Cloudflare Images: scaled attachment previews. Unset, previews are the original. */
+    /** Image transformer: scaled attachment previews. Unset, previews are the original. */
     IMAGES?: ImagesBinding;
     MEETING_ROOM: DurableObjectNamespace;
     VOICE_ROOM: DurableObjectNamespace;

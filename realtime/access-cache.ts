@@ -8,9 +8,12 @@ import type { BatchedChannelAccessDecision } from "../src/lib/channel-access";
  * Correctness comes from invalidation, not from the TTL: the gateway drops a
  * server's entries (`invalidateServer`) on every member, role, channel and
  * override change it hears about, before it dispatches that change. The TTL
- * only bounds a change nobody told it about. A read that started before an
- * invalidation never writes its (possibly stale) answer back: each load is
- * stamped with the server's generation and discarded if it moved meanwhile.
+ * only bounds a change nobody told it about: when an invalidation event
+ * (`ACCESS_INVALIDATE` included) never reaches the gateway, the stale answers
+ * live until their TTL runs out, at most `ACCESS_CACHE_TTL_MS` (30 s). A read
+ * that started before an invalidation never writes its (possibly stale)
+ * answer back: each load is stamped with the server's generation and
+ * discarded if it moved meanwhile.
  *
  * Answers that were not definite (a failed D1 read, a DM-style decision with
  * no computed permissions) are returned to the caller but never cached.

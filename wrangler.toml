@@ -113,10 +113,10 @@ id = "0ee41653bb684978af83430e53623019"
 binding = "BUCKET"
 bucket_name = "ralph-chat-attachments"
 
-# ── Images ───────────────────────────────────────────────────────────
+# ── Image transformer ────────────────────────────────────────────────
 # Scaled previews of attachments (`?w=` on /api/attachments, see
 # src/lib/attachment-thumbnail.ts). Optional in code: without the binding
-# (named environments, Previews) the original is served.
+# the original is served.
 
 [images]
 binding = "IMAGES"

@@ -181,6 +181,14 @@ export const POST = async ({ request, params }: any) => {
   // does not wait on the gateway DO: the client already has the message in
   // it. Postprocessing is chained after the fan-out so embed and notification
   // events still follow MESSAGE_CREATE, as when this was awaited inline.
+  //
+  // Order: the message is stored (and its postprocessing job recorded) before
+  // the 201; the fan-out runs after it; postprocessing is scheduled once the
+  // fan-out has settled. A fan-out failure is logged, not rethrown, so it
+  // never skips postprocessing. If the isolate is cut after the 201, the
+  // recorded job is what retries it. The sender learns of the message from
+  // the 201 body, so a failed fan-out costs the other members a live event,
+  // not the message.
   const fanOut = (async () => {
     if (serverId) {
       await broadcastToServerMembers(serverId, "MESSAGE_CREATE", message);
