@@ -86,6 +86,8 @@ impl Fixture {
                 crate::store::backgrounds::BackgroundsResponse::List(Vec::new()),
             ),
             ApiRequest::Extras(_) | ApiRequest::VoiceMove(_) => ApiResponse::Done,
+            // The runtime keeps the bundle off while a fixture serves.
+            ApiRequest::Bootstrap { .. } => ApiResponse::Done,
             ApiRequest::Me => ApiResponse::Me(Box::new(user(ME, "me", Some("Fixture Me")))),
             ApiRequest::Servers => ApiResponse::Servers(vec![Server {
                 id: SERVER.into(),

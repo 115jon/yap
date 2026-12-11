@@ -5,6 +5,7 @@ mod admin;
 mod apps;
 mod backgrounds;
 mod board;
+mod bootstrap;
 mod calls;
 mod connections;
 mod deletion;
@@ -229,6 +230,10 @@ impl State {
     ) -> Option<RequestId> {
         let token = self.session.as_ref()?.token.clone();
         let id = RequestId(self.next_id());
+        // The boot bundle answers (or will answer) some reads itself.
+        if self.bundle_takes(id, &request, reason) {
+            return Some(id);
+        }
         fx.push(Effect::Http {
             id,
             token,
@@ -2151,6 +2156,11 @@ impl State {
         self.set_phase(fx, Phase::Ready);
         self.set_status(fx, REFRESHING);
 
+        self.begin_bootstrap(
+            fx,
+            server.clone(),
+            channel.as_ref().map(|(id, _)| id.clone()),
+        );
         self.pending.me = self.http(fx, ApiRequest::Me);
         self.pending.servers = self.http(fx, ApiRequest::Servers);
         if let Some(server_id) = server {
@@ -2196,12 +2206,15 @@ impl State {
             gateway: Default::default(),
         });
         self.boot = Some(Boot::default());
-        // Independent requests overlap: each one costs a Kova session check.
+        // The bundle answers all of the launch's reads in one request (and
+        // one Kova session check); without it, independent requests overlap.
+        self.begin_bootstrap(fx, None, None);
         self.pending.me = self.http(fx, ApiRequest::Me);
         self.pending.servers = self.http(fx, ApiRequest::Servers);
     }
 
     fn end_session(&mut self, fx: &mut Effects, revoke: bool) {
+        self.end_bootstrap();
         self.reset_deletion();
         self.reset_connections();
         // A sign-out during a drop: the next session starts with no strip.
@@ -2367,8 +2380,13 @@ impl State {
         if result.as_ref().is_err_and(ApiError::is_pending_deletion) {
             self.hold_for_deletion(fx);
         }
+        let Some(result) = self.on_bootstrap(fx, id, result) else {
+            // The bundle: the reads waiting for it are answered.
+            return self.drain_bootstrap(fx);
+        };
         self.route_http(fx, id, result);
         self.settle_refresh(fx);
+        self.drain_bootstrap(fx);
     }
 
     fn route_http(

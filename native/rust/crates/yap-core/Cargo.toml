@@ -51,6 +51,10 @@ runtime = [
 desktop = ["runtime", "dep:rusty-leveldb", "dep:semver"]
 
 [[test]]
+name = "http2"
+required-features = ["runtime"]
+
+[[test]]
 name = "chunked"
 required-features = ["runtime"]
 

@@ -135,6 +135,20 @@ impl ApiError {
         }
     }
 
+    /// `GET /api/bootstrap` is not served here: a 405, or a 404 that is
+    /// not the route's own JSON answer (a refusal says why in `error`), or
+    /// a 200 that is not the bundle (a page for an unknown route).
+    pub fn is_bootstrap_unsupported(&self) -> bool {
+        match self {
+            Self::Http { status: 405, .. } | Self::Decode(_) => true,
+            Self::Http {
+                status: 404,
+                message,
+            } => message == NO_SERVER_MESSAGE,
+            _ => false,
+        }
+    }
+
     /// [`ApiError::network`] for the crate's own request paths.
     #[cfg(feature = "runtime")]
     pub(crate) fn from_reqwest(error: &reqwest::Error) -> Self {
@@ -582,9 +596,61 @@ impl Api {
     }
 }
 
+/// How long a server that does not serve `/api/bootstrap` is not asked again.
+pub const BOOTSTRAP_UNSUPPORTED_FOR: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// Remembers, until `BOOTSTRAP_UNSUPPORTED_FOR` passes, that the server
+/// does not serve `/api/bootstrap`, so each launch in the window goes
+/// straight to the individual reads.
+#[derive(Debug, Default)]
+pub struct Unsupported(std::sync::Mutex<Option<std::time::Instant>>);
+
+impl Unsupported {
+    pub fn remember(&self, now: std::time::Instant) {
+        if let Ok(mut at) = self.0.lock() {
+            *at = Some(now);
+        }
+    }
+
+    pub fn is_remembered(&self, now: std::time::Instant) -> bool {
+        self.0.lock().ok().and_then(|at| *at).is_some_and(|at| {
+            now.checked_duration_since(at)
+                .is_none_or(|age| age < BOOTSTRAP_UNSUPPORTED_FOR)
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::media_needs_auth;
+    use super::{ApiError, Unsupported, BOOTSTRAP_UNSUPPORTED_FOR};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn bootstrap_should_count_as_unsupported_only_when_the_route_is_missing() {
+        let http = |status, message: &str| ApiError::Http {
+            status,
+            message: message.into(),
+        };
+        assert!(http(404, "request failed").is_bootstrap_unsupported());
+        assert!(http(405, "request failed").is_bootstrap_unsupported());
+        assert!(ApiError::Decode("bootstrap: not a JSON object".into()).is_bootstrap_unsupported());
+        // The route's own answers: its profile read said there is none.
+        assert!(!http(404, "User profile not found.").is_bootstrap_unsupported());
+        assert!(!http(500, "request failed").is_bootstrap_unsupported());
+        assert!(!ApiError::Unauthorized.is_bootstrap_unsupported());
+        assert!(!ApiError::Network("dns error".into()).is_bootstrap_unsupported());
+    }
+
+    #[test]
+    fn unsupported_should_be_remembered_for_thirty_minutes() {
+        let memory = Unsupported::default();
+        let start = Instant::now();
+        assert!(!memory.is_remembered(start));
+        memory.remember(start);
+        assert!(memory.is_remembered(start + Duration::from_secs(29 * 60)));
+        assert!(!memory.is_remembered(start + BOOTSTRAP_UNSUPPORTED_FOR));
+    }
 
     const BASE: &str = "https://yap.test";
 
