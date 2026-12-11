@@ -7,6 +7,7 @@
 
 import { env } from "cloudflare:workers";
 import { clog } from "@/lib/console-logger";
+import { measureCurrent } from "@/server/timing";
 
 const log = clog("RateLimiterDO");
 
@@ -75,15 +76,17 @@ export async function checkRateLimitDO(
   const stub = env.RATE_LIMITER.get(id);
 
   try {
-    const res = await stub.fetch("https://internal/rate-limit", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action,
-        limit: opts.limit,
-        windowMs: opts.windowMs,
+    const res = await measureCurrent("do", () =>
+      stub.fetch("https://internal/rate-limit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action,
+          limit: opts.limit,
+          windowMs: opts.windowMs,
+        }),
       }),
-    });
+    );
 
     if (!res.ok) {
       log.warn(`Error response: ${res.status}`);
@@ -124,15 +127,17 @@ export async function checkRateLimitDOFailClosed(
   const stub = env.RATE_LIMITER.get(id);
 
   try {
-    const response = await stub.fetch("https://internal/rate-limit", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action,
-        limit: opts.limit,
-        windowMs: opts.windowMs,
+    const response = await measureCurrent("do", () =>
+      stub.fetch("https://internal/rate-limit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action,
+          limit: opts.limit,
+          windowMs: opts.windowMs,
+        }),
       }),
-    });
+    );
     if (!response.ok) {
       return Response.json(
         { error: "Rate limit service unavailable" },

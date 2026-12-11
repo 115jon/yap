@@ -21,6 +21,7 @@ import { buildHealthzPayload } from "./src/lib/healthz";
 import { handleAssetLinksRequest } from "./src/server/assetlinks";
 import { legacyHostRedirect } from "./src/server/legacy-host";
 import { withRequestOrigin } from "./src/server/media-proxy/origin";
+import { serveWithTiming } from "./src/server/timing";
 import { handleYtDlpRequest } from "./src/lib/ytdlp/http";
 import { syncYtDlpUpstream } from "./src/lib/ytdlp/upstream";
 import {
@@ -283,8 +284,16 @@ async function requireAuthenticatedWebSocket(
   };
 }
 
-export default {
-  async fetch(
+const worker = {
+  /**
+   * Every /api request runs with a Server-Timing collector in scope, and its
+   * response (rate limited, redirected or served) leaves with the header.
+   */
+  fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    return serveWithTiming(request, () => worker.serve(request, env, ctx));
+  },
+
+  async serve(
     request: Request,
     env: Env,
     _ctx: ExecutionContext,
@@ -633,3 +642,5 @@ export default {
     });
   },
 };
+
+export default worker;

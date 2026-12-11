@@ -15,14 +15,15 @@ import {
   SUSPENDED_MESSAGE,
 } from "@/lib/suspension";
 import type { Credentials } from "@/server/kova-auth";
-import { stampServerTiming, timingFor } from "@/server/timing";
+import { timedD1, timedKv } from "@/server/timed-bindings";
+import { measureCurrent, stampServerTiming, timingFor } from "@/server/timing";
 export { genId } from "@/lib/id";
 
 const authLog = clog("requireAuth");
 const voiceSessionLog = clog("voice-session");
 
 export function getDB(): CloudflareEnv["DB"] {
-  return env.DB;
+  return timedD1(env.DB);
 }
 
 export function getBucket(): CloudflareEnv["BUCKET"] {
@@ -30,7 +31,7 @@ export function getBucket(): CloudflareEnv["BUCKET"] {
 }
 
 export function getKV(): CloudflareEnv["CACHE"] {
-  return env.CACHE;
+  return timedKv(env.CACHE);
 }
 
 export function getEnv(): CloudflareEnv {
@@ -105,11 +106,13 @@ async function fetchVoiceSessionCheck(
 ): Promise<VoiceSessionCheckResponse | null> {
   const doId = env.MEETING_ROOM.idFromName(roomSlug);
   const stub = env.MEETING_ROOM.get(doId);
-  const response = await stub.fetch("https://internal/voice-session-check", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
+  const response = await measureCurrent("do", () =>
+    stub.fetch("https://internal/voice-session-check", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  );
 
   if (!response.ok) {
     return null;
@@ -348,8 +351,8 @@ export async function requireCredentials(
   const { checkCredentials } = await import("@/lib/kova-auth-server");
   const requestContext = getRequestLogContext(req);
   try {
-    // Starts the request's Server-Timing (`kova`, `total`); the response
-    // helpers below add it to what the route answers.
+    // The `kova` segment of the request's Server-Timing, which the Worker
+    // entry stamps (or the response helpers below, outside it).
     const check = await checkCredentials(
       credentials,
       req ? timingFor(req) : undefined,
@@ -480,11 +483,13 @@ async function sendToGateway(
   try {
     const doId = env.MEETING_ROOM.idFromName("global-gateway");
     const stub = env.MEETING_ROOM.get(doId);
-    const response = await stub.fetch("https://internal/broadcast", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...target, event, data }),
-    });
+    const response = await measureCurrent("do", () =>
+      stub.fetch("https://internal/broadcast", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...target, event, data }),
+      }),
+    );
     if (!response.ok) {
       logDroppedBroadcast(target, event, { status: response.status });
     }

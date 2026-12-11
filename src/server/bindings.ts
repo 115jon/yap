@@ -9,7 +9,8 @@ import {
   checkRateLimitDOFailClosed,
   type RateLimitOptions,
 } from "@/lib/rate-limit";
-import { RequestTiming, timed, type TimingCollector } from "@/server/timing";
+import { timedDatabase } from "@/server/timed-bindings";
+import { RequestTiming, timed } from "@/server/timing";
 import type { BroadcastDescriptor } from "@/services/server.service";
 import { executeBroadcast } from "@/services/service-helpers";
 
@@ -52,59 +53,6 @@ export class Database extends Context.Service<Database, D1Database>()(
       return timing ? timedDatabase(db, timing) : db;
     }),
   );
-}
-
-/** The real statement behind a timed one, for `batch`. */
-const statementsBehind = new WeakMap<object, D1PreparedStatement>();
-
-function timedStatement(
-  statement: D1PreparedStatement,
-  timing: TimingCollector,
-): D1PreparedStatement {
-  const timedMethods = {
-    bind: (...values: unknown[]) =>
-      timedStatement(statement.bind(...values), timing),
-    first: (column?: string) =>
-      timing.measure("d1", () =>
-        column === undefined ? statement.first() : statement.first(column),
-      ),
-    run: () => timing.measure("d1", () => statement.run()),
-    all: () => timing.measure("d1", () => statement.all()),
-    raw: (options?: { columnNames?: boolean }) =>
-      timing.measure("d1", () =>
-        options === undefined
-          ? statement.raw()
-          : statement.raw(options as { columnNames: true }),
-      ),
-  };
-  // SAFETY: these five are every method of D1PreparedStatement; each
-  // forwards its arguments and returns the result unchanged.
-  const wrapped = timedMethods as unknown as D1PreparedStatement;
-  statementsBehind.set(wrapped, statement);
-  return wrapped;
-}
-
-/**
- * `db` with `prepare().first/run/all/raw()`, `batch` and `exec` timed into
- * `d1`. A `batch` is one span however many statements it carries.
- */
-export function timedDatabase(
-  db: D1Database,
-  timing: TimingCollector,
-): D1Database {
-  const timedMethods = {
-    prepare: (query: string) => timedStatement(db.prepare(query), timing),
-    batch: (statements: D1PreparedStatement[]) =>
-      timing.measure("d1", () =>
-        db.batch(statements.map((s) => statementsBehind.get(s) ?? s)),
-      ),
-    exec: (query: string) => timing.measure("d1", () => db.exec(query)),
-    dump: () => db.dump(),
-    withSession: (constraintOrBookmark?: string) =>
-      db.withSession(constraintOrBookmark),
-  };
-  // SAFETY: these are every method of D1Database; each forwards to `db`.
-  return timedMethods as unknown as D1Database;
 }
 
 /**

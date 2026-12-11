@@ -16,6 +16,8 @@
 
 import { env } from "cloudflare:workers";
 
+import { timedD1 } from "@/server/timed-bindings";
+
 import { ACCOUNT_PENDING_DELETION_CODE } from "@/lib/account-deletion-events";
 
 export {
@@ -32,7 +34,8 @@ type GateDb = Pick<D1Database, "prepare">;
 let cached: { at: number; ids: ReadonlySet<string> } | null = null;
 
 function defaultDb(): GateDb | null {
-  const db = (env as { DB?: GateDb } | undefined)?.DB;
+  const raw = (env as { DB?: GateDb } | undefined)?.DB;
+  const db = raw ? timedD1(raw) : undefined;
   return db && typeof db.prepare === "function" ? db : null;
 }
 

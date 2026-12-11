@@ -16,7 +16,11 @@ import {
   type KovaIdentity,
   type SessionHeaders,
 } from "@/server/kova-auth";
-import { RequestTiming, type TimingCollector } from "@/server/timing";
+import {
+  currentTiming,
+  RequestTiming,
+  type TimingCollector,
+} from "@/server/timing";
 
 export type { KovaAuthSession, KovaAuthUser } from "@/server/kova-auth";
 
@@ -36,8 +40,9 @@ function settle(
     Unauthenticated | AuthUnavailable,
     KovaAuth
   >,
-  timing?: TimingCollector,
+  givenTiming?: TimingCollector,
 ): Promise<KovaSessionCheck> {
+  const timing = givenTiming ?? currentTiming();
   return Effect.runPromise(
     lookup.pipe(
       Effect.map((identity): KovaSessionCheck => ({

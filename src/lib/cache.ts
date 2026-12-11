@@ -26,6 +26,7 @@
 
 import { env } from "cloudflare:workers";
 import { clog } from "@/lib/console-logger";
+import { timedKv } from "@/server/timed-bindings";
 import { singleFlight } from "@/lib/single-flight";
 
 const log = clog("cache");
@@ -97,7 +98,7 @@ export function kvJsonReadOptions(options?: CacheReadOptions): {
 
 function getKV(): any {
   try {
-    return env.CACHE;
+    return timedKv(env.CACHE);
   } catch {
     // KV not available (e.g. local dev without --kv flag)
     return null;

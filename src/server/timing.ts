@@ -1,14 +1,32 @@
 // ── Request timing ──────────────────────────────────────────────────────────
 // One collector per request, filled by the services the route uses (Kova, D1,
-// Durable Objects) and written out as a `Server-Timing` header and one
-// sampled `route.timing` log line. No AsyncLocalStorage: the Effect edge
-// provides the collector as a service (`RequestTiming`), and code outside it
-// (legacy `requireAuth`) finds the same collector by Request (`timingFor`).
+// KV, Durable Objects) and written out as a `Server-Timing` header and, for
+// Effect routes, one sampled `route.timing` log line.
 //
-// Segments: kova (with desc hit|miss), d1 (sum, desc "N queries"), kv, do,
-// r2, total. A segment shows only when something recorded it. Never put
-// tokens, cookies, user ids or SQL in a segment.
+// Where the collector lives:
+//  - The Worker entry runs every /api request inside `serveWithTiming`,
+//    which makes the collector, keeps it in AsyncLocalStorage (so
+//    `getDB()`, the KV cache, Kova and DO calls find it with no request
+//    threaded through) and stamps the header on the final response.
+//  - The Effect edge (`runRoute`) provides the same collector as a service
+//    (`RequestTiming`). `timingFor(request)` returns the entry's collector,
+//    so a route is never stamped twice with different numbers.
+//  - Outside the entry (tests, scripts) a collector is made per Request on
+//    first use, and the legacy response helpers stamp it.
+//
+// Segments: kova (with desc hit|miss), d1 (desc "N queries"), kv, do, r2,
+// total. A segment shows only when something recorded it. Never put tokens,
+// cookies, user ids or SQL in a segment.
+//
+// Parallel spans: a segment measured with `begin`/`measure`/`timed` is the
+// wall-clock time during which at least one of its spans was in flight, so
+// ten queries issued together report their elapsed time once, never the sum
+// (which would pass `total`). The d1 count is how many queries ran. `record`
+// adds an already measured span as it is and is for sequential work.
 
+// The namespace import keeps any client bundle that reaches this module
+// building against Vite's empty browser stub of the built-in.
+import * as asyncHooks from "node:async_hooks";
 import { Context, Effect, Option } from "effect";
 
 export const TIMING_SEGMENTS = ["kova", "d1", "kv", "do", "r2"] as const;
@@ -18,9 +36,14 @@ export type TimingSegment = (typeof TIMING_SEGMENTS)[number];
 export const TIMING_LOG_SAMPLE_RATE = 0.1;
 
 interface Segment {
+  /** Finished time: `record`ed spans plus the busy periods that ended. */
   durationMs: number;
   count: number;
   desc?: string;
+  /** Spans started with `begin` and not yet ended. */
+  open: number;
+  /** When `open` last went from 0 to 1. */
+  openSince: number;
 }
 
 function round(ms: number): number {
@@ -35,16 +58,60 @@ export class TimingCollector {
     this.startedAt = now();
   }
 
+  private segment(name: TimingSegment): Segment {
+    let segment = this.segments.get(name);
+    if (!segment) {
+      segment = { durationMs: 0, count: 0, open: 0, openSince: 0 };
+      this.segments.set(name, segment);
+    }
+    return segment;
+  }
+
+  /** A "miss" desc sticks: a request that missed once reports a miss. */
+  private note(segment: Segment, desc: string | undefined): void {
+    if (desc !== undefined && segment.desc !== "miss") segment.desc = desc;
+  }
+
+  /** The segment's time so far, counting a busy period still open. */
+  private durationOf(segment: Segment): number {
+    return (
+      segment.durationMs +
+      (segment.open > 0 ? Math.max(0, this.now() - segment.openSince) : 0)
+    );
+  }
+
   /**
-   * Adds one measured span. A `desc` of "miss" sticks: a request that
-   * missed the session cache once reports a miss, whatever came after.
+   * Adds one already measured span, as it is. For work that cannot overlap
+   * another span of the same segment (the Kova lookup); use `begin` or
+   * `measure` otherwise.
    */
   record(name: TimingSegment, durationMs: number, desc?: string): void {
-    const segment = this.segments.get(name) ?? { durationMs: 0, count: 0 };
+    const segment = this.segment(name);
     segment.durationMs += Math.max(0, durationMs);
     segment.count += 1;
-    if (desc !== undefined && segment.desc !== "miss") segment.desc = desc;
-    this.segments.set(name, segment);
+    this.note(segment, desc);
+  }
+
+  /**
+   * Starts a span and returns the function that ends it (ending twice is
+   * harmless). Spans of one segment that overlap count their shared time
+   * once: see the header comment.
+   */
+  begin(name: TimingSegment, desc?: string): () => void {
+    const segment = this.segment(name);
+    if (segment.open === 0) segment.openSince = this.now();
+    segment.open += 1;
+    segment.count += 1;
+    this.note(segment, desc);
+    let ended = false;
+    return () => {
+      if (ended) return;
+      ended = true;
+      segment.open -= 1;
+      if (segment.open === 0) {
+        segment.durationMs += Math.max(0, this.now() - segment.openSince);
+      }
+    };
   }
 
   /** Times a promise-returning call, recording it even when it throws. */
@@ -53,11 +120,11 @@ export class TimingCollector {
     run: () => Promise<T>,
     desc?: string,
   ): Promise<T> {
-    const start = this.now();
+    const end = this.begin(name, desc);
     try {
       return await run();
     } finally {
-      this.record(name, this.now() - start, desc);
+      end();
     }
   }
 
@@ -76,7 +143,7 @@ export class TimingCollector {
           ? `${segment.count} ${segment.count === 1 ? "query" : "queries"}`
           : segment.desc;
       parts.push(
-        `${name};dur=${round(segment.durationMs)}` +
+        `${name};dur=${round(this.durationOf(segment))}` +
           (desc ? `;desc="${desc}"` : ""),
       );
     }
@@ -92,7 +159,7 @@ export class TimingCollector {
     for (const name of TIMING_SEGMENTS) {
       const segment = this.segments.get(name);
       if (!segment) continue;
-      out[`${name}Ms`] = round(segment.durationMs);
+      out[`${name}Ms`] = round(this.durationOf(segment));
       if (name === "d1") out.d1Count = segment.count;
       else if (segment.desc) out[`${name}Cache`] = segment.desc;
     }
@@ -109,11 +176,37 @@ export class RequestTiming extends Context.Service<
 
 const collectors = new WeakMap<Request, TimingCollector>();
 
-/** The collector for this request, made on first use. */
+/** The collector of the /api request being served, kept across awaits. */
+const requestScope =
+  typeof asyncHooks.AsyncLocalStorage === "function"
+    ? new asyncHooks.AsyncLocalStorage<TimingCollector>()
+    : null;
+
+/** The collector of the request being served, from anywhere inside it. */
+export function currentTiming(): TimingCollector | undefined {
+  return requestScope?.getStore();
+}
+
+/**
+ * `run`, timed into `name` of the current request. Outside a request it
+ * is just `run()`.
+ */
+export function measureCurrent<T>(
+  name: TimingSegment,
+  run: () => Promise<T>,
+): Promise<T> {
+  const timing = currentTiming();
+  return timing ? timing.measure(name, run) : run();
+}
+
+/**
+ * The collector for this request: the one the Worker entry made for it, else
+ * one made on first use.
+ */
 export function timingFor(request: Request): TimingCollector {
   let collector = collectors.get(request);
   if (!collector) {
-    collector = new TimingCollector();
+    collector = currentTiming() ?? new TimingCollector();
     collectors.set(request, collector);
   }
   return collector;
@@ -137,11 +230,8 @@ export function timed<A, E, R>(
       onNone: () => effect,
       onSome: (timing) =>
         Effect.suspend(() => {
-          const start = timing.now();
-          return Effect.ensuring(
-            effect,
-            Effect.sync(() => timing.record(name, timing.now() - start)),
-          );
+          const end = timing.begin(name);
+          return Effect.ensuring(effect, Effect.sync(end));
         }),
     }),
   );
@@ -183,11 +273,41 @@ export function withServerTiming(
   }
 }
 
-/** The legacy helpers' hook: stamps a response when its request is timed. */
+/**
+ * The legacy helpers' hook: stamps a response when its request is timed.
+ * Inside the Worker entry it does nothing: the entry stamps the final
+ * response once, with the whole request's numbers.
+ */
 export function stampServerTiming(
   response: Response,
   request: Request | undefined,
 ): Response {
+  if (currentTiming()) return response;
   const timing = existingTimingFor(request);
   return timing ? withServerTiming(response, timing) : response;
+}
+
+/**
+ * Runs `serve` for one request with a collector in scope and stamps its
+ * response. Only /api requests that are not WebSocket upgrades are timed;
+ * anything else goes straight to `serve`.
+ */
+export function serveWithTiming(
+  request: Request,
+  serve: () => Promise<Response>,
+): Promise<Response> {
+  if (!requestScope || request.headers.get("Upgrade")) return serve();
+  let isApi = false;
+  try {
+    isApi = new URL(request.url).pathname.startsWith("/api/");
+  } catch {
+    // An unparseable URL is not ours to time.
+  }
+  if (!isApi) return serve();
+
+  const collector = new TimingCollector();
+  collectors.set(request, collector);
+  return requestScope.run(collector, async () =>
+    withServerTiming(await serve(), collector),
+  );
 }
