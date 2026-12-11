@@ -59,13 +59,16 @@ type UserProfileRow = {
   custom_status: string | null;
 };
 
-export const GET = async ({ request }: any) => {
-  const authResult = await requireAuth(request);
-  if (authResult instanceof Response) return authResult;
-  const { userId } = authResult;
-
-  const db = getDB();
-
+/**
+ * What `GET /api/users/me` answers with: the profile body, or the response
+ * that says why there is none (sign-ups paused, no profile to sync).
+ * `/api/bootstrap` reads the same body through here.
+ */
+export async function readMe(
+  request: Request,
+  db: D1Database,
+  userId: string,
+): Promise<Response | Record<string, unknown>> {
   try {
     // The profile and the sound settings come from one read of the user row.
     const { profile: user, soundSettings } = await getMeWithSoundSettings(
@@ -73,15 +76,15 @@ export const GET = async ({ request }: any) => {
       userId,
     );
     await backfillMissingAvatar(db, user, request.headers);
-    return apiSuccess({
+    return {
       ...user,
       sound_settings: parseStoredSoundSettings(soundSettings),
-    });
+    };
   } catch (e) {
     if (e instanceof ServiceError && e.status === 404) {
       try {
         const synced = await syncUserFromRalphAuth(db, userId, request.headers);
-        if (synced) return apiSuccess(synced);
+        if (synced) return { ...synced };
       } catch (syncErr) {
         if (syncErr instanceof SignupsPausedError) {
           return featurePausedResponse("signups", request);
@@ -95,6 +98,15 @@ export const GET = async ({ request }: any) => {
     }
     throw e;
   }
+}
+
+export const GET = async ({ request }: any) => {
+  const authResult = await requireAuth(request);
+  if (authResult instanceof Response) return authResult;
+  const { userId } = authResult;
+
+  const me = await readMe(request, getDB(), userId);
+  return me instanceof Response ? me : apiSuccess(me);
 };
 
 // Envelope only; each field is validated against the caller's servers below.

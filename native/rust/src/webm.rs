@@ -120,7 +120,11 @@ pub(crate) fn media_client(authed: bool) -> Option<reqwest::Client> {
     let make = |redirects: bool| {
         let mut builder = reqwest::Client::builder()
             .user_agent(concat!("YapNative/", env!("CARGO_PKG_VERSION")))
-            .connect_timeout(Duration::from_secs(10));
+            .connect_timeout(Duration::from_secs(10))
+            .pool_idle_timeout(Duration::from_secs(90))
+            .tcp_keepalive(Duration::from_secs(30))
+            .http2_keep_alive_interval(Duration::from_secs(20))
+            .http2_keep_alive_while_idle(true);
         if !redirects {
             builder = builder.redirect(reqwest::redirect::Policy::none());
         }

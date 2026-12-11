@@ -18,7 +18,7 @@ use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinHandle;
 use yap_cache::{Cache, Snapshot};
 
-use crate::api::{Api, Token};
+use crate::api::{Api, Token, Unsupported};
 use crate::auth::{self, TokenStore};
 use crate::config;
 use crate::fixture::Fixture;
@@ -306,6 +306,8 @@ pub struct Runner {
     realtime: Box<dyn Realtime>,
     keyring: UnboundedSender<KeyringOp>,
     http_slots: Arc<Semaphore>,
+    /// Whether the server was found not to serve `/api/bootstrap`.
+    bootstrap_unsupported: Arc<Unsupported>,
     gateway: Option<GatewayHandle>,
     calls: HashMap<CallId, UnboundedSender<VoiceCommand>>,
     /// The running device sign-in, and what wakes its poll early.
@@ -371,6 +373,7 @@ impl Runner {
             realtime,
             keyring,
             http_slots: Arc::new(Semaphore::new(MAX_HTTP_IN_FLIGHT)),
+            bootstrap_unsupported: Arc::new(Unsupported::default()),
             gateway: None,
             calls: HashMap::new(),
             sign_in: None,
@@ -570,6 +573,16 @@ impl Runner {
                     });
                     return;
                 }
+                let is_bootstrap = matches!(request, crate::store::ApiRequest::Bootstrap { .. });
+                if is_bootstrap && self.bootstrap_unsupported.is_remembered(Instant::now()) {
+                    // Not asked again for a while: the reads go as before.
+                    let result = Err(crate::api::ApiError::Http {
+                        status: 404,
+                        message: "bootstrap not served (remembered)".into(),
+                    });
+                    let _ = inbox.send(Input::Http { id, result });
+                    return;
+                }
                 let busy = MAX_HTTP_IN_FLIGHT - self.http_slots.available_permits();
                 if reason == HttpReason::Prefetch && busy > PREFETCH_BUSY_ABOVE {
                     if trace_http() {
@@ -585,6 +598,7 @@ impl Runner {
                 }
                 let api = Api::new(self.http.clone(), token);
                 let slots = Arc::clone(&self.http_slots);
+                let unsupported = Arc::clone(&self.bootstrap_unsupported);
                 let task = tokio::spawn(async move {
                     // The semaphore is never closed, so a permit always comes.
                     let _permit = slots.acquire_owned().await;
@@ -601,6 +615,10 @@ impl Runner {
                             .await
                     };
                     let result = body.and_then(|body| request.decode(body));
+                    if is_bootstrap && result.as_ref().is_err_and(|e| e.is_bootstrap_unsupported())
+                    {
+                        unsupported.remember(Instant::now());
+                    }
                     if let Some(line) = traced {
                         let outcome = match &result {
                             Ok(_) => "ok".to_owned(),
@@ -1566,7 +1584,9 @@ pub fn spawn(
     let state = State::new(&config::get().api_base)
         .with_local_offset(local_offset)
         .with_voice_standby(config::get().voice_standby)
-        .with_activity_send(config::get().activity_send);
+        .with_activity_send(config::get().activity_send)
+        // A fixture answers each read itself.
+        .with_bootstrap(fixture.is_none());
     runtime().spawn(async move {
         // The fixture runs offline and never touches the cache.
         let cache = fixture.is_none().then(yap_cache::default_path).flatten();

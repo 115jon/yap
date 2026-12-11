@@ -32,7 +32,7 @@ yap-realtime = { path = "../../rust/crates/yap-realtime", default-features = fal
 yap-ui = { path = "../../rust/crates/yap-ui" }
 # The session token's sealed file (client.rs).
 yap-mobile-vault = { path = "../vault" }
-reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls-no-provider"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "http2", "rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 # Media caps (src/mediacap.rs): HMAC-SHA256 from the ring rustls already
 # carries, base64url as the server writes it.

@@ -1386,6 +1386,9 @@ pub struct State {
     pub(super) view: Projection,
     pub(super) pending: Pending,
     pub(super) boot: Option<Boot>,
+    /// The boot bundle: the request a session starts with, and the reads
+    /// answered from it.
+    pub(super) bootstrap: super::bootstrap::Bootstrap,
     pub(super) first_page_shown: bool,
     pub(super) startup: Startup,
     /// The view came from the cache and is being revalidated.
@@ -1523,6 +1526,7 @@ impl State {
             view: Projection::default(),
             pending: Pending::default(),
             boot: None,
+            bootstrap: super::bootstrap::Bootstrap::default(),
             first_page_shown: false,
             startup: Startup::Idle,
             refreshing: false,
@@ -1552,6 +1556,13 @@ impl State {
     /// (`YAP_GAME_ACTIVITY_SEND=off`: never).
     pub fn with_activity_send(mut self, enabled: bool) -> Self {
         self.activity.enabled = enabled;
+        self
+    }
+
+    /// Starts each session with `GET /api/bootstrap` (off by default: the
+    /// reducer's tests drive the individual reads).
+    pub fn with_bootstrap(mut self, enabled: bool) -> Self {
+        self.bootstrap.enabled = enabled;
         self
     }
 

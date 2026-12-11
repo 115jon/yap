@@ -274,7 +274,8 @@ export async function loadServerVisibility(
 /**
  * Filters a list of channels, returning only those the user has VIEW_CHANNELS for.
  * Computes all channel overrides locally in one pass for performance.
- * Pass `visibility` when the caller already loaded it (`loadServerVisibility`).
+ * Pass `visibility` when the caller already loaded it (`loadServerVisibility`);
+ * otherwise it is loaded from `db` in one batch.
  */
 
 export async function getVisibleChannels<T extends { id: string }>(
@@ -282,9 +283,10 @@ export async function getVisibleChannels<T extends { id: string }>(
   userId: string,
   channels: T[],
   visibility?: ServerVisibility,
+  db: D1Database = getDB(),
 ): Promise<T[]> {
   const { roles, overrides } =
-    visibility ?? (await loadServerVisibility(getDB(), serverId, userId));
+    visibility ?? (await loadServerVisibility(db, serverId, userId));
 
   if (roles.length === 0) return [];
 
