@@ -1,16 +1,13 @@
 import { createFileRoute } from "@tanstack/react-router";
 
 import { apiError, apiSuccess, getDB, requireAuth } from "@/lib/api-helpers";
-import { cacheFetch, CacheKey, CacheTTL } from "@/lib/cache";
 import { PERMISSIONS } from "@/lib/permissions";
-import {
-  getVisibleChannels,
-  requirePermission,
-} from "@/lib/require-permission";
+import { requirePermission } from "@/lib/require-permission";
 import { safeParse } from "@/lib/schema";
 import { ServiceError } from "@/lib/service-error";
 import { CreateChannelSchema } from "@/lib/validations";
-import { createChannel, listServerChannels } from "@/services/channel.service";
+import { fetchVisibleChannels } from "@/services/boot-reads.service";
+import { createChannel } from "@/services/channel.service";
 import {
   executeAuditLog,
   executeBroadcast,
@@ -37,22 +34,7 @@ const GET = async ({ request, params }: any) => {
   }
 
   // Cache-aside
-  const data = await cacheFetch(
-    CacheKey.serverChannels(serverId),
-    CacheTTL.SERVER_CHANNELS,
-    () => listServerChannels(db, serverId),
-  );
-
-  const visibleChannels = await getVisibleChannels(
-    serverId,
-    userId,
-    data.channels,
-  );
-
-  return apiSuccess({
-    categories: data.categories,
-    channels: visibleChannels,
-  });
+  return apiSuccess(await fetchVisibleChannels(db, serverId, userId));
 };
 
 // POST /api/servers/:id/channels — create a channel

@@ -217,9 +217,8 @@ export async function getVisibleChannels<T extends { id: string }>(
   serverId: string,
   userId: string,
   channels: T[],
+  db: D1Database = getDB(),
 ): Promise<T[]> {
-  const db = getDB();
-
   const userRoles = (await fetchServerMemberRoles(
     db,
     serverId,
