@@ -10,6 +10,7 @@ import {
 } from "@/lib/api-helpers";
 import { cacheDel, CacheKey } from "@/lib/cache";
 import { clog } from "@/lib/console-logger";
+import { withPronounsColumn } from "@/lib/ensure-user-profile-schema";
 import { FREE_ENTITLEMENT, hasPerk } from "@/lib/entitlements";
 import { parseMediaContentFilter } from "@/lib/media-content-filter";
 import {
@@ -382,44 +383,48 @@ export const PATCH = async ({ request: req }: any) => {
         updateBinds.push(userId, avatarUrl);
       }
 
-      const updateResult = await db
-        .prepare(`UPDATE users SET ${updates.join(", ")}${whereClause}`)
-        .bind(...updateBinds)
-        .run();
+      const updateResult = await withPronounsColumn(db, () =>
+        db
+          .prepare(`UPDATE users SET ${updates.join(", ")}${whereClause}`)
+          .bind(...updateBinds)
+          .run(),
+      );
       if (isAvatarSelection && updateResult.meta.changes === 0) {
         return apiError("Avatar upload is no longer available", 409);
       }
     }
 
     // Read back the updated profile
-    const updatedUser = await db
-      .prepare(
-        `SELECT id, username, display_name, avatar_url, avatar_display, banner_url, banner_content_type, nameplate_url, nameplate_content_type, profile_accent_color, profile_background_color, profile_banner_color, display_name_style, theme_preference, theme_sync_enabled, media_content_filter, share_activity, dm_permission, updated_at, bio, pronouns FROM users WHERE id = ?`,
-      )
-      .bind(userId)
-      .first<{
-        id: string;
-        username: string;
-        display_name: string | null;
-        avatar_url: string | null;
-        avatar_display: string | null;
-        banner_url: string | null;
-        banner_content_type: string | null;
-        nameplate_url: string | null;
-        nameplate_content_type: string | null;
-        profile_accent_color: string | null;
-        profile_background_color: string | null;
-        profile_banner_color: string | null;
-        display_name_style: string | null;
-        theme_preference: string | null;
-        theme_sync_enabled: number;
-        media_content_filter: string;
-        share_activity: number | null;
-        dm_permission: string | null;
-        updated_at: string | null;
-        bio: string | null;
-        pronouns: string | null;
-      }>();
+    const updatedUser = await withPronounsColumn(db, () =>
+      db
+        .prepare(
+          `SELECT id, username, display_name, avatar_url, avatar_display, banner_url, banner_content_type, nameplate_url, nameplate_content_type, profile_accent_color, profile_background_color, profile_banner_color, display_name_style, theme_preference, theme_sync_enabled, media_content_filter, share_activity, dm_permission, updated_at, bio, pronouns FROM users WHERE id = ?`,
+        )
+        .bind(userId)
+        .first<{
+          id: string;
+          username: string;
+          display_name: string | null;
+          avatar_url: string | null;
+          avatar_display: string | null;
+          banner_url: string | null;
+          banner_content_type: string | null;
+          nameplate_url: string | null;
+          nameplate_content_type: string | null;
+          profile_accent_color: string | null;
+          profile_background_color: string | null;
+          profile_banner_color: string | null;
+          display_name_style: string | null;
+          theme_preference: string | null;
+          theme_sync_enabled: number;
+          media_content_filter: string;
+          share_activity: number | null;
+          dm_permission: string | null;
+          updated_at: string | null;
+          bio: string | null;
+          pronouns: string | null;
+        }>(),
+    );
     const parsedDisplayNameStyle = normalizeDisplayNameStyle(
       updatedUser?.display_name_style ?? null,
     );

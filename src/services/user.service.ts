@@ -2,6 +2,7 @@
  * User Service — user profile queries and mutations.
  */
 
+import { withPronounsColumn } from "@/lib/ensure-user-profile-schema";
 import type { ProfileAssetKind } from "@/lib/profile-assets";
 import { ServiceError } from "@/lib/service-error";
 import { withVersionedAssetUrl } from "@/lib/versioned-asset-url";
@@ -113,12 +114,14 @@ export async function getMeWithSoundSettings(
   userId: string,
 ): Promise<{ profile: UserProfile; soundSettings: string | null }> {
   const [row, extras, connections] = await Promise.all([
-    db
-      .prepare(
-        `SELECT id, username, display_name, avatar_url, avatar_display, banner_url, banner_content_type, nameplate_url, nameplate_content_type, profile_accent_color, profile_background_color, profile_banner_color, display_name_style, theme_preference, theme_sync_enabled, media_content_filter, share_activity, dm_permission, updated_at, created_at, bio, pronouns, status, custom_status, sound_settings FROM users WHERE id = ?`,
-      )
-      .bind(userId)
-      .first<UserProfileRow & { sound_settings?: string | null }>(),
+    withPronounsColumn(db, () =>
+      db
+        .prepare(
+          `SELECT id, username, display_name, avatar_url, avatar_display, banner_url, banner_content_type, nameplate_url, nameplate_content_type, profile_accent_color, profile_background_color, profile_banner_color, display_name_style, theme_preference, theme_sync_enabled, media_content_filter, share_activity, dm_permission, updated_at, created_at, bio, pronouns, status, custom_status, sound_settings FROM users WHERE id = ?`,
+        )
+        .bind(userId)
+        .first<UserProfileRow & { sound_settings?: string | null }>(),
+    ),
     getProfileExtras(db, userId),
     getShownConnections(db, userId),
   ]);
