@@ -49,6 +49,7 @@ import {
   hasChannelPermission,
   resolveChannelAccess,
   resolveChannelAccessForUsers,
+  type BatchedChannelAccessDecision,
 } from "../src/lib/channel-access";
 import { PERMISSIONS } from "../src/lib/permissions";
 import {
@@ -99,6 +100,11 @@ import {
   type VoiceRosterSnapshot,
   voiceRosterSessionOf,
 } from "./voice-roster";
+import {
+  accessEventServerId,
+  isAccessChangingEvent,
+  ServerAccessCache,
+} from "./access-cache";
 import { initRealtimeTicketNonces } from "./realtime-admission";
 import { MAX_SESSION_SECONDS, sessionSeconds } from "../src/lib/user-stats";
 import { isTimeZone, TIME_ZONE_HEADER } from "../src/lib/request-time-zone";
@@ -484,6 +490,12 @@ export class MeetingRoom extends DurableObject<Env> {
   private _roomSlug: string = "unknown";
   private profileRefreshCooldowns: Map<string, number> = new Map();
   private profileRequestCoordinator = new ProfileRequestCoordinator();
+  /**
+   * Who is a member of which server and who may see which channel, for
+   * broadcastToServerMembers (gateway only). Dropped per server by every
+   * member, role, channel and override change heard in /broadcast.
+   */
+  private readonly accessCache = new ServerAccessCache();
   /** Sockets whose close or error has been delivered (see handleIdentify). */
   private readonly closedSockets = new WeakSet<WebSocket>();
   /**
@@ -1039,6 +1051,15 @@ export class MeetingRoom extends DurableObject<Env> {
           data: unknown;
           broadcast_all?: boolean;
         };
+        // A change to who may see what is applied before it is dispatched, so
+        // the dispatch itself (a GUILD_MEMBER_REMOVE, say) is routed by the
+        // new state and not by a cached older one.
+        if (isAccessChangingEvent(body.event)) {
+          this.invalidateAccessCache(accessEventServerId(body));
+          if (body.event === "ACCESS_INVALIDATE") {
+            return new Response("OK", { status: 200 });
+          }
+        }
         const dispatchMsg = {
           op: Op.Dispatch,
           d: { event: body.event, data: body.data },
@@ -5340,8 +5361,8 @@ export class MeetingRoom extends DurableObject<Env> {
     const members = await this.resolveServerMembership(serverId, uniqueUserIds);
 
     const channelDecisions = channelId
-      ? await resolveChannelAccessForUsers(
-          this.env.DB,
+      ? await this.resolveServerChannelAccess(
+          serverId,
           channelId,
           uniqueUserIds,
         )
@@ -5375,33 +5396,80 @@ export class MeetingRoom extends DurableObject<Env> {
     if (resumableChanged) this.persistResumableSessions();
   }
 
+  /** Whether this object may keep access answers (and hear their changes). */
+  private get usesAccessCache(): boolean {
+    return this.roomSlug === VOICE_ROSTER_GATEWAY;
+  }
+
+  /** Drops cached access for `serverId`, or for all servers when unknown. */
+  private invalidateAccessCache(serverId: string | null) {
+    if (serverId) this.accessCache.invalidateServer(serverId);
+    else this.accessCache.invalidateAll();
+  }
+
   /**
    * Resolve which of `userIds` are members of `serverId` in a single batched
    * query (chunked to stay within D1's 100 bound-parameter limit). Returns the
    * set of member user IDs. On query failure the affected chunk is treated as
-   * non-members, matching the previous per-user fail-safe behaviour.
+   * non-members, matching the previous per-user fail-safe behaviour; that
+   * answer is not cached. Answers are kept for ACCESS_CACHE_TTL_MS and
+   * dropped when the server's members, roles or channels change.
    */
   private async resolveServerMembership(
     serverId: string,
     userIds: string[],
   ): Promise<Set<string>> {
-    const members = new Set<string>();
-    // 1 param for serverId leaves 99 for user IDs; chunk conservatively at 90.
-    const CHUNK = 90;
-    for (let i = 0; i < userIds.length; i += CHUNK) {
-      const chunk = userIds.slice(i, i + CHUNK);
-      const placeholders = chunk.map(() => "?").join(", ");
-      const { results } = await this.env.DB.prepare(
-        `SELECT user_id FROM server_members WHERE server_id = ? AND user_id IN (${placeholders})`,
-      )
-        .bind(serverId, ...chunk)
-        .all<{ user_id: string }>()
-        .catch(() => ({ results: [] as { user_id: string }[] }));
-      for (const row of results ?? []) {
-        if (typeof row.user_id === "string") members.add(row.user_id);
+    const readMemberships = async (
+      ids: string[],
+    ): Promise<ReadonlyMap<string, boolean>> => {
+      const answers = new Map<string, boolean>();
+      // 1 param for serverId leaves 99 for user IDs; chunk conservatively at 90.
+      const CHUNK = 90;
+      for (let i = 0; i < ids.length; i += CHUNK) {
+        const chunk = ids.slice(i, i + CHUNK);
+        const placeholders = chunk.map(() => "?").join(", ");
+        let rows: { user_id: string }[];
+        try {
+          const { results } = await this.env.DB.prepare(
+            `SELECT user_id FROM server_members WHERE server_id = ? AND user_id IN (${placeholders})`,
+          )
+            .bind(serverId, ...chunk)
+            .all<{ user_id: string }>();
+          rows = results ?? [];
+        } catch {
+          // Not an answer: left out, so it is neither used nor cached.
+          continue;
+        }
+        const found = new Set<string>();
+        for (const row of rows) {
+          if (typeof row.user_id === "string") found.add(row.user_id);
+        }
+        for (const userId of chunk) answers.set(userId, found.has(userId));
       }
+      return answers;
+    };
+
+    const answers = this.usesAccessCache
+      ? await this.accessCache.memberships(serverId, userIds, readMemberships)
+      : await readMemberships(userIds);
+    const members = new Set<string>();
+    for (const [userId, isMember] of answers) {
+      if (isMember) members.add(userId);
     }
     return members;
+  }
+
+  /** `resolveChannelAccessForUsers`, answered from the access cache where fresh. */
+  private async resolveServerChannelAccess(
+    serverId: string,
+    channelId: string,
+    userIds: string[],
+  ): Promise<ReadonlyMap<string, BatchedChannelAccessDecision>> {
+    const read = (ids: string[]) =>
+      resolveChannelAccessForUsers(this.env.DB, channelId, ids);
+    return this.usesAccessCache
+      ? this.accessCache.channelAccess(serverId, channelId, userIds, read)
+      : read(userIds);
   }
 
   private async broadcastToUserServers(userId: string, msg: ServerMsg) {
