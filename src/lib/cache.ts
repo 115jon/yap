@@ -1,30 +1,22 @@
 // ── KV Cache Layer ──────────────────────────────────────────────────────────
 //
-// Production-grade caching using Cloudflare Workers KV, designed for the
-// free tier (100K reads/day, 1K writes/day, 1GB storage).
+// A key-value cache for data that is costly to fetch and is not edited in
+// place: the soundboard catalog and answers from third-party services (link
+// previews, media lookups, gifs, listen-together searches).
 //
 // Strategy:
-//   - Cache-aside with TTL: read → check KV → miss → query D1 → populate KV
-//   - Write-through invalidation: mutations DELETE affected cache keys
-//   - Stale-while-revalidate: serve stale data while refreshing in background
-//   - Conservative writes: only invalidate (delete) on mutation, never eager-repopulate
+//   - Cache-aside with TTL: read → check KV → miss → fetch → populate KV
+//   - Writes run on the request's `waitUntil`: a put never delays a response,
+//     and is not dropped when the response ends
 //
-// What gets cached:
-//   ✅ Server list per user (user:servers:{userId})      — 5min TTL
-//   ✅ Channels per server  (server:channels:{serverId}) — 5min TTL
-//   ✅ Members per server   (server:members:{serverId})  — 2min TTL
-//   ✅ Server metadata      (server:{serverId})          — 10min TTL
-//   ✅ User profile         (user:{userId})              — 10min TTL
-//   ✅ Invite lookup        (invite:{code})              — 5min TTL
-//
-// What is NOT cached (too many writes for KV free tier):
-//   ❌ Messages — high write frequency, cursor-paginated (hard to cache-key)
-//   ❌ Reactions — frequent mutations
-//   ❌ Typing — ephemeral, broadcast-only
-//   ❌ Presence — real-time via WebSocket
+// What is NOT cached here:
+//   ❌ Server lists, channels and members: read from D1 on every request. A
+//      KV read from a location without the value costs about what a D1 read
+//      does, and another location can serve a stale copy after an edit.
+//   ❌ Messages, reactions, typing, presence: written too often to cache.
 // ────────────────────────────────────────────────────────────────────────────
 
-import { env } from "cloudflare:workers";
+import { env, waitUntil } from "cloudflare:workers";
 import { clog } from "@/lib/console-logger";
 import { timedKv } from "@/server/timed-bindings";
 import { singleFlight } from "@/lib/single-flight";
@@ -170,25 +162,43 @@ export async function cacheGetMany<T>(
 }
 
 /**
- * Write to KV cache with a TTL.
- * Uses `expirationTtl` (seconds) for automatic expiry.
- * Non-blocking — cache write failures never break the app.
+ * Keep a write running after the response ends. Outside a request (tests,
+ * scripts) there is nothing to extend: the promise still runs.
  */
-export async function cacheSet(
+function keepAlive(work: Promise<unknown>): void {
+  if (typeof waitUntil !== "function") return;
+  try {
+    waitUntil(work);
+  } catch {
+    // No request in scope.
+  }
+}
+
+/**
+ * Write to KV cache with a TTL.
+ * Uses `expirationTtl` (seconds) for automatic expiry. The put is handed to
+ * `waitUntil`, so it outlives the response; the returned promise settles when
+ * the put does and never rejects. Don't await it on a response path.
+ */
+export function cacheSet(
   key: string,
   value: unknown,
   ttlSeconds: number,
 ): Promise<void> {
-  try {
-    const kv = getKV();
-    if (!kv) return;
+  const write = (async () => {
+    try {
+      const kv = getKV();
+      if (!kv) return;
 
-    await kv.put(key, JSON.stringify(value), {
-      expirationTtl: ttlSeconds,
-    });
-  } catch (e) {
-    log.warn(`SET error for key="${key}":`, e);
-  }
+      await kv.put(key, JSON.stringify(value), {
+        expirationTtl: ttlSeconds,
+      });
+    } catch (e) {
+      log.warn(`SET error for key="${key}":`, e);
+    }
+  })();
+  keepAlive(write);
+  return write;
 }
 
 /**
@@ -265,7 +275,7 @@ export async function cacheFetch<T>(
     }
 
     const fresh = await fetcher();
-    cacheSet(key, fresh, ttl).catch(() => {});
+    void cacheSet(key, fresh, ttl);
     return fresh;
   }) as Promise<T>;
 }

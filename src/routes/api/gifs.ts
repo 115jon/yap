@@ -36,6 +36,7 @@ import {
   DEFAULT_MEDIA_CONTENT_FILTER,
   parseMediaContentFilter,
 } from "@/lib/media-content-filter";
+import { cacheSet } from "@/lib/cache";
 import { klipyCustomerId } from "@/lib/klipy-customer";
 import { looseStruct } from "@/lib/schema";
 import { validateBody } from "@/lib/validate-body";
@@ -137,18 +138,12 @@ async function readKvJson<T>(key: string): Promise<T | null> {
   }
 }
 
-async function writeKvJson<T>(
-  key: string,
-  value: T,
-  expirationTtl: number,
-): Promise<void> {
-  try {
-    await getKV().put(key, JSON.stringify(value), {
-      expirationTtl: Math.max(60, expirationTtl),
-    });
-  } catch {
-    // KV is an optimization only; Tenor requests should still work without it.
-  }
+/**
+ * Stores a provider answer behind the response (`cacheSet` hands the put to
+ * `waitUntil`). KV is an optimization only: a failed put is dropped.
+ */
+function writeKvJson<T>(key: string, value: T, expirationTtl: number): void {
+  void cacheSet(key, value, Math.max(60, expirationTtl));
 }
 
 function rememberTenorConfig(
@@ -179,7 +174,7 @@ async function getTenorConfig(): Promise<TenorConfig | null> {
             cachedAt: Date.now(),
             data: config,
           };
-          await writeKvJson(
+          writeKvJson(
             TENOR_CONFIG_KV_KEY,
             entry,
             TENOR_CONFIG_STALE_TTL_SECONDS,
@@ -614,7 +609,7 @@ async function fetchGifProviderCached(
       provider === "tenor" ? fetchTenor(path, params) : fetchKlipy(path, params)
     )
       .then(async (data) => {
-        await writeKvJson(
+        writeKvJson(
           cacheKey,
           { cachedAt: Date.now(), data },
           cache.staleTtlSeconds,
