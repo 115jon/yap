@@ -1,0 +1,40 @@
+# Copy of ralph-meet's Durable Object bindings and migration history
+# (wrangler.toml v1-v4), with yap-spike-do in place of ralph-meet-do.
+name = "yap-spike"
+main = "probe.ts"
+compatibility_date = "2026-02-28"
+workers_dev = true
+
+[[durable_objects.bindings]]
+name = "MEETING_ROOM"
+class_name = "RootMeetingRoom"
+[[durable_objects.bindings]]
+name = "VOICE_ROOM"
+class_name = "RootVoiceRoom"
+[[durable_objects.bindings]]
+name = "RATE_LIMITER"
+class_name = "RootRateLimiterDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["MeetingRoom"]
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["VoiceRoom"]
+[[migrations]]
+tag = "v3"
+new_sqlite_classes = ["RateLimiterDO"]
+[[migrations]]
+tag = "v4-transfer-from-ralph-meet-do"
+[[migrations.transferred_classes]]
+from = "MeetingRoom"
+from_script = "yap-spike-do"
+to = "RootMeetingRoom"
+[[migrations.transferred_classes]]
+from = "VoiceRoom"
+from_script = "yap-spike-do"
+to = "RootVoiceRoom"
+[[migrations.transferred_classes]]
+from = "RateLimiterDO"
+from_script = "yap-spike-do"
+to = "RootRateLimiterDO"

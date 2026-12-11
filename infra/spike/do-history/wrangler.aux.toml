@@ -1,0 +1,19 @@
+# Stands in for ralph-meet-do: the source of the v4 transfer.
+name = "yap-spike-do"
+main = "probe.ts"
+compatibility_date = "2026-02-28"
+workers_dev = true
+
+[[durable_objects.bindings]]
+name = "MEETING_ROOM"
+class_name = "MeetingRoom"
+[[durable_objects.bindings]]
+name = "VOICE_ROOM"
+class_name = "VoiceRoom"
+[[durable_objects.bindings]]
+name = "RATE_LIMITER"
+class_name = "RateLimiterDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["MeetingRoom", "VoiceRoom", "RateLimiterDO"]
