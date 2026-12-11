@@ -5,6 +5,7 @@ import { cacheFetch, CacheKey, CacheTTL } from "@/lib/cache";
 import { PERMISSIONS } from "@/lib/permissions";
 import {
   getVisibleChannels,
+  loadServerVisibility,
   requirePermission,
 } from "@/lib/require-permission";
 import { safeParse } from "@/lib/schema";
@@ -26,13 +27,10 @@ const GET = async ({ request, params }: any) => {
 
   const db = getDB();
 
-  // Verify membership
-  const member = await db
-    .prepare(`SELECT 1 FROM server_members WHERE server_id = ? AND user_id = ?`)
-    .bind(serverId, userId)
-    .first();
+  // Membership, roles and overrides in one D1 round trip.
+  const visibility = await loadServerVisibility(db, serverId, userId);
 
-  if (!member) {
+  if (!visibility.isMember) {
     return apiError("Not a member", 403);
   }
 
@@ -47,6 +45,7 @@ const GET = async ({ request, params }: any) => {
     serverId,
     userId,
     data.channels,
+    visibility,
   );
 
   return apiSuccess({

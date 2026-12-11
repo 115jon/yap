@@ -209,52 +209,90 @@ export async function requireChannelPermission(
 }
 
 /**
+ * What one user can see in one server, loaded in ONE D1 round trip (a single
+ * batch of independent statements keyed by `serverId` and `userId`): whether
+ * they are a member, their roles, and the channel overrides of the server
+ * that apply to them or to those roles.
+ */
+export interface ServerVisibility {
+  isMember: boolean;
+  roles: ChannelVisibilityRole[];
+  overrides: ChannelVisibilityOverride[];
+}
+
+export async function loadServerVisibility(
+  db: D1Database,
+  serverId: string,
+  userId: string,
+): Promise<ServerVisibility> {
+  const [member, roles, overrides] = await db.batch([
+    db
+      .prepare(
+        "SELECT 1 AS present FROM server_members WHERE server_id = ? AND user_id = ? LIMIT 1",
+      )
+      .bind(serverId, userId),
+    db
+      .prepare(
+        `SELECT r.id, r.permissions, r.position, r.is_default
+         FROM server_members sm
+         JOIN member_roles mr ON mr.server_id = sm.server_id AND mr.user_id = sm.user_id
+         JOIN roles r ON r.id = mr.role_id
+         WHERE sm.server_id = ? AND sm.user_id = ?`,
+      )
+      .bind(serverId, userId),
+    db
+      .prepare(
+        `SELECT co.channel_id, co.target_id, co.target_type, co.allow, co.deny
+         FROM channel_permission_overrides co
+         JOIN channels c ON c.id = co.channel_id
+         WHERE c.server_id = ?
+           AND (
+             (co.target_type = 'user' AND co.target_id = ?) OR
+             (co.target_type = 'role' AND co.target_id IN (
+               SELECT r.id
+                 FROM server_members sm
+                 JOIN member_roles mr ON mr.server_id = sm.server_id AND mr.user_id = sm.user_id
+                 JOIN roles r ON r.id = mr.role_id
+                WHERE sm.server_id = ? AND sm.user_id = ?
+             ))
+           )`,
+      )
+      .bind(serverId, userId, serverId, userId),
+  ]);
+
+  return {
+    isMember: (member?.results?.length ?? 0) > 0,
+    roles: (roles?.results ?? []) as unknown as ChannelVisibilityRole[],
+    overrides: (overrides?.results ?? [])
+      .map(toChannelVisibilityOverride)
+      .filter(
+        (override): override is ChannelVisibilityOverride => override !== null,
+      ),
+  };
+}
+
+/**
  * Filters a list of channels, returning only those the user has VIEW_CHANNELS for.
  * Computes all channel overrides locally in one pass for performance.
+ * Pass `visibility` when the caller already loaded it (`loadServerVisibility`).
  */
 
 export async function getVisibleChannels<T extends { id: string }>(
   serverId: string,
   userId: string,
   channels: T[],
+  visibility?: ServerVisibility,
 ): Promise<T[]> {
-  const db = getDB();
+  const { roles, overrides } =
+    visibility ?? (await loadServerVisibility(getDB(), serverId, userId));
 
-  const userRoles = (await fetchServerMemberRoles(
-    db,
-    serverId,
-    userId,
-  )) as ChannelVisibilityRole[];
+  if (roles.length === 0) return [];
 
-  if (!userRoles || userRoles.length === 0) return [];
-  const roleIds = userRoles.map((role) => role.id);
-
-  const placeholders =
-    roleIds.length > 0 ? roleIds.map(() => "?").join(",") : "''";
-  const queryParams = [serverId, userId, ...roleIds];
-
-  const { results: overrides } = await db
-    .prepare(
-      `SELECT co.channel_id, co.target_id, co.target_type, co.allow, co.deny
-     FROM channel_permission_overrides co
-     JOIN channels c ON c.id = co.channel_id
-     WHERE c.server_id = ?
-       AND (
-         (co.target_type = 'user' AND co.target_id = ?) OR
-         (co.target_type = 'role' AND co.target_id IN (${placeholders}))
-       )`,
-    )
-    .bind(...queryParams)
-    .all();
   const visiblePermissions = resolveVisibleChannelPermissions(
     channels,
     userId,
-    userRoles,
-    (overrides ?? [])
-      .map(toChannelVisibilityOverride)
-      .filter(
-        (override): override is ChannelVisibilityOverride => override !== null,
-      ),
+    roles,
+    overrides,
   );
 
   return channels.reduce((acc: T[], channel) => {

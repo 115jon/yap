@@ -21,7 +21,7 @@ const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as {
 const mocks = vi.hoisted(() => ({
   requireAuth: vi.fn(),
   getDB: vi.fn(),
-  getMe: vi.fn(),
+  getMeWithSoundSettings: vi.fn(),
   getCurrentUser: vi.fn(),
 }));
 
@@ -32,10 +32,9 @@ vi.mock("@/lib/api-helpers", () => ({
   getDB: mocks.getDB,
   requireAuth: mocks.requireAuth,
 }));
-vi.mock("@/lib/ensure-user-profile-schema", () => ({
-  ensureUserProfileSchema: vi.fn(),
+vi.mock("@/services/user.service", () => ({
+  getMeWithSoundSettings: mocks.getMeWithSoundSettings,
 }));
-vi.mock("@/services/user.service", () => ({ getMe: mocks.getMe }));
 vi.mock("@/lib/kova-auth-server", () => ({
   getCurrentUser: mocks.getCurrentUser,
 }));
@@ -103,7 +102,9 @@ describe("first sign-in", () => {
     );
     mocks.getDB.mockReturnValue(d1(sqlite));
     mocks.requireAuth.mockResolvedValue({ userId: "attackerKovaId0001" });
-    mocks.getMe.mockRejectedValue(new ServiceError("User not found", 404));
+    mocks.getMeWithSoundSettings.mockRejectedValue(
+      new ServiceError("User not found", 404),
+    );
   });
 
   it("never merges an existing account into a new sign-in with a matching name", async () => {

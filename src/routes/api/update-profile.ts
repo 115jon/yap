@@ -10,7 +10,6 @@ import {
 } from "@/lib/api-helpers";
 import { cacheDel, CacheKey } from "@/lib/cache";
 import { clog } from "@/lib/console-logger";
-import { ensureUserProfileSchema } from "@/lib/ensure-user-profile-schema";
 import { FREE_ENTITLEMENT, hasPerk } from "@/lib/entitlements";
 import { parseMediaContentFilter } from "@/lib/media-content-filter";
 import {
@@ -228,7 +227,6 @@ export const PATCH = async ({ request: req }: any) => {
 
   try {
     const db = getDB();
-    await ensureUserProfileSchema(db);
 
     // Yap effects, Yap fonts and Wave need allNameStyles, read here from the
     // plan, never from the client. Re-sending the style already saved is

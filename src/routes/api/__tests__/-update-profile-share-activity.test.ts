@@ -31,9 +31,6 @@ vi.mock("@/lib/cache", () => ({
     serverMembers: (id: string) => `members:${id}`,
   },
 }));
-vi.mock("@/lib/ensure-user-profile-schema", () => ({
-  ensureUserProfileSchema: vi.fn(),
-}));
 
 import { PATCH } from "../update-profile";
 
