@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createMockD1 } from "@/lib/__tests__/mock-d1";
 import type { MessageSearchQuery } from "@/lib/message-search";
 import { searchMessages } from "../message-search.service";
@@ -185,5 +185,124 @@ describe("searchMessages", () => {
     const call = db.getCalls("ORDER BY")[0]!;
     expect(call.sql).not.toContain("c.server_id = ?");
     expect(call.bindings[0]).toBe(JSON.stringify(["dm-1"]));
+  });
+});
+
+describe("searchMessages with a text candidate source", () => {
+  let db: ReturnType<typeof createMockD1>;
+
+  beforeEach(() => {
+    db = createMockD1();
+  });
+
+  it("replaces the per-term match with the candidate ids and keeps their order", async () => {
+    const textCandidates = vi.fn(async () => ["m9", "m2", "m5"]);
+
+    await searchMessages(
+      db as never,
+      scope,
+      query({ text: "token scale", sort: "relevant" }),
+      { textCandidates },
+    );
+
+    expect(textCandidates).toHaveBeenCalledWith(["c-1", "c-2"], "token scale");
+    const call = db.getCalls("ORDER BY")[0]!;
+    expect(call.sql).not.toContain("instr(lower(m.content)");
+    expect(call.sql).toContain("m.id IN (SELECT value FROM json_each(?))");
+    expect(call.sql).toContain(
+      "(SELECT key FROM json_each(?) WHERE value = m.id)",
+    );
+    expect(call.sql).toContain("m.created_at DESC");
+    const ids = JSON.stringify(["m9", "m2", "m5"]);
+    expect(call.bindings).toEqual([
+      "s-1",
+      JSON.stringify(["c-1", "c-2"]),
+      ids,
+      ids,
+      25,
+      0,
+    ]);
+    // The count sees the same candidates.
+    db.assertCalledWith("SELECT COUNT", [
+      "s-1",
+      JSON.stringify(["c-1", "c-2"]),
+      ids,
+    ]);
+  });
+
+  it("keeps other sorts and filters when candidates are used", async () => {
+    await searchMessages(
+      db as never,
+      scope,
+      query({ text: "token", sort: "oldest", authorIds: ["u1"], pinned: true }),
+      { textCandidates: async () => ["m1"] },
+    );
+    const call = db.getCalls("ORDER BY")[0]!;
+    expect(call.sql).toContain("ORDER BY m.created_at ASC, m.id ASC");
+    expect(call.sql).toContain("m.author_id IN");
+    expect(call.sql).toContain("m.is_pinned = ?");
+    expect(call.sql).not.toContain("json_each(?) WHERE value = m.id");
+  });
+
+  it("returns nothing, without reading D1, for an empty candidate list", async () => {
+    const result = await searchMessages(
+      db as never,
+      scope,
+      query({ text: "nothing like this" }),
+      { textCandidates: async () => [] },
+    );
+    expect(result).toMatchObject({ messages: [], total: 0, has_more: false });
+    expect(db.calls).toHaveLength(0);
+  });
+
+  it("does not ask for candidates when there are no terms", async () => {
+    const textCandidates = vi.fn(async () => ["m1"]);
+    await searchMessages(db as never, scope, query({ text: "" }), {
+      textCandidates,
+    });
+    expect(textCandidates).not.toHaveBeenCalled();
+    expect(db.getCalls("ORDER BY")[0]!.sql).not.toContain(
+      "m.id IN (SELECT value FROM json_each(?))",
+    );
+  });
+
+  it("runs the original D1 match when the source has no answer", async () => {
+    await searchMessages(
+      db as never,
+      scope,
+      query({ text: "token scale", sort: "relevant" }),
+      { textCandidates: async () => null },
+    );
+    const withNull = db.getCalls("ORDER BY")[0]!;
+
+    db.reset();
+    await searchMessages(
+      db as never,
+      scope,
+      query({ text: "token scale", sort: "relevant" }),
+    );
+    const original = db.getCalls("ORDER BY")[0]!;
+
+    expect(withNull.sql).toBe(original.sql);
+    expect(withNull.bindings).toEqual(original.bindings);
+    expect(original.sql).toContain("instr(lower(m.content), lower(?)) > 0");
+  });
+
+  it("falls back to D1, logging, when the source throws", async () => {
+    const error = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+
+    await searchMessages(db as never, scope, query({ text: "token" }), {
+      textCandidates: async () => {
+        throw new Error("pg down");
+      },
+    });
+
+    expect(error).toHaveBeenCalled();
+    const call = db.getCalls("ORDER BY")[0]!;
+    expect(call.sql).toContain("instr(lower(m.content), lower(?)) > 0");
+    expect(call.bindings).toContain("token");
+    error.mockRestore();
   });
 });

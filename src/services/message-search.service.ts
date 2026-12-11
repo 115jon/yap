@@ -7,6 +7,12 @@
  * must appear somewhere in the message. "Relevant" sorting is a heuristic on
  * top of that: whole phrase first, then a whole-word hit on the first term,
  * then shorter messages, then recency.
+ *
+ * Optionally the free text is matched by a candidate source instead (the
+ * Postgres index, services/message-search-pg.ts): it names message ids,
+ * best match first, and everything else (scope, filters, paging, the rows
+ * themselves) still comes from D1. Without a source, or when it has no
+ * answer or fails, the substring match above runs unchanged.
  */
 
 import {
@@ -61,10 +67,23 @@ function countEmbeds(raw: unknown): number {
 const str = (v: unknown): string | null =>
   typeof v === "string" && v !== "" ? v : null;
 
+export interface MessageSearchOptions {
+  /**
+   * Ids of messages in `channelIds` matching `text`, best match first (at
+   * most 1000), or null when the source cannot answer (then D1 matches the
+   * text itself). May throw: the caller falls back to D1.
+   */
+  textCandidates?: (
+    channelIds: string[],
+    text: string,
+  ) => Promise<string[] | null>;
+}
+
 export async function searchMessages(
   db: D1Database,
   scope: MessageSearchScope,
   query: MessageSearchQuery,
+  options?: MessageSearchOptions,
 ): Promise<MessageSearchResponse> {
   const allowed = new Set(scope.channelIds);
   const channelIds =
@@ -77,9 +96,28 @@ export async function searchMessages(
   const binds: unknown[] = [JSON.stringify(channelIds)];
 
   const terms = extractSearchTerms(query.text);
-  for (const term of terms) {
-    where.push("instr(lower(m.content), lower(?)) > 0");
-    binds.push(term);
+  let candidates: string[] | null = null;
+  if (terms.length > 0 && options?.textCandidates) {
+    try {
+      candidates = await options.textCandidates(channelIds, query.text);
+    } catch (error: unknown) {
+      console.error("Search candidates failed; matching text in D1", error);
+    }
+  }
+  if (candidates) {
+    // The index can hold rows for messages deleted in bulk (a channel, a
+    // server, an account: those deletes do not update it) or edited since.
+    // That is safe: only ids are taken from it, and the rows, the channel
+    // scope and every filter below are read from D1, so a stale id matches
+    // nothing.
+    if (candidates.length === 0) return emptyResponse(query);
+    where.push("m.id IN (SELECT value FROM json_each(?))");
+    binds.push(JSON.stringify(candidates));
+  } else {
+    for (const term of terms) {
+      where.push("instr(lower(m.content), lower(?)) > 0");
+      binds.push(term);
+    }
   }
   if (query.authorIds.length > 0) {
     where.push("m.author_id IN (SELECT value FROM json_each(?))");
@@ -117,7 +155,12 @@ export async function searchMessages(
   let orderSql = "m.created_at DESC, m.id DESC";
   const orderBinds: unknown[] = [];
   if (query.sort === "oldest") orderSql = "m.created_at ASC, m.id ASC";
-  if (query.sort === "relevant" && terms.length > 0) {
+  if (query.sort === "relevant" && candidates) {
+    // The index's own ranking: position in its list, then recency.
+    orderSql = `(SELECT key FROM json_each(?) WHERE value = m.id),
+                m.created_at DESC`;
+    orderBinds.push(JSON.stringify(candidates));
+  } else if (query.sort === "relevant" && terms.length > 0) {
     orderSql = `CASE WHEN instr(lower(m.content), lower(?)) > 0 THEN 0 ELSE 1 END,
                 CASE WHEN instr(' ' || lower(m.content) || ' ', ' ' || lower(?) || ' ') > 0 THEN 0 ELSE 1 END,
                 length(m.content) ASC,

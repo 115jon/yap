@@ -186,6 +186,8 @@ interface Env {
   BUCKET: R2Bucket;
   CACHE: KVNamespace;
   BACKGROUND_TASKS?: Queue<BackgroundTaskEnvelope>;
+  PG?: Hyperdrive;
+  POSTGRES_ENABLED?: string;
   REALTIME_ALLOWED_ORIGINS?: string;
   KOVA_AUTH_URL?: string;
   REALTIME_TICKET_SECRET?: string;
@@ -670,6 +672,8 @@ const worker = {
       MEETING_ROOM: env.MEETING_ROOM,
       BACKGROUND_TASKS: env.BACKGROUND_TASKS,
       FCM_SERVICE_ACCOUNT: env.FCM_SERVICE_ACCOUNT,
+      PG: env.PG,
+      POSTGRES_ENABLED: env.POSTGRES_ENABLED,
     });
   },
 };

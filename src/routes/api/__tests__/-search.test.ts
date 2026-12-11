@@ -13,6 +13,7 @@ vi.mock("@/lib/api-helpers", () => ({
     Response.json({ error: message }, { status }),
   apiSuccess: (data: unknown, status = 200) => Response.json(data, { status }),
   getDB: mocks.getDB,
+  getEnv: () => ({}),
   requireAuth: mocks.requireAuth,
 }));
 
@@ -123,7 +124,8 @@ describe("GET /api/channels/:id/search", () => {
       params: { id: "dm-1" },
     });
     expect(res.status).toBe(200);
-    const [, scope, query] = mocks.searchMessages.mock.calls[0]!;
+    const [, scope, query, options] = mocks.searchMessages.mock.calls[0]!;
+    expect(options.textCandidates).toBeTypeOf("function");
     expect(scope).toEqual({ serverId: null, channelIds: ["dm-1"] });
     expect(query.channelIds).toEqual([]);
     expect(query.text).toBe("lunch");

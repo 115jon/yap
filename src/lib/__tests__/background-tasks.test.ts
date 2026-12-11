@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const processMessagePostprocessingTaskMock = vi.hoisted(() => vi.fn());
 const processR2CleanupTaskMock = vi.hoisted(() => vi.fn());
@@ -10,8 +10,14 @@ vi.mock("@/services/message.service", () => ({
 vi.mock("@/services/r2-cleanup.service", () => ({
   processR2CleanupTask: processR2CleanupTaskMock,
 }));
+import { setPostgresFactory } from "@/server/postgres";
+import { installFakePostgres } from "@/server/__tests__/fake-postgres";
 import {
   createMessagePostprocessingTask,
+  createSearchBackfillTask,
+  createSearchIndexTask,
+  scheduleSearchIndex,
+  startSearchBackfill,
   createR2CleanupTask,
   parseBackgroundTask,
   consumeBackgroundTaskBatch,
@@ -685,5 +691,342 @@ describe("pruneSettledMessagePostprocessingJobs", () => {
     const { db, calls } = pruneDb([0]);
     expect(await pruneSettledMessagePostprocessingJobs(db, NOW)).toBe(0);
     expect(calls).toHaveLength(1);
+  });
+});
+
+describe("search index tasks", () => {
+  const messageRow = {
+    id: "m1",
+    channel_id: "c1",
+    author_id: "u1",
+    content: "hello",
+    created_at: "2026-12-01T10:00:00.000Z",
+    content_revision: 2,
+  };
+
+  function searchDb(rows: unknown[] = []) {
+    const reads: string[] = [];
+    const db = {
+      prepare(sql: string) {
+        return {
+          bind() {
+            reads.push(sql);
+            return {
+              first: async () => rows[0] ?? null,
+              all: async () => ({ results: rows }),
+            };
+          },
+        };
+      },
+    } as unknown as D1Database;
+    return { db, reads };
+  }
+
+  async function consume(
+    body: unknown,
+    env: Parameters<typeof consumeBackgroundTaskBatch>[1],
+  ) {
+    const message = createMessage(body, "search-task");
+    await consumeBackgroundTaskBatch(
+      {
+        queue: "ralph-meet-background-tasks",
+        messages: [message],
+      } as unknown as MessageBatch<unknown>,
+      env,
+    );
+    return message;
+  }
+
+  afterEach(() => setPostgresFactory(null));
+
+  it("parses and normalizes search tasks", () => {
+    expect(parseBackgroundTask(createSearchIndexTask("m1"))).toEqual({
+      ok: true,
+      value: createSearchIndexTask("m1"),
+    });
+    expect(
+      parseBackgroundTask({
+        version: 1,
+        task: { type: "search.index", messageId: " " },
+      }),
+    ).toEqual({ ok: false, reason: "malformed-task" });
+
+    expect(parseBackgroundTask(createSearchBackfillTask())).toEqual({
+      ok: true,
+      value: { version: 1, task: { type: "search.backfill" } },
+    });
+    const after = { createdAt: "2026-12-01T10:00:00.000Z", id: "m1" };
+    expect(parseBackgroundTask(createSearchBackfillTask(after))).toEqual({
+      ok: true,
+      value: { version: 1, task: { type: "search.backfill", after } },
+    });
+    expect(
+      parseBackgroundTask({
+        version: 1,
+        task: { type: "search.backfill", after: { createdAt: 5 } },
+      }),
+    ).toEqual({ ok: false, reason: "malformed-task" });
+  });
+
+  it("acks a search.index task and calls nothing when Postgres is off", async () => {
+    const pg = installFakePostgres();
+    const { db, reads } = searchDb([messageRow]);
+    const env = {
+      ...consumerEnv(),
+      DB: db,
+      PG: pg.binding,
+      POSTGRES_ENABLED: "false",
+    };
+
+    const message = await consume(createSearchIndexTask("m1"), env);
+
+    expect(message.ack).toHaveBeenCalledOnce();
+    expect(message.retry).not.toHaveBeenCalled();
+    expect(reads).toHaveLength(0);
+    expect(pg.factory).not.toHaveBeenCalled();
+    expect(pg.connectionStringReads).not.toHaveBeenCalled();
+  });
+
+  it("upserts the current row for a search.index task", async () => {
+    const pg = installFakePostgres();
+    const { db } = searchDb([messageRow]);
+    const env = {
+      ...consumerEnv(),
+      DB: db,
+      PG: pg.binding,
+    };
+
+    const message = await consume(createSearchIndexTask("m1"), env);
+
+    expect(message.ack).toHaveBeenCalledOnce();
+    expect(pg.statements).toHaveLength(1);
+    expect(pg.statements[0]?.text).toContain("INSERT INTO yap_search.messages");
+  });
+
+  it("deletes the index row when the message no longer exists", async () => {
+    const pg = installFakePostgres();
+    const { db } = searchDb([]);
+    const env = {
+      ...consumerEnv(),
+      DB: db,
+      PG: pg.binding,
+    };
+
+    const message = await consume(createSearchIndexTask("gone"), env);
+
+    expect(message.ack).toHaveBeenCalledOnce();
+    expect(pg.statements.map((statement) => statement.text)).toEqual([
+      expect.stringContaining("DELETE FROM yap_search.messages"),
+    ]);
+    expect(pg.statements[0]?.values).toEqual(["gone"]);
+  });
+
+  it("retries a search.index task when Postgres fails", async () => {
+    const pg = installFakePostgres(() => {
+      throw new Error("pg down");
+    });
+    const { db } = searchDb([messageRow]);
+    const env = {
+      ...consumerEnv(),
+      DB: db,
+      PG: pg.binding,
+    };
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const message = await consume(createSearchIndexTask("m1"), env);
+
+    expect(message.retry).toHaveBeenCalledOnce();
+    expect(message.ack).not.toHaveBeenCalled();
+  });
+
+  it("queues the next backfill page after a full page", async () => {
+    const pg = installFakePostgres();
+    const rows = Array.from({ length: 500 }, (_, i) => ({
+      ...messageRow,
+      id: `m${i}`,
+      created_at: `2026-12-01T10:00:00.${String(i).padStart(3, "0")}Z`,
+    }));
+    const { db } = searchDb(rows);
+    const send = vi.fn(async () => undefined);
+    const env = {
+      ...consumerEnv(),
+      DB: db,
+      PG: pg.binding,
+      BACKGROUND_TASKS: successfulQueue(send),
+    };
+
+    const message = await consume(createSearchBackfillTask(), env);
+
+    expect(message.ack).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledWith(
+      createSearchBackfillTask({
+        createdAt: "2026-12-01T10:00:00.499Z",
+        id: "m499",
+      }),
+      { contentType: "json" },
+    );
+    expect(pg.statements).toHaveLength(1);
+  });
+
+  it("writes the complete marker after a short backfill page", async () => {
+    const pg = installFakePostgres();
+    const { db } = searchDb([messageRow]);
+    const send = vi.fn(async () => undefined);
+    const env = {
+      ...consumerEnv(),
+      DB: db,
+      PG: pg.binding,
+      BACKGROUND_TASKS: successfulQueue(send),
+    };
+
+    const message = await consume(createSearchBackfillTask(), env);
+
+    expect(message.ack).toHaveBeenCalledOnce();
+    expect(send).not.toHaveBeenCalled();
+    expect(pg.statements.map((statement) => statement.text)).toEqual([
+      expect.stringContaining("INSERT INTO yap_search.messages"),
+      expect.stringContaining("INSERT INTO yap_search.state"),
+    ]);
+    expect(pg.statements[1]?.values[0]).toBe("backfill_complete");
+  });
+
+  it("acks a backfill task and does nothing when Postgres is off", async () => {
+    const pg = installFakePostgres();
+    const { db, reads } = searchDb([messageRow]);
+    const send = vi.fn();
+    const env = {
+      ...consumerEnv(),
+      DB: db,
+      PG: pg.binding,
+      POSTGRES_ENABLED: "0",
+      BACKGROUND_TASKS: successfulQueue(send),
+    };
+
+    const message = await consume(createSearchBackfillTask(), env);
+
+    expect(message.ack).toHaveBeenCalledOnce();
+    expect(reads).toHaveLength(0);
+    expect(send).not.toHaveBeenCalled();
+    expect(pg.factory).not.toHaveBeenCalled();
+  });
+
+  it("retries a backfill task when Postgres fails", async () => {
+    const pg = installFakePostgres(() => {
+      throw new Error("pg down");
+    });
+    const { db } = searchDb([messageRow]);
+    const env = {
+      ...consumerEnv(),
+      DB: db,
+      PG: pg.binding,
+    };
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    const message = await consume(createSearchBackfillTask(), env);
+
+    expect(message.retry).toHaveBeenCalledOnce();
+  });
+
+  describe("scheduleSearchIndex", () => {
+    const runtimeEnv = (extra: object) =>
+      ({ CACHE: {} as KVNamespace, ...extra }) as Parameters<
+        typeof scheduleSearchIndex
+      >[0];
+
+    it("skips everything when Postgres is off", async () => {
+      const pg = installFakePostgres();
+      const send = vi.fn();
+      const waitUntil = vi.fn();
+
+      await scheduleSearchIndex(
+        runtimeEnv({
+          PG: pg.binding,
+          POSTGRES_ENABLED: "false",
+          BACKGROUND_TASKS: successfulQueue(send),
+        }),
+        "m1",
+        waitUntil,
+      );
+
+      expect(send).not.toHaveBeenCalled();
+      expect(waitUntil).not.toHaveBeenCalled();
+      expect(pg.connectionStringReads).not.toHaveBeenCalled();
+    });
+
+    it("skips without a queue: there is no inline fallback", async () => {
+      const pg = installFakePostgres();
+      const waitUntil = vi.fn();
+
+      await scheduleSearchIndex(
+        runtimeEnv({ PG: pg.binding }),
+        "m1",
+        waitUntil,
+      );
+
+      expect(waitUntil).not.toHaveBeenCalled();
+      expect(pg.factory).not.toHaveBeenCalled();
+    });
+
+    it("sends the task through waitUntil when on", async () => {
+      const pg = installFakePostgres();
+      const send = vi.fn(async () => undefined);
+      const waitUntil = vi.fn();
+
+      await scheduleSearchIndex(
+        runtimeEnv({ PG: pg.binding, BACKGROUND_TASKS: successfulQueue(send) }),
+        "m1",
+        waitUntil,
+      );
+
+      expect(send).toHaveBeenCalledWith(createSearchIndexTask("m1"), {
+        contentType: "json",
+      });
+      expect(waitUntil).toHaveBeenCalledOnce();
+    });
+
+    it("logs a publish failure instead of throwing", async () => {
+      const pg = installFakePostgres();
+      const send = vi.fn(async () => {
+        throw new Error("queue down");
+      });
+      const error = vi
+        .spyOn(console, "error")
+        .mockImplementation(() => undefined);
+
+      await expect(
+        scheduleSearchIndex(
+          runtimeEnv({
+            PG: pg.binding,
+            BACKGROUND_TASKS: successfulQueue(send),
+          }),
+          "m1",
+        ),
+      ).resolves.toBeUndefined();
+      expect(error).toHaveBeenCalled();
+    });
+  });
+
+  describe("startSearchBackfill", () => {
+    it("sends the first page task, or nothing when off", async () => {
+      const pg = installFakePostgres();
+      const send = vi.fn(async () => undefined);
+      const env = {
+        CACHE: {} as KVNamespace,
+        PG: pg.binding,
+        BACKGROUND_TASKS: successfulQueue(send),
+      };
+
+      await expect(startSearchBackfill(env)).resolves.toBe(true);
+      expect(send).toHaveBeenCalledWith(createSearchBackfillTask(), {
+        contentType: "json",
+      });
+
+      send.mockClear();
+      await expect(
+        startSearchBackfill({ ...env, POSTGRES_ENABLED: "false" }),
+      ).resolves.toBe(false);
+      expect(send).not.toHaveBeenCalled();
+    });
   });
 });

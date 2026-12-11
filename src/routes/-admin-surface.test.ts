@@ -5,7 +5,9 @@ import { describe, expect, it } from "vitest";
 // The site-admin console is its own Worker (apps/admin). The main Worker
 // must carry no admin surface: no /admin page and no /api/admin route but
 // the collectibles-era POST /api/admin/badges, which predates the console
-// and keeps its own COLLECTIBLES_ADMIN_USER_IDS gate.
+// and the search backfill trigger (POST /api/admin/search/backfill), which
+// queues from the Worker that owns the queue and Postgres bindings. Both keep
+// the COLLECTIBLES_ADMIN_USER_IDS gate.
 
 const routesDir = path.resolve(__dirname);
 const tree = readFileSync(path.join(routesDir, "../routeTree.gen.ts"), "utf8");
@@ -31,14 +33,17 @@ describe("the main Worker's routes", () => {
     const admin = [...new Set([...paths, ...fullPaths])].filter((route) =>
       /(^|\/)admin(\/|$)/.test(route),
     );
-    expect(admin).toEqual(["/api/admin/badges"]);
+    expect(admin).toEqual(["/api/admin/badges", "/api/admin/search/backfill"]);
   });
 
   it("have no admin route files", () => {
     const admin = routeFiles(routesDir).filter((file) =>
       /(^|\/)admin(\/|\.|$)/.test(file),
     );
-    expect(admin).toEqual(["api/admin/badges.ts"]);
+    expect(admin).toEqual([
+      "api/admin/badges.ts",
+      "api/admin/search/backfill.ts",
+    ]);
   });
 
   it("cannot force a collectibles catalog refresh", () => {

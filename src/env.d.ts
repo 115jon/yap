@@ -24,6 +24,14 @@ declare global {
     VOICE_ROOM: DurableObjectNamespace;
     RATE_LIMITER: DurableObjectNamespace;
     BACKGROUND_TASKS?: Queue<BackgroundTaskEnvelope>;
+    /**
+     * Hyperdrive to Postgres, which holds the message search index (derived
+     * from D1). Unbound in Previews; local dev binds a placeholder, so set
+     * POSTGRES_ENABLED=false in .dev.vars.
+     */
+    PG?: Hyperdrive;
+    /** "false", "0" or "off" turns every Postgres call off. Unset = on. */
+    POSTGRES_ENABLED?: string;
     INSTAGRAM_SESSIONID?: string;
     INSTAGRAM_CSRFTOKEN?: string;
     INSTAGRAM_DS_USER_ID?: string;

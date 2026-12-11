@@ -40,6 +40,7 @@ import {
 import {
   scheduleMessagePostprocessing,
   scheduleR2Cleanup,
+  scheduleSearchIndex,
 } from "@/lib/background-tasks";
 import { recordR2CleanupFailure } from "@/services/r2-cleanup.service";
 import { scheduleMessageSent } from "@/services/stats.service";
@@ -237,6 +238,7 @@ export const POST = async ({ request, params }: any) => {
   }
   const repeated = created.duplicate === true;
   if (!repeated) {
+    scheduleSearchIndex(getEnv(), message.id, waitUntil);
     const sentAt = new Date(String(message.created_at));
     scheduleMessageSent(
       waitUntil,
@@ -425,6 +427,7 @@ export const PATCH = async ({ request, params }: any) => {
         .bind(JSON.stringify(kept), body.message_id, channelId)
         .first<{ content_revision: number }>();
       if (!cleared) return apiError("Message not found", 404);
+      scheduleSearchIndex(getEnv(), body.message_id, waitUntil);
 
       const update = {
         id: body.message_id,
@@ -451,6 +454,7 @@ export const PATCH = async ({ request, params }: any) => {
       body.message_id,
       body.content!,
     );
+    scheduleSearchIndex(getEnv(), update.id, waitUntil);
     const postprocessingTask = {
       messageId: update.id,
       channelId,
@@ -525,6 +529,7 @@ export const DELETE = async ({ request, params }: any) => {
       userId,
       hasModPerm,
     );
+    scheduleSearchIndex(getEnv(), body.message_id, waitUntil);
 
     for (const fileKey of fileKeys) {
       try {

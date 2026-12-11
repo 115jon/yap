@@ -1,3 +1,4 @@
+import { postgresEnabled } from "@/server/postgres";
 import {
   processMessagePostprocessingTask,
   type MessagePostprocessingOutcome,
@@ -16,6 +17,11 @@ import {
   recordR2CleanupFailure,
   type R2CleanupTask,
 } from "@/services/r2-cleanup.service";
+import {
+  backfillSearchPage,
+  indexMessage,
+  type SearchBackfillCursor,
+} from "@/services/message-search-index.service";
 
 const BACKGROUND_TASK_VERSION = 1 as const;
 /**
@@ -25,6 +31,8 @@ const BACKGROUND_TASK_VERSION = 1 as const;
 const RETIRED_PRESENCE_CACHE_TASK = "presence.cache.invalidate" as const;
 const MESSAGE_POSTPROCESS_TASK = "message.postprocess" as const;
 const R2_CLEANUP_TASK = "r2.cleanup" as const;
+const SEARCH_INDEX_TASK = "search.index" as const;
+const SEARCH_BACKFILL_TASK = "search.backfill" as const;
 const MAX_QUEUE_MESSAGE_BYTES = 120 * 1024;
 const MESSAGE_POSTPROCESSING_MAX_ATTEMPTS = 10;
 const MESSAGE_POSTPROCESSING_BASE_DELAY_MS = 60_000;
@@ -62,9 +70,23 @@ interface R2CleanupEnvelopeTask extends R2CleanupTask {
   type: typeof R2_CLEANUP_TASK;
 }
 
+/** Bring one message's search index row in line with D1 (create/edit/delete). */
+interface SearchIndexTask {
+  type: typeof SEARCH_INDEX_TASK;
+  messageId: string;
+}
+
+/** Index one page of D1 messages after `after`, then queue the next page. */
+interface SearchBackfillTask {
+  type: typeof SEARCH_BACKFILL_TASK;
+  after?: SearchBackfillCursor;
+}
+
 type BackgroundTask =
   | MessagePostprocessingEnvelopeTask
   | R2CleanupEnvelopeTask
+  | SearchIndexTask
+  | SearchBackfillTask
   | DeadlockRefreshTask;
 
 export interface BackgroundTaskEnvelope {
@@ -79,6 +101,9 @@ export interface BackgroundTaskRuntimeEnv {
   BACKGROUND_TASKS?: Queue<BackgroundTaskEnvelope>;
   /** Service-account JSON for FCM; push is off without it. */
   FCM_SERVICE_ACCOUNT?: string;
+  /** Postgres (message search index) via Hyperdrive, and its on/off flag. */
+  PG?: Hyperdrive;
+  POSTGRES_ENABLED?: string;
 }
 
 export interface BackgroundTaskConsumerEnv {
@@ -88,6 +113,8 @@ export interface BackgroundTaskConsumerEnv {
   /** Producer for delayed embed retries; the cron covers its absence. */
   BACKGROUND_TASKS?: Queue<BackgroundTaskEnvelope>;
   FCM_SERVICE_ACCOUNT?: string;
+  PG?: Hyperdrive;
+  POSTGRES_ENABLED?: string;
 }
 
 /** The postprocessing push hook for this env's database and FCM secret. */
@@ -148,6 +175,39 @@ export function createR2CleanupTask(fileKey: string): BackgroundTaskEnvelope {
   return envelope;
 }
 
+function makeSearchIndexTask(messageId: string): BackgroundTaskEnvelope {
+  return {
+    version: BACKGROUND_TASK_VERSION,
+    task: { type: SEARCH_INDEX_TASK, messageId },
+  };
+}
+
+export function createSearchIndexTask(
+  messageId: string,
+): BackgroundTaskEnvelope {
+  return makeSearchIndexTask(messageId);
+}
+
+function makeSearchBackfillTask(
+  after?: SearchBackfillCursor,
+): BackgroundTaskEnvelope {
+  return {
+    version: BACKGROUND_TASK_VERSION,
+    task: after
+      ? {
+          type: SEARCH_BACKFILL_TASK,
+          after: { createdAt: after.createdAt, id: after.id },
+        }
+      : { type: SEARCH_BACKFILL_TASK },
+  };
+}
+
+export function createSearchBackfillTask(
+  after?: SearchBackfillCursor,
+): BackgroundTaskEnvelope {
+  return makeSearchBackfillTask(after);
+}
+
 export function parseBackgroundTask(value: unknown): BackgroundTaskParseResult {
   if (!isRecord(value)) {
     return { ok: false, reason: "malformed-task" };
@@ -204,6 +264,38 @@ export function parseBackgroundTask(value: unknown): BackgroundTaskParseResult {
     return taskSizeBytes(normalized) > MAX_QUEUE_MESSAGE_BYTES
       ? { ok: false, reason: "oversized-task" }
       : { ok: true, value: normalized };
+  }
+
+  if (task.type === SEARCH_INDEX_TASK) {
+    if (
+      typeof task.messageId !== "string" ||
+      task.messageId.trim().length === 0
+    ) {
+      return { ok: false, reason: "malformed-task" };
+    }
+    return { ok: true, value: makeSearchIndexTask(task.messageId) };
+  }
+
+  if (task.type === SEARCH_BACKFILL_TASK) {
+    if (task.after === undefined) {
+      return { ok: true, value: makeSearchBackfillTask() };
+    }
+    const after = task.after;
+    if (
+      !isRecord(after) ||
+      typeof after.createdAt !== "string" ||
+      typeof after.id !== "string" ||
+      after.id.length === 0
+    ) {
+      return { ok: false, reason: "malformed-task" };
+    }
+    return {
+      ok: true,
+      value: makeSearchBackfillTask({
+        createdAt: after.createdAt,
+        id: after.id,
+      }),
+    };
   }
 
   if (task.type === DEADLOCK_REFRESH_TASK) {
@@ -581,6 +673,46 @@ export function scheduleR2Cleanup(
   return settledWork;
 }
 
+/**
+ * Queue a search index update for a message after it was created, edited or
+ * deleted. A trial behind the Postgres flag: with it off, or without a
+ * queue, this does nothing at all (there is no inline fallback; the index is
+ * derived data and the backfill catches up). Never throws and never delays
+ * the D1 write: pass it to `waitUntil`, do not await it on the write path.
+ */
+export function scheduleSearchIndex(
+  env: BackgroundTaskRuntimeEnv,
+  messageId: string,
+  waitUntil?: (promise: Promise<unknown>) => void,
+): Promise<void> {
+  const queue = env.BACKGROUND_TASKS;
+  if (!postgresEnabled(env) || !queue) return Promise.resolve();
+  const work = (async () => {
+    try {
+      await queue.send(createSearchIndexTask(messageId), {
+        contentType: "json",
+      });
+    } catch (error: unknown) {
+      console.error("Search index publish failed", error);
+    }
+  })();
+  if (waitUntil) waitUntil(work);
+  return work;
+}
+
+/**
+ * Start indexing every existing D1 message. Resolves false when nothing was
+ * sent (Postgres off, or no queue); throws when the queue refuses the task.
+ */
+export async function startSearchBackfill(
+  env: BackgroundTaskRuntimeEnv,
+): Promise<boolean> {
+  const queue = env.BACKGROUND_TASKS;
+  if (!postgresEnabled(env) || !queue) return false;
+  await queue.send(createSearchBackfillTask(), { contentType: "json" });
+  return true;
+}
+
 export async function consumeBackgroundTaskBatch(
   batch: MessageBatch<unknown>,
   env: BackgroundTaskConsumerEnv,
@@ -626,6 +758,18 @@ async function consumeBackgroundTask(
         outcome,
         env.BACKGROUND_TASKS,
       );
+    } else if (task.type === SEARCH_INDEX_TASK) {
+      await indexMessage(env, task.messageId);
+    } else if (task.type === SEARCH_BACKFILL_TASK) {
+      const next = await backfillSearchPage(env, task.after);
+      if (next) {
+        if (!env.BACKGROUND_TASKS) {
+          throw new Error("Search backfill needs the background task queue");
+        }
+        await env.BACKGROUND_TASKS.send(createSearchBackfillTask(next), {
+          contentType: "json",
+        });
+      }
     } else if (task.type === DEADLOCK_REFRESH_TASK) {
       // Loaded on demand: most queue messages are embeds and cleanups.
       const { runDeadlockRefresh } =

@@ -1,9 +1,16 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { apiError, apiSuccess, getDB, requireAuth } from "@/lib/api-helpers";
+import {
+  apiError,
+  apiSuccess,
+  getDB,
+  getEnv,
+  requireAuth,
+} from "@/lib/api-helpers";
 import { parseSearchParams } from "@/lib/message-search";
 import { requireChannelAccess } from "@/lib/require-channel-access";
 import { searchMessages } from "@/services/message-search.service";
+import { pgTextCandidates } from "@/services/message-search-pg";
 
 // GET /api/channels/:id/search — search one channel the caller can read.
 // DMs use this; server channels may too. Same grammar as the server search,
@@ -26,6 +33,7 @@ export const GET = async ({ request, params }: any) => {
     getDB(),
     { serverId: access.serverId, channelIds: [channelId] },
     { ...parsed.query, channelIds: [] },
+    { textCandidates: pgTextCandidates(getEnv()) },
   );
 
   return apiSuccess(result);

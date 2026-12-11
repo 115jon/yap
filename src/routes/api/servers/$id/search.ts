@@ -1,9 +1,16 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { apiError, apiSuccess, getDB, requireAuth } from "@/lib/api-helpers";
+import {
+  apiError,
+  apiSuccess,
+  getDB,
+  getEnv,
+  requireAuth,
+} from "@/lib/api-helpers";
 import { parseSearchParams } from "@/lib/message-search";
 import { getVisibleChannels } from "@/lib/require-permission";
 import { searchMessages } from "@/services/message-search.service";
+import { pgTextCandidates } from "@/services/message-search-pg";
 
 // GET /api/servers/:id/search?q=&from=&mentions=&in=&has=&before=&after=&pinned=&sort=&limit=&offset=
 // Searches only the channels the caller can view. See lib/message-search.ts
@@ -42,6 +49,7 @@ export const GET = async ({ request, params }: any) => {
     db,
     { serverId, channelIds: visible.map((channel) => channel.id) },
     parsed.query,
+    { textCandidates: pgTextCandidates(getEnv()) },
   );
 
   return apiSuccess(result);
