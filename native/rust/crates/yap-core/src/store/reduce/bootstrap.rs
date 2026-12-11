@@ -414,7 +414,9 @@ mod tests {
             json!({ "me": {} }),
         ] {
             let error = Bundle::decode(body).expect_err("not a bundle");
-            assert!(error.is_bootstrap_unsupported(), "{error:?}");
+            assert!(matches!(error, ApiError::Decode(_)), "{error:?}");
+            // A bad body falls back for that launch only.
+            assert!(!error.is_bootstrap_unsupported(), "{error:?}");
         }
     }
 

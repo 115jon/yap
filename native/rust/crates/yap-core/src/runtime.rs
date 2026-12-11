@@ -306,7 +306,8 @@ pub struct Runner {
     realtime: Box<dyn Realtime>,
     keyring: UnboundedSender<KeyringOp>,
     http_slots: Arc<Semaphore>,
-    /// Whether the server was found not to serve `/api/bootstrap`.
+    /// Whether the server was found not to serve `/api/bootstrap`; cleared on
+    /// each sign-in and sign-out.
     bootstrap_unsupported: Arc<Unsupported>,
     gateway: Option<GatewayHandle>,
     calls: HashMap<CallId, UnboundedSender<VoiceCommand>>,
@@ -574,7 +575,11 @@ impl Runner {
                     return;
                 }
                 let is_bootstrap = matches!(request, crate::store::ApiRequest::Bootstrap { .. });
-                if is_bootstrap && self.bootstrap_unsupported.is_remembered(Instant::now()) {
+                if is_bootstrap
+                    && self
+                        .bootstrap_unsupported
+                        .is_remembered(&config::get().api_base, Instant::now())
+                {
                     // Not asked again for a while: the reads go as before.
                     let result = Err(crate::api::ApiError::Http {
                         status: 404,
@@ -599,6 +604,7 @@ impl Runner {
                 let api = Api::new(self.http.clone(), token);
                 let slots = Arc::clone(&self.http_slots);
                 let unsupported = Arc::clone(&self.bootstrap_unsupported);
+                let session = unsupported.epoch();
                 let task = tokio::spawn(async move {
                     // The semaphore is never closed, so a permit always comes.
                     let _permit = slots.acquire_owned().await;
@@ -617,7 +623,7 @@ impl Runner {
                     let result = body.and_then(|body| request.decode(body));
                     if is_bootstrap && result.as_ref().is_err_and(|e| e.is_bootstrap_unsupported())
                     {
-                        unsupported.remember(Instant::now());
+                        unsupported.remember(&config::get().api_base, session, Instant::now());
                     }
                     if let Some(line) = traced {
                         let outcome = match &result {
@@ -723,9 +729,17 @@ impl Runner {
                     cache.clear(&user_id);
                 }
             }
-            Effect::StoreToken(token) => self.keyring(KeyringOp::Store(token)),
-            Effect::ClearToken => self.keyring(KeyringOp::Clear),
+            Effect::StoreToken(token) => {
+                // A new session asks the server about the bundle afresh.
+                self.bootstrap_unsupported.reset();
+                self.keyring(KeyringOp::Store(token));
+            }
+            Effect::ClearToken => {
+                self.bootstrap_unsupported.reset();
+                self.keyring(KeyringOp::Clear);
+            }
             Effect::Revoke(token) => {
+                self.bootstrap_unsupported.reset();
                 let http = self.http.clone();
                 let before = std::mem::take(&mut self.sign_out_requests);
                 tokio::spawn(async move {

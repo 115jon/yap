@@ -2207,7 +2207,7 @@ impl State {
         });
         self.boot = Some(Boot::default());
         // The bundle answers all of the launch's reads in one request (and
-        // one Kova session check); without it, independent requests overlap.
+        // one session check); without it, independent requests overlap.
         self.begin_bootstrap(fx, None, None);
         self.pending.me = self.http(fx, ApiRequest::Me);
         self.pending.servers = self.http(fx, ApiRequest::Servers);
