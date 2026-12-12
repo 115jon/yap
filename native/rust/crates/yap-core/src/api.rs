@@ -567,10 +567,16 @@ impl Api {
         match self.send(build(&jwt)).await {
             // The API refused the JWT, not necessarily the session: drop it
             // and ask again with the session token, whose own 401 is the
-            // real "sign in again".
+            // real "sign in again". When the session token gets through, the
+            // API is not taking JWTs (its check may be off): send none for a
+            // while rather than pay an exchange and a refusal per call.
             Err(ApiError::Unauthorized) => {
                 cache.forget();
-                self.send(build(self.token.as_str())).await
+                let resent = self.send(build(self.token.as_str())).await;
+                if !matches!(resent, Err(ApiError::Unauthorized | ApiError::Network(_))) {
+                    cache.hold_off();
+                }
+                resent
             }
             other => other,
         }

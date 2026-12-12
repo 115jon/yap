@@ -1,6 +1,7 @@
 //! The API client with the app JWT exchange on, against a scripted HTTP
-//! server: the JWT is what the API sees, a 401 to it falls back to the
-//! session token, and the calls that need the session token keep it.
+//! server: a 401 to the JWT falls back to the session token (and, as the
+//! session token is accepted, holds JWTs off), and the calls that need the
+//! session token keep it.
 //!
 //! One configuration per test binary (`config::set`), so this file is one
 //! test that walks the whole flow.
@@ -80,7 +81,8 @@ async fn serve(script: Script) -> (String, Arc<Mutex<Vec<Seen>>>) {
 
 #[tokio::test]
 async fn the_api_carries_a_jwt_and_falls_back_to_the_session_token() {
-    // The first JWT is refused by the API (as a revoked or skewed one would be).
+    // The API refuses the JWT (its JWT check may be switched off) but takes
+    // the session token.
     let minted = Arc::new(Mutex::new(0u32));
     let counter = Arc::clone(&minted);
     let script: Script = Arc::new(move |seen| {
@@ -93,8 +95,7 @@ async fn the_api_carries_a_jwt_and_falls_back_to_the_session_token() {
             );
         }
         match seen.authorization.as_deref() {
-            Some("Bearer jwt-1") => (401, json!({ "error": "Unauthorized" })),
-            Some("Bearer session-1" | "Bearer jwt-2") => (200, json!({ "ok": true })),
+            Some("Bearer session-1") => (200, json!({ "ok": true })),
             _ => (401, json!({ "error": "Unauthorized" })),
         }
     });
@@ -128,22 +129,26 @@ async fn the_api_carries_a_jwt_and_falls_back_to_the_session_token() {
         vec![Some("Bearer jwt-1".into()), Some("Bearer session-1".into())]
     );
 
-    // The next call exchanges afresh (jwt-2) and keeps it.
-    api.call(Method::Get, "/api/things", &Value::Null)
-        .await
-        .expect("jwt-2");
-    api.call(Method::Get, "/api/things", &Value::Null)
-        .await
-        .expect("jwt-2 again");
+    // The session token got through where the JWT did not, so the API is not
+    // taking JWTs: the next calls go straight out with the session token, with
+    // no exchange (the cache holds off; its cooldown has its own unit test).
+    for _ in 0..2 {
+        api.call(Method::Get, "/api/things", &Value::Null)
+            .await
+            .expect("session token");
+    }
     let things = authorizations("/api/things");
     assert_eq!(
         &things[2..],
-        &[Some("Bearer jwt-2".into()), Some("Bearer jwt-2".into())]
+        &[
+            Some("Bearer session-1".into()),
+            Some("Bearer session-1".into())
+        ]
     );
     assert_eq!(
         *minted.lock().unwrap(),
-        2,
-        "one exchange per JWT, not per call"
+        1,
+        "no exchange while the cache holds off"
     );
 
     // Handlers that pass the bearer on to Kova keep the session token.

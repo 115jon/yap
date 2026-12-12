@@ -33,8 +33,8 @@ pub struct Config {
     pub platform: String,
     pub device_name: Option<String>,
     /// Trade the session token for a short-lived app JWT that the server
-    /// checks without calling Kova ([`crate::app_jwt`]). Off by default;
-    /// `YAP_KOVA_JWT_EXCHANGE=1` turns it on.
+    /// checks without calling Kova ([`crate::app_jwt`]). On by default;
+    /// `YAP_KOVA_JWT_EXCHANGE=0` (or `off`, `false`, `no`) turns it off.
     pub jwt_exchange: bool,
 }
 
@@ -43,6 +43,17 @@ fn env_or(name: &str, default: &str) -> String {
         .ok()
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| default.to_owned())
+}
+
+/// The app-JWT exchange is on unless the switch says `0`, `off`, `false` or `no`.
+fn jwt_exchange_from(switch: Option<&str>) -> bool {
+    !switch.is_some_and(|v| {
+        let v = v.trim();
+        v == "0"
+            || v.eq_ignore_ascii_case("off")
+            || v.eq_ignore_ascii_case("false")
+            || v.eq_ignore_ascii_case("no")
+    })
 }
 
 static CONFIG: OnceLock<Config> = OnceLock::new();
@@ -70,7 +81,7 @@ impl Config {
                 .is_ok_and(|v| v.trim().eq_ignore_ascii_case("off")),
             platform: "windows".to_owned(),
             device_name: std::env::var("COMPUTERNAME").ok().filter(|v| !v.is_empty()),
-            jwt_exchange: std::env::var("YAP_KOVA_JWT_EXCHANGE").is_ok_and(|v| v.trim() == "1"),
+            jwt_exchange: jwt_exchange_from(std::env::var("YAP_KOVA_JWT_EXCHANGE").ok().as_deref()),
         }
     }
 }
@@ -85,4 +96,25 @@ pub fn set(config: Config) -> Result<(), Config> {
 /// The configuration in force: the app's ([`set`]), else [`Config::from_env`].
 pub fn get() -> &'static Config {
     CONFIG.get_or_init(Config::from_env)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::jwt_exchange_from;
+
+    #[test]
+    fn jwt_exchange_is_on_unless_switched_off() {
+        assert!(jwt_exchange_from(None));
+        assert!(jwt_exchange_from(Some("")));
+        assert!(jwt_exchange_from(Some("1")));
+        assert!(!jwt_exchange_from(Some("0")));
+        assert!(!jwt_exchange_from(Some(" 0 ")));
+        assert!(!jwt_exchange_from(Some("off")));
+        assert!(!jwt_exchange_from(Some(" OFF ")));
+        assert!(!jwt_exchange_from(Some("false")));
+        assert!(!jwt_exchange_from(Some(" False ")));
+        assert!(!jwt_exchange_from(Some("no")));
+        assert!(!jwt_exchange_from(Some("NO")));
+        assert!(jwt_exchange_from(Some("yes")));
+    }
 }

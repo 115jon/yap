@@ -1,9 +1,9 @@
 //! App JWTs for the API: the session token traded for a short-lived JWT that
 //! the server checks without calling Kova (the web's `src/lib/app-jwt.ts`).
 //!
-//! Off unless the configuration says so ([`crate::config::Config::jwt_exchange`],
-//! `YAP_KOVA_JWT_EXCHANGE=1`). Off, [`Api`](crate::api::Api) sends the session
-//! token as it always did.
+//! On by default ([`crate::config::Config::jwt_exchange`]);
+//! `YAP_KOVA_JWT_EXCHANGE=0` turns it off. Off, [`Api`](crate::api::Api) sends
+//! the session token as it always did.
 //!
 //! The JWT is held in memory until [`USE_MARGIN`] before it expires and
 //! refreshed in the background from [`REFRESH_LEAD`], so a request normally
@@ -14,7 +14,10 @@
 //!   which a retry will not fix, for [`REFUSED_COOLDOWN`]);
 //! - the API answers 401 to the JWT: [`JwtCache::forget`] drops it and the
 //!   caller sends the request again with the session token, whose own 401 is
-//!   the usual "sign in again".
+//!   the usual "sign in again". When that resend is accepted, the API is not
+//!   taking JWTs at all (its check may be switched off), so
+//!   [`JwtCache::hold_off`] sends the session token alone for
+//!   [`REFUSED_COOLDOWN`], as for a refused exchange.
 //!
 //! The chat gateway's ticket (`/api/voice/socket-ticket`) is a request like
 //! any other here: it may carry the JWT. The socket itself is admitted by the
@@ -288,6 +291,16 @@ impl JwtCache {
     }
 }
 
+impl JwtCache {
+    /// Drops the held JWT and tries no exchange for [`REFUSED_COOLDOWN`]:
+    /// the API refused a JWT its session token's resend got through with.
+    pub fn hold_off(&self) {
+        self.forget();
+        let now = (self.inner.clock)();
+        self.inner.state.lock().unwrap().retry_after = now.saturating_add(ms(REFUSED_COOLDOWN));
+    }
+}
+
 static GLOBAL: OnceLock<JwtCache> = OnceLock::new();
 
 /// The process's cache, over `http`, when the configuration turns the
@@ -479,6 +492,23 @@ mod tests {
         assert_eq!(exchanger.calls().len(), 2);
     }
 
+    #[tokio::test]
+    async fn hold_off_sends_no_jwt_until_the_cooldown_ends() {
+        let (cache, exchanger, now) = world(vec![minted("jwt-1"), minted("jwt-2")]);
+        assert_eq!(cache.get("session-1").await.as_deref(), Some("jwt-1"));
+
+        cache.hold_off();
+
+        assert_eq!(cache.get("session-1").await, None);
+        advance(&now, FAILURE_COOLDOWN + Duration::from_millis(1));
+        assert_eq!(cache.get("session-1").await, None);
+        assert_eq!(exchanger.calls().len(), 1);
+
+        advance(&now, REFUSED_COOLDOWN);
+        assert_eq!(cache.get("session-1").await.as_deref(), Some("jwt-2"));
+        assert_eq!(exchanger.calls().len(), 2);
+    }
+
     /// An exchanger that holds its answer until the test lets it go.
     struct Held {
         release: tokio::sync::Notify,
@@ -519,9 +549,9 @@ mod tests {
     }
 
     #[test]
-    fn is_off_unless_configured() {
-        assert!(!config::get().jwt_exchange);
-        assert!(global(&Client::new()).is_none());
+    fn is_on_by_default() {
+        assert!(config::get().jwt_exchange);
+        assert!(global(&Client::new()).is_some());
     }
 
     #[test]
