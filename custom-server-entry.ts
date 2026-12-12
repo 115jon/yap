@@ -21,6 +21,7 @@ import { buildHealthzPayload } from "./src/lib/healthz";
 import { handleAssetLinksRequest } from "./src/server/assetlinks";
 import { legacyHostRedirect } from "./src/server/legacy-host";
 import { withRequestOrigin } from "./src/server/media-proxy/origin";
+import { isolateTiming, noteIsolateRequest } from "./src/server/isolate";
 import { serveWithTiming } from "./src/server/timing";
 import { handleYtDlpRequest } from "./src/lib/ytdlp/http";
 import { syncYtDlpUpstream } from "./src/lib/ytdlp/upstream";
@@ -284,12 +285,38 @@ async function requireAuthenticatedWebSocket(
   };
 }
 
+/**
+ * Hands a verified upgrade to its Durable Object and stamps the 101 with
+ * `Server-Timing`: `do` (the round trip to the object, including waking it),
+ * `isolate` (cold when this Worker isolate had just started), and the
+ * object's own entries (`boot`). Durations only; clients ignore the header.
+ */
+async function forwardUpgrade(
+  stub: DurableObjectStub,
+  request: Request,
+): Promise<Response> {
+  const startedAt = performance.now();
+  const response = await stub.fetch(request);
+  if (response.status !== 101 || !response.webSocket) return response;
+  const headers = new Headers(response.headers);
+  headers.append(
+    "Server-Timing",
+    `do;dur=${(performance.now() - startedAt).toFixed(1)}, ${isolateTiming()}`,
+  );
+  return new Response(null, {
+    status: 101,
+    headers,
+    webSocket: response.webSocket,
+  });
+}
+
 const worker = {
   /**
    * Every /api request runs with a Server-Timing collector in scope, and its
    * response (rate limited, redirected or served) leaves with the header.
    */
   fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    noteIsolateRequest();
     return serveWithTiming(request, () => worker.serve(request, env, ctx));
   },
 
@@ -398,7 +425,7 @@ const worker = {
       const doNamespace = env.MEETING_ROOM as DurableObjectNamespace;
       const id = doNamespace.idFromName("global-gateway");
       const stub = doNamespace.get(id);
-      return stub.fetch(verified.request);
+      return forwardUpgrade(stub, verified.request);
     }
 
     // ── Channel-scoped Main Gateway → MeetingRoom DO ──────────────────
@@ -416,7 +443,7 @@ const worker = {
       const doNamespace = env.MEETING_ROOM as DurableObjectNamespace;
       const id = doNamespace.idFromName(channelId);
       const stub = doNamespace.get(id);
-      return stub.fetch(verified.request);
+      return forwardUpgrade(stub, verified.request);
     }
 
     // ── Voice Gateway WebSocket → VoiceRoom DO ────────────────────────
@@ -434,7 +461,7 @@ const worker = {
       const doNamespace = env.VOICE_ROOM as DurableObjectNamespace;
       const id = doNamespace.idFromName(channelId);
       const stub = doNamespace.get(id);
-      return stub.fetch(verified.request);
+      return forwardUpgrade(stub, verified.request);
     }
 
     // ── Everything else → TanStack Start ──────────────────────────────

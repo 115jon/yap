@@ -624,6 +624,11 @@ export class MeetingRoom extends DurableObject<Env> {
   /** Global: when each channel's roster was last pulled (success or not). */
   private voiceRosterPullAttempts = new Map<string, number>();
 
+  /** How long the restore in the constructor took (every wake pays it). */
+  private bootMs = 0;
+  /** Whether the first socket since the constructor ran has been stamped. */
+  private bootReported = false;
+
   constructor(
     public ctx: DurableObjectState<{}>,
     public env: Env,
@@ -715,6 +720,7 @@ export class MeetingRoom extends DurableObject<Env> {
     }
 
     // Restore voice channel members from storage (async, blockConcurrencyWhile)
+    const bootStartedAt = performance.now();
     this.ctx.blockConcurrencyWhile(async () => {
       // Restore roomSlug (survives hibernation)
       const storedSlug = (await this.ctx.storage.get("roomSlug")) as
@@ -957,12 +963,23 @@ export class MeetingRoom extends DurableObject<Env> {
       ) {
         this.ctx.waitUntil(this.scheduleAlarm());
       }
+      this.bootMs = performance.now() - bootStartedAt;
     });
 
     // Schedule prune alarm if there are live sessions
     if (this.sessions.size > 0 || this.pendingCalls.size > 0) {
       this.ctx.waitUntil(this.scheduleAlarm());
     }
+  }
+
+  /**
+   * `Server-Timing` entry for an upgrade: the constructor's restore time on
+   * the first socket after a wake (cold), 0 once it has been paid (warm).
+   */
+  private bootTiming(): string {
+    const cold = !this.bootReported;
+    this.bootReported = true;
+    return `boot;dur=${cold ? this.bootMs.toFixed(1) : "0"};desc="${cold ? "cold" : "warm"}"`;
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -1020,7 +1037,7 @@ export class MeetingRoom extends DurableObject<Env> {
       const stampedTimeZone = request.headers.get(TIME_ZONE_HEADER);
       const timeZone = isTimeZone(stampedTimeZone) ? stampedTimeZone : null;
       log.info(`New connection, gateway_version=${gatewayVersion}`);
-      return acceptSocket(
+      const { response } = acceptSocket(
         this.ctx,
         {
           admission: {
@@ -1035,7 +1052,9 @@ export class MeetingRoom extends DurableObject<Env> {
           },
         },
         gatewayVersion,
-      ).response;
+      );
+      response.headers.set("Server-Timing", this.bootTiming());
+      return response;
     }
 
     // Internal broadcast endpoint — called by REST API routes after persisting to D1

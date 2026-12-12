@@ -11,6 +11,7 @@ import { validateBody } from "@/lib/validate-body";
 import { issueSocketTicket } from "@/lib/voice/socket-ticket";
 import { WorkerEnv } from "@/server/bindings";
 import { runRoute, type RouteServices } from "@/server/edge";
+import { isolateTiming } from "@/server/isolate";
 import {
   SOCKET_TICKET_TTL_MS,
   admitGlobalSocket,
@@ -90,7 +91,12 @@ const issueTicket = Effect.fn("voice.socket_ticket")(function* (
     ticket,
   });
   if (admission.cookie) response.headers.append("Set-Cookie", admission.cookie);
-  response.headers.set("Server-Timing", timing.header());
+  // `isolate` says whether a cold Worker isolate served this: the ticket's
+  // slow runs are the ones that missed the session cache a warm one holds.
+  response.headers.set(
+    "Server-Timing",
+    `${timing.header()}, ${isolateTiming()}`,
+  );
   return response;
 });
 
