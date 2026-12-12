@@ -113,6 +113,18 @@ export interface SessionCache {
     userId: string,
     exceptSessionId?: string,
   ) => Promise<void>;
+  /**
+   * Whether an app JWT (server/kova-jwt) is refused by a marker: its session
+   * was signed out, or its user's sessions were (all of them, or all but
+   * another one, issued before the marker). Unlike `get`, a marker that
+   * cannot be read throws: no cached entry is at stake, only a token that
+   * would otherwise pass unseen.
+   */
+  readonly tokenRevoked: (token: {
+    readonly sub: string;
+    readonly sid: string;
+    readonly issuedAtMs: number;
+  }) => Promise<boolean>;
 }
 
 /** SHA-256 hex of `authorization + "\n" + cookie`. */
@@ -338,6 +350,32 @@ export function createSessionCache(
     async evict(hash) {
       memory.delete(hash);
       await evictEdge(hash);
+    },
+
+    async tokenRevoked({ sub, sid, issuedAtMs }) {
+      // A signed-out session never comes back, whenever the token was made;
+      // a user marker refuses what was made before it, bar its excepted session.
+      const refused = (
+        session: Marker | null | undefined,
+        user: Marker | null | undefined,
+      ) =>
+        !!session ||
+        refusedBy(
+          {
+            identity: { user: { id: sub }, session: { id: sid } },
+            cachedAt: issuedAtMs,
+          },
+          null,
+          user,
+        );
+      if (refused(memoryMarker("session", sid), memoryMarker("user", sub))) {
+        return true;
+      }
+      const [session, user] = await Promise.all([
+        deps.kvGet(markerKey("session", sid)),
+        deps.kvGet(markerKey("user", sub)),
+      ]);
+      return refused(session, user);
     },
 
     async revokeSession(sessionId) {

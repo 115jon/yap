@@ -8,10 +8,7 @@ import {
   getDB,
 } from "@/lib/api-helpers";
 import { logger } from "@/lib/logger";
-import {
-  revokeSessionId,
-  revokeUserSessions,
-} from "@/server/kova-session-cache";
+import { liveSessionCache } from "@/server/kova-session-cache";
 import { applyProfileThemeDefaults } from "@/lib/profile-customization";
 import { normalizeUsernameForStorage } from "@/lib/validations";
 import { checkRateLimitDO, RATE_LIMITS } from "@/lib/rate-limit";
@@ -28,6 +25,9 @@ type RalphAuthWebhook = {
     userId?: string;
     /** `session.revoked` / `session.deleted`: the session that ended. */
     sessionId?: string;
+    /** `session.revoked`: why, and every session it ended (sid = session id). */
+    reason?: string;
+    sessions?: Array<{ sid?: string; appId?: string }>;
     username?: string | null;
     name?: string | null;
     displayName?: string | null;
@@ -75,7 +75,7 @@ async function syncAndBroadcast(
   });
 }
 
-const POST = async ({ request }: any) => {
+export const POST = async ({ request }: any) => {
   const rawBody = await request.text();
   const signature =
     request.headers.get("x-ralph-auth-signature") ??
@@ -223,18 +223,42 @@ const POST = async ({ request }: any) => {
         .prepare(`UPDATE users SET status = 'offline' WHERE id = ?`)
         .bind(userId)
         .run();
-      // Their cached sessions (server/kova-session-cache) must not outlive
-      // the account.
-      await revokeUserSessions(userId);
+      // Their cached sessions and app JWTs (server/kova-session-cache) must
+      // not outlive the account. A marker that was not written fails the
+      // delivery, so Kova sends it again.
+      try {
+        await liveSessionCache().revokeUser(userId);
+      } catch (error) {
+        logger.error("Revocation marker not written", { userId, error });
+        return apiError("Could not record the revocation", 503);
+      }
       logger.info("User deleted from Ralph Auth webhook", { userId });
       break;
     }
-    // Not sent by Kova yet; ready for when it is. A session ended on Kova's
-    // side stops being served from the session cache.
+    // A session ended on Kova's side stops being served from the session
+    // cache, and its app JWTs (at most 300 s old) stop passing. A marker that
+    // was not written fails the delivery, so Kova sends it again.
     case "session.revoked":
     case "session.deleted": {
-      if (user.sessionId) await revokeSessionId(user.sessionId);
-      logger.info("Session revoked from Ralph Auth webhook", { userId });
+      const sessionIds = new Set<string>();
+      if (user.sessionId) sessionIds.add(user.sessionId);
+      for (const entry of user.sessions ?? []) {
+        if (typeof entry?.sid === "string" && entry.sid) {
+          sessionIds.add(entry.sid);
+        }
+      }
+      try {
+        const cache = liveSessionCache();
+        for (const sid of sessionIds) await cache.revokeSession(sid);
+      } catch (error) {
+        logger.error("Revocation marker not written", { userId, error });
+        return apiError("Could not record the revocation", 503);
+      }
+      logger.info("Session revoked from Ralph Auth webhook", {
+        userId,
+        sessions: sessionIds.size,
+        reason: user.reason,
+      });
       break;
     }
   }
