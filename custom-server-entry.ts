@@ -310,7 +310,6 @@ const worker = {
     const tooEarly = earlyDataRejection(request);
     if (tooEarly) return tooEarly;
 
-    const upgradeStart = startUpgrade();
     const url = new URL(request.url);
 
     // The pre-rename host: everything there moves to Yap.
@@ -400,6 +399,7 @@ const worker = {
 
     // ── Global Main Gateway WebSocket → MeetingRoom DO ────────────────
     if (url.pathname === "/api/gateway") {
+      const upgradeStart = startUpgrade();
       const verified = await requireAuthenticatedWebSocket(
         request,
         env,
@@ -420,6 +420,7 @@ const worker = {
     // ── Channel-scoped Main Gateway → MeetingRoom DO ──────────────────
     const wsMatch = url.pathname.match(/^\/api\/channels\/([^/]+)\/ws$/);
     if (wsMatch) {
+      const upgradeStart = startUpgrade();
       const channelId = wsMatch[1];
       const verified = await requireAuthenticatedWebSocket(
         request,
@@ -441,6 +442,7 @@ const worker = {
     // ── Voice Gateway WebSocket → VoiceRoom DO ────────────────────────
     const voiceMatch = url.pathname.match(/^\/api\/channels\/([^/]+)\/voice$/);
     if (voiceMatch) {
+      const upgradeStart = startUpgrade();
       const channelId = voiceMatch[1];
       const verified = await requireAuthenticatedWebSocket(
         request,

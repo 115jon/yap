@@ -108,10 +108,12 @@ import {
 import {
   bootServerTiming,
   readBoot,
+  type BootReading,
   type BootTimingState,
 } from "./boot-timing";
 import {
   parseUpgradeForward,
+  roomLogLabel,
   UPGRADE_FORWARD_HEADER,
   UpgradeStopwatch,
 } from "./connect-timing";
@@ -1073,18 +1075,9 @@ export class MeetingRoom extends DurableObject<Env> {
       const stampedTimeZone = request.headers.get(TIME_ZONE_HEADER);
       const timeZone = isTimeZone(stampedTimeZone) ? stampedTimeZone : null;
       log.info(`New connection, gateway_version=${gatewayVersion}`);
-      const boot = readBoot(this.boot);
-      const timing = stopwatch.timing(
-        parseUpgradeForward(request.headers.get(UPGRADE_FORWARD_HEADER)),
-        boot,
-      );
-      logger.info("realtime.upgrade.accepted", {
-        audience: expectedAudience,
-        room: this.roomSlug,
-        gateway_version: gatewayVersion,
-        ...timing,
-      });
-      const { response } = acceptSocket(
+      // Read once the socket is accepted: the boot reports to one upgrade.
+      let boot: BootReading = { label: "warm", ms: 0 };
+      const { response, timing } = acceptSocket(
         this.ctx,
         {
           admission: {
@@ -1099,8 +1092,20 @@ export class MeetingRoom extends DurableObject<Env> {
           },
         },
         gatewayVersion,
-        timing,
+        () => {
+          boot = readBoot(this.boot);
+          return stopwatch.timing(
+            parseUpgradeForward(request.headers.get(UPGRADE_FORWARD_HEADER)),
+            boot,
+          );
+        },
       );
+      logger.info("realtime.upgrade.accepted", {
+        audience: expectedAudience,
+        room_kind: roomLogLabel(this.roomSlug),
+        gateway_version: gatewayVersion,
+        ...timing,
+      });
       response.headers.set("Server-Timing", bootServerTiming(boot));
       return response;
     }

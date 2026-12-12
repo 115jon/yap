@@ -8,6 +8,7 @@
 
 import {
   formatUpgradeForward,
+  roomLogLabel,
   roundMs,
   UPGRADE_FORWARD_HEADER,
   type IsolateLabel,
@@ -61,7 +62,7 @@ export async function forwardUpgrade(
   const doMs = performance.now() - handedOffAt;
   logger.info("realtime.upgrade", {
     audience: meta.audience,
-    room: meta.roomSlug,
+    room_kind: roomLogLabel(meta.roomSlug),
     status: response.status,
     isolate: start.isolate,
     verify_ms: roundMs(verifyMs),

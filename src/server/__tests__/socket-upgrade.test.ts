@@ -68,7 +68,7 @@ describe("forwardUpgrade", () => {
     expect(info).toHaveBeenCalledTimes(1);
     expect(info).toHaveBeenCalledWith("realtime.upgrade", {
       audience: "voice",
-      room: "c1",
+      room_kind: "channel",
       status: 401,
       isolate: "warm",
       verify_ms: expect.any(Number),
@@ -93,5 +93,21 @@ describe("forwardUpgrade", () => {
 
     expect(response).toBe(refusal);
     expect(response.headers.get("Server-Timing")).toBeNull();
+  });
+
+  it("never logs the room's slug, which names the users in a DM call", async () => {
+    const info = vi.spyOn(logger, "info").mockImplementation(() => {});
+    const slug = "dm-call-user-aaaa-user-bbbb";
+
+    await forwardUpgrade(
+      { fetch: async () => new Response("Unauthorized", { status: 401 }) },
+      upgradeRequest(),
+      startUpgrade(),
+      { audience: "voice", roomSlug: slug },
+    );
+
+    const [, fields] = info.mock.calls[0] ?? [];
+    expect(fields?.room_kind).toBe("dm-call");
+    expect(JSON.stringify(info.mock.calls)).not.toMatch(/aaaa|bbbb|dm-call-/);
   });
 });

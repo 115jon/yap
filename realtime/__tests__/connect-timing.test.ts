@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   formatUpgradeForward,
   parseUpgradeForward,
+  roomLogLabel,
   UpgradeStopwatch,
 } from "../connect-timing";
 
@@ -67,5 +68,16 @@ describe("UpgradeStopwatch", () => {
     expect(timing).not.toHaveProperty("boot");
     expect(timing).not.toHaveProperty("admit_ms");
     expect(stopwatch.timing(null)).not.toHaveProperty("verify_ms");
+  });
+});
+
+describe("roomLogLabel", () => {
+  it("names the kind of room, never the room", () => {
+    expect(roomLogLabel("dm-call-user-aaaa-user-bbbb")).toBe("dm-call");
+    expect(roomLogLabel("global-gateway")).toBe("gateway");
+    expect(roomLogLabel("c1")).toBe("channel");
+    expect(roomLogLabel("0b8f3c52-61c8-4d0e-9a9d-7b1d5f4d2a10")).toBe(
+      "channel",
+    );
   });
 });

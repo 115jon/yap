@@ -67,6 +67,7 @@ import {
 } from "./partytracks-proxy";
 import {
   parseUpgradeForward,
+  roomLogLabel,
   UPGRADE_FORWARD_HEADER,
   UpgradeStopwatch,
 } from "./connect-timing";
@@ -563,15 +564,6 @@ export class VoiceRoom extends DurableObject<Env, unknown> {
       }
 
       log.info(`New connection, gateway_version=${gatewayVersion}`);
-      const timing = stopwatch.timing(
-        parseUpgradeForward(request.headers.get(UPGRADE_FORWARD_HEADER)),
-      );
-      logger.info("realtime.upgrade.accepted", {
-        audience: "voice",
-        room: this.roomSlug,
-        gateway_version: gatewayVersion,
-        ...timing,
-      });
       const accepted = acceptSocket(
         this.ctx,
         {
@@ -586,8 +578,17 @@ export class VoiceRoom extends DurableObject<Env, unknown> {
           last_seen_at: Date.now(),
         } satisfies Partial<VoiceAttachment>,
         gatewayVersion,
-        timing,
+        () =>
+          stopwatch.timing(
+            parseUpgradeForward(request.headers.get(UPGRADE_FORWARD_HEADER)),
+          ),
       );
+      logger.info("realtime.upgrade.accepted", {
+        audience: "voice",
+        room_kind: roomLogLabel(this.roomSlug),
+        gateway_version: gatewayVersion,
+        ...accepted.timing,
+      });
       // The alarm closes this socket if it goes silent before identifying.
       this.scheduleAlarm();
       return accepted.response;

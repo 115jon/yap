@@ -54,6 +54,20 @@ function reading(value: number): number | null {
   return value >= 0 && value <= MAX_READING_MS ? value : null;
 }
 
+/** What kind of room a log line is about; never which room. */
+export type RoomLogKind = "dm-call" | "gateway" | "channel";
+
+/**
+ * A coarse label for a room slug, safe to log. DM call slugs carry both
+ * users' ids and channel slugs name a conversation, so logs get the kind
+ * only.
+ */
+export function roomLogLabel(slug: string): RoomLogKind {
+  if (slug.startsWith("dm-call-")) return "dm-call";
+  if (slug === "global-gateway") return "gateway";
+  return "channel";
+}
+
 /** Rounds a duration for the wire: tenths of a millisecond. */
 export function roundMs(ms: number): number {
   return Math.round(ms * 10) / 10;

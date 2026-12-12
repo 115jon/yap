@@ -261,23 +261,28 @@ export interface AcceptedSocket {
   response: Response;
   /** The server end, accepted and attached. */
   socket: WebSocket;
+  /** What Hello carried as `timing`, when the caller measured the connect. */
+  timing: ConnectTiming | undefined;
 }
 
 /**
  * Accepts the upgrade under the Hibernation API: stores `attachment` on the
  * socket, sends Hello (with `timing` when the caller measured the connect),
- * and returns the 101 response with the realtime subprotocol.
+ * and returns the 101 response with the realtime subprotocol. `timing` runs
+ * once the socket is accepted, so a reading that changes state (the boot
+ * report) is only taken for an upgrade that went through.
  */
 export function acceptSocket(
   ctx: DurableObjectState<unknown>,
   attachment: unknown,
   gatewayVersion: number,
-  timing?: ConnectTiming,
+  timing?: () => ConnectTiming,
 ): AcceptedSocket {
   const pair = new WebSocketPair();
   const [client, server] = Object.values(pair);
   ctx.acceptWebSocket(server);
   server.serializeAttachment(attachment);
+  const measured = timing?.();
   sendFrame(server, {
     op: Op.Hello,
     d: {
@@ -285,11 +290,12 @@ export function acceptSocket(
       gateway_version: gatewayVersion,
       // How the connect spent its time; clients ignore it. Left out of the
       // JSON when the caller measured nothing.
-      timing,
+      timing: measured,
     },
   });
   return {
     socket: server,
+    timing: measured,
     response: new Response(null, {
       status: 101,
       headers: { "Sec-WebSocket-Protocol": SOCKET_PROTOCOL_NAME },
