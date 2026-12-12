@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The route in the browser: after hydration of a credential-less server
 // response, which carries `deferAuth` and which the client does not re-run
@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   navigate: vi.fn(async (_options: unknown) => undefined),
   location: { pathname: "/chat", searchStr: "?c=1", hash: "" },
   token: null as string | null,
+  tokenError: null as Error | null,
   primeMediaGrant: vi.fn(async () => undefined),
 }));
 
@@ -31,7 +32,10 @@ vi.mock("@tanstack/react-start", () => ({
   createServerFn: () => ({ handler: (fn: unknown) => fn }),
 }));
 vi.mock("@/lib/desktop-auth", () => ({
-  getStoredKovaAuthSessionToken: () => mocks.token,
+  getStoredKovaAuthSessionToken: () => {
+    if (mocks.tokenError) throw mocks.tokenError;
+    return mocks.token;
+  },
 }));
 vi.mock("@/lib/media-grant", () => ({
   primeMediaGrant: mocks.primeMediaGrant,
@@ -50,7 +54,10 @@ vi.mock("@/components/SplashScreen", () => ({
 }));
 
 import { Route } from "./chat";
-import { chatSignInRedirect } from "@/lib/chat-entry";
+import {
+  chatSignInRedirect,
+  DEFERRED_CHAT_AUTH_TIMEOUT_MS,
+} from "@/lib/chat-entry";
 import { sanitizeRedirectUrl } from "@/lib/auth-route-urls";
 
 const ChatRoute = (
@@ -60,9 +67,18 @@ const ChatRoute = (
 beforeEach(() => {
   mocks.context = { userId: null, deferAuth: true };
   mocks.token = null;
+  mocks.tokenError = null;
   mocks.location = { pathname: "/chat", searchStr: "?c=1", hash: "#x" };
   mocks.navigate.mockClear();
-  mocks.primeMediaGrant.mockClear();
+  mocks.primeMediaGrant.mockReset();
+  mocks.primeMediaGrant.mockResolvedValue(undefined);
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 describe("/chat after a credential-less server response", () => {
@@ -98,6 +114,71 @@ describe("/chat after a credential-less server response", () => {
 
     release();
     expect(await screen.findByTestId("chat")).toHaveTextContent("web");
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
+  it("still shows chat when the media grant cannot be primed", async () => {
+    mocks.token = "tok";
+    mocks.primeMediaGrant.mockRejectedValueOnce(new Error("grant failed"));
+
+    render(<ChatRoute />);
+
+    expect(await screen.findByTestId("chat")).toHaveTextContent("web");
+    expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
+  it("goes to /sign-in when the stored token cannot be read", async () => {
+    mocks.tokenError = new Error("storage denied");
+
+    render(<ChatRoute />);
+
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledOnce());
+    expect(mocks.navigate).toHaveBeenCalledWith({
+      to: "/sign-in",
+      search: { redirect_url: "/chat?c=1#x" },
+      replace: true,
+    });
+    expect(screen.queryByTestId("chat")).toBeNull();
+  });
+
+  it("goes to /sign-in once when the check never settles, and ignores it settling later", async () => {
+    vi.useFakeTimers();
+    mocks.token = "tok";
+    let release: () => void = () => {};
+    mocks.primeMediaGrant.mockImplementationOnce(
+      () =>
+        new Promise<undefined>(
+          (resolve) => (release = () => resolve(undefined)),
+        ),
+    );
+
+    render(<ChatRoute />);
+    await vi.advanceTimersByTimeAsync(DEFERRED_CHAT_AUTH_TIMEOUT_MS - 1);
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    expect(screen.getByTestId("splash")).toBeInTheDocument();
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mocks.navigate).toHaveBeenCalledOnce();
+    expect(mocks.navigate).toHaveBeenCalledWith({
+      to: "/sign-in",
+      search: { redirect_url: "/chat?c=1#x" },
+      replace: true,
+    });
+
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.navigate).toHaveBeenCalledOnce();
+    expect(screen.queryByTestId("chat")).toBeNull();
+  });
+
+  it("does not time out or navigate once it is unmounted", async () => {
+    vi.useFakeTimers();
+    mocks.token = "tok";
+    mocks.primeMediaGrant.mockImplementationOnce(() => new Promise(() => {}));
+
+    const { unmount } = render(<ChatRoute />);
+    unmount();
+    await vi.advanceTimersByTimeAsync(DEFERRED_CHAT_AUTH_TIMEOUT_MS * 2);
     expect(mocks.navigate).not.toHaveBeenCalled();
   });
 
