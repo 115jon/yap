@@ -46,7 +46,7 @@ describe("UpgradeStopwatch", () => {
 
     expect(timing).toMatchObject({
       verify_ms: 4.2,
-      isolate: "warm",
+      worker_isolate: "warm",
       boot: "first-since-wake",
       boot_ms: 7.8,
     });

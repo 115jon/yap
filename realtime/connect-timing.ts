@@ -31,8 +31,11 @@ export interface UpgradeForward {
 export interface ConnectTiming {
   /** Worker received the upgrade → handed it to the object. */
   verify_ms?: number;
-  /** The Worker isolate that served the upgrade. */
-  isolate?: IsolateLabel;
+  /**
+   * Whether the Worker isolate that took the upgrade had served a request
+   * before. The Worker's, not the object's: see `boot` for the object.
+   */
+  worker_isolate?: IsolateLabel;
   /**
    * Worker hand-off → the object started its fetch: transit, waking the
    * object and waiting for its boot. Compares two machines' clocks, so it
@@ -123,7 +126,7 @@ export class UpgradeStopwatch {
     const timing: ConnectTiming = {};
     if (forward) {
       timing.verify_ms = roundMs(forward.verifyMs);
-      timing.isolate = forward.isolate;
+      timing.worker_isolate = forward.isolate;
       const transit = reading(this.startedEpoch - forward.sentAt);
       if (transit !== null) timing.transit_ms = roundMs(transit);
     }

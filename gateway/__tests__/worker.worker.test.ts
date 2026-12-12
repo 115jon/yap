@@ -345,6 +345,28 @@ describe("gateway upgrades into the app Worker's objects", () => {
     },
   );
 
+  it("labels the isolate warm on an upgrade after the first request it served", async () => {
+    // Whatever ran before in this isolate, the first fetch here has counted.
+    const slug = crypto.randomUUID();
+    const first = await gateway.fetch(
+      await upgrade(`/api/rt/channels/${slug}/ws`, "room", slug),
+      realEnv(),
+    );
+    const second = await gateway.fetch(
+      await upgrade(`/api/rt/channels/${slug}/ws`, "room", slug),
+      realEnv(),
+    );
+
+    expect(first.status).toBe(101);
+    expect(second.status).toBe(101);
+    // `isolate` is the Worker's; the object's entry has its own name.
+    expect(second.headers.get("Server-Timing")).toMatch(
+      /^doBoot;dur=[^,]+, do;dur=[^,]+, isolate;desc="warm"$/,
+    );
+    closeSocket(first);
+    closeSocket(second);
+  });
+
   it("spends the ticket once", async () => {
     const slug = crypto.randomUUID();
     const first = await upgrade(`/api/rt/channels/${slug}/ws`, "room", slug);
