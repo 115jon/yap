@@ -208,6 +208,46 @@ describe("serveWithTiming", () => {
     expect(header).toMatch(/^d1;dur=[\d.]+;desc="1 query", total;dur=/);
   });
 
+  it("keeps an Effect route's own entries through the Worker entry's stamp", async () => {
+    const env = { DB: slowD1(1) } as unknown as WorkerBindings;
+    const workerEnv = Layer.succeed(WorkerEnv, env);
+    const services = Layer.mergeAll(
+      memoryAuth({}),
+      workerEnv,
+      Database.layer.pipe(Layer.provide(workerEnv)),
+      memoryGateway().layer,
+      Layer.succeed(
+        RateLimiter,
+        RateLimiter.of({ check: () => Effect.succeed(null) }),
+      ),
+    ) as Layer.Layer<RouteServices>;
+    const request = api("/api/effect");
+
+    const response = await serveWithTiming(request, () =>
+      runRoute(
+        "test.own_scoped",
+        request,
+        Effect.gen(function* () {
+          const db = yield* Database;
+          yield* Effect.promise(() => db.prepare("x").first());
+          const own = Response.json({ ok: true });
+          own.headers.set(
+            "Server-Timing",
+            'admission;dur=3.5, isolate;desc="warm"',
+          );
+          return own;
+        }),
+        services,
+      ),
+    );
+
+    const header = response.headers.get("server-timing") ?? "";
+    expect(header).toMatch(
+      /^admission;dur=3\.5, isolate;desc="warm", d1;dur=[\d.]+;desc="1 query", total;dur=[\d.]+$/,
+    );
+    expect(header.match(/total;/g)).toHaveLength(1);
+  });
+
   it("keeps the entries a route wrote itself", async () => {
     const response = await serveWithTiming(api(), async () => {
       const own = Response.json({ ok: true });
