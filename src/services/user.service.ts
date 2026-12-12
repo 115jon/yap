@@ -21,8 +21,16 @@ import type { UserBadge } from "@/lib/badges";
 import { dmPermissionOf, type DmPermission } from "@/lib/dm-permission";
 import type { Entitlement } from "@/lib/entitlements";
 import type { PublicConnection } from "@/lib/connections";
-import { getShownConnections } from "@/services/connection.service";
-import { getProfileExtras } from "@/services/entitlement.service";
+import {
+  getShownConnections,
+  parseShownConnections,
+  shownConnectionsStatement,
+} from "@/services/connection.service";
+import {
+  getProfileExtras,
+  parseProfileExtras,
+  profileExtrasStatements,
+} from "@/services/entitlement.service";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -113,6 +121,51 @@ export async function getMeWithSoundSettings(
   db: D1Database,
   userId: string,
 ): Promise<{ profile: UserProfile; soundSettings: string | null }> {
+  // One round trip for the row, the plan, the badges and the connections.
+  // A batch fails as a whole, so a database that is missing something one of
+  // them reads (the pronouns column, the connections table) is read by the
+  // separate reads below, which each cope with that.
+  try {
+    return parseMe(await db.batch(meStatements(db, userId)));
+  } catch (error) {
+    if (error instanceof ServiceError) throw error;
+  }
+  return getMeWithSoundSettingsApart(db, userId);
+}
+
+/** The four statements `getMeWithSoundSettings` runs; `parseMe` reads them. */
+export function meStatements(
+  db: D1Database,
+  userId: string,
+): D1PreparedStatement[] {
+  return [
+    db.prepare(SELECT_ME).bind(userId),
+    ...profileExtrasStatements(db, userId),
+    shownConnectionsStatement(db, userId),
+  ];
+}
+
+const SELECT_ME = `SELECT id, username, display_name, avatar_url, avatar_display, banner_url, banner_content_type, nameplate_url, nameplate_content_type, profile_accent_color, profile_background_color, profile_banner_color, display_name_style, theme_preference, theme_sync_enabled, media_content_filter, share_activity, dm_permission, updated_at, created_at, bio, pronouns, status, custom_status, sound_settings FROM users WHERE id = ?`;
+
+/** What `meStatements` found; not found when there is no such user. */
+export function parseMe(results: ReadonlyArray<D1Result<unknown>>): {
+  profile: UserProfile;
+  soundSettings: string | null;
+} {
+  const row = (results[0]?.results?.[0] ?? null) as
+    | (UserProfileRow & { sound_settings?: string | null })
+    | null;
+  return meFrom(
+    row,
+    parseProfileExtras(results.slice(1, 3)),
+    parseShownConnections(results[3]),
+  );
+}
+
+async function getMeWithSoundSettingsApart(
+  db: D1Database,
+  userId: string,
+): Promise<{ profile: UserProfile; soundSettings: string | null }> {
   const [row, extras, connections] = await Promise.all([
     withPronounsColumn(db, () =>
       db
@@ -126,6 +179,14 @@ export async function getMeWithSoundSettings(
     getShownConnections(db, userId),
   ]);
 
+  return meFrom(row, extras, connections);
+}
+
+function meFrom(
+  row: (UserProfileRow & { sound_settings?: string | null }) | null,
+  extras: Awaited<ReturnType<typeof getProfileExtras>>,
+  connections: PublicConnection[],
+): { profile: UserProfile; soundSettings: string | null } {
   if (!row) {
     throw ServiceError.notFound("User not found");
   }

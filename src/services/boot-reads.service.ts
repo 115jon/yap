@@ -63,3 +63,110 @@ export async function fetchVisibleChannels(
 export function fetchServerMembers(db: D1Database, serverId: string) {
   return listServerMembers(db, serverId, { defaultStatus: "online" });
 }
+
+/**
+ * The trees of EVERY server the user is in, as four statements that need no
+ * server list first: the categories and channels of each, and the user's
+ * roles and channel overrides in each. `parseServerTrees` reads their
+ * results, one `ServerChannels` per server, as `fetchVisibleChannels` would
+ * have answered for it.
+ */
+export function serverTreesStatements(
+  db: D1Database,
+  userId: string,
+): D1PreparedStatement[] {
+  return [
+    db
+      .prepare(
+        `SELECT cat.* FROM server_members sm
+         JOIN categories cat ON cat.server_id = sm.server_id
+         WHERE sm.user_id = ?
+         ORDER BY cat.rank ASC`,
+      )
+      .bind(userId),
+    db
+      .prepare(
+        `SELECT ch.* FROM server_members sm
+         JOIN channels ch ON ch.server_id = sm.server_id
+         WHERE sm.user_id = ?
+         ORDER BY ch.position ASC`,
+      )
+      .bind(userId),
+    db
+      .prepare(
+        `SELECT sm.server_id AS server_id, r.id, r.permissions, r.position, r.is_default
+         FROM server_members sm
+         JOIN member_roles mr ON mr.server_id = sm.server_id AND mr.user_id = sm.user_id
+         JOIN roles r ON r.id = mr.role_id
+         WHERE sm.user_id = ?`,
+      )
+      .bind(userId),
+    db
+      .prepare(
+        `SELECT c.server_id AS server_id, co.channel_id, co.target_id, co.target_type, co.allow, co.deny
+         FROM server_members sm
+         JOIN channels c ON c.server_id = sm.server_id
+         JOIN channel_permission_overrides co ON co.channel_id = c.id
+         WHERE sm.user_id = ?1
+           AND (
+             (co.target_type = 'user' AND co.target_id = ?1) OR
+             (co.target_type = 'role' AND co.target_id IN (
+               SELECT mr.role_id FROM member_roles mr
+               WHERE mr.server_id = sm.server_id AND mr.user_id = ?1
+             ))
+           )`,
+      )
+      .bind(userId),
+  ];
+}
+
+function groupByServer(
+  result: D1Result<unknown> | undefined,
+): Map<string, Record<string, unknown>[]> {
+  const byServer = new Map<string, Record<string, unknown>[]>();
+  for (const row of (result?.results ?? []) as Record<string, unknown>[]) {
+    const serverId = row.server_id;
+    if (typeof serverId !== "string") continue;
+    const rows = byServer.get(serverId);
+    if (rows) rows.push(row);
+    else byServer.set(serverId, [row]);
+  }
+  return byServer;
+}
+
+/**
+ * What `serverTreesStatements` found, for each of `serverIds` (the servers
+ * the user is in): the tree as the user may see it.
+ */
+export async function parseServerTrees(
+  db: D1Database,
+  userId: string,
+  results: ReadonlyArray<D1Result<unknown>>,
+  serverIds: readonly string[],
+): Promise<Map<string, ServerChannels>> {
+  const [categories, channels, roles, overrides] = results.map(groupByServer);
+  const trees = new Map<string, ServerChannels>();
+  for (const serverId of serverIds) {
+    const visibility = parseServerVisibility([
+      { results: [{ present: 1 }] } as D1Result<unknown>,
+      { results: roles?.get(serverId) ?? [] } as D1Result<unknown>,
+      { results: overrides?.get(serverId) ?? [] } as D1Result<unknown>,
+    ]);
+    const tree = parseChannelTree([
+      { results: categories?.get(serverId) ?? [] } as D1Result<unknown>,
+      { results: channels?.get(serverId) ?? [] } as D1Result<unknown>,
+    ]);
+    trees.set(serverId, {
+      isMember: true,
+      categories: tree.categories,
+      channels: await getVisibleChannels(
+        serverId,
+        userId,
+        tree.channels,
+        visibility,
+        db,
+      ),
+    });
+  }
+  return trees;
+}
