@@ -79,7 +79,7 @@ describe("boot watchdog script", () => {
   it("stays under its size budget", () => {
     expect(
       new TextEncoder().encode(bootWatchdogScript(BUILD)).length,
-    ).toBeLessThan(500);
+    ).toBeLessThan(600);
   });
 
   it("reloads once when an entry asset fails to load", () => {
@@ -118,7 +118,7 @@ describe("boot watchdog script", () => {
     const event = new Event("unhandledrejection");
     Object.assign(event, { reason: new Error("socket closed") });
     window.dispatchEvent(event);
-    vi.advanceTimersByTime(7_999);
+    vi.advanceTimersByTime(14_999);
     expect(reload).not.toHaveBeenCalled();
   });
 
@@ -171,7 +171,7 @@ describe("boot watchdog script", () => {
 
   it("reloads on timeout when the app never booted", () => {
     start();
-    vi.advanceTimersByTime(7_999);
+    vi.advanceTimersByTime(14_999);
     expect(reload).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
     expect(reload).toHaveBeenCalledTimes(1);
@@ -181,9 +181,41 @@ describe("boot watchdog script", () => {
   it("shows the message on a second timeout in the same session", () => {
     window.sessionStorage.setItem(KEY, "1");
     start();
-    vi.advanceTimersByTime(8_000);
+    vi.advanceTimersByTime(15_000);
     expect(reload).not.toHaveBeenCalled();
     expect(alertEl().hidden).toBe(false);
+  });
+
+  it("does not reload a page that is still loading at the timeout", () => {
+    vi.spyOn(document, "readyState", "get").mockReturnValue("loading");
+    start();
+    vi.advanceTimersByTime(60_000);
+    expect(reload).not.toHaveBeenCalled();
+    expect(alertEl().hidden).toBe(true);
+  });
+
+  it("reloads once the page has loaded and the app still has not booted", () => {
+    const state = vi
+      .spyOn(document, "readyState", "get")
+      .mockReturnValue("loading");
+    start();
+    vi.advanceTimersByTime(15_000);
+    state.mockReturnValue("complete");
+    window.dispatchEvent(new Event("load"));
+    vi.advanceTimersByTime(4_999);
+    expect(reload).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not reload after load when the app booted meanwhile", () => {
+    vi.spyOn(document, "readyState", "get").mockReturnValue("loading");
+    start();
+    vi.advanceTimersByTime(15_000);
+    window.__yapBooted = 1;
+    window.dispatchEvent(new Event("load"));
+    vi.advanceTimersByTime(5_000);
+    expect(reload).not.toHaveBeenCalled();
   });
 
   it("strips anything but id characters from the build id", () => {

@@ -40,7 +40,7 @@ describe("root document boot watchdog", () => {
   it("keeps the script under its size budget", () => {
     const html = renderShell();
     const body = /<script>(.*?)<\/script>/s.exec(html)?.[1] ?? "";
-    expect(new TextEncoder().encode(body).length).toBeLessThan(500);
+    expect(new TextEncoder().encode(body).length).toBeLessThan(600);
   });
 
   it("renders the hidden alert with a real Reload button", () => {

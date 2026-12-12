@@ -15,8 +15,11 @@
  *   - the entry's dynamic `import()` is rejected (an `unhandledrejection`
  *     whose message mentions an import: the entry is an inline
  *     `import("/assets/...")`, which raises no element error), or
- *   - 8 s pass since the script started. Phones reach interactive in about
- *     3.5 s at the median, so 8 s is a page that is stuck, not a slow one.
+ *   - the page finished loading but the entry never ran: checked 15 s after
+ *     the script started, or 5 s after the load event when the page was still
+ *     loading at 15 s. A slow network or a throttled background tab keeps
+ *     loading, so time alone never reloads a page that is still making
+ *     progress; the two error paths above recover real failures at once.
  *
  * Then, once per build and tab session (the sessionStorage key carries the
  * build id), it reloads to fetch fresh HTML. If it already did, or storage is
@@ -56,7 +59,12 @@
  *     }
  *     addEventListener("error", onEvent, true); // capture: errors don't bubble
  *     addEventListener("unhandledrejection", onEvent);
- *     setTimeout(fail, 8000);
+ *     setTimeout(function () {
+ *       // Still loading (slow network, background tab): wait for load.
+ *       document.readyState == "complete"
+ *         ? fail()
+ *         : addEventListener("load", function () { setTimeout(fail, 5000); });
+ *     }, 15000);
  *   })();
  */
 
@@ -99,7 +107,7 @@ export function bootWatchdogScript(buildId: string): string {
     `h=function(e){var t=e.target,u=t&&(t.src||t.href);` +
     `(u&&/\\/assets\\//.test(u)&&/module/.test(t.type+t.rel)||/import/i.test((e.reason||0).message))&&f()};` +
     `addEventListener("error",h,!0);addEventListener("unhandledrejection",h);` +
-    `setTimeout(f,8e3)}()`
+    `setTimeout(function(){document.readyState=="complete"?f():addEventListener("load",function(){setTimeout(f,5e3)})},15e3)}()`
   );
 }
 
