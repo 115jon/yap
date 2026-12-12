@@ -2,11 +2,13 @@ import { ChatLayout } from "@/components/chat/ChatLayout";
 import { SplashScreen } from "@/components/SplashScreen";
 import {
   chatSignInRedirect,
+  DEFERRED_CHAT_AUTH_TIMEOUT_MS,
   deferredChatAuth,
   hasSessionCredentials,
   isDeferredChatAuth,
   resolveDeferredChatAuth,
 } from "@/lib/chat-entry";
+import { clog } from "@/lib/console-logger";
 import { getStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
 import { primeMediaGrant } from "@/lib/media-grant";
 import { routePreloadHeaders } from "@/server/route-preloads";
@@ -18,6 +20,8 @@ import {
 } from "@tanstack/react-router";
 import { createServerFn } from "@tanstack/react-start";
 import { useEffect, useState } from "react";
+
+const log = clog("ChatEntry");
 
 const authGuard = createServerFn().handler(async () => {
   const { auth, requestCredentials } = await import("@/lib/kova-auth-server");
@@ -120,21 +124,38 @@ function DeferredChatRoute() {
   const [userId, setUserId] = useState<string | null>(null);
 
   useEffect(() => {
-    let cancelled = false;
-    void resolveDeferredChatAuth().then((id) => {
-      if (cancelled) return;
-      if (id) {
-        setUserId(id);
-        return;
-      }
+    // Set once the outcome is acted on, or on unmount: whichever of the
+    // check, its failure and the timeout comes first wins, and nothing
+    // runs after it.
+    let done = false;
+    const signIn = () => {
       void navigate({
         to: "/sign-in",
         search: { redirect_url: chatSignInRedirect(router.state.location) },
         replace: true,
       });
+    };
+    const finish = (id: string | null) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (id) setUserId(id);
+      else signIn();
+    };
+    const timer = setTimeout(() => {
+      log.warn("The sign-in check did not finish, going to sign in");
+      finish(null);
+    }, DEFERRED_CHAT_AUTH_TIMEOUT_MS);
+
+    void resolveDeferredChatAuth().then(finish, (error: unknown) => {
+      log.error("The sign-in check failed, going to sign in", {
+        message: error instanceof Error ? error.message : String(error),
+      });
+      finish(null);
     });
     return () => {
-      cancelled = true;
+      done = true;
+      clearTimeout(timer);
     };
   }, [navigate, router]);
 

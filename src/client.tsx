@@ -1,5 +1,10 @@
 import { markBooted } from "@/lib/boot-watchdog";
+import { installChunkReloadGuard } from "@/lib/chunk-reload";
 import { afterLoadIdle } from "@/lib/idle";
+
+// Register first so a stale-chunk failure during startup is also caught. The
+// entry URL is content-hashed in production, so it identifies the build.
+if (!import.meta.env.DEV) installChunkReloadGuard(window, import.meta.url);
 
 async function bootstrap() {
   // React Scan's toolbar is a dev aid for a desk browser. On a phone (dev
