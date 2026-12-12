@@ -16,10 +16,11 @@ export default Alchemy.Stack(
         new Error(`The zone stack has one stage: ${ZONE_STAGE}.`),
       );
     }
-    const { earlyHints, minTls } = yield* YapZone;
+    const { earlyHints, minTls, zeroRtt } = yield* YapZone;
     return {
       earlyHints: earlyHints.value,
       minTlsVersion: minTls.value,
+      zeroRtt: zeroRtt.value,
     };
   }),
 );
