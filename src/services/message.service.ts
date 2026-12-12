@@ -10,6 +10,7 @@ import { ServiceError } from "@/lib/service-error";
 import type { AvatarDisplay } from "@/lib/avatar-display";
 import { cacheGet, cacheSet } from "@/lib/cache";
 import { isSchemaError } from "@/lib/schema-error";
+import { measureCurrent } from "@/server/timing";
 import { hydrateSocialEmbeds } from "@/lib/share-embed-refresh";
 import type { EmbedInfo } from "@/lib/types";
 import type {
@@ -38,6 +39,7 @@ import {
   resolveChannelAccessForUsers,
   type ChannelAccess,
 } from "@/lib/channel-access";
+import { SEND_GUARD_WITH } from "@/lib/channel-send-guard";
 import {
   effectiveSettingsForUsers,
   usersWantingAllMessages,
@@ -536,6 +538,8 @@ export async function fetchChannelThreads(
 function replyPreviewStatements(
   db: D1Database,
   uniqueIds: readonly string[],
+  // When given, only a message in this channel can be previewed.
+  channelId?: string,
 ): [D1PreparedStatement, D1PreparedStatement] {
   const placeholders = uniqueIds.map(() => "?").join(",");
   return [
@@ -543,9 +547,9 @@ function replyPreviewStatements(
       .prepare(
         `SELECT m.id, m.content, m.author_id, u.username as author_username, u.display_name as author_display_name, u.avatar_url as author_avatar_url, u.avatar_display as author_avatar_display
      FROM messages m LEFT JOIN users u ON u.id = m.author_id
-     WHERE m.id IN (${placeholders})`,
+     WHERE m.id IN (${placeholders})${channelId === undefined ? "" : " AND m.channel_id = ?"}`,
       )
-      .bind(...uniqueIds),
+      .bind(...uniqueIds, ...(channelId === undefined ? [] : [channelId])),
     db
       .prepare(
         `SELECT message_id, COUNT(*) as attachment_count
@@ -1476,145 +1480,315 @@ export interface CreateMessageInput {
   nsfw_attachment_ids?: string[];
 }
 
+/**
+ * How long after it was stored a message that a repeated nonce found is
+ * fanned out again: the first request may have died before its fan-out.
+ */
+const REPEAT_FANOUT_WINDOW_MS = 60_000;
+
+/**
+ * True when a message stored at `createdAt` is young enough that the send
+ * which stored it may not have reached its fan-out. Clients dedupe by id.
+ */
+export function isFreshSend(createdAt: string, now = Date.now()): boolean {
+  const storedAt = new Date(createdAt).getTime();
+  return !Number.isNaN(storedAt) && now - storedAt < REPEAT_FANOUT_WINDOW_MS;
+}
+
+export interface CreatedMessage {
+  message: FormattedMessage;
+  /**
+   * True when the nonce had already stored this author's message: `message`
+   * is that earlier row and nothing new was written. The caller must not
+   * notify or count it again; it fans it out again only while `isFreshSend`.
+   */
+  duplicate?: boolean;
+  /** The channel's server; null for a DM. Picks the fan-out. */
+  serverId: string | null;
+}
+
+interface InsertedRow {
+  id: string;
+  channel_id: string;
+  author_id: string;
+  content: string;
+  reply_to_id: string | null;
+  created_at: string;
+  content_revision: number;
+}
+
+interface DuplicateRow extends InsertedRow {
+  embeds: string | null;
+}
+
+interface ContextRow {
+  server_id: string | null;
+  username: string | null;
+  display_name: string | null;
+  avatar_url: string | null;
+  avatar_display: string | null;
+}
+
+/**
+ * Stores a message and answers with it, in ONE D1 round trip: a single batch
+ * holds the (optionally guarded) INSERT ... RETURNING, its postprocessing job,
+ * the author and channel lookup, the attachment links and the reply preview.
+ * The response is built from RETURNING and the request: nothing is read back.
+ *
+ * With `guarded` the INSERT is `INSERT ... SELECT ... WHERE <send guard>`
+ * (lib/channel-send-guard): a user who may not send here stores nothing, every
+ * other statement of the batch finds no message and does nothing, and this
+ * returns null. The caller works out which refusal it was, off the hot path.
+ * Without `guarded` the caller has already checked and the INSERT is plain.
+ *
+ * A send with a `nonce` is stored at most once per author: the INSERT does
+ * nothing on a repeat, and the same batch reads the earlier row, so a retried
+ * send gets that message back (`duplicate`) without a second round trip.
+ */
 export async function createMessage(
   db: D1Database,
   channelId: string,
   userId: string,
   messageId: string,
   input: CreateMessageInput,
-): Promise<FormattedMessage> {
+  options: { guarded?: boolean } = {},
+): Promise<CreatedMessage | null> {
   const now = new Date().toISOString();
   const content = (input.content ?? "").trim();
   // Links the composer prefetched (or that were posted recently) are cached:
   // store and broadcast their embeds with the message itself.
   const cachedEmbeds = await lookupCachedEmbeds(content);
+  const embedsJson = JSON.stringify(cachedEmbeds);
+  const nonce = input.nonce ? input.nonce : null;
 
-  await db.batch([
-    db
-      .prepare(
-        `INSERT INTO messages
-           (id, channel_id, author_id, content, reply_to_id, created_at, content_revision, embeds)
-         VALUES (?, ?, ?, ?, ?, ?, 1, ?)`,
-      )
-      .bind(
-        messageId,
-        channelId,
-        userId,
-        content,
-        input.reply_to_id ?? null,
-        now,
-        JSON.stringify(cachedEmbeds),
-      ),
+  const insert = options.guarded
+    ? db
+        .prepare(
+          `${SEND_GUARD_WITH}
+         INSERT INTO messages
+           (id, channel_id, author_id, content, reply_to_id, created_at, content_revision, embeds, nonce)
+         SELECT ?3, ?1, ?2, ?4, ?5, ?6, 1, ?7, ?8 FROM guard WHERE 1
+         ON CONFLICT DO NOTHING
+         RETURNING id, channel_id, author_id, content, reply_to_id, created_at, content_revision`,
+        )
+        .bind(
+          channelId,
+          userId,
+          messageId,
+          content,
+          input.reply_to_id ?? null,
+          now,
+          embedsJson,
+          nonce,
+        )
+    : db
+        .prepare(
+          `INSERT INTO messages
+           (id, channel_id, author_id, content, reply_to_id, created_at, content_revision, embeds, nonce)
+         VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+         ON CONFLICT DO NOTHING
+         RETURNING id, channel_id, author_id, content, reply_to_id, created_at, content_revision`,
+        )
+        .bind(
+          messageId,
+          channelId,
+          userId,
+          content,
+          input.reply_to_id ?? null,
+          now,
+          embedsJson,
+          nonce,
+        );
+
+  // Everything after the INSERT is conditional on the message existing, so a
+  // refused guarded send leaves no job, no linked attachment and no read.
+  const statements: D1PreparedStatement[] = [
+    insert,
     db
       .prepare(
         `INSERT INTO message_postprocessing_jobs
            (message_id, revision, channel_id, notify)
-         VALUES (?, 1, ?, 1)`,
+         SELECT id, 1, channel_id, 1 FROM messages WHERE id = ?`,
       )
-      .bind(messageId, channelId),
-  ]);
+      .bind(messageId),
+    db
+      .prepare(
+        `SELECT (SELECT server_id FROM channels WHERE id = ?1) AS server_id,
+                u.username AS username, u.display_name AS display_name,
+                u.avatar_url AS avatar_url, u.avatar_display AS avatar_display
+           FROM (SELECT 1) AS one
+           LEFT JOIN users u ON u.id = ?2`,
+      )
+      .bind(channelId, userId),
+  ];
 
-  // Link pre-uploaded attachments
-  let attachments: Attachment[] = [];
-  if (input.attachment_ids?.length) {
-    const attIds = [...new Set(input.attachment_ids)];
-    const sensitiveAttachmentIds = new Set(
-      (input.nsfw_attachment_ids ?? []).filter((attachmentId) =>
-        attIds.includes(attachmentId),
-      ),
+  // The message this nonce stored before, if any (never the row just
+  // inserted: its id is excluded).
+  // A guarded send may only be answered with it while the guard still holds:
+  // a sender who can no longer send here gets the refusal, not the old message.
+  let duplicateAt = -1;
+  if (nonce) {
+    duplicateAt = statements.length;
+    statements.push(
+      options.guarded
+        ? db
+            .prepare(
+              `${SEND_GUARD_WITH}
+             SELECT id, channel_id, author_id, content, reply_to_id, created_at,
+                    content_revision, embeds
+               FROM messages
+              WHERE author_id = ?2 AND nonce = ?3 AND channel_id = ?1 AND id != ?4
+                AND EXISTS (SELECT 1 FROM guard)`,
+            )
+            .bind(channelId, userId, nonce, messageId)
+        : db
+            .prepare(
+              `SELECT id, channel_id, author_id, content, reply_to_id, created_at,
+                      content_revision, embeds
+                 FROM messages
+                WHERE author_id = ? AND nonce = ? AND channel_id = ? AND id != ?`,
+            )
+            .bind(userId, nonce, channelId, messageId),
+    );
+  }
+
+  let attachmentsAt = -1;
+  const attIds = [...new Set(input.attachment_ids ?? [])];
+  if (attIds.length > 0) {
+    const sensitiveIds = [...new Set(input.nsfw_attachment_ids ?? [])].filter(
+      (attachmentId) => attIds.includes(attachmentId),
     );
     const placeholders = attIds.map(() => "?").join(",");
-    await db
-      .prepare(
-        `UPDATE attachments SET message_id = ?, is_nsfw = 0
+    // Pre-uploaded attachments: link them to the message, then read them.
+    statements.push(
+      db
+        .prepare(
+          `UPDATE attachments SET message_id = ?, is_nsfw = 0
          WHERE id IN (${placeholders}) AND user_id = ?
            AND soundboard_server_id IS NULL
            AND message_id IS NULL
-           AND channel_id = ?`,
-      )
-      .bind(messageId, ...attIds, userId, channelId)
-      .run();
-
-    if (sensitiveAttachmentIds.size > 0) {
-      const sensitiveIds = [...sensitiveAttachmentIds];
+           AND channel_id = ?
+           AND EXISTS (SELECT 1 FROM messages WHERE id = ?)`,
+        )
+        .bind(messageId, ...attIds, userId, channelId, messageId),
+    );
+    if (sensitiveIds.length > 0) {
       const sensitivePlaceholders = sensitiveIds.map(() => "?").join(",");
-      await db
-        .prepare(
-          `UPDATE attachments SET is_nsfw = 1
+      statements.push(
+        db
+          .prepare(
+            `UPDATE attachments SET is_nsfw = 1
             WHERE message_id = ? AND user_id = ? AND id IN (${sensitivePlaceholders})
               AND soundboard_server_id IS NULL
               AND channel_id = ?`,
-        )
-        .bind(messageId, userId, ...sensitiveIds, channelId)
-        .run();
+          )
+          .bind(messageId, userId, ...sensitiveIds, channelId),
+      );
     }
-
-    const { results: attRows } = await db
-      .prepare(
-        `SELECT id, filename, file_key, content_type, size_bytes, is_nsfw
+    attachmentsAt = statements.length;
+    // On a repeat the attachments belong to the earlier message.
+    statements.push(
+      db
+        .prepare(
+          `SELECT id, filename, file_key, content_type, size_bytes, is_nsfw
          FROM attachments
-         WHERE id IN (${placeholders}) AND message_id = ? AND user_id = ?
+         WHERE id IN (${placeholders})
+           AND message_id IN (?, (SELECT id FROM messages WHERE author_id = ? AND nonce = ? AND channel_id = ?))
+           AND user_id = ?
            AND soundboard_server_id IS NULL
            AND channel_id = ?`,
-      )
-      .bind(...attIds, messageId, userId, channelId)
-      .all();
-
-    attachments = (attRows ?? []).map((r: Record<string, unknown>) => ({
-      id: r.id as string,
-      filename: r.filename as string,
-      file_key: r.file_key as string,
-      content_type: r.content_type as string | null,
-      size_bytes: r.size_bytes as number,
-      is_nsfw: r.is_nsfw === 1,
-      url: proxyAttachmentUrlForDelivery(r.file_key as string),
-    }));
+        )
+        .bind(
+          ...attIds,
+          messageId,
+          userId,
+          nonce,
+          channelId,
+          userId,
+          channelId,
+        ),
+    );
   }
 
-  // Get author info
-  const authorRow = (await db
-    .prepare(
-      `SELECT username, display_name, avatar_url, avatar_display FROM users WHERE id = ?`,
-    )
-    .bind(userId)
-    .first()) as {
-    username: string;
-    display_name: string | null;
-    avatar_url: string | null;
-    avatar_display: string | null;
-  } | null;
-
-  // Get reply-to preview
-  let replyTo: ReplyPreview | undefined;
+  let replyAt = -1;
   if (input.reply_to_id) {
-    const previews = await batchFetchReplyPreviews(db, [input.reply_to_id]);
-    replyTo = previews[input.reply_to_id];
+    replyAt = statements.length;
+    // Only a message of this channel is previewed: an id from a channel the
+    // sender cannot see yields none.
+    statements.push(
+      ...replyPreviewStatements(db, [input.reply_to_id], channelId),
+    );
   }
+
+  const results = await measureCurrent("insert", () => db.batch(statements));
+
+  const inserted = (results[0]?.results?.[0] ?? null) as InsertedRow | null;
+  const earlier =
+    inserted || duplicateAt < 0
+      ? null
+      : ((results[duplicateAt]?.results?.[0] ?? null) as DuplicateRow | null);
+  const row = inserted ?? earlier;
+  if (!row) return null;
+
+  const context = (results[2]?.results?.[0] ?? null) as ContextRow | null;
+
+  const attachments: Attachment[] =
+    attachmentsAt < 0
+      ? []
+      : (
+          (results[attachmentsAt]?.results ?? []) as Record<string, unknown>[]
+        ).map((r) => ({
+          id: r.id as string,
+          filename: r.filename as string,
+          file_key: r.file_key as string,
+          content_type: r.content_type as string | null,
+          size_bytes: r.size_bytes as number,
+          is_nsfw: r.is_nsfw === 1,
+          url: proxyAttachmentUrlForDelivery(r.file_key as string),
+        }));
+
+  const replyTo: ReplyPreview | undefined =
+    replyAt < 0 || !input.reply_to_id
+      ? undefined
+      : earlier && earlier.reply_to_id !== input.reply_to_id
+        ? undefined
+        : buildReplyPreviews(
+            results[replyAt]?.results as Record<string, unknown>[] | undefined,
+            results[replyAt + 1]?.results as
+              | Record<string, unknown>[]
+              | undefined,
+          )[input.reply_to_id];
+
+  const embeds = earlier ? parseStoredEmbeds(earlier.embeds) : cachedEmbeds;
 
   return {
-    id: messageId,
-    channel_id: channelId,
-    author_id: userId,
-    author: {
-      id: userId,
-      username: authorRow?.username ?? "User",
-      display_name: authorRow?.display_name ?? null,
-      avatar_url: proxyAvatarUrlForDelivery(authorRow?.avatar_url ?? null),
-      avatar_display: authorRow?.avatar_display ?? null,
+    serverId: context?.server_id ?? null,
+    ...(earlier ? { duplicate: true } : {}),
+    message: {
+      id: row.id,
+      channel_id: row.channel_id,
+      author_id: row.author_id,
+      author: {
+        id: userId,
+        username: context?.username ?? "User",
+        display_name: context?.display_name ?? null,
+        avatar_url: proxyAvatarUrlForDelivery(context?.avatar_url ?? null),
+        avatar_display: context?.avatar_display ?? null,
+      },
+      content: row.content,
+      reply_to_id: row.reply_to_id,
+      reply_to: replyTo,
+      attachment_count: attachments.length,
+      is_pinned: false,
+      created_at: row.created_at,
+      updated_at: null,
+      nonce: input.nonce,
+      attachments,
+      reactions: [],
+      reply_count: 0,
+      content_revision: Number(row.content_revision),
+      embeds: proxyEmbedsForDelivery(embeds),
     },
-    content,
-    reply_to_id: input.reply_to_id ?? null,
-    reply_to: replyTo,
-    attachment_count: attachments.length,
-    is_pinned: false,
-    created_at: now,
-    updated_at: null,
-    nonce: input.nonce,
-    attachments,
-    reactions: [],
-    reply_count: 0,
-    content_revision: 1,
-    embeds: proxyEmbedsForDelivery(cachedEmbeds),
   };
 }
 

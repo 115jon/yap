@@ -173,6 +173,7 @@ import {
 import { fcmSenderFor } from "../src/server/fcm";
 import {
   fetchMessageAttachmentKeys,
+  isFreshSend,
   type MessagePostprocessingTask,
 } from "../src/services/message.service";
 import {
@@ -478,6 +479,30 @@ export const ADMIN_DISCONNECT_PATH = "/admin/disconnect-user";
 export const SESSIONS_SIGNED_OUT_PATH = "/sessions/signed-out";
 /** A socket ticket's lifetime (SOCKET_TICKET_TTL_MS in socket-admission.ts). */
 const SIGNED_OUT_TICKET_WINDOW_MS = 60_000;
+
+interface EarlierMessageRow {
+  id: string;
+  content: string;
+  reply_to_id: string | null;
+  created_at: string;
+  content_revision: number;
+  embeds: string | null;
+}
+
+/** The embeds stored on a message row, or none if the column is not an array. */
+function parseStoredEmbedsJson(
+  value: string | null,
+): Awaited<ReturnType<typeof lookupCachedEmbeds>> {
+  if (!value) return [];
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return Array.isArray(parsed)
+      ? (parsed as Awaited<ReturnType<typeof lookupCachedEmbeds>>)
+      : [];
+  } catch {
+    return [];
+  }
+}
 
 function isPresenceStatus(status: string): status is PresenceStatus {
   return PRESENCE_STATUSES.has(status);
@@ -5833,11 +5858,17 @@ export class MeetingRoom extends DurableObject<Env> {
     const cachedEmbeds = await lookupCachedEmbeds(d.content.trim());
 
     // Persist to D1
+    // A repeat of a nonce this author already stored inserts nothing (and so
+    // records no job); the same batch reads the earlier message back.
+    let earlier = null as EarlierMessageRow | null;
     try {
-      await this.env.DB.batch([
+      const nonce = d.nonce ? d.nonce : null;
+      const [inserted, , repeat] = await this.env.DB.batch([
         this.env.DB.prepare(
-          `INSERT INTO messages (id, channel_id, author_id, content, reply_to_id, created_at, content_revision, embeds)
-             VALUES (?, ?, ?, ?, ?, ?, 1, ?)`,
+          `INSERT INTO messages (id, channel_id, author_id, content, reply_to_id, created_at, content_revision, embeds, nonce)
+             VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+             ON CONFLICT DO NOTHING
+             RETURNING id`,
         ).bind(
           messageId,
           d.channel_id,
@@ -5846,13 +5877,24 @@ export class MeetingRoom extends DurableObject<Env> {
           d.reply_to_id ?? null,
           now,
           JSON.stringify(cachedEmbeds),
+          nonce,
         ),
         this.env.DB.prepare(
           `INSERT INTO message_postprocessing_jobs
                (message_id, revision, channel_id, notify)
-             VALUES (?, 1, ?, 1)`,
-        ).bind(messageId, d.channel_id),
+             SELECT id, 1, channel_id, 1 FROM messages WHERE id = ?`,
+        ).bind(messageId),
+        this.env.DB.prepare(
+          `SELECT id, content, reply_to_id, created_at, content_revision, embeds
+             FROM messages
+            WHERE author_id = ? AND nonce = ? AND channel_id = ? AND id != ?`,
+        ).bind(session.user_id, nonce, d.channel_id, messageId),
       ]);
+      if (!inserted?.results?.length) {
+        earlier =
+          (repeat?.results?.[0] as EarlierMessageRow | undefined) ?? null;
+        if (!earlier) throw new Error("message was not stored");
+      }
     } catch (err) {
       log.error("Failed to insert message:", err);
       this.sendTo(ws, {
@@ -5861,19 +5903,22 @@ export class MeetingRoom extends DurableObject<Env> {
       });
       return;
     }
-    // Night owl reads the time zone the Worker stamped at upgrade.
-    this.ctx.waitUntil(
-      recordMessageSent(
-        this.env.DB,
-        session.user_id,
-        new Date(now),
-        session.admission?.timeZone ?? null,
-      ),
-    );
+    // Night owl reads the time zone the Worker stamped at upgrade. A repeat
+    // is not a new message, so it is not counted.
+    if (!earlier) {
+      this.ctx.waitUntil(
+        recordMessageSent(
+          this.env.DB,
+          session.user_id,
+          new Date(now),
+          session.admission?.timeZone ?? null,
+        ),
+      );
+    }
 
     // Build message object for dispatch
     const message = {
-      id: messageId,
+      id: earlier ? earlier.id : messageId,
       channel_id: d.channel_id,
       author_id: session.user_id,
       author: {
@@ -5883,21 +5928,31 @@ export class MeetingRoom extends DurableObject<Env> {
         avatar_url: proxyAvatarUrlForDelivery(session.avatar_url),
         avatar_display: session.avatar_display,
       },
-      content: d.content.trim(),
-      content_revision: 1,
-      reply_to_id: d.reply_to_id,
+      content: earlier ? earlier.content : d.content.trim(),
+      content_revision: earlier ? Number(earlier.content_revision) : 1,
+      reply_to_id: earlier ? earlier.reply_to_id : d.reply_to_id,
       is_pinned: false,
-      created_at: now,
+      created_at: earlier ? earlier.created_at : now,
       nonce: d.nonce,
       attachments: [],
       reactions: [],
-      embeds: proxyEmbedsForDelivery(cachedEmbeds),
+      embeds: proxyEmbedsForDelivery(
+        earlier ? parseStoredEmbedsJson(earlier.embeds) : cachedEmbeds,
+      ),
     };
 
     const messageDispatch = {
       op: Op.Dispatch,
       d: { event: "MESSAGE_CREATE", data: message },
     };
+    // A repeat records no job and is not counted. A fresh one is fanned out
+    // again, as the first request may have died before its fan-out (clients
+    // dedupe by id); an older one went out long ago, so only this sender,
+    // who may have missed it, gets it.
+    if (earlier && !isFreshSend(earlier.created_at)) {
+      this.sendTo(ws, messageDispatch);
+      return;
+    }
     const postprocessingTask = {
       messageId,
       channelId: d.channel_id,
@@ -5919,6 +5974,7 @@ export class MeetingRoom extends DurableObject<Env> {
         }
       }
     }
+    if (earlier) return;
     scheduleMessagePostprocessing(
       this.env,
       postprocessingTask,

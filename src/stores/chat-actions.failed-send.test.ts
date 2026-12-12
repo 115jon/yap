@@ -1,5 +1,11 @@
 // @vitest-environment jsdom
-import { initialState, chatReducer, type ChatState } from "@/lib/chat-reducer";
+import {
+  initialState,
+  chatReducer,
+  type ChatAction,
+  type ChatState,
+} from "@/lib/chat-reducer";
+import type { Message } from "@/lib/types";
 import { renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createChatActions, useFailedSend } from "./chat-actions";
@@ -30,13 +36,29 @@ function setup() {
     activeChannelId: "channel-1",
     user: { id: "user-1", username: "jon", display_name: "Jon" } as never,
   };
-  const actions = createChatActions(
-    () => state,
-    (action) => {
-      state = chatReducer(state, action);
-    },
-  );
-  return { actions, getState: () => state };
+  const dispatch = (action: ChatAction) => {
+    state = chatReducer(state, action);
+  };
+  const actions = createChatActions(() => state, dispatch);
+  return { actions, dispatch, getState: () => state };
+}
+
+/** What the server stores for a send: the row the 201 and the echo carry. */
+function serverMessage(body: { content: string; nonce: string }): Message {
+  return {
+    id: "server-1",
+    channel_id: "channel-1",
+    author_id: "user-1",
+    content: body.content,
+    reply_to_id: null,
+    is_pinned: false,
+    created_at: "2026-12-12T00:00:00.000Z",
+    updated_at: null,
+    nonce: body.nonce,
+    attachments: [],
+    reactions: [],
+    reply_count: 0,
+  } as unknown as Message;
 }
 
 describe("failed sends", () => {
@@ -88,6 +110,68 @@ describe("failed sends", () => {
 
     expect(getState().messages.some((m) => m.nonce === nonce)).toBe(false);
     expect(result.current).toBeUndefined();
+  });
+});
+
+describe("a send confirmed by its response", () => {
+  beforeEach(() => {
+    mocks.apiPost.mockReset();
+  });
+
+  it("replaces the optimistic row with the stored message, and the later echo adds nothing", async () => {
+    mocks.apiPost.mockImplementationOnce(async (_url, body) =>
+      serverMessage(body as { content: string; nonce: string }),
+    );
+    const { actions, dispatch, getState } = setup();
+
+    await actions.sendMessage("channel-1", "hello");
+
+    expect(getState().messages).toHaveLength(1);
+    expect(getState().messages[0]).toMatchObject({
+      id: "server-1",
+      content: "hello",
+      pending: false,
+    });
+
+    const echo = serverMessage({
+      content: "hello",
+      nonce: getState().messages[0].nonce as string,
+    });
+    dispatch({ type: "APPEND_MESSAGE", message: echo });
+
+    expect(getState().messages).toHaveLength(1);
+    expect(getState().messagesByChannelId["channel-1"]).toHaveLength(1);
+  });
+
+  it("keeps one row when the echo arrives before the response", async () => {
+    const { actions, dispatch, getState } = setup();
+    mocks.apiPost.mockImplementationOnce(async (_url, body) => {
+      const stored = serverMessage(body as { content: string; nonce: string });
+      dispatch({ type: "APPEND_MESSAGE", message: stored });
+      return stored;
+    });
+
+    await actions.sendMessage("channel-1", "hello");
+
+    expect(getState().messages).toHaveLength(1);
+    expect(getState().messages[0]).toMatchObject({
+      id: "server-1",
+      pending: false,
+    });
+  });
+
+  it("leaves the optimistic row as Not sent when the post fails", async () => {
+    mocks.apiPost.mockRejectedValueOnce(new Error("offline"));
+    const { actions, getState } = setup();
+
+    await actions.sendMessage("channel-1", "hello");
+
+    expect(getState().messages).toHaveLength(1);
+    expect(getState().messages[0]).toMatchObject({
+      content: "hello",
+      pending: true,
+    });
+    expect(getState().messages[0].id).toMatch(/^pending-/);
   });
 });
 
