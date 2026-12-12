@@ -362,14 +362,29 @@ export function createChatActions(
     dispatch({ type: "CLEAR_TYPING", channelId, userId: user?.id ?? "" });
 
     const pendingId = `pending-${nonce}`;
-    const post = () =>
-      apiPost(`/api/channels/${channelId}/messages`, {
-        content,
-        reply_to_id: replyToId,
-        nonce,
-        attachment_ids: attachmentIds,
-        nsfw_attachment_ids: nsfwAttachmentIds,
-      });
+    // The 201 carries the stored message, so the row is confirmed from it
+    // without waiting for the gateway's echo. Both go through APPEND_MESSAGE:
+    // whichever arrives first replaces the optimistic row (matched by nonce),
+    // and the other is dropped as a repeat of the same id.
+    const post = async () => {
+      const sent = await apiPost<Message | undefined>(
+        `/api/channels/${channelId}/messages`,
+        {
+          content,
+          reply_to_id: replyToId,
+          nonce,
+          attachment_ids: attachmentIds,
+          nsfw_attachment_ids: nsfwAttachmentIds,
+        },
+      );
+      if (
+        sent &&
+        typeof sent.id === "string" &&
+        sent.channel_id === channelId
+      ) {
+        dispatch({ type: "APPEND_MESSAGE", message: sent });
+      }
+    };
 
     // A failed send stays in the list as "Not sent" with Retry and Delete
     // (the optimistic row keeps `pending: true`; the registry below marks it
