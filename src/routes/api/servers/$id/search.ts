@@ -4,7 +4,7 @@ import { waitUntil } from "cloudflare:workers";
 import {
   apiError,
   apiSuccess,
-  getDB,
+  getReplicaReadDB,
   getEnv,
   requireAuth,
 } from "@/lib/api-helpers";
@@ -31,7 +31,9 @@ export const GET = async ({ request, params }: any) => {
   const { userId } = authResult;
   const { id: serverId } = params;
 
-  const db = getDB();
+  // Search reads may trail the primary by a moment: a just-removed member can
+  // still search briefly, a just-added one may get a 403 first.
+  const db = getReplicaReadDB();
 
   // One D1 round trip: membership, roles and overrides, the channel ids and,
   // when Postgres search is on, the index generation.

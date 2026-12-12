@@ -229,7 +229,7 @@ export interface ServerVisibility {
  * them to a batch of its own; `parseServerVisibility` reads their results.
  */
 export function serverVisibilityStatements(
-  db: D1Database,
+  db: Pick<D1Database, "prepare" | "batch">,
   serverId: string,
   userId: string,
 ): D1PreparedStatement[] {
@@ -286,7 +286,7 @@ export function parseServerVisibility(
 }
 
 export async function loadServerVisibility(
-  db: D1Database,
+  db: Pick<D1Database, "prepare" | "batch">,
   serverId: string,
   userId: string,
 ): Promise<ServerVisibility> {
@@ -307,7 +307,7 @@ export async function getVisibleChannels<T extends { id: string }>(
   userId: string,
   channels: T[],
   visibility?: ServerVisibility,
-  db: D1Database = getDB(),
+  db: Pick<D1Database, "prepare" | "batch"> = getDB(),
 ): Promise<T[]> {
   const { roles, overrides } =
     visibility ?? (await loadServerVisibility(db, serverId, userId));

@@ -182,7 +182,7 @@ function buildMessages(rows: Record<string, unknown>[]): SearchResultMessage[] {
  * the one matched is dropped.
  */
 async function hydrateTextSearchPage(
-  db: D1Database,
+  db: Pick<D1Database, "prepare" | "batch">,
   scope: MessageSearchScope,
   channelIds: string[],
   query: MessageSearchQuery,
@@ -233,7 +233,7 @@ async function hydrateTextSearchPage(
 }
 
 export async function searchMessages(
-  db: D1Database,
+  db: Pick<D1Database, "prepare" | "batch">,
   scope: MessageSearchScope,
   query: MessageSearchQuery,
   options?: MessageSearchOptions,
