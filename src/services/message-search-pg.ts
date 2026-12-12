@@ -174,19 +174,21 @@ class SearchDeadlineError extends Error {
  * The `textSearch` source for these bindings. It answers null (D1 searches
  * instead) when Postgres is off, without touching it or D1, or when the
  * index does not cover D1. It throws on an error or after 2.5 s (the caller
- * falls back to D1); the abandoned client is still ended.
+ * falls back to D1); the abandoned client is still ended. A caller that
+ * already read the D1 generation passes it, and D1 is not read at all.
  */
 export function pgTextSearch(
   env: PostgresEnv,
   db: D1Database,
   waitUntil?: WaitUntil,
+  knownGeneration?: string,
 ): (request: TextSearchRequest) => Promise<TextSearchPage | null> {
   return async (request) => {
     if (!postgresEnabled(env)) return null;
 
     let client: PostgresClient | undefined;
     const search = (async () => {
-      const generation = await getSearchGeneration(db);
+      const generation = knownGeneration ?? (await getSearchGeneration(db));
       return withPostgres(
         env,
         (sql) => {
