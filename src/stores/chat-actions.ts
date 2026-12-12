@@ -28,6 +28,17 @@ import {
   type NotificationSettingsActions,
 } from "./notification-settings-actions";
 import { useSoundSettingsStore } from "./useSoundSettingsStore";
+import {
+  readBootstrapPayload,
+  type BootstrapPayload,
+} from "@/lib/bootstrap-payload";
+
+/** A request refused for auth: no token to send, or a 401 after recovery. */
+function isAuthRefusal(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const { code, status } = error as { code?: unknown; status?: unknown };
+  return code === "AUTH_REQUIRED" || status === 401;
+}
 
 function isAuthRequiredError(error: unknown): boolean {
   return (
@@ -49,6 +60,26 @@ async function withAuthRequiredRetry<T>(
     await new Promise((resolve) => setTimeout(resolve, delayMs));
     return operation();
   }
+}
+
+/**
+ * Where a cold load opens, from the URL (or the last channel used in that
+ * server). `serverId` null opens the first server; "@me" opens the DMs.
+ */
+export interface StartupPlace {
+  serverId: string | null;
+  channelId: string | null;
+}
+
+export interface BootstrapChatOptions {
+  includeNotifications?: boolean;
+  expectedUserId?: string;
+  deferNonCritical?: boolean;
+  /**
+   * A cold load: read the startup data from `GET /api/bootstrap` for this
+   * place, and load endpoint by endpoint only if that fails.
+   */
+  startup?: StartupPlace;
 }
 
 export interface ChatRestActions extends NotificationSettingsActions {
@@ -149,11 +180,7 @@ export interface ChatRestActions extends NotificationSettingsActions {
   loadRelationships: () => Promise<void>;
   openDm: (targetUserId: string) => Promise<string | null>;
   loadNotifications: () => Promise<void>;
-  bootstrapChat: (options?: {
-    includeNotifications?: boolean;
-    expectedUserId?: string;
-    deferNonCritical?: boolean;
-  }) => Promise<void>;
+  bootstrapChat: (options?: BootstrapChatOptions) => Promise<void>;
   markNotificationsRead: (ids?: string[]) => Promise<void>;
   clearNotifications: () => Promise<void>;
   reorderChannels: (
@@ -278,6 +305,56 @@ export function useFailedSend(
 export function registerFailedSendForFixture(entry: FailedSend) {
   setFailedSend(entry.nonce, entry);
 }
+
+/** The body of `GET /api/read-states`. */
+type ReadStatesBody = {
+  read_states: Array<{ channel_id: string; last_read_at: string }>;
+  last_messages: Array<{ channel_id: string; last_message_at: string }>;
+};
+
+/** The body of `GET /api/dms`. */
+type DmChannelsBody = Array<{ id: string; name: string; recipient: User }>;
+
+/** The body of `GET /api/users/me`, as the store reads it. */
+type MeProfile = {
+  id: string;
+  username: string;
+  display_name: string | null;
+  avatar_url: string | null;
+  avatar_display?: import("@/lib/avatar-display").AvatarDisplay | string | null;
+  banner_url: string | null;
+  banner_content_type: string | null;
+  nameplate_url: string | null;
+  nameplate_content_type: string | null;
+  profile_accent_color: string | null;
+  profile_background_color: string | null;
+  profile_banner_color: string | null;
+  display_name_style?:
+    | import("@/lib/profile-customization").DisplayNameStyle
+    | string
+    | null;
+  theme_preference: string | null;
+  theme_sync_enabled: number;
+  media_content_filter: string;
+  /** "Who can DM you"; absent from servers that predate it. */
+  dm_permission?: string;
+  /** "Share my activity"; absent from servers that predate it. */
+  share_activity?: boolean;
+  updated_at?: string | null;
+  created_at?: string | null;
+  bio?: string | null;
+  pronouns?: string | null;
+  status?: string;
+  custom_status?: string;
+  sound_settings?: {
+    voiceJoinSoundboard?: unknown;
+    voiceLeaveSoundboard?: unknown;
+    soundboardVolume?: unknown;
+  };
+  entitlement?: unknown;
+  badges?: unknown;
+  connections?: unknown;
+};
 
 export function createChatActions(
   get: () => ChatState,
@@ -655,11 +732,12 @@ export function createChatActions(
     }
   };
 
-  const loadServers = async (generation = readStateGeneration) => {
+  const loadServersFrom = async (
+    read: () => Promise<Server[]>,
+    generation = readStateGeneration,
+  ) => {
     try {
-      const servers = await withAuthRequiredRetry(() =>
-        apiGet<Server[]>("/api/servers"),
-      );
+      const servers = await read();
       // Guard: only dispatch if we got a valid array (API errors can return objects)
       if (generation === readStateGeneration && Array.isArray(servers)) {
         dispatch({ type: "SET_SERVERS", servers });
@@ -668,6 +746,12 @@ export function createChatActions(
       /* ignore */
     }
   };
+
+  const loadServers = (generation = readStateGeneration) =>
+    loadServersFrom(
+      () => withAuthRequiredRetry(() => apiGet<Server[]>("/api/servers")),
+      generation,
+    );
 
   const loadChannels = async (
     serverId: string,
@@ -805,11 +889,12 @@ export function createChatActions(
     apiPost("/api/presence", { status, custom_status }).catch(console.error);
   };
 
-  const loadProfile = async (generation = readStateGeneration) => {
+  const loadProfileFrom = async (
+    read: () => Promise<{ status: string; custom_status?: string | null }>,
+    generation = readStateGeneration,
+  ) => {
     try {
-      const data = await apiGet<{ status: string; custom_status?: string }>(
-        "/api/presence",
-      );
+      const data = await read();
       if (generation !== readStateGeneration) return;
       dispatch({
         type: "SET_STATUS",
@@ -821,54 +906,20 @@ export function createChatActions(
     }
   };
 
-  const loadCurrentUser = async (expectedUserId?: string) => {
+  const loadProfile = (generation = readStateGeneration) =>
+    loadProfileFrom(
+      () => apiGet<{ status: string; custom_status?: string }>("/api/presence"),
+      generation,
+    );
+
+  const loadCurrentUserFrom = async (
+    read: () => Promise<MeProfile>,
+    expectedUserId?: string,
+  ) => {
     const loadGeneration = readStateGeneration;
     const userIdAtStart = expectedUserId ?? get().user?.id ?? null;
     try {
-      const profile = await withAuthRequiredRetry(() =>
-        apiGet<{
-          id: string;
-          username: string;
-          display_name: string | null;
-          avatar_url: string | null;
-          avatar_display?:
-            | import("@/lib/avatar-display").AvatarDisplay
-            | string
-            | null;
-          banner_url: string | null;
-          banner_content_type: string | null;
-          nameplate_url: string | null;
-          nameplate_content_type: string | null;
-          profile_accent_color: string | null;
-          profile_background_color: string | null;
-          profile_banner_color: string | null;
-          display_name_style?:
-            | import("@/lib/profile-customization").DisplayNameStyle
-            | string
-            | null;
-          theme_preference: string | null;
-          theme_sync_enabled: number;
-          media_content_filter: string;
-          /** "Who can DM you"; absent from servers that predate it. */
-          dm_permission?: string;
-          /** "Share my activity"; absent from servers that predate it. */
-          share_activity?: boolean;
-          updated_at?: string | null;
-          created_at?: string | null;
-          bio?: string | null;
-          pronouns?: string | null;
-          status?: string;
-          custom_status?: string;
-          sound_settings?: {
-            voiceJoinSoundboard?: unknown;
-            voiceLeaveSoundboard?: unknown;
-            soundboardVolume?: unknown;
-          };
-          entitlement?: unknown;
-          badges?: unknown;
-          connections?: unknown;
-        }>("/api/users/me"),
-      );
+      const profile = await read();
       if (
         loadGeneration !== readStateGeneration ||
         (userIdAtStart !== null && profile.id !== userIdAtStart)
@@ -965,21 +1016,19 @@ export function createChatActions(
     }
   };
 
-  const loadReadStates = async () => {
+  const loadCurrentUser = (expectedUserId?: string) =>
+    loadCurrentUserFrom(
+      () => withAuthRequiredRetry(() => apiGet<MeProfile>("/api/users/me")),
+      expectedUserId,
+    );
+
+  const loadReadStatesFrom = async (read: () => Promise<ReadStatesBody>) => {
     const loadGeneration = readStateGeneration;
     const readStatesAtStart = { ...get().readStates };
     const lastMessagesAtStart = { ...get().lastMessageAt };
     const mutationsAtStart = new Set(readStateMutations.keys());
     try {
-      const data = await withAuthRequiredRetry(() =>
-        apiGet<{
-          read_states: Array<{ channel_id: string; last_read_at: string }>;
-          last_messages: Array<{
-            channel_id: string;
-            last_message_at: string;
-          }>;
-        }>("/api/read-states"),
-      );
+      const data = await read();
       const readStates: Record<string, string> = {};
       for (const rs of data.read_states) {
         readStates[rs.channel_id] = normalizeTimestamp(rs.last_read_at);
@@ -1028,6 +1077,11 @@ export function createChatActions(
       /* ignore */
     }
   };
+
+  const loadReadStates = () =>
+    loadReadStatesFrom(() =>
+      withAuthRequiredRetry(() => apiGet<ReadStatesBody>("/api/read-states")),
+    );
 
   const markChannelRead = (channelId: string, messageTimestamp?: string) => {
     const state = get();
@@ -1257,13 +1311,12 @@ export function createChatActions(
     }).catch(() => undefined);
   };
 
-  const loadDmChannels = async (generation = readStateGeneration) => {
+  const loadDmChannelsFrom = async (
+    read: () => Promise<DmChannelsBody>,
+    generation = readStateGeneration,
+  ) => {
     try {
-      const data = await withAuthRequiredRetry(() =>
-        apiGet<Array<{ id: string; name: string; recipient: User }>>(
-          "/api/dms",
-        ),
-      );
+      const data = await read();
       if (generation === readStateGeneration && Array.isArray(data)) {
         dispatch({ type: "SET_DM_CHANNELS", dmChannels: data });
       }
@@ -1271,6 +1324,12 @@ export function createChatActions(
       /* ignore */
     }
   };
+
+  const loadDmChannels = (generation = readStateGeneration) =>
+    loadDmChannelsFrom(
+      () => withAuthRequiredRetry(() => apiGet<DmChannelsBody>("/api/dms")),
+      generation,
+    );
 
   const openDm = async (targetUserId: string): Promise<string | null> => {
     try {
@@ -1290,9 +1349,12 @@ export function createChatActions(
     }
   };
 
-  const loadRelationships = async (generation = readStateGeneration) => {
+  const loadRelationshipsFrom = async (
+    read: () => Promise<Relationship[]>,
+    generation = readStateGeneration,
+  ) => {
     try {
-      const relationships = await apiGet<Relationship[]>("/api/friends");
+      const relationships = await read();
       if (generation === readStateGeneration && Array.isArray(relationships)) {
         dispatch({ type: "SET_RELATIONSHIPS", relationships });
       }
@@ -1300,6 +1362,12 @@ export function createChatActions(
       /* ignore */
     }
   };
+
+  const loadRelationships = (generation = readStateGeneration) =>
+    loadRelationshipsFrom(
+      () => apiGet<Relationship[]>("/api/friends"),
+      generation,
+    );
 
   const loadNotifications = async (generation = readStateGeneration) => {
     try {
@@ -1329,11 +1397,147 @@ export function createChatActions(
     return data.share_url;
   };
 
-  const bootstrapChat = async (options?: {
-    includeNotifications?: boolean;
-    expectedUserId?: string;
-    deferNonCritical?: boolean;
-  }): Promise<void> => {
+  /**
+   * The startup data from one `GET /api/bootstrap`, fed to the loaders the
+   * endpoint-by-endpoint load uses, so the store ends up as it would after
+   * those requests. True when the load is done: the data is in, or the
+   * request was refused for auth (the api client has already tried to
+   * recover the session, and every other request would be refused too).
+   * False when the caller should load endpoint by endpoint instead: the
+   * request failed some other way, or the body is not a bootstrap body.
+   */
+  const loadFromBootstrap = async (
+    startup: StartupPlace,
+    options: {
+      expectedUserId?: string;
+      includeNotifications: boolean;
+      deferNonCritical: boolean;
+      generation: number;
+    },
+  ): Promise<boolean> => {
+    const params = new URLSearchParams();
+    if (startup.serverId !== null && startup.serverId !== "@me") {
+      params.set("server", startup.serverId);
+      if (startup.channelId !== null) {
+        params.set("channel", startup.channelId);
+      }
+    }
+    const query = params.toString();
+    const messagesAtRequestStart =
+      startup.channelId === null
+        ? []
+        : (get().messagesByChannelId[startup.channelId] ?? []);
+
+    let boot: BootstrapPayload | undefined;
+    try {
+      boot = readBootstrapPayload(
+        await withAuthRequiredRetry(() =>
+          apiGet<unknown>(`/api/bootstrap${query ? `?${query}` : ""}`),
+        ),
+      );
+    } catch (error) {
+      return isAuthRefusal(error);
+    }
+    if (!boot) return false;
+    const payload = boot;
+
+    const { generation } = options;
+    const from =
+      <T>(value: T) =>
+      () =>
+        Promise.resolve(value);
+
+    // The profile first, as in the endpoint-by-endpoint load: it settles
+    // whose data the rest is.
+    await loadCurrentUserFrom(
+      from(payload.me as unknown as MeProfile),
+      options.expectedUserId,
+    );
+
+    // The trees, members and page go in before the servers: the servers are
+    // what open a server and channel, and those then find their data here
+    // instead of fetching it.
+    if (generation === readStateGeneration) {
+      for (const [serverId, tree] of Object.entries(payload.channelsByServer)) {
+        dispatch({
+          type: "SET_CHANNELS_AND_CATEGORIES",
+          serverId,
+          channels: tree.channels,
+          categories: tree.categories,
+        });
+      }
+      const active = payload.active;
+      // Only for the server and channel this load opens: with no server
+      // asked for, the app opens the first, as the bootstrap does.
+      const opensServer =
+        active !== undefined &&
+        (startup.serverId === null || startup.serverId === active.serverId);
+      if (active && opensServer) {
+        dispatch({
+          type: "SET_MEMBERS",
+          serverId: active.serverId,
+          members: active.members,
+        });
+        if (
+          active.messages &&
+          active.channelId !== null &&
+          active.channelId === startup.channelId
+        ) {
+          dispatch({
+            type: "SET_MESSAGES",
+            channelId: active.channelId,
+            messages: active.messages.messages,
+            hasMoreBefore: active.messages.hasMoreBefore,
+            hasMoreAfter: active.messages.hasMoreAfter,
+            preserveMessagesFrom: messagesAtRequestStart,
+          });
+        }
+      }
+    }
+
+    // The inbox is not the bootstrap's: it holds unread notifications only,
+    // and the app's inbox shows read ones too.
+    const runNonCritical = () => [
+      loadProfileFrom(
+        from({
+          status:
+            typeof payload.me.status === "string"
+              ? payload.me.status
+              : "online",
+          custom_status:
+            typeof payload.me.custom_status === "string"
+              ? payload.me.custom_status
+              : null,
+        }),
+        generation,
+      ),
+      loadDmChannelsFrom(from(payload.dms), generation),
+      loadRelationshipsFrom(from(payload.friends), generation),
+      options.includeNotifications
+        ? loadNotifications(generation)
+        : Promise.resolve(),
+    ];
+    const critical = [
+      loadServersFrom(from(payload.servers), generation),
+      loadReadStatesFrom(from(payload.readStates)),
+      notificationSettingsActions.loadNotificationSettings(
+        from(payload.notifySettings),
+      ),
+    ];
+    if (options.deferNonCritical) {
+      await Promise.all(critical);
+      setTimeout(() => {
+        void Promise.allSettled(runNonCritical());
+      }, 0);
+    } else {
+      await Promise.all([...critical, ...runNonCritical()]);
+    }
+    return true;
+  };
+
+  const bootstrapChat = async (
+    options?: BootstrapChatOptions,
+  ): Promise<void> => {
     const expectedUserId = options?.expectedUserId ?? get().user?.id ?? null;
     resetReadStateTracking(expectedUserId);
     const existingBootstrap = inFlightBootstrap;
@@ -1367,6 +1571,17 @@ export function createChatActions(
         : Promise.resolve(),
     ];
     const bootstrapPromise = (async () => {
+      if (
+        options?.startup &&
+        (await loadFromBootstrap(options.startup, {
+          expectedUserId: options.expectedUserId,
+          includeNotifications,
+          deferNonCritical,
+          generation: bootstrapGeneration,
+        }))
+      ) {
+        return;
+      }
       await loadCurrentUser(options?.expectedUserId);
       if (deferNonCritical) {
         await Promise.all([
