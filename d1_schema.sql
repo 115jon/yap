@@ -434,6 +434,7 @@ CREATE INDEX IF NOT EXISTS idx_invites_server_id ON invites(server_id);
 CREATE INDEX IF NOT EXISTS idx_relationships_user_id ON relationships(user_id);
 CREATE INDEX IF NOT EXISTS idx_relationships_target ON relationships(target_user_id);
 CREATE INDEX IF NOT EXISTS idx_dm_recipients_user_id ON dm_recipients(user_id);
+CREATE INDEX IF NOT EXISTS idx_dm_recipients_user_channel ON dm_recipients(user_id, channel_id);
 CREATE INDEX IF NOT EXISTS idx_attachments_message_id ON attachments(message_id);
 CREATE INDEX IF NOT EXISTS idx_attachments_soundboard_server_id ON attachments(soundboard_server_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_message_reactions_message_id ON message_reactions(message_id);
