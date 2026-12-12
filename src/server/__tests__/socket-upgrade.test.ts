@@ -48,6 +48,11 @@ describe("forwardUpgrade", () => {
     expect(seen?.headers.get("Upgrade")).toBe("websocket");
   });
 
+  it("takes the label it is given, not the isolate's state now", () => {
+    expect(startUpgrade("warm").isolate).toBe("warm");
+    expect(startUpgrade("cold").isolate).toBe("cold");
+  });
+
   it("logs one line for the upgrade with the Worker's durations", async () => {
     const info = vi.spyOn(logger, "info").mockImplementation(() => {});
 
@@ -56,7 +61,7 @@ describe("forwardUpgrade", () => {
         fetch: async () =>
           new Response("Unauthorized", {
             status: 401,
-            headers: { "Server-Timing": 'boot;dur=0;desc="warm"' },
+            headers: { "Server-Timing": 'doBoot;dur=0;desc="warm"' },
           }),
       },
       upgradeRequest(),
@@ -74,7 +79,7 @@ describe("forwardUpgrade", () => {
       verify_ms: expect.any(Number),
       do_ms: expect.any(Number),
       total_ms: expect.any(Number),
-      object_timing: 'boot;dur=0;desc="warm"',
+      object_timing: 'doBoot;dur=0;desc="warm"',
     });
     const [, fields] = info.mock.calls[0] ?? [];
     expect(fields?.verify_ms).toBeGreaterThanOrEqual(10);

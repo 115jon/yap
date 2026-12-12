@@ -16,6 +16,16 @@ describe("isolateTiming", () => {
     expect(isolateTiming()).toBe('isolate;desc="warm"');
   });
 
+  it("hands back the label the invocation found, however many follow", async () => {
+    const { isolateLabel, noteIsolateRequest } =
+      await import("@/server/isolate");
+
+    expect(noteIsolateRequest()).toBe("cold");
+    expect(noteIsolateRequest()).toBe("warm");
+    expect(noteIsolateRequest()).toBe("warm");
+    expect(isolateLabel()).toBe("warm");
+  });
+
   it("is warm for a request that follows a scheduled or queue invocation", async () => {
     const { isolateTiming, noteIsolateRequest } =
       await import("@/server/isolate");

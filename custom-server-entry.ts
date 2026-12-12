@@ -25,7 +25,11 @@ import { legacyHostRedirect } from "./src/server/legacy-host";
 import { withRequestOrigin } from "./src/server/media-proxy/origin";
 import { noteIsolateRequest } from "./src/server/isolate";
 import { requireAuthenticatedWebSocket } from "./src/server/realtime-admission";
-import { forwardUpgrade, startUpgrade } from "./src/server/socket-upgrade";
+import {
+  forwardUpgrade,
+  startUpgrade,
+  type UpgradeStart,
+} from "./src/server/socket-upgrade";
 import { serveWithTiming } from "./src/server/timing";
 import { handleYtDlpRequest } from "./src/lib/ytdlp/http";
 import { syncYtDlpUpstream } from "./src/lib/ytdlp/upstream";
@@ -178,14 +182,19 @@ const worker = {
    * response (rate limited, redirected or served) leaves with the header.
    */
   fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    noteIsolateRequest();
-    return serveWithTiming(request, () => worker.serve(request, env, ctx));
+    // Read as the request arrives: the routes below await first, and a
+    // request that came in meanwhile would turn the label warm.
+    const arrival = startUpgrade(noteIsolateRequest());
+    return serveWithTiming(request, () =>
+      worker.serve(request, env, ctx, arrival),
+    );
   },
 
   async serve(
     request: Request,
     env: Env,
     _ctx: ExecutionContext,
+    arrival: UpgradeStart,
   ): Promise<Response> {
     // TLS early data can be replayed: refuse what writes, before any routing.
     const tooEarly = earlyDataRejection(request);
@@ -280,7 +289,6 @@ const worker = {
 
     // ── Global Main Gateway WebSocket → MeetingRoom DO ────────────────
     if (url.pathname === "/api/gateway") {
-      const upgradeStart = startUpgrade();
       const verified = await requireAuthenticatedWebSocket(
         request,
         env,
@@ -292,7 +300,7 @@ const worker = {
       const doNamespace = env.MEETING_ROOM as DurableObjectNamespace;
       const id = doNamespace.idFromName("global-gateway");
       const stub = doNamespace.get(id);
-      return forwardUpgrade(stub, verified.request, upgradeStart, {
+      return forwardUpgrade(stub, verified.request, arrival, {
         audience: "global",
         roomSlug: "global-gateway",
       });
@@ -301,7 +309,6 @@ const worker = {
     // ── Channel-scoped Main Gateway → MeetingRoom DO ──────────────────
     const wsMatch = url.pathname.match(/^\/api\/channels\/([^/]+)\/ws$/);
     if (wsMatch) {
-      const upgradeStart = startUpgrade();
       const channelId = wsMatch[1];
       const verified = await requireAuthenticatedWebSocket(
         request,
@@ -314,7 +321,7 @@ const worker = {
       const doNamespace = env.MEETING_ROOM as DurableObjectNamespace;
       const id = doNamespace.idFromName(channelId);
       const stub = doNamespace.get(id);
-      return forwardUpgrade(stub, verified.request, upgradeStart, {
+      return forwardUpgrade(stub, verified.request, arrival, {
         audience: "room",
         roomSlug: channelId,
       });
@@ -323,7 +330,6 @@ const worker = {
     // ── Voice Gateway WebSocket → VoiceRoom DO ────────────────────────
     const voiceMatch = url.pathname.match(/^\/api\/channels\/([^/]+)\/voice$/);
     if (voiceMatch) {
-      const upgradeStart = startUpgrade();
       const channelId = voiceMatch[1];
       const verified = await requireAuthenticatedWebSocket(
         request,
@@ -336,7 +342,7 @@ const worker = {
       const doNamespace = env.VOICE_ROOM as DurableObjectNamespace;
       const id = doNamespace.idFromName(channelId);
       const stub = doNamespace.get(id);
-      return forwardUpgrade(stub, verified.request, upgradeStart, {
+      return forwardUpgrade(stub, verified.request, arrival, {
         audience: "voice",
         roomSlug: channelId,
       });

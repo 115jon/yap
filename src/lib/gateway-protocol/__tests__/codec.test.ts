@@ -509,7 +509,7 @@ describe("server → client rules", () => {
       gateway_version: 1,
       timing: {
         verify_ms: 4.2,
-        isolate: "cold",
+        worker_isolate: "cold",
         transit_ms: 31.5,
         boot: "first-since-wake",
         boot_ms: 8.1,

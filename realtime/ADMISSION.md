@@ -117,9 +117,10 @@ object its `verify_ms`, hand-off time and isolate in a header it always sets
 itself. The object logs `realtime.upgrade.accepted` and sends the same numbers
 in Hello's optional `timing` (`transit_ms`: hand-off to the object's fetch,
 which includes waking it and its boot; `boot`, `boot_ms`, `admit_ms`,
-`accept_ms`). Clients ignore `timing`. The 101 also carries `Server-Timing`
-(`boot`, `do`, `isolate`), but the numbers in Hello and the logs do not depend
-on a client reading it.
+`accept_ms`; `worker_isolate`: whether the Worker isolate had served a request
+before). Clients ignore `timing`. The 101 also carries `Server-Timing`
+(`doBoot`, the object's boot; `do`; `isolate`, the Worker's), but the numbers
+in Hello and the logs do not depend on a client reading it.
 
 ## Client flow
 

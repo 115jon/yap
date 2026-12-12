@@ -72,7 +72,7 @@ function matchRoute(pathname: string): SocketRoute | null {
 
 export default {
   async fetch(request: Request, env: GatewayEnv): Promise<Response> {
-    noteIsolateRequest();
+    const isolate = noteIsolateRequest();
 
     // TLS early data can be replayed: refuse what writes, before any routing.
     const tooEarly = earlyDataRejection(request);
@@ -82,7 +82,7 @@ export default {
     const route = matchRoute(url.pathname);
     if (!route) return new Response("Not found", { status: 404 });
 
-    const upgradeStart = startUpgrade();
+    const upgradeStart = startUpgrade(isolate);
     const verified = await requireAuthenticatedWebSocket(
       request,
       env,

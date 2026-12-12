@@ -7,12 +7,16 @@
 let requests = 0;
 
 /**
- * Counts an invocation; the Worker entry calls this once per fetch, scheduled
- * and queue invocation, so an isolate warmed by cron or a queue batch is not
- * labelled cold by the first request it serves afterwards.
+ * Counts an invocation and says what it found: `cold` when it is the
+ * isolate's first, else `warm`. The Worker entry calls this once per fetch,
+ * scheduled and queue invocation, so an isolate warmed by cron or a queue
+ * batch is not labelled cold by the first request it serves afterwards. Keep
+ * the return value for a request that labels itself after awaiting: reading
+ * {@link isolateLabel} then would count requests that arrived meanwhile.
  */
-export function noteIsolateRequest(): void {
+export function noteIsolateRequest(): "cold" | "warm" {
   requests += 1;
+  return requests === 1 ? "cold" : "warm";
 }
 
 /**

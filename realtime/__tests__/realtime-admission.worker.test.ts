@@ -1,7 +1,9 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 
+import { noteIsolateRequest } from "../../src/server/isolate";
 import { forwardUpgrade, startUpgrade } from "../../src/server/socket-upgrade";
+import type { IsolateLabel } from "../connect-timing";
 import {
   appendRealtimeAdmissionHeaders,
   createRealtimeAdmissionContext,
@@ -114,10 +116,12 @@ describe("room socket upgrade timing", () => {
 
     expect(first.status).toBe(101);
     expect(first.headers.get("Server-Timing")).toMatch(
-      /^boot;dur=\d+(\.\d+)?;desc="cold"$/,
+      /^doBoot;dur=\d+(\.\d+)?;desc="cold"$/,
     );
     expect(second.status).toBe(101);
-    expect(second.headers.get("Server-Timing")).toBe('boot;dur=0;desc="warm"');
+    expect(second.headers.get("Server-Timing")).toBe(
+      'doBoot;dur=0;desc="warm"',
+    );
     closeSockets([first, second]);
   });
 });
@@ -165,11 +169,15 @@ describe.each<Audience>(["room", "voice"])(
 );
 
 describe("socket upgrade through the Worker's hand-off", () => {
-  function handOff(audience: Audience, context: RealtimeAdmissionContext) {
+  function handOff(
+    audience: Audience,
+    context: RealtimeAdmissionContext,
+    isolate?: IsolateLabel,
+  ) {
     const namespace = audience === "room" ? env.MEETING_ROOM : env.VOICE_ROOM;
     const path = audience === "room" ? "ws" : "voice";
     const stub = namespace.get(namespace.idFromName(context.roomSlug));
-    const start = startUpgrade();
+    const start = startUpgrade(isolate);
     const request = new Request(
       `https://internal/api/channels/${context.roomSlug}/${path}?v=1`,
       {
@@ -193,7 +201,7 @@ describe("socket upgrade through the Worker's hand-off", () => {
     const hello = await firstFrame(response);
     expect(hello.d.timing).toMatchObject({
       verify_ms: expect.any(Number),
-      isolate: expect.stringMatching(/^(cold|warm)$/),
+      worker_isolate: expect.stringMatching(/^(cold|warm)$/),
       transit_ms: expect.any(Number),
       boot: "cold",
       boot_ms: expect.any(Number),
@@ -207,9 +215,29 @@ describe("socket upgrade through the Worker's hand-off", () => {
 
     expect(response.status).toBe(101);
     expect(response.headers.get("Server-Timing")).toMatch(
-      /^boot;dur=\d+(\.\d+)?;desc="cold", do;dur=\d+(\.\d+)?, isolate;desc="(cold|warm)"$/,
+      /^doBoot;dur=\d+(\.\d+)?;desc="cold", do;dur=\d+(\.\d+)?, isolate;desc="(cold|warm)"$/,
     );
     closeSockets([response]);
+  });
+
+  it("labels the Worker's isolate warm once it has served a request", async () => {
+    // The Worker entry counts each invocation; the second one finds it warm.
+    noteIsolateRequest();
+    const isolate = noteIsolateRequest();
+    expect(isolate).toBe("warm");
+
+    const context = await admission("room", crypto.randomUUID());
+    const response = await handOff("room", context, isolate);
+
+    expect(response.status).toBe(101);
+    // The object's entry carries its own name; only the Worker's is `isolate`.
+    expect(response.headers.get("Server-Timing")).toMatch(
+      /^doBoot;dur=[^,]+, do;dur=[^,]+, isolate;desc="warm"$/,
+    );
+    const hello = await firstFrame(response);
+    expect(hello.d.timing).toMatchObject({ worker_isolate: "warm" });
+    expect(hello.d.timing).not.toHaveProperty("isolate");
+    response.webSocket?.close(1000, "test done");
   });
 
   it("passes a refusal through without a timing header", async () => {

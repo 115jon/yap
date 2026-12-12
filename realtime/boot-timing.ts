@@ -33,7 +33,10 @@ export function readBoot(state: BootTimingState): BootReading {
   };
 }
 
-/** The `Server-Timing` entry for a reading. */
+/**
+ * The `Server-Timing` entry for a reading. Named for the object so its
+ * `desc` is not taken for the Worker isolate's (`isolate`).
+ */
 export function bootServerTiming(reading: BootReading): string {
-  return `boot;dur=${reading.label === "warm" ? "0" : reading.ms.toFixed(1)};desc="${reading.label}"`;
+  return `doBoot;dur=${reading.label === "warm" ? "0" : reading.ms.toFixed(1)};desc="${reading.label}"`;
 }
