@@ -1,9 +1,9 @@
 //! App JWTs for the API: the session token traded for a short-lived JWT that
 //! the server checks without calling Kova (the web's `src/lib/app-jwt.ts`).
 //!
-//! Off unless the configuration says so ([`crate::config::Config::jwt_exchange`],
-//! `YAP_KOVA_JWT_EXCHANGE=1`). Off, [`Api`](crate::api::Api) sends the session
-//! token as it always did.
+//! On by default ([`crate::config::Config::jwt_exchange`]);
+//! `YAP_KOVA_JWT_EXCHANGE=0` turns it off. Off, [`Api`](crate::api::Api) sends
+//! the session token as it always did.
 //!
 //! The JWT is held in memory until [`USE_MARGIN`] before it expires and
 //! refreshed in the background from [`REFRESH_LEAD`], so a request normally
@@ -519,9 +519,9 @@ mod tests {
     }
 
     #[test]
-    fn is_off_unless_configured() {
-        assert!(!config::get().jwt_exchange);
-        assert!(global(&Client::new()).is_none());
+    fn is_on_by_default() {
+        assert!(config::get().jwt_exchange);
+        assert!(global(&Client::new()).is_some());
     }
 
     #[test]
