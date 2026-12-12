@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   loadCurrentUser: vi.fn(),
   signOut: vi.fn(() => Promise.resolve()),
   endKovaBrowserSession: vi.fn(() => Promise.resolve()),
+  reportSignOutToYap: vi.fn(() => Promise.resolve()),
   linked: {
     accounts: [] as { providerId: string }[],
     isLoaded: true,
@@ -36,6 +37,10 @@ vi.mock("@kova/react", () => ({
 
 vi.mock("@/lib/kova-sign-out", () => ({
   endKovaBrowserSession: mocks.endKovaBrowserSession,
+}));
+
+vi.mock("@/lib/yap-sign-out", () => ({
+  reportSignOutToYap: mocks.reportSignOutToYap,
 }));
 
 vi.mock("@/lib/api-client", () => ({
@@ -203,8 +208,11 @@ describe("AccountPanel sign-in", () => {
       const confirm = screen.getAllByRole("button", { name: "Sign out" });
       fireEvent.click(confirm[confirm.length - 1]!);
       await waitFor(() => expect(replace).toHaveBeenCalledWith("/sign-in"));
+      const [tellYap] = mocks.reportSignOutToYap.mock.invocationCallOrder;
       const [endSession] = mocks.endKovaBrowserSession.mock.invocationCallOrder;
       const [signOut] = mocks.signOut.mock.invocationCallOrder;
+      expect(mocks.reportSignOutToYap).toHaveBeenCalledOnce();
+      expect(tellYap).toBeLessThan(endSession!);
       expect(endSession).toBeLessThan(signOut!);
       expect(mocks.signOut).toHaveBeenCalledWith("/sign-in");
     } finally {

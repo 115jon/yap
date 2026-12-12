@@ -49,6 +49,7 @@ import {
 } from "@/lib/device-code-format";
 import { getKovaAuthUrl } from "@/lib/kova-auth-config";
 import { endKovaBrowserSession } from "@/lib/kova-sign-out";
+import { reportSignOutToYap } from "@/lib/yap-sign-out";
 import { appSignInLink, launchNativeApp } from "@/lib/native-app-link";
 import {
   useAuth,
@@ -525,6 +526,8 @@ export function DeviceActivation({
     const target = released
       ? switchAccountSignInUrl(code)
       : releaseFailedPath(code);
+    // Yap first, while the token is still stored. Best effort.
+    await reportSignOutToYap();
     markAuthLogoutIntent();
     // End the auth-domain session first. Otherwise the SDK mints a new token
     // from it mid sign-out, and /sign-in signs the same account back in.
