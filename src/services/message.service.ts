@@ -10,6 +10,7 @@ import { ServiceError } from "@/lib/service-error";
 import type { AvatarDisplay } from "@/lib/avatar-display";
 import { cacheGet, cacheSet } from "@/lib/cache";
 import { isSchemaError } from "@/lib/schema-error";
+import { measureCurrent } from "@/server/timing";
 import { hydrateSocialEmbeds } from "@/lib/share-embed-refresh";
 import type { EmbedInfo } from "@/lib/types";
 import type {
@@ -1489,30 +1490,32 @@ export async function createMessage(
   // store and broadcast their embeds with the message itself.
   const cachedEmbeds = await lookupCachedEmbeds(content);
 
-  await db.batch([
-    db
-      .prepare(
-        `INSERT INTO messages
+  await measureCurrent("insert", () =>
+    db.batch([
+      db
+        .prepare(
+          `INSERT INTO messages
            (id, channel_id, author_id, content, reply_to_id, created_at, content_revision, embeds)
          VALUES (?, ?, ?, ?, ?, ?, 1, ?)`,
-      )
-      .bind(
-        messageId,
-        channelId,
-        userId,
-        content,
-        input.reply_to_id ?? null,
-        now,
-        JSON.stringify(cachedEmbeds),
-      ),
-    db
-      .prepare(
-        `INSERT INTO message_postprocessing_jobs
+        )
+        .bind(
+          messageId,
+          channelId,
+          userId,
+          content,
+          input.reply_to_id ?? null,
+          now,
+          JSON.stringify(cachedEmbeds),
+        ),
+      db
+        .prepare(
+          `INSERT INTO message_postprocessing_jobs
            (message_id, revision, channel_id, notify)
          VALUES (?, 1, ?, 1)`,
-      )
-      .bind(messageId, channelId),
-  ]);
+        )
+        .bind(messageId, channelId),
+    ]),
+  );
 
   // Link pre-uploaded attachments
   let attachments: Attachment[] = [];
@@ -1524,41 +1527,47 @@ export async function createMessage(
       ),
     );
     const placeholders = attIds.map(() => "?").join(",");
-    await db
-      .prepare(
-        `UPDATE attachments SET message_id = ?, is_nsfw = 0
+    await measureCurrent("insert", () =>
+      db
+        .prepare(
+          `UPDATE attachments SET message_id = ?, is_nsfw = 0
          WHERE id IN (${placeholders}) AND user_id = ?
            AND soundboard_server_id IS NULL
            AND message_id IS NULL
            AND channel_id = ?`,
-      )
-      .bind(messageId, ...attIds, userId, channelId)
-      .run();
+        )
+        .bind(messageId, ...attIds, userId, channelId)
+        .run(),
+    );
 
     if (sensitiveAttachmentIds.size > 0) {
       const sensitiveIds = [...sensitiveAttachmentIds];
       const sensitivePlaceholders = sensitiveIds.map(() => "?").join(",");
-      await db
-        .prepare(
-          `UPDATE attachments SET is_nsfw = 1
+      await measureCurrent("insert", () =>
+        db
+          .prepare(
+            `UPDATE attachments SET is_nsfw = 1
             WHERE message_id = ? AND user_id = ? AND id IN (${sensitivePlaceholders})
               AND soundboard_server_id IS NULL
               AND channel_id = ?`,
-        )
-        .bind(messageId, userId, ...sensitiveIds, channelId)
-        .run();
+          )
+          .bind(messageId, userId, ...sensitiveIds, channelId)
+          .run(),
+      );
     }
 
-    const { results: attRows } = await db
-      .prepare(
-        `SELECT id, filename, file_key, content_type, size_bytes, is_nsfw
+    const { results: attRows } = await measureCurrent("readback", () =>
+      db
+        .prepare(
+          `SELECT id, filename, file_key, content_type, size_bytes, is_nsfw
          FROM attachments
          WHERE id IN (${placeholders}) AND message_id = ? AND user_id = ?
            AND soundboard_server_id IS NULL
            AND channel_id = ?`,
-      )
-      .bind(...attIds, messageId, userId, channelId)
-      .all();
+        )
+        .bind(...attIds, messageId, userId, channelId)
+        .all(),
+    );
 
     attachments = (attRows ?? []).map((r: Record<string, unknown>) => ({
       id: r.id as string,
@@ -1572,12 +1581,14 @@ export async function createMessage(
   }
 
   // Get author info
-  const authorRow = (await db
-    .prepare(
-      `SELECT username, display_name, avatar_url, avatar_display FROM users WHERE id = ?`,
-    )
-    .bind(userId)
-    .first()) as {
+  const authorRow = (await measureCurrent("readback", () =>
+    db
+      .prepare(
+        `SELECT username, display_name, avatar_url, avatar_display FROM users WHERE id = ?`,
+      )
+      .bind(userId)
+      .first(),
+  )) as {
     username: string;
     display_name: string | null;
     avatar_url: string | null;
@@ -1587,7 +1598,9 @@ export async function createMessage(
   // Get reply-to preview
   let replyTo: ReplyPreview | undefined;
   if (input.reply_to_id) {
-    const previews = await batchFetchReplyPreviews(db, [input.reply_to_id]);
+    const previews = await measureCurrent("readback", () =>
+      batchFetchReplyPreviews(db, [input.reply_to_id as string]),
+    );
     replyTo = previews[input.reply_to_id];
   }
 

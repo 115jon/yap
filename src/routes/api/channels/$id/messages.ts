@@ -47,6 +47,11 @@ import {
   dmContactRefusal,
 } from "@/services/dm-permission.service";
 import { cfTimeZone } from "@/lib/request-time-zone";
+import {
+  currentTiming,
+  measureCurrent,
+  TIMING_LOG_SAMPLE_RATE,
+} from "@/server/timing";
 
 // GET /api/channels/:id/messages — get message history (paginated)
 export const GET = async ({ request, params }: any) => {
@@ -133,29 +138,38 @@ export const POST = async ({ request, params }: any) => {
 
   const { id: channelId } = params;
 
-  const accessResult = await requireChannelAccess(userId, channelId);
-  if (accessResult instanceof Response) return accessResult;
+  // `perm`: who may send here, from the channel access check (roles and
+  // overrides, or DM membership) and, for a 1:1 DM, the block and contact
+  // settings.
+  const access = await measureCurrent("perm", async () => {
+    const accessResult = await requireChannelAccess(userId, channelId);
+    if (accessResult instanceof Response) return accessResult;
 
-  // Enforce SEND_MESSAGES permission for server channels. The access check
-  // already computed the final bitfield (roles + overrides): no second query.
-  const { serverId, permissions: perms } = accessResult;
-  if (serverId) {
-    if (perms === null || !hasPermission(perms, PERMISSIONS.SEND_MESSAGES)) {
-      return apiError(
-        "You do not have permission to send messages in this channel",
-        403,
-      );
+    // Enforce SEND_MESSAGES permission for server channels. The access check
+    // already computed the final bitfield (roles + overrides): no second
+    // query.
+    const { serverId, permissions: perms } = accessResult;
+    if (serverId) {
+      if (perms === null || !hasPermission(perms, PERMISSIONS.SEND_MESSAGES)) {
+        return apiError(
+          "You do not have permission to send messages in this channel",
+          403,
+        );
+      }
+    } else {
+      // A block either way closes a 1:1 DM to new messages (Discord-style),
+      // and so does the recipient's "who can DM you" setting until they have
+      // written there themselves (dm-permission.service.ts).
+      const contact = await dmContactRefusal(getDB(), userId, channelId);
+      if (contact) {
+        const refusal = contactRefusalError(contact);
+        return apiError(refusal.message, refusal.status, refusal.code);
+      }
     }
-  } else {
-    // A block either way closes a 1:1 DM to new messages (Discord-style),
-    // and so does the recipient's "who can DM you" setting until they have
-    // written there themselves (dm-permission.service.ts).
-    const contact = await dmContactRefusal(getDB(), userId, channelId);
-    if (contact) {
-      const refusal = contactRefusalError(contact);
-      return apiError(refusal.message, refusal.status, refusal.code);
-    }
-  }
+    return { serverId };
+  });
+  if (access instanceof Response) return access;
+  const { serverId } = access;
 
   // Rate limit
   const rl = checkRateLimit(userId, "message-send", RATE_LIMITS.MESSAGE_SEND);
@@ -204,6 +218,8 @@ export const POST = async ({ request, params }: any) => {
   // recorded job is what retries it. The sender learns of the message from
   // the 201 body, so a failed fan-out costs the other members a live event,
   // not the message.
+  const timing = currentTiming();
+  const endFanout = timing?.begin("fanout");
   const fanOut = (async () => {
     if (serverId) {
       await broadcastToServerMembers(serverId, "MESSAGE_CREATE", message);
@@ -219,16 +235,25 @@ export const POST = async ({ request, params }: any) => {
         ),
       );
     }
-  })().catch((error: unknown) => {
-    console.error({
-      level: "ERROR",
-      message: "message.broadcast_failed",
-      timestamp: new Date().toISOString(),
-      channelId,
-      messageId,
-      error: error instanceof Error ? error.name : "unknown",
+  })()
+    .catch((error: unknown) => {
+      console.error({
+        level: "ERROR",
+        message: "message.broadcast_failed",
+        timestamp: new Date().toISOString(),
+        channelId,
+        messageId,
+        error: error instanceof Error ? error.name : "unknown",
+      });
+    })
+    .finally(() => {
+      endFanout?.();
+      // The fan-out ends after the response is out, so its time is not in
+      // the header; a sampled line carries the whole request's numbers.
+      if (timing && Math.random() < TIMING_LOG_SAMPLE_RATE) {
+        logger.info("message.send.timing", timing.fields());
+      }
     });
-  });
   waitUntil(
     fanOut.then(() =>
       scheduleMessagePostprocessing(getEnv(), postprocessingTask, waitUntil, {

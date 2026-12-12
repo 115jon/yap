@@ -16,8 +16,10 @@
 //
 // Segments: kova (with desc hit|miss), d1 (desc "N queries", plus ", M
 // statements" when a route counted the statements of its batches), kv, do,
-// r2, total. A segment shows only when something recorded it. Never put
-// tokens, cookies, user ids or SQL in a segment.
+// r2, then the message send's own phases (perm, insert, readback, fanout;
+// each contains the d1/kv/do time spent inside it), then total. A segment
+// shows only when something recorded it. Never put tokens, cookies, user ids
+// or SQL in a segment.
 //
 // Phases: a route that works in steps can time each with `phase` (bootstrap's
 // two round trips are `boot1` and `boot2`). A phase shows as its own entry
@@ -34,7 +36,17 @@
 import * as asyncHooks from "node:async_hooks";
 import { Context, Effect, Option } from "effect";
 
-export const TIMING_SEGMENTS = ["kova", "d1", "kv", "do", "r2"] as const;
+export const TIMING_SEGMENTS = [
+  "kova",
+  "d1",
+  "kv",
+  "do",
+  "r2",
+  "perm",
+  "insert",
+  "readback",
+  "fanout",
+] as const;
 export type TimingSegment = (typeof TIMING_SEGMENTS)[number];
 
 /** What a phase may be called: it is a header token and a log field. */

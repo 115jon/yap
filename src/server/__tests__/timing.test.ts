@@ -145,6 +145,28 @@ describe("TimingCollector", () => {
     expect(timing.header()).toBe("step;dur=7, total;dur=8");
   });
 
+  it("writes the message send phases after the bindings, before total", () => {
+    let now = 0;
+    const timing = new TimingCollector(() => now);
+
+    timing.record("fanout", 3);
+    timing.record("readback", 2);
+    timing.record("insert", 20);
+    timing.record("perm", 18);
+    timing.record("d1", 38);
+    now = 45;
+
+    expect(timing.header()).toBe(
+      'd1;dur=38;desc="1 query", perm;dur=18, insert;dur=20, readback;dur=2, fanout;dur=3, total;dur=45',
+    );
+    expect(timing.fields()).toMatchObject({
+      permMs: 18,
+      insertMs: 20,
+      readbackMs: 2,
+      fanoutMs: 3,
+    });
+  });
+
   it("records a call that throws", async () => {
     const timing = new TimingCollector();
 
