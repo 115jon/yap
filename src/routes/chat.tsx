@@ -1,35 +1,34 @@
 import { ChatLayout } from "@/components/chat/ChatLayout";
 import { SplashScreen } from "@/components/SplashScreen";
+import {
+  chatSignInRedirect,
+  deferredChatAuth,
+  hasSessionCredentials,
+  isDeferredChatAuth,
+  resolveDeferredChatAuth,
+} from "@/lib/chat-entry";
 import { getStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
 import { primeMediaGrant } from "@/lib/media-grant";
 import { routePreloadHeaders } from "@/server/route-preloads";
-import { createFileRoute, redirect } from "@tanstack/react-router";
+import {
+  createFileRoute,
+  redirect,
+  useNavigate,
+  useRouter,
+} from "@tanstack/react-router";
 import { createServerFn } from "@tanstack/react-start";
+import { useEffect, useState } from "react";
 
 const authGuard = createServerFn().handler(async () => {
-  const { auth } = await import("@/lib/kova-auth-server");
+  const { auth, requestCredentials } = await import("@/lib/kova-auth-server");
+  // A request with no credentials has nothing to look up: say so, so the
+  // route can leave the question to the browser (see beforeLoad).
+  if (!hasSessionCredentials(requestCredentials())) {
+    return { userId: null, hadCredentials: false };
+  }
   const { userId } = await auth();
-  return { userId: userId ?? null };
+  return { userId: userId ?? null, hadCredentials: true };
 });
-
-function buildRedirectUrl(location: {
-  pathname: string;
-  searchStr?: string;
-  hash?: string;
-}): string {
-  const search = location.searchStr
-    ? location.searchStr.startsWith("?")
-      ? location.searchStr
-      : `?${location.searchStr}`
-    : "";
-  const hash = location.hash
-    ? location.hash.startsWith("#")
-      ? location.hash
-      : `#${location.hash}`
-    : "";
-
-  return `${location.pathname}${search}${hash}`;
-}
 
 export const Route = createFileRoute("/chat")({
   // The signed-in shell needs the browser (gateway socket, local token,
@@ -46,29 +45,50 @@ export const Route = createFileRoute("/chat")({
       typeof search?.ralph_auth_code === "string" ||
       location.searchStr.includes("kova_auth_code=") ||
       location.searchStr.includes("ralph_auth_code=");
-    if (hasAuthTransferCode) return { userId: "oauth-callback" };
+    if (hasAuthTransferCode)
+      return { userId: "oauth-callback", deferAuth: false as const };
     if (typeof window !== "undefined" && getStoredKovaAuthSessionToken()) {
       // Private media URLs are signed with the media grant: have it before
       // the first render, or the first images would load unsigned.
       await primeMediaGrant();
-      return { userId: "web" };
+      return { userId: "web", deferAuth: false as const };
     }
     const result = await authGuard();
     if (!result.userId) {
+      // A cold load by a browser that sent nothing a session could ride on.
+      // Its web session may be a token in local storage, which only the
+      // browser can read, so redirecting here would bounce every signed-in
+      // visitor through /sign-in. Send the splash and let ChatRoute check
+      // the token after hydration (on the server only: a client navigation
+      // asking the server has no such excuse).
+      if (typeof window === "undefined" && !result.hadCredentials) {
+        return deferredChatAuth();
+      }
       throw redirect({
         to: "/sign-in",
-        search: { redirect_url: buildRedirectUrl(location) },
+        search: { redirect_url: chatSignInRedirect(location) },
       });
     }
-    return { userId: result.userId };
+    return { userId: result.userId, deferAuth: false as const };
   },
   // The chunks the HTML preloads for this route, also as a `Link` header so
   // the edge can send them as an early hint. Set here, on the parent, it
   // covers /chat and every route under it, and never a redirected sign-in.
-  headers: ({ matches }) => routePreloadHeaders(matches.map((m) => m.routeId)),
+  headers: async ({ match, matches }) => {
+    const preloads = await routePreloadHeaders(matches.map((m) => m.routeId));
+    if (!isDeferredChatAuth(match.context)) return preloads;
+    // The splash a credential-less request gets is a shell for whoever asked:
+    // never stored, never indexed.
+    return {
+      ...preloads,
+      "Cache-Control": "private, no-store",
+      "X-Robots-Tag": "noindex",
+    };
+  },
   head: () => ({
     meta: [
       { title: "Chat — Yap" },
+      { name: "robots", content: "noindex" },
       {
         name: "description",
         content:
@@ -79,6 +99,44 @@ export const Route = createFileRoute("/chat")({
 });
 
 function ChatRoute() {
-  const { userId } = Route.useRouteContext();
-  return <ChatLayout userId={userId} />;
+  const context = Route.useRouteContext();
+  return context.deferAuth ? (
+    <DeferredChatRoute />
+  ) : (
+    <ChatLayout userId={context.userId} />
+  );
+}
+
+/**
+ * The server could not tell whether this browser is signed in (it sent no
+ * credentials), and with `ssr: "data-only"` the client reuses the server's
+ * beforeLoad result instead of running its own, so the check runs here:
+ * the splash stays up until the stored token is found, or the visitor is
+ * sent to sign in, to come back to this exact location.
+ */
+function DeferredChatRoute() {
+  const router = useRouter();
+  const navigate = useNavigate();
+  const [userId, setUserId] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void resolveDeferredChatAuth().then((id) => {
+      if (cancelled) return;
+      if (id) {
+        setUserId(id);
+        return;
+      }
+      void navigate({
+        to: "/sign-in",
+        search: { redirect_url: chatSignInRedirect(router.state.location) },
+        replace: true,
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [navigate, router]);
+
+  return userId ? <ChatLayout userId={userId} /> : <SplashScreen />;
 }
