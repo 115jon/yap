@@ -459,6 +459,29 @@ export async function listOwnConnections(
   });
 }
 
+/** The statement `getShownConnections` runs, for a batch of the caller's own. */
+export function shownConnectionsStatement(
+  db: D1Database,
+  userId: string,
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `SELECT provider, external_id, display_name, profile_url, avatar_url, show_on_profile, metadata, verified_at
+         FROM user_connections WHERE user_id = ? AND show_on_profile = 1 ORDER BY created_at, provider`,
+    )
+    .bind(userId);
+}
+
+/** What `shownConnectionsStatement` found. */
+export function parseShownConnections(
+  result: D1Result<unknown> | undefined,
+): PublicConnection[] {
+  return ((result?.results ?? []) as ConnectionRow[]).flatMap((row) => {
+    const shown = toPublic(row);
+    return shown ? [shown] : [];
+  });
+}
+
 /**
  * What a profile shows: connections with "Show on profile" on, as
  * provider, name, profile URL and avatar. Never throws: a profile without
@@ -470,17 +493,9 @@ export async function getShownConnections(
   userId: string,
 ): Promise<PublicConnection[]> {
   try {
-    const { results } = await db
-      .prepare(
-        `SELECT provider, external_id, display_name, profile_url, avatar_url, show_on_profile, metadata, verified_at
-         FROM user_connections WHERE user_id = ? AND show_on_profile = 1 ORDER BY created_at, provider`,
-      )
-      .bind(userId)
-      .all<ConnectionRow>();
-    return (results ?? []).flatMap((row) => {
-      const shown = toPublic(row);
-      return shown ? [shown] : [];
-    });
+    return parseShownConnections(
+      await shownConnectionsStatement(db, userId).all<ConnectionRow>(),
+    );
   } catch (error) {
     log.warn("Couldn't read profile connections", { error });
     return [];

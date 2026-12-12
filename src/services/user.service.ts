@@ -21,8 +21,16 @@ import type { UserBadge } from "@/lib/badges";
 import { dmPermissionOf, type DmPermission } from "@/lib/dm-permission";
 import type { Entitlement } from "@/lib/entitlements";
 import type { PublicConnection } from "@/lib/connections";
-import { getShownConnections } from "@/services/connection.service";
-import { getProfileExtras } from "@/services/entitlement.service";
+import {
+  getShownConnections,
+  parseShownConnections,
+  shownConnectionsStatement,
+} from "@/services/connection.service";
+import {
+  getProfileExtras,
+  parseProfileExtras,
+  profileExtrasStatements,
+} from "@/services/entitlement.service";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -113,6 +121,51 @@ export async function getMeWithSoundSettings(
   db: D1Database,
   userId: string,
 ): Promise<{ profile: UserProfile; soundSettings: string | null }> {
+  // One round trip for the row, the plan, the badges and the connections.
+  // A batch fails as a whole, so a database that is missing something one of
+  // them reads (the pronouns column, the connections table) is read by the
+  // separate reads below, which each cope with that.
+  try {
+    return parseMe(await db.batch(meStatements(db, userId)));
+  } catch (error) {
+    if (error instanceof ServiceError) throw error;
+  }
+  return getMeWithSoundSettingsApart(db, userId);
+}
+
+/** The four statements `getMeWithSoundSettings` runs; `parseMe` reads them. */
+export function meStatements(
+  db: D1Database,
+  userId: string,
+): D1PreparedStatement[] {
+  return [
+    db.prepare(SELECT_ME).bind(userId),
+    ...profileExtrasStatements(db, userId),
+    shownConnectionsStatement(db, userId),
+  ];
+}
+
+const SELECT_ME = `SELECT id, username, display_name, avatar_url, avatar_display, banner_url, banner_content_type, nameplate_url, nameplate_content_type, profile_accent_color, profile_background_color, profile_banner_color, display_name_style, theme_preference, theme_sync_enabled, media_content_filter, share_activity, dm_permission, updated_at, created_at, bio, pronouns, status, custom_status, sound_settings FROM users WHERE id = ?`;
+
+/** What `meStatements` found; not found when there is no such user. */
+export function parseMe(results: ReadonlyArray<D1Result<unknown>>): {
+  profile: UserProfile;
+  soundSettings: string | null;
+} {
+  const row = (results[0]?.results?.[0] ?? null) as
+    | (UserProfileRow & { sound_settings?: string | null })
+    | null;
+  return meFrom(
+    row,
+    parseProfileExtras(results.slice(1, 3)),
+    parseShownConnections(results[3]),
+  );
+}
+
+async function getMeWithSoundSettingsApart(
+  db: D1Database,
+  userId: string,
+): Promise<{ profile: UserProfile; soundSettings: string | null }> {
   const [row, extras, connections] = await Promise.all([
     withPronounsColumn(db, () =>
       db
@@ -126,6 +179,14 @@ export async function getMeWithSoundSettings(
     getShownConnections(db, userId),
   ]);
 
+  return meFrom(row, extras, connections);
+}
+
+function meFrom(
+  row: (UserProfileRow & { sound_settings?: string | null }) | null,
+  extras: Awaited<ReturnType<typeof getProfileExtras>>,
+  connections: PublicConnection[],
+): { profile: UserProfile; soundSettings: string | null } {
   if (!row) {
     throw ServiceError.notFound("User not found");
   }
@@ -399,44 +460,73 @@ export async function clearProfileAsset(
 
 // ─── fetchReadStates ─────────────────────────────────────────────────────────
 
-export async function fetchReadStates(
+/**
+ * The two statements `fetchReadStates` runs, for a caller that adds them to a
+ * batch of its own; `parseReadStates` reads their results.
+ *
+ * The channels the user reads are those of the servers they are in and their
+ * DMs. The newest message of each comes from the channel's own index entry
+ * (one seek per channel), not from a pass over every message there is.
+ */
+export function readStateStatements(
   db: D1Database,
   userId: string,
-): Promise<{
-  read_states: Record<string, unknown>[];
-  last_messages: Record<string, unknown>[];
-}> {
-  const [readResult, latestResult] = await Promise.all([
+): D1PreparedStatement[] {
+  return [
     db
       .prepare(
         `SELECT rs.channel_id, rs.last_read_at
        FROM read_states rs
-       INNER JOIN channels c ON c.id = rs.channel_id
-       LEFT JOIN server_members sm ON sm.server_id = c.server_id AND sm.user_id = ?
-       LEFT JOIN dm_recipients dm ON dm.channel_id = c.id AND dm.user_id = ?
-       WHERE rs.user_id = ? AND (sm.user_id IS NOT NULL OR dm.user_id IS NOT NULL)`,
+       WHERE rs.user_id = ?
+         AND (rs.channel_id IN (
+                SELECT c.id FROM server_members sm
+                JOIN channels c ON c.server_id = sm.server_id
+                WHERE sm.user_id = ?)
+              OR rs.channel_id IN (
+                SELECT dm.channel_id FROM dm_recipients dm WHERE dm.user_id = ?))`,
       )
-      .bind(userId, userId, userId)
-      .all(),
-
+      .bind(userId, userId, userId),
     db
       .prepare(
-        `SELECT m.channel_id, MAX(m.created_at) as last_message_at
-       FROM messages m
-       INNER JOIN channels c ON c.id = m.channel_id
-       LEFT JOIN server_members sm ON sm.server_id = c.server_id AND sm.user_id = ?
-       LEFT JOIN dm_recipients dm ON dm.channel_id = c.id AND dm.user_id = ?
-       WHERE (sm.user_id IS NOT NULL OR dm.user_id IS NOT NULL)
-       GROUP BY m.channel_id`,
+        `SELECT ch.channel_id AS channel_id,
+                (SELECT MAX(m.created_at) FROM messages m WHERE m.channel_id = ch.channel_id) AS last_message_at
+           FROM (
+             SELECT c.id AS channel_id FROM server_members sm
+             JOIN channels c ON c.server_id = sm.server_id
+             WHERE sm.user_id = ?
+             UNION
+             SELECT dm.channel_id AS channel_id FROM dm_recipients dm WHERE dm.user_id = ?
+           ) ch`,
       )
-      .bind(userId, userId)
-      .all(),
-  ]);
+      .bind(userId, userId),
+  ];
+}
 
+export interface ReadStates {
+  read_states: Record<string, unknown>[];
+  last_messages: Record<string, unknown>[];
+}
+
+/** What `readStateStatements` found, from their batch results. */
+export function parseReadStates(
+  results: ReadonlyArray<D1Result<unknown>>,
+): ReadStates {
+  const [readResult, latestResult] = results;
   return {
-    read_states: readResult.results ?? [],
-    last_messages: latestResult.results ?? [],
+    read_states: (readResult?.results ?? []) as Record<string, unknown>[],
+    // Channels with no message come back with a null time; filtering them
+    // here keeps the query from computing the latest time twice.
+    last_messages: (
+      (latestResult?.results ?? []) as Record<string, unknown>[]
+    ).filter((row) => row.last_message_at != null),
   };
+}
+
+export async function fetchReadStates(
+  db: D1Database,
+  userId: string,
+): Promise<ReadStates> {
+  return parseReadStates(await db.batch(readStateStatements(db, userId)));
 }
 
 // ─── fetchAuditLogs ──────────────────────────────────────────────────────────

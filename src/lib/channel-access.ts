@@ -8,7 +8,11 @@ import {
   type ChannelVisibilityOverride,
   type ChannelVisibilityRole,
 } from "@/lib/channel-visibility";
-import type { D1Database } from "@cloudflare/workers-types";
+import type {
+  D1Database,
+  D1PreparedStatement,
+  D1Result,
+} from "@cloudflare/workers-types";
 
 export interface ChannelAccess {
   channelId: string;
@@ -296,6 +300,112 @@ function isBatchServerAccessRow(
 }
 
 /**
+ * The four statements `resolveChannelAccess` runs (the channel row, the DM
+ * membership, the member's roles in the channel's server, and the channel
+ * overrides that apply to the user or to those roles), for a caller that adds
+ * them to a batch of its own; `parseChannelAccess` reads their results.
+ */
+export function channelAccessStatements(
+  db: D1Database,
+  userId: string,
+  channelId: string,
+): D1PreparedStatement[] {
+  return [
+    db
+      .prepare(
+        "SELECT id, server_id, channel_type FROM channels WHERE id = ? LIMIT 1",
+      )
+      .bind(channelId),
+    db
+      .prepare(
+        "SELECT 1 AS present FROM dm_recipients WHERE channel_id = ? AND user_id = ? LIMIT 1",
+      )
+      .bind(channelId, userId),
+    // Roles through server_members: no membership, no roles, nothing.
+    db
+      .prepare(
+        `SELECT r.id AS id, r.permissions AS permissions, r.is_default AS is_default
+               FROM channels c
+               JOIN server_members sm ON sm.server_id = c.server_id AND sm.user_id = ?
+               JOIN member_roles mr ON mr.server_id = sm.server_id AND mr.user_id = sm.user_id
+               JOIN roles r ON r.id = mr.role_id
+              WHERE c.id = ?`,
+      )
+      .bind(userId, channelId),
+    db
+      .prepare(
+        `SELECT co.channel_id AS channel_id, co.target_id AS target_id,
+                    co.target_type AS target_type, co.allow AS allow, co.deny AS deny
+               FROM channel_permission_overrides co
+              WHERE co.channel_id = ?
+                AND (
+                  (co.target_type = 'user' AND co.target_id = ?) OR
+                  (co.target_type = 'role' AND co.target_id IN (
+                    SELECT mr.role_id
+                      FROM channels c
+                      JOIN member_roles mr ON mr.server_id = c.server_id AND mr.user_id = ?
+                     WHERE c.id = ?
+                  ))
+                )`,
+      )
+      .bind(channelId, userId, userId, channelId),
+  ];
+}
+
+/** What `channelAccessStatements` found, from their batch results. */
+export function parseChannelAccess(
+  results: ReadonlyArray<D1Result<unknown>>,
+  userId: string,
+): ChannelAccess | null {
+  const [channelResult, dmResult, rolesResult, overridesResult] = results;
+
+  const channel = (channelResult?.results?.[0] ?? null) as BatchChannel | null;
+  if (!channel) return null;
+
+  if (channel.channel_type === "dm" || channel.server_id === null) {
+    return (dmResult?.results?.length ?? 0) > 0
+      ? {
+          channelId: channel.id,
+          channelType: channel.channel_type,
+          serverId: null,
+          permissions: null,
+        }
+      : null;
+  }
+
+  const roles = ((rolesResult?.results ?? []) as ChannelVisibilityRole[]).map(
+    (role) => ({
+      id: role.id,
+      permissions: Number(role.permissions ?? 0),
+      is_default: role.is_default,
+    }),
+  );
+  const overrides = (
+    (overridesResult?.results ?? []) as ChannelVisibilityOverride[]
+  ).map((override) => ({
+    ...override,
+    allow: Number(override.allow ?? 0),
+    deny: Number(override.deny ?? 0),
+  }));
+
+  // No roles is not a member; no VIEW_CHANNELS leaves the channel out.
+  const permissions = resolveVisibleChannelPermissions(
+    [{ id: channel.id }],
+    userId,
+    roles,
+    overrides,
+  )[channel.id];
+  if (permissions === undefined) return null;
+
+  return {
+    channelId: channel.id,
+    channelType: channel.channel_type,
+    serverId: channel.server_id,
+    permissions,
+  };
+}
+
+/**
  * What one user may do in one channel, in ONE D1 round trip: a single batch
  * of four statements keyed only by `channelId` and `userId` (the channel row,
  * the DM membership, the member's roles in the channel's server, and the
@@ -311,93 +421,10 @@ export async function resolveChannelAccess(
   channelId: string,
 ): Promise<ChannelAccess | null> {
   try {
-    const [channelResult, dmResult, rolesResult, overridesResult] =
-      await db.batch([
-        db
-          .prepare(
-            "SELECT id, server_id, channel_type FROM channels WHERE id = ? LIMIT 1",
-          )
-          .bind(channelId),
-        db
-          .prepare(
-            "SELECT 1 AS present FROM dm_recipients WHERE channel_id = ? AND user_id = ? LIMIT 1",
-          )
-          .bind(channelId, userId),
-        // Roles through server_members: no membership, no roles, nothing.
-        db
-          .prepare(
-            `SELECT r.id AS id, r.permissions AS permissions, r.is_default AS is_default
-               FROM channels c
-               JOIN server_members sm ON sm.server_id = c.server_id AND sm.user_id = ?
-               JOIN member_roles mr ON mr.server_id = sm.server_id AND mr.user_id = sm.user_id
-               JOIN roles r ON r.id = mr.role_id
-              WHERE c.id = ?`,
-          )
-          .bind(userId, channelId),
-        db
-          .prepare(
-            `SELECT co.channel_id AS channel_id, co.target_id AS target_id,
-                    co.target_type AS target_type, co.allow AS allow, co.deny AS deny
-               FROM channel_permission_overrides co
-              WHERE co.channel_id = ?
-                AND (
-                  (co.target_type = 'user' AND co.target_id = ?) OR
-                  (co.target_type = 'role' AND co.target_id IN (
-                    SELECT mr.role_id
-                      FROM channels c
-                      JOIN member_roles mr ON mr.server_id = c.server_id AND mr.user_id = ?
-                     WHERE c.id = ?
-                  ))
-                )`,
-          )
-          .bind(channelId, userId, userId, channelId),
-      ]);
-
-    const channel = (channelResult?.results?.[0] ??
-      null) as BatchChannel | null;
-    if (!channel) return null;
-
-    if (channel.channel_type === "dm" || channel.server_id === null) {
-      return (dmResult?.results?.length ?? 0) > 0
-        ? {
-            channelId: channel.id,
-            channelType: channel.channel_type,
-            serverId: null,
-            permissions: null,
-          }
-        : null;
-    }
-
-    const roles = ((rolesResult?.results ?? []) as ChannelVisibilityRole[]).map(
-      (role) => ({
-        id: role.id,
-        permissions: Number(role.permissions ?? 0),
-        is_default: role.is_default,
-      }),
-    );
-    const overrides = (
-      (overridesResult?.results ?? []) as ChannelVisibilityOverride[]
-    ).map((override) => ({
-      ...override,
-      allow: Number(override.allow ?? 0),
-      deny: Number(override.deny ?? 0),
-    }));
-
-    // No roles is not a member; no VIEW_CHANNELS leaves the channel out.
-    const permissions = resolveVisibleChannelPermissions(
-      [{ id: channel.id }],
+    return parseChannelAccess(
+      await db.batch(channelAccessStatements(db, userId, channelId)),
       userId,
-      roles,
-      overrides,
-    )[channel.id];
-    if (permissions === undefined) return null;
-
-    return {
-      channelId: channel.id,
-      channelType: channel.channel_type,
-      serverId: channel.server_id,
-      permissions,
-    };
+    );
   } catch {
     return null;
   }

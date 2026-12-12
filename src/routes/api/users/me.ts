@@ -68,13 +68,13 @@ export async function readMe(
   request: Request,
   db: D1Database,
   userId: string,
+  /** Where the user row comes from; `/api/bootstrap` hands in what it read. */
+  load: () => ReturnType<typeof getMeWithSoundSettings> = () =>
+    getMeWithSoundSettings(db, userId),
 ): Promise<Response | Record<string, unknown>> {
   try {
     // The profile and the sound settings come from one read of the user row.
-    const { profile: user, soundSettings } = await getMeWithSoundSettings(
-      db,
-      userId,
-    );
+    const { profile: user, soundSettings } = await load();
     await backfillMissingAvatar(db, user, request.headers);
     return {
       ...user,

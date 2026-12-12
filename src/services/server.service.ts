@@ -77,16 +77,31 @@ export async function listUserServers(
   db: D1Database,
   userId: string,
 ): Promise<Record<string, unknown>[]> {
-  const { results } = await db
+  return parseUserServers(await userServersStatement(db, userId).all());
+}
+
+/** The statement `listUserServers` runs, for a batch of the caller's own. */
+export function userServersStatement(
+  db: D1Database,
+  userId: string,
+): D1PreparedStatement {
+  return db
     .prepare(
       `SELECT s.* FROM servers s
        INNER JOIN server_members sm ON sm.server_id = s.id
        WHERE sm.user_id = ?
        ORDER BY s.created_at ASC`,
     )
-    .bind(userId)
-    .all();
-  return (results ?? []).map(normalizeServerRecord);
+    .bind(userId);
+}
+
+/** What `userServersStatement` found. */
+export function parseUserServers(
+  result: D1Result<unknown> | undefined,
+): Record<string, unknown>[] {
+  return ((result?.results ?? []) as Record<string, unknown>[]).map(
+    normalizeServerRecord,
+  );
 }
 
 // ─── createServer ────────────────────────────────────────────────────────────
@@ -351,6 +366,31 @@ export async function deleteServer(
 
 // ─── listServerMembers ───────────────────────────────────────────────────────
 
+/** What `listServerMembers` answers with. */
+export type ServerMembers = Array<{
+  joined_at: unknown;
+  roles: Array<Record<string, unknown>>;
+  user: {
+    id: unknown;
+    username: string;
+    display_name: string | null;
+    display_name_style: string | null;
+    avatar_url: unknown;
+    avatar_display: unknown;
+    banner_url: unknown;
+    banner_content_type: unknown;
+    nameplate_url: unknown;
+    nameplate_content_type: unknown;
+    profile_accent_color: unknown;
+    profile_background_color: unknown;
+    profile_banner_color: unknown;
+    created_at: unknown;
+    bio: unknown;
+    status: string;
+    custom_status: unknown;
+  };
+}>;
+
 /**
  * `defaultStatus` is what a member with no stored status reads as (default
  * "offline").
@@ -359,32 +399,19 @@ export async function listServerMembers(
   db: D1Database,
   serverId: string,
   options?: { defaultStatus?: string },
-): Promise<
-  Array<{
-    joined_at: unknown;
-    roles: Array<Record<string, unknown>>;
-    user: {
-      id: unknown;
-      username: string;
-      display_name: string | null;
-      display_name_style: string | null;
-      avatar_url: unknown;
-      avatar_display: unknown;
-      banner_url: unknown;
-      banner_content_type: unknown;
-      nameplate_url: unknown;
-      nameplate_content_type: unknown;
-      profile_accent_color: unknown;
-      profile_background_color: unknown;
-      profile_banner_color: unknown;
-      created_at: unknown;
-      bio: unknown;
-      status: string;
-      custom_status: unknown;
-    };
-  }>
-> {
-  const { results } = await db
+): Promise<ServerMembers> {
+  return parseServerMembers(
+    await serverMembersStatement(db, serverId).all(),
+    options,
+  );
+}
+
+/** The statement `listServerMembers` runs, for a batch of the caller's own. */
+export function serverMembersStatement(
+  db: D1Database,
+  serverId: string,
+): D1PreparedStatement {
+  return db
     .prepare(
       `SELECT
          sm.user_id,
@@ -426,10 +453,17 @@ export async function listServerMembers(
        WHERE sm.server_id = ?
        ORDER BY sm.joined_at ASC`,
     )
-    .bind(serverId)
-    .all();
+    .bind(serverId);
+}
 
-  return (results ?? []).map((row: Record<string, unknown>) => {
+/** What `serverMembersStatement` found; see `listServerMembers`. */
+export function parseServerMembers(
+  result: D1Result<unknown> | undefined,
+  options?: { defaultStatus?: string },
+): ServerMembers {
+  const results = (result?.results ?? []) as Record<string, unknown>[];
+
+  return results.map((row: Record<string, unknown>) => {
     const profileTheme = applyProfileThemeDefaults({
       profile_accent_color: row.profile_accent_color as
         | string

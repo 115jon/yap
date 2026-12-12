@@ -32,6 +32,7 @@ import {
   getDMRecipients,
   listMessages,
   normalizeMessageLimit,
+  readHistoryPage,
   refreshMessageEmbeds,
 } from "@/services/message.service";
 import {
@@ -55,21 +56,35 @@ export const GET = async ({ request, params }: any) => {
 
   const { id: channelId } = params;
 
-  const accessResult = await requireChannelAccess(userId, channelId);
-  if (accessResult instanceof Response) return accessResult;
-
   const url = new URL(request.url);
   const limit = normalizeMessageLimit(url.searchParams.get("limit"));
+  const pageOptions = {
+    limit,
+    before: url.searchParams.get("before"),
+    after: url.searchParams.get("after"),
+    around: url.searchParams.get("around"),
+  };
 
   const db = getDB();
 
   try {
-    const result = await listMessages(db, channelId, userId, {
-      limit,
-      before: url.searchParams.get("before"),
-      after: url.searchParams.get("after"),
-      around: url.searchParams.get("around"),
-    });
+    // The access check and the page in one round trip; nothing of the page
+    // goes out unless the check allows it. An "around" page, or a batch that
+    // failed, checks access first and reads the page after.
+    const together = await readHistoryPage(db, userId, channelId, pageOptions);
+    if (together !== null && together.access === null) {
+      return Response.json(
+        { error: "Channel not found or access denied" },
+        { status: 403 },
+      );
+    }
+    if (together?.page == null) {
+      const accessResult = await requireChannelAccess(userId, channelId);
+      if (accessResult instanceof Response) return accessResult;
+    }
+    const result =
+      together?.page ??
+      (await listMessages(db, channelId, userId, pageOptions));
 
     if (result.mode === "around") {
       return apiSuccess({

@@ -39,14 +39,31 @@ export async function listNotificationSettings(
   db: D1Database,
   userId: string,
 ): Promise<NotificationSetting[]> {
-  const { results } = await db
+  return parseNotificationSettings(
+    await notificationSettingsStatement(db, userId).all(),
+  );
+}
+
+/** The statement `listNotificationSettings` runs, for a batch of the caller's own. */
+export function notificationSettingsStatement(
+  db: D1Database,
+  userId: string,
+): D1PreparedStatement {
+  return db
     .prepare(
       `SELECT target_type, target_id, level, muted, muted_until
        FROM notification_settings WHERE user_id = ?`,
     )
-    .bind(userId)
-    .all();
-  return (results ?? []).map(rowToSetting);
+    .bind(userId);
+}
+
+/** What `notificationSettingsStatement` found. */
+export function parseNotificationSettings(
+  result: D1Result<unknown> | undefined,
+): NotificationSetting[] {
+  return ((result?.results ?? []) as Record<string, unknown>[]).map(
+    rowToSetting,
+  );
 }
 
 /**

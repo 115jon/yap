@@ -61,30 +61,28 @@ describe("listMessages embed hydration", () => {
         fields: [],
       },
     ];
-    db.mockQuery(
-      "WHERE m.channel_id = ? ORDER BY m.created_at DESC, m.id DESC LIMIT ?",
-      {
-        results: [
-          {
-            id: "msg_1",
-            channel_id: CHANNEL_ID,
-            author_id: USER_ID,
-            content:
-              "https://www.instagram.com/p/DZ9DK2RgNSk/?igsh=MXV1bnhwem9iMmY4bA==",
-            reply_to_id: null,
-            is_pinned: 0,
-            created_at: "2026-07-07T18:00:00.000Z",
-            updated_at: null,
-            author_username: "alice",
-            author_display_name: null,
-            author_avatar_url: null,
-            author_avatar_display: null,
-            embeds: JSON.stringify(staleEmbeds),
-            reply_count: 0,
-          },
-        ],
-      },
-    );
+    // The statement that reads the rows (only it counts replies).
+    db.mockQuery("(SELECT COUNT(*) FROM messages r", {
+      results: [
+        {
+          id: "msg_1",
+          channel_id: CHANNEL_ID,
+          author_id: USER_ID,
+          content:
+            "https://www.instagram.com/p/DZ9DK2RgNSk/?igsh=MXV1bnhwem9iMmY4bA==",
+          reply_to_id: null,
+          is_pinned: 0,
+          created_at: "2026-07-07T18:00:00.000Z",
+          updated_at: null,
+          author_username: "alice",
+          author_display_name: null,
+          author_avatar_url: null,
+          author_avatar_display: null,
+          embeds: JSON.stringify(staleEmbeds),
+          reply_count: 0,
+        },
+      ],
+    });
 
     const result = await listMessages(db as any, CHANNEL_ID, USER_ID);
 

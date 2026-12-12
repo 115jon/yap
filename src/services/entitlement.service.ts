@@ -4,7 +4,11 @@
  * `setEntitlement`; feature code reads `getEntitlement` and asks `hasPerk`.
  */
 
-import type { D1Database } from "@cloudflare/workers-types";
+import type {
+  D1Database,
+  D1PreparedStatement,
+  D1Result,
+} from "@cloudflare/workers-types";
 
 import { profileBadges, type UserBadge } from "@/lib/badges";
 import {
@@ -64,10 +68,31 @@ export async function getProfileExtras(
   db: D1Database,
   userId: string,
 ): Promise<{ entitlement: Entitlement; badges: UserBadge[] }> {
-  const [entitlementResult, badgeResult] = await db.batch([
+  return parseProfileExtras(
+    await db.batch(profileExtrasStatements(db, userId)),
+  );
+}
+
+/**
+ * The two statements `getProfileExtras` runs (the plan, the stored badges),
+ * for a caller that adds them to a batch of its own; `parseProfileExtras`
+ * reads their results.
+ */
+export function profileExtrasStatements(
+  db: D1Database,
+  userId: string,
+): D1PreparedStatement[] {
+  return [
     db.prepare(SELECT_ENTITLEMENT).bind(userId),
     db.prepare(SELECT_BADGES).bind(userId),
-  ]);
+  ];
+}
+
+/** What `profileExtrasStatements` found, from their batch results. */
+export function parseProfileExtras(
+  results: ReadonlyArray<D1Result<unknown> | undefined>,
+): { entitlement: Entitlement; badges: UserBadge[] } {
+  const [entitlementResult, badgeResult] = results;
   const row = (entitlementResult?.results?.[0] ??
     null) as EntitlementRow | null;
   const entitlement = row ? parseEntitlement(row) : FREE_ENTITLEMENT;

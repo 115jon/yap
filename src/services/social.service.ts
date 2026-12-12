@@ -16,17 +16,26 @@ import { recordServerJoin } from "./profile-activity.service";
 
 // ─── listRelationships ───────────────────────────────────────────────────────
 
+/** One entry of the friends list: the other user and the relationship. */
+export type Relationship = {
+  user: Record<string, unknown>;
+  type: number;
+  created_at: unknown;
+};
+
 export async function listRelationships(
   db: D1Database,
   userId: string,
-): Promise<
-  Array<{
-    user: Record<string, unknown>;
-    type: number;
-    created_at: unknown;
-  }>
-> {
-  const { results } = await db
+): Promise<Relationship[]> {
+  return parseRelationships(await relationshipsStatement(db, userId).all());
+}
+
+/** The statement `listRelationships` runs, for a batch of the caller's own. */
+export function relationshipsStatement(
+  db: D1Database,
+  userId: string,
+): D1PreparedStatement {
+  return db
     .prepare(
       `SELECT r.target_user_id, r.type, r.created_at,
               u.username, u.display_name, u.avatar_url, u.avatar_display, u.status, u.custom_status
@@ -35,10 +44,15 @@ export async function listRelationships(
        WHERE r.user_id = ?
        ORDER BY r.created_at DESC`,
     )
-    .bind(userId)
-    .all();
+    .bind(userId);
+}
 
-  return (results ?? []).map((row: Record<string, unknown>) => ({
+/** What `relationshipsStatement` found. */
+export function parseRelationships(
+  result: D1Result<unknown> | undefined,
+): Relationship[] {
+  const results = (result?.results ?? []) as Record<string, unknown>[];
+  return results.map((row: Record<string, unknown>) => ({
     user: {
       id: row.target_user_id,
       username: row.username,
@@ -390,19 +404,28 @@ export async function removeRelationship(
 
 // ─── listDMs ─────────────────────────────────────────────────────────────────
 
+/** One DM in the list: the channel and the other person in it. */
+export type DirectMessage = {
+  id: unknown;
+  channel_type: string;
+  name: unknown;
+  created_at: unknown;
+  recipient: Record<string, unknown>;
+};
+
 export async function listDMs(
   db: D1Database,
   userId: string,
-): Promise<
-  Array<{
-    id: unknown;
-    channel_type: string;
-    name: unknown;
-    created_at: unknown;
-    recipient: Record<string, unknown>;
-  }>
-> {
-  const { results } = await db
+): Promise<DirectMessage[]> {
+  return parseDMs(await dmListStatement(db, userId).all());
+}
+
+/** The statement `listDMs` runs, for a batch of the caller's own. */
+export function dmListStatement(
+  db: D1Database,
+  userId: string,
+): D1PreparedStatement {
+  return db
     .prepare(
       `SELECT c.id, c.name, c.channel_type, c.created_at,
               other.user_id as other_user_id,
@@ -419,10 +442,15 @@ export async function listDMs(
        WHERE me.user_id = ?
        ORDER BY c.created_at DESC`,
     )
-    .bind(userId, userId)
-    .all();
+    .bind(userId, userId);
+}
 
-  return (results ?? []).map((row: Record<string, unknown>) => ({
+/** What `dmListStatement` found. */
+export function parseDMs(
+  result: D1Result<unknown> | undefined,
+): DirectMessage[] {
+  const results = (result?.results ?? []) as Record<string, unknown>[];
+  return results.map((row: Record<string, unknown>) => ({
     id: row.id,
     channel_type: "dm" as const,
     name: row.other_display_name ?? row.other_username,
@@ -437,6 +465,16 @@ export async function listDMs(
       custom_status: row.other_custom_status,
     },
   }));
+}
+
+/** The ids of every DM channel the user is in, whoever else is in it. */
+export function dmChannelIdsStatement(
+  db: D1Database,
+  userId: string,
+): D1PreparedStatement {
+  return db
+    .prepare(`SELECT channel_id FROM dm_recipients WHERE user_id = ?`)
+    .bind(userId);
 }
 
 // ─── getOrCreateDM ───────────────────────────────────────────────────────────

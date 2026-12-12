@@ -53,20 +53,29 @@ const NOT_BLOCKED = `(n.from_user_id IS NULL OR n.from_user_id NOT IN (
 const IN_VISIBLE_CHANNEL = `(n.channel_id IS NULL OR n.channel_id = ''
   OR n.channel_id IN (SELECT value FROM json_each(?)))`;
 
-export async function listNotifications(
+/** One channel's unread count among a user's notifications. */
+export interface UnreadInChannel {
+  channel_id: string | null;
+  unread: number | null;
+}
+
+function cappedLimitOf(opts: ListNotificationsOptions): number {
+  return Math.max(1, Math.min(opts.limit || 50, 100));
+}
+
+/**
+ * Every channel the user has a notification in (an unread one, for the
+ * unread list, which is all the count needs too), with its unread count;
+ * the access check runs once over these, so the page can filter in SQL and
+ * its LIMIT counts only rows the user may see.
+ */
+export function unreadByChannelStatement(
   db: D1Database,
   userId: string,
-  opts: ListNotificationsOptions,
-): Promise<{ notifications: Notification[]; unread_count: number }> {
-  const cappedLimit = Math.max(1, Math.min(opts.limit || 50, 100));
-
+  opts: Pick<ListNotificationsOptions, "unreadOnly">,
+): D1PreparedStatement {
   const unreadClause = opts.unreadOnly ? "AND n.is_read = 0" : "";
-
-  // Every channel the user has a notification in (an unread one, for the
-  // unread list, which is all the count needs too), with its unread count;
-  // the access check runs once over these, so the page below can filter in
-  // SQL and its LIMIT counts only rows the user may see.
-  const { results: byChannel } = await db
+  return db
     .prepare(
       `SELECT n.channel_id AS channel_id,
               SUM(CASE WHEN n.is_read = 0 THEN 1 ELSE 0 END) AS unread
@@ -74,28 +83,40 @@ export async function listNotifications(
         WHERE n.user_id = ? ${unreadClause} AND ${NOT_BLOCKED}
         GROUP BY n.channel_id`,
     )
-    .bind(userId, userId, userId)
-    .all<{ channel_id: string | null; unread: number | null }>();
+    .bind(userId, userId, userId);
+}
 
-  const channelOf = (value: unknown) =>
-    typeof value === "string" && value.length > 0 ? value : null;
-  const visible = await visibleChannelIds(
-    db,
-    userId,
-    (byChannel ?? [])
-      .map((r) => channelOf(r.channel_id))
-      .filter((id): id is string => id !== null),
-  );
-  const shown = (channelId: unknown) => {
-    const id = channelOf(channelId);
-    return id === null || visible.has(id);
-  };
-  const unreadCount = (byChannel ?? []).reduce(
-    (sum, r) => (shown(r.channel_id) ? sum + Number(r.unread ?? 0) : sum),
-    0,
-  );
+/** What `unreadByChannelStatement` found. */
+export function parseUnreadByChannel(
+  result: D1Result<unknown> | undefined,
+): UnreadInChannel[] {
+  return (result?.results ?? []) as UnreadInChannel[];
+}
 
-  const { results } = await db
+const channelOf = (value: unknown) =>
+  typeof value === "string" && value.length > 0 ? value : null;
+
+/** The channels among `byChannel` that the notification list may show. */
+export function notificationChannels(
+  byChannel: ReadonlyArray<UnreadInChannel>,
+): string[] {
+  return byChannel
+    .map((r) => channelOf(r.channel_id))
+    .filter((id): id is string => id !== null);
+}
+
+/**
+ * The page of notifications, filtered to `visible`: the channels the user
+ * can read (what the caller worked out for `notificationChannels`).
+ */
+export function notificationsPageStatement(
+  db: D1Database,
+  userId: string,
+  opts: ListNotificationsOptions,
+  visible: Iterable<string>,
+): D1PreparedStatement {
+  const unreadClause = opts.unreadOnly ? "AND n.is_read = 0" : "";
+  return db
     .prepare(
       `SELECT n.*,
               u.username as from_username, u.display_name as from_display_name, u.avatar_url as from_avatar_url, u.avatar_display as from_avatar_display,
@@ -114,36 +135,74 @@ export async function listNotifications(
        ORDER BY n.created_at DESC
        LIMIT ?`,
     )
-    .bind(userId, userId, userId, JSON.stringify([...visible]), cappedLimit)
-    .all();
+    .bind(
+      userId,
+      userId,
+      userId,
+      JSON.stringify([...visible]),
+      cappedLimitOf(opts),
+    );
+}
 
-  const notifications: Notification[] = (results ?? []).map(
-    (r: Record<string, unknown>) => ({
-      id: r.id,
-      type: r.type,
-      channel_id: r.channel_id,
-      server_id: r.server_id,
-      message_id: r.message_id,
-      from_user: {
-        id: r.from_user_id,
-        username: (r.from_username as string) ?? "Unknown",
-        display_name: (r.from_display_name as string) ?? null,
-        avatar_url: r.from_avatar_url,
-        avatar_display:
-          (r.from_avatar_display as AvatarDisplay | string | null) ?? null,
-      },
-      content: r.content,
-      is_read: !!r.is_read,
-      created_at: r.created_at,
-      channel_name: r.channel_name,
-      server_name: r.server_name,
-    }),
+/** The list and the unread count, from what the statements above found. */
+export function buildNotificationList(
+  byChannel: ReadonlyArray<UnreadInChannel>,
+  visible: ReadonlySet<string>,
+  page: D1Result<unknown> | undefined,
+): { notifications: Notification[]; unread_count: number } {
+  const shown = (channelId: unknown) => {
+    const id = channelOf(channelId);
+    return id === null || visible.has(id);
+  };
+  const unreadCount = byChannel.reduce(
+    (sum, r) => (shown(r.channel_id) ? sum + Number(r.unread ?? 0) : sum),
+    0,
   );
 
-  return {
-    notifications,
-    unread_count: unreadCount,
-  };
+  const notifications: Notification[] = (
+    (page?.results ?? []) as Record<string, unknown>[]
+  ).map((r) => ({
+    id: r.id,
+    type: r.type,
+    channel_id: r.channel_id,
+    server_id: r.server_id,
+    message_id: r.message_id,
+    from_user: {
+      id: r.from_user_id,
+      username: (r.from_username as string) ?? "Unknown",
+      display_name: (r.from_display_name as string) ?? null,
+      avatar_url: r.from_avatar_url,
+      avatar_display:
+        (r.from_avatar_display as AvatarDisplay | string | null) ?? null,
+    },
+    content: r.content,
+    is_read: !!r.is_read,
+    created_at: r.created_at,
+    channel_name: r.channel_name,
+    server_name: r.server_name,
+  }));
+
+  return { notifications, unread_count: unreadCount };
+}
+
+export async function listNotifications(
+  db: D1Database,
+  userId: string,
+  opts: ListNotificationsOptions,
+): Promise<{ notifications: Notification[]; unread_count: number }> {
+  const byChannel = parseUnreadByChannel(
+    await unreadByChannelStatement(db, userId, opts).all(),
+  );
+  const visible = await visibleChannelIds(
+    db,
+    userId,
+    notificationChannels(byChannel),
+  );
+  return buildNotificationList(
+    byChannel,
+    visible,
+    await notificationsPageStatement(db, userId, opts, visible).all(),
+  );
 }
 
 // ─── markNotificationsRead ───────────────────────────────────────────────────

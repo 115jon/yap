@@ -92,6 +92,8 @@ vi.mock("@/services/message.service", async (importOriginal) => {
     generateMessageNotifications: vi.fn(),
     getDMRecipients: mocks.getDMRecipients,
     listMessages: mocks.listMessages,
+    // The batched read is not under test here: the page comes from listMessages.
+    readHistoryPage: async () => null,
     refreshMessageEmbeds: mocks.refreshMessageEmbeds,
   };
 });
