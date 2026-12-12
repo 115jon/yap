@@ -6,6 +6,7 @@ import {
   subscribeDesktopTokenChanges,
 } from "@/lib/desktop-auth";
 import { prewarmAudioContext } from "@/lib/voice/audio-pipeline";
+import type { StartupPlace } from "@/stores/chat-actions";
 import { useChatActions, useChatStore } from "@/stores/chat-store";
 import { useCallStore } from "@/stores/useCallStore";
 import { useUser } from "@kova/react";
@@ -49,6 +50,30 @@ function buildChatUrl(
 const LEGACY_LAST_ACTIVE_CHANNELS_KEY = "lastActiveChannels";
 const lastActiveChannelsKey = (userId: string) =>
   `lastActiveChannels:${userId}`;
+
+/**
+ * Where this load opens: the URL's server and channel, or the channel last
+ * used in that server. The startup request reads that place's data.
+ */
+function startupPlace(
+  slug: readonly string[],
+  userId: string | undefined,
+): StartupPlace {
+  const serverId = slug[0] ? decodeURIComponent(slug[0]) : null;
+  if (serverId === null) return { serverId: null, channelId: null };
+  if (serverId === "@me" || serverId === "%40me") {
+    return { serverId: "@me", channelId: null };
+  }
+  const urlChannel = slug[1] ? decodeURIComponent(slug[1]) : null;
+  if (urlChannel) return { serverId, channelId: urlChannel };
+  const stored = userId
+    ? readStoredJson(
+        localStorage.getItem(lastActiveChannelsKey(userId)),
+        readMap(readString),
+      )
+    : undefined;
+  return { serverId, channelId: stored?.[serverId] ?? null };
+}
 
 function deriveUsername(user: any) {
   const email = typeof user?.email === "string" ? user.email : null;
@@ -282,6 +307,7 @@ export function useChatPageLogic() {
     bootstrapChat({
       expectedUserId: user?.id,
       deferNonCritical: slug[0] !== "@me",
+      startup: startupPlace(slug, user?.id),
     }).then(() => {
       setDmChannelsLoaded(true);
     });
