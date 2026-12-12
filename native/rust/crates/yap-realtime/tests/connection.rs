@@ -17,7 +17,8 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 use yap_protocol::GatewayOp;
 use yap_realtime::{
-    Backoff, Config, Connection, Event, Policy, Reconnect, StopReason, TicketError, TicketFuture,
+    Backoff, Config, Connection, Event, Policy, Reconnect, Route, Routes, StopReason, TicketError,
+    TicketFuture,
 };
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -72,6 +73,7 @@ impl Server {
         Config {
             label: "test",
             url: self.url.clone(),
+            routes: None,
             origin: ORIGIN.into(),
             identify,
             reconnect,
@@ -590,4 +592,93 @@ async fn the_debug_drop_should_fire_once_and_resume() {
     send(&mut ws, json!({ "op": 9, "d": {} })).await;
     event(&mut rx, |e| matches!(e, Event::Resumed(_))).await;
     assert!(server.quiet_for(150).await, "dropped again");
+}
+
+/// Accepts one connection, answering any upgrade under `/api/rt/` with
+/// `rt_status` (None: accepted) and recording its path.
+async fn accept_path(server: &Server, rt_status: Option<u16>) -> (String, Option<Ws>) {
+    let (stream, _) = timeout(WAIT, server.listener.accept())
+        .await
+        .expect("no connection")
+        .unwrap();
+    let path = Arc::new(Mutex::new(String::new()));
+    let seen = Arc::clone(&path);
+    #[expect(clippy::result_large_err)]
+    let callback = move |req: &Request, mut res: Response| {
+        *seen.lock().unwrap() = req.uri().path().to_owned();
+        match rt_status {
+            Some(status) if req.uri().path().starts_with("/api/rt/") => {
+                Err(Response::builder().status(status).body(None).unwrap())
+            }
+            _ => {
+                res.headers_mut().insert(
+                    "Sec-WebSocket-Protocol",
+                    HeaderValue::from_static("ralph.realtime.v1"),
+                );
+                Ok(res)
+            }
+        }
+    };
+    let ws = tokio_tungstenite::accept_hdr_async(stream, callback)
+        .await
+        .ok();
+    let path = path.lock().unwrap().clone();
+    (path, ws)
+}
+
+fn gateway_config(server: &Server, routes: &Arc<Routes>) -> Config {
+    Config {
+        routes: Some(Arc::clone(routes)),
+        ..server.config(Reconnect::Resume)
+    }
+}
+
+#[tokio::test]
+async fn a_gateway_5xx_should_connect_on_main_with_a_fresh_ticket_and_stick() {
+    let server = Server::new().await;
+    let routes = Arc::new(Routes::new());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tickets, count) = counting_tickets();
+    let _conn = Connection::spawn(gateway_config(&server, &routes), tickets, tx);
+
+    let (path, _) = accept_path(&server, Some(503)).await;
+    assert_eq!(path, "/api/rt/gateway");
+    let (path, ws) = accept_path(&server, Some(503)).await;
+    assert_eq!(path, "/api/gateway");
+    handshake(&mut ws.unwrap()).await;
+    assert_eq!(rx.recv().await, Some(Event::Connected));
+    assert_eq!(count.load(Ordering::SeqCst), 2, "one ticket per upgrade");
+    assert_eq!(routes.route(), Route::Main);
+}
+
+#[tokio::test]
+async fn a_healthy_gateway_should_connect_on_it() {
+    let server = Server::new().await;
+    let routes = Arc::new(Routes::new());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tickets, count) = counting_tickets();
+    let _conn = Connection::spawn(gateway_config(&server, &routes), tickets, tx);
+
+    let (path, ws) = accept_path(&server, None).await;
+    assert_eq!(path, "/api/rt/gateway");
+    handshake(&mut ws.unwrap()).await;
+    assert_eq!(rx.recv().await, Some(Event::Connected));
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    assert_eq!(routes.route(), Route::Gateway);
+}
+
+#[tokio::test]
+async fn a_refused_gateway_upgrade_should_not_fall_back() {
+    let server = Server::new().await;
+    let routes = Arc::new(Routes::new());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let (tickets, _) = counting_tickets();
+    let _conn = Connection::spawn(gateway_config(&server, &routes), tickets, tx);
+
+    // The retry after backoff goes to the gateway again, never to main.
+    for _ in 0..3 {
+        let (path, _) = accept_path(&server, Some(403)).await;
+        assert_eq!(path, "/api/rt/gateway");
+    }
+    assert_eq!(routes.route(), Route::Gateway);
 }

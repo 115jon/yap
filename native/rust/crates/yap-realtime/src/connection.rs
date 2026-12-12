@@ -14,7 +14,7 @@
 use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::stream::SplitSink;
@@ -36,6 +36,7 @@ use yap_protocol::{
 };
 
 use crate::policy::{close_action, CloseAction, Policy, ABANDONED_CODE};
+use crate::route::{gateway_url, is_gateway_failure, Route, Routes};
 
 /// The realtime subprotocol; the ticket rides as a second one.
 pub const SUBPROTOCOL: &str = "ralph.realtime.v1";
@@ -89,8 +90,11 @@ pub enum Reconnect {
 pub struct Config {
     /// For log lines.
     pub label: &'static str,
-    /// The full `ws://` or `wss://` URL.
+    /// The full `ws://` or `wss://` URL (the original path; see `routes`).
     pub url: String,
+    /// When set, the gateway form of `url` is dialled first, falling back
+    /// to `url` as [`crate::route`] describes. `None` dials `url` only.
+    pub routes: Option<Arc<Routes>>,
     /// The `Origin` header.
     pub origin: String,
     /// The whole identify frame (`{"op":0,"d":{..}}` or op 100).
@@ -241,6 +245,15 @@ enum Ended {
     Closed { code: Option<u16>, reason: String },
 }
 
+/// How one dial ended.
+enum Dial {
+    Open(Box<Socket>),
+    /// Failed before opening in a way that may be the gateway's alone.
+    Transport(String),
+    /// Ended otherwise: no fallback.
+    Over(Ended),
+}
+
 /// Per-socket state.
 #[derive(Default)]
 struct Link {
@@ -329,39 +342,77 @@ impl<T: TicketSource> Actor<T> {
         }
     }
 
-    /// One ticket, one socket.
+    /// One ticket, one socket: on the gateway path first when it is in use,
+    /// then the original path, on a fresh ticket, if the gateway failed
+    /// before opening (see [`crate::route`]).
     async fn attempt(&mut self) -> Ended {
         if debug_offline() {
             return Ended::Failed("offline (debug)".into());
         }
-        let ticket = self.tickets.ticket();
-        let ticket = match self.idle(ticket).await {
-            None => return Ended::Shutdown,
-            Some(Ok(ticket)) => ticket,
-            Some(Err(TicketError::Unauthorized)) => return Ended::Refused,
-            Some(Err(TicketError::Failed(error))) => return Ended::Failed(error),
+        let main = self.config.url.clone();
+        let gateway = match &self.config.routes {
+            Some(routes) if routes.route() == Route::Gateway => gateway_url(&main),
+            _ => None,
         };
-        self.refusals = 0;
-        let request = match self.request(&ticket) {
-            Ok(request) => request,
-            Err(error) => return Ended::Failed(error),
+        let mut first = None;
+        if let Some(url) = gateway {
+            match self.dial(&url).await {
+                Dial::Transport(error) => {
+                    if let Some(routes) = &self.config.routes {
+                        routes.note_gateway_failure();
+                    }
+                    eprintln!(
+                        "[{}] gateway path failed ({error}); using main paths for {} s",
+                        self.config.label,
+                        crate::route::STICKY.as_secs()
+                    );
+                }
+                dial => first = Some(dial),
+            }
+        }
+        let (dial, via) = match first {
+            Some(dial) => (dial, Route::Gateway),
+            None => (self.dial(&main).await, Route::Main),
         };
-        let socket = match self.idle(tokio_tungstenite::connect_async(request)).await {
-            None => return Ended::Shutdown,
-            Some(Ok((socket, _))) => socket,
-            Some(Err(error)) => return Ended::Failed(error.to_string()),
-        };
-        self.emit(Event::Connected);
-        self.session_loop(socket).await
+        match dial {
+            Dial::Open(socket) => {
+                eprintln!(
+                    "[{}] realtime connected via {}",
+                    self.config.label,
+                    via.name()
+                );
+                self.emit(Event::Connected);
+                self.session_loop(*socket).await
+            }
+            Dial::Over(ended) => ended,
+            Dial::Transport(error) => Ended::Failed(error),
+        }
     }
 
-    fn request(&self, ticket: &str) -> Result<Request, String> {
-        let mut request = self
-            .config
-            .url
-            .as_str()
-            .into_client_request()
-            .map_err(|e| e.to_string())?;
+    /// A fresh ticket, then one socket at `url`.
+    async fn dial(&mut self, url: &str) -> Dial {
+        let ticket = self.tickets.ticket();
+        let ticket = match self.idle(ticket).await {
+            None => return Dial::Over(Ended::Shutdown),
+            Some(Ok(ticket)) => ticket,
+            Some(Err(TicketError::Unauthorized)) => return Dial::Over(Ended::Refused),
+            Some(Err(TicketError::Failed(error))) => return Dial::Over(Ended::Failed(error)),
+        };
+        self.refusals = 0;
+        let request = match self.request(url, &ticket) {
+            Ok(request) => request,
+            Err(error) => return Dial::Over(Ended::Failed(error)),
+        };
+        match self.idle(tokio_tungstenite::connect_async(request)).await {
+            None => Dial::Over(Ended::Shutdown),
+            Some(Ok((socket, _))) => Dial::Open(Box::new(socket)),
+            Some(Err(error)) if is_gateway_failure(&error) => Dial::Transport(error.to_string()),
+            Some(Err(error)) => Dial::Over(Ended::Failed(error.to_string())),
+        }
+    }
+
+    fn request(&self, url: &str, ticket: &str) -> Result<Request, String> {
+        let mut request = url.into_client_request().map_err(|e| e.to_string())?;
         let headers = request.headers_mut();
         let origin = HeaderValue::from_str(&self.config.origin).map_err(|e| e.to_string())?;
         // The error never echoes the value, so the ticket stays out of logs.
