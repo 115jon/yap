@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   releaseDeviceRequest: vi.fn(),
   markAuthLogoutIntent: vi.fn(),
   endKovaBrowserSession: vi.fn(async () => undefined),
+  reportSignOutToYap: vi.fn(async () => undefined),
   launchNativeApp: vi.fn(),
   auth: { isLoaded: true, isSignedIn: true },
 }));
@@ -48,6 +49,10 @@ vi.mock("@/lib/desktop-auth", () => ({
 
 vi.mock("@/lib/kova-sign-out", () => ({
   endKovaBrowserSession: mocks.endKovaBrowserSession,
+}));
+
+vi.mock("@/lib/yap-sign-out", () => ({
+  reportSignOutToYap: mocks.reportSignOutToYap,
 }));
 
 vi.mock("@/lib/native-app-link", async (importOriginal) => ({

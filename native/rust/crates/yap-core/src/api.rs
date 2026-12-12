@@ -292,7 +292,7 @@ impl Api {
     }
 
     fn request(&self, method: Method, path: &str) -> RequestBuilder {
-        self.request_at(method, &config::get().api_base, path)
+        self.request_at(method, &config::get().api_base, path, self.token.as_str())
     }
 
     /// A request to the API with the session, for a caller that reads the
@@ -301,18 +301,18 @@ impl Api {
         self.request(method, path)
     }
 
-    /// A request to `base` (the API, or Kova's auth server) with the session
-    /// (none for an empty token: a meeting room's guest).
-    fn request_at(&self, method: Method, base: &str, path: &str) -> RequestBuilder {
+    /// A request to `base` (the API, or Kova's auth server) with `bearer`
+    /// (none when empty: a meeting room's guest).
+    fn request_at(&self, method: Method, base: &str, path: &str, bearer: &str) -> RequestBuilder {
         let cfg = config::get();
         let builder = self
             .http
             .request(method, format!("{base}{path}"))
             .header("X-Publishable-Key", &cfg.publishable_key);
-        if self.token.as_str().is_empty() {
+        if bearer.is_empty() {
             builder
         } else {
-            builder.bearer_auth(self.token.as_str())
+            builder.bearer_auth(bearer)
         }
     }
 
@@ -491,17 +491,48 @@ impl Api {
             M::Patch => Method::PATCH,
             M::Delete => Method::DELETE,
         };
-        let builder = headers
-            .iter()
-            .fold(self.request_at(method, base, path), |b, (name, value)| {
-                b.header(*name, value)
-            });
-        let builder = if body.is_null() {
-            builder
-        } else {
-            builder.json(body)
+        let build = |bearer: &str| {
+            let builder = headers.iter().fold(
+                self.request_at(method.clone(), base, path, bearer),
+                |b, (name, value)| b.header(*name, value),
+            );
+            if body.is_null() {
+                builder
+            } else {
+                builder.json(body)
+            }
         };
-        self.send(builder).await
+
+        // The API's own calls may carry an app JWT instead of the session
+        // token (crate::app_jwt, off unless configured).
+        let jwt = match self.jwt_cache(base, path) {
+            Some(cache) => cache.get(self.token.as_str()).await.map(|jwt| (cache, jwt)),
+            None => None,
+        };
+        let Some((cache, jwt)) = jwt else {
+            return self.send(build(self.token.as_str())).await;
+        };
+        match self.send(build(&jwt)).await {
+            // The API refused the JWT, not necessarily the session: drop it
+            // and ask again with the session token, whose own 401 is the
+            // real "sign in again".
+            Err(ApiError::Unauthorized) => {
+                cache.forget();
+                self.send(build(self.token.as_str())).await
+            }
+            other => other,
+        }
+    }
+
+    /// The JWT cache, when a call to `path` on `base` may use it.
+    fn jwt_cache(&self, base: &str, path: &str) -> Option<&'static crate::app_jwt::JwtCache> {
+        if self.token.as_str().is_empty()
+            || base != config::get().api_base
+            || !crate::app_jwt::may_carry_jwt(path)
+        {
+            return None;
+        }
+        crate::app_jwt::global(&self.http)
     }
 
     /// `POST path` with a multipart body (uploads can take minutes).
@@ -671,9 +702,7 @@ mod tests {
         assert!(!ApiError::Unauthorized.is_bootstrap_unsupported());
         assert!(!ApiError::Network("dns error".into()).is_bootstrap_unsupported());
         // A body that does not decode is a bad answer, not a missing route.
-        assert!(
-            !ApiError::Decode("bootstrap: not a JSON object".into()).is_bootstrap_unsupported()
-        );
+        assert!(!ApiError::Decode("bootstrap: not a JSON object".into()).is_bootstrap_unsupported());
     }
 
     const API: &str = "https://api.test";

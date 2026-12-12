@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   markAuthLogoutIntent: vi.fn(),
   clearDesktopAuthSession: vi.fn(),
   endKovaBrowserSession: vi.fn(() => Promise.resolve()),
+  reportSignOutToYap: vi.fn(() => Promise.resolve()),
 }));
 
 vi.mock("@kova/react", () => ({
@@ -28,7 +29,12 @@ vi.mock("@/lib/kova-sign-out", () => ({
   endKovaBrowserSession: mocks.endKovaBrowserSession,
 }));
 
+vi.mock("@/lib/yap-sign-out", () => ({
+  reportSignOutToYap: mocks.reportSignOutToYap,
+}));
+
 vi.mock("@/lib/desktop-auth", () => ({
+  getStoredKovaAuthSessionToken: () => "session-token",
   markAuthLogoutIntent: mocks.markAuthLogoutIntent,
   clearDesktopAuthSession: mocks.clearDesktopAuthSession,
 }));

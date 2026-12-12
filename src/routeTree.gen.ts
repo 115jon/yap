@@ -76,6 +76,7 @@ import { Route as ApiBillingStatusRouteImport } from './routes/api/billing/statu
 import { Route as ApiBillingPortalRouteImport } from './routes/api/billing/portal'
 import { Route as ApiBillingCheckoutRouteImport } from './routes/api/billing/checkout'
 import { Route as ApiAvatarsSplatRouteImport } from './routes/api/avatars/$'
+import { Route as ApiAuthSignOutRouteImport } from './routes/api/auth/sign-out'
 import { Route as ApiAuthSyncRouteImport } from './routes/api/auth/sync'
 import { Route as ApiAttachmentsSplatRouteImport } from './routes/api/attachments/$'
 import { Route as ApiAdminBadgesRouteImport } from './routes/api/admin/badges'
@@ -481,6 +482,11 @@ const ApiAvatarsSplatRoute = ApiAvatarsSplatRouteImport.update({
   path: '/api/avatars/$',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiAuthSignOutRoute = ApiAuthSignOutRouteImport.update({
+  id: '/api/auth/sign-out',
+  path: '/api/auth/sign-out',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiAuthSyncRoute = ApiAuthSyncRouteImport.update({
   id: '/api/auth/sync',
   path: '/api/auth/sync',
@@ -875,6 +881,7 @@ export interface FileRoutesByFullPath {
   '/api/admin/badges': typeof ApiAdminBadgesRoute
   '/api/admin/search/backfill': typeof ApiAdminSearchBackfillRoute
   '/api/attachments/$': typeof ApiAttachmentsSplatRoute
+  '/api/auth/sign-out': typeof ApiAuthSignOutRoute
   '/api/auth/sync': typeof ApiAuthSyncRoute
   '/api/avatars/$': typeof ApiAvatarsSplatRoute
   '/api/billing/checkout': typeof ApiBillingCheckoutRoute
@@ -1010,6 +1017,7 @@ export interface FileRoutesByTo {
   '/api/admin/badges': typeof ApiAdminBadgesRoute
   '/api/admin/search/backfill': typeof ApiAdminSearchBackfillRoute
   '/api/attachments/$': typeof ApiAttachmentsSplatRoute
+  '/api/auth/sign-out': typeof ApiAuthSignOutRoute
   '/api/auth/sync': typeof ApiAuthSyncRoute
   '/api/avatars/$': typeof ApiAvatarsSplatRoute
   '/api/billing/checkout': typeof ApiBillingCheckoutRoute
@@ -1146,6 +1154,7 @@ export interface FileRoutesById {
   '/api/admin/badges': typeof ApiAdminBadgesRoute
   '/api/admin/search/backfill': typeof ApiAdminSearchBackfillRoute
   '/api/attachments/$': typeof ApiAttachmentsSplatRoute
+  '/api/auth/sign-out': typeof ApiAuthSignOutRoute
   '/api/auth/sync': typeof ApiAuthSyncRoute
   '/api/avatars/$': typeof ApiAvatarsSplatRoute
   '/api/billing/checkout': typeof ApiBillingCheckoutRoute
@@ -1688,6 +1697,7 @@ export interface RootRouteChildren {
   ApiAdminBadgesRoute: typeof ApiAdminBadgesRoute
   ApiAdminSearchBackfillRoute: typeof ApiAdminSearchBackfillRoute
   ApiAttachmentsSplatRoute: typeof ApiAttachmentsSplatRoute
+  ApiAuthSignOutRoute: typeof ApiAuthSignOutRoute
   ApiAuthSyncRoute: typeof ApiAuthSyncRoute
   ApiAvatarsSplatRoute: typeof ApiAvatarsSplatRoute
   ApiBillingCheckoutRoute: typeof ApiBillingCheckoutRoute
@@ -2201,6 +2211,13 @@ declare module '@tanstack/react-router' {
       path: '/api/avatars/$'
       fullPath: '/api/avatars/$'
       preLoaderRoute: typeof ApiAvatarsSplatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/auth/sign-out': {
+      id: '/api/auth/sign-out'
+      path: '/api/auth/sign-out'
+      fullPath: '/api/auth/sign-out'
+      preLoaderRoute: typeof ApiAuthSignOutRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/auth/sync': {
@@ -3065,6 +3082,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiAdminBadgesRoute: ApiAdminBadgesRoute,
   ApiAdminSearchBackfillRoute: ApiAdminSearchBackfillRoute,
   ApiAttachmentsSplatRoute: ApiAttachmentsSplatRoute,
+  ApiAuthSignOutRoute: ApiAuthSignOutRoute,
   ApiAuthSyncRoute: ApiAuthSyncRoute,
   ApiAvatarsSplatRoute: ApiAvatarsSplatRoute,
   ApiBillingCheckoutRoute: ApiBillingCheckoutRoute,

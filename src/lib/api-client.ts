@@ -1,4 +1,5 @@
 import { announcePendingDeletion } from "@/lib/account-deletion-events";
+import { sendWithApiBearer } from "@/lib/app-jwt";
 import { recoverAppSession } from "@/lib/app-session-recovery";
 import {
   getStoredKovaAuthSessionToken,
@@ -136,12 +137,8 @@ async function apiFetch<T>(
   /** The bearer the last request carried. */
   let sentToken: string | null = null;
   const doFetch = (token?: string | null) => {
-    const authHeaders: Record<string, string> = {};
     const t = skipAuth ? null : (token ?? getClientBearerToken());
     sentToken = t;
-    if (t) {
-      authHeaders["Authorization"] = `Bearer ${t}`;
-    }
 
     log.info("Request", {
       url: String(resolved),
@@ -149,13 +146,18 @@ async function apiFetch<T>(
       hasBearerToken: !!t,
     });
 
-    return fetch(resolved, {
-      ...fetchInit,
-      headers: {
-        "Content-Type": "application/json",
-        ...authHeaders,
-        ...fetchInit.headers,
-      },
+    // `bearer` is the session token, or its app JWT when that is switched on.
+    return sendWithApiBearer(t, String(resolved), (bearer) => {
+      const authHeaders: Record<string, string> = {};
+      if (bearer) authHeaders["Authorization"] = `Bearer ${bearer}`;
+      return fetch(resolved, {
+        ...fetchInit,
+        headers: {
+          "Content-Type": "application/json",
+          ...authHeaders,
+          ...fetchInit.headers,
+        },
+      });
     });
   };
 
@@ -393,17 +395,17 @@ export async function apiUpload<T>(
 
   let sentToken: string | null = null;
   const doFetch = (token?: string | null) => {
-    const headers: Record<string, string> = { ...(opts?.headers ?? {}) };
     const t = token ?? getClientBearerToken();
     sentToken = t;
-    if (t) {
-      headers["Authorization"] = `Bearer ${t}`;
-    }
-    return fetch(resolved, {
-      method: "POST",
-      body: formData,
-      signal: opts?.signal,
-      headers,
+    return sendWithApiBearer(t, resolved, (bearer) => {
+      const headers: Record<string, string> = { ...(opts?.headers ?? {}) };
+      if (bearer) headers["Authorization"] = `Bearer ${bearer}`;
+      return fetch(resolved, {
+        method: "POST",
+        body: formData,
+        signal: opts?.signal,
+        headers,
+      });
     });
   };
 
@@ -550,13 +552,15 @@ export async function apiSendBlob<T>(
 
   let sentToken: string | null = null;
   const attempt = (token?: string | null) => {
-    const headers: Record<string, string> = {
-      "Content-Type": "application/octet-stream",
-    };
     const t = token ?? getClientBearerToken();
     sentToken = t;
-    if (t) headers["Authorization"] = `Bearer ${t}`;
-    return sendBlobOnce(resolved, opts.method ?? "PUT", body, headers, opts);
+    return sendWithApiBearer(t, resolved, (bearer) => {
+      const headers: Record<string, string> = {
+        "Content-Type": "application/octet-stream",
+      };
+      if (bearer) headers["Authorization"] = `Bearer ${bearer}`;
+      return sendBlobOnce(resolved, opts.method ?? "PUT", body, headers, opts);
+    });
   };
 
   let res = await attempt(initialToken);

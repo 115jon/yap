@@ -32,6 +32,10 @@ pub struct Config {
     /// the platform (`windows`, `android`, `ios`) and the device's name.
     pub platform: String,
     pub device_name: Option<String>,
+    /// Trade the session token for a short-lived app JWT that the server
+    /// checks without calling Kova ([`crate::app_jwt`]). Off by default;
+    /// `YAP_KOVA_JWT_EXCHANGE=1` turns it on.
+    pub jwt_exchange: bool,
 }
 
 fn env_or(name: &str, default: &str) -> String {
@@ -66,6 +70,7 @@ impl Config {
                 .is_ok_and(|v| v.trim().eq_ignore_ascii_case("off")),
             platform: "windows".to_owned(),
             device_name: std::env::var("COMPUTERNAME").ok().filter(|v| !v.is_empty()),
+            jwt_exchange: std::env::var("YAP_KOVA_JWT_EXCHANGE").is_ok_and(|v| v.trim() == "1"),
         }
     }
 }

@@ -28,6 +28,11 @@ import {
   Unauthenticated,
 } from "@/server/errors";
 import {
+  bearerJwt,
+  createJwtVerifier,
+  type KovaJwtVerifier,
+} from "@/server/kova-jwt";
+import {
   hashCredentials,
   liveSessionCache,
   type SessionCache,
@@ -109,6 +114,12 @@ export interface KovaOptions {
   readonly timeout: Duration.Input;
   /** Read at call time, so a test can hand in a fake Kova. */
   readonly fetch: typeof fetch;
+  /**
+   * Set when `KOVA_JWT_VERIFY` is on: a bearer that is an app JWT is checked
+   * here (server/kova-jwt) instead of asking Kova. Opaque tokens and cookies
+   * go to Kova as before.
+   */
+  readonly jwt?: KovaJwtVerifier;
 }
 
 const KOVA_SESSION_TIMEOUT: Duration.Input = "5 seconds";
@@ -176,10 +187,13 @@ export class KovaAuth extends Context.Service<
 
 function kovaOver(options: KovaOptions, cache?: SessionCache) {
   return KovaAuth.of({
-    lookup: (headers) =>
-      cache
+    lookup: (headers) => {
+      const token = options.jwt ? bearerJwt(headers.authorization) : null;
+      if (options.jwt && token) return jwtLookup(options, options.jwt, token);
+      return cache
         ? cachedLookup(options, cache, headers)
-        : lookupSession(options, headers),
+        : lookupSession(options, headers);
+    },
     listAppSessions: (headers) => listAppSessions(options, headers),
     revokeAppSessions: (headers, revocation) =>
       revokeAppSessions(options, headers, revocation),
@@ -189,20 +203,63 @@ function kovaOver(options: KovaOptions, cache?: SessionCache) {
 function liveOptions(): KovaOptions {
   const authEnv = env as unknown as {
     KOVA_AUTH_URL?: string;
+    KOVA_AUTH_APP_ID?: string;
+    KOVA_JWT_VERIFY?: string;
     VITE_KOVA_AUTH_PUBLISHABLE_KEY?: string;
   };
 
-  return {
-    url: (authEnv.KOVA_AUTH_URL ?? DEFAULT_KOVA_AUTH_URL).replace(/\/$/, ""),
-    // Under `vite dev` the define from vite.config.ts comes first: it is the
-    // client's key too, and .dev.vars cannot override it (lib/dev-auth-target).
-    publishableKey:
-      import.meta.env.RALPH_DEV_KOVA_KEY ??
-      authEnv.VITE_KOVA_AUTH_PUBLISHABLE_KEY ??
-      DEFAULT_KOVA_AUTH_PUBLISHABLE_KEY,
+  const url = (authEnv.KOVA_AUTH_URL ?? DEFAULT_KOVA_AUTH_URL).replace(
+    /\/$/,
+    "",
+  );
+  // Under `vite dev` the define from vite.config.ts comes first: it is the
+  // client's key too, and .dev.vars cannot override it (lib/dev-auth-target).
+  const publishableKey =
+    import.meta.env.RALPH_DEV_KOVA_KEY ??
+    authEnv.VITE_KOVA_AUTH_PUBLISHABLE_KEY ??
+    DEFAULT_KOVA_AUTH_PUBLISHABLE_KEY;
+
+  const options: KovaOptions = {
+    url,
+    publishableKey,
     timeout: KOVA_SESSION_TIMEOUT,
     fetch: (input, init) => fetch(input, init),
+    // Off unless the variable is exactly "1".
+    jwt:
+      authEnv.KOVA_JWT_VERIFY === "1"
+        ? liveJwtVerifier(url, publishableKey, authEnv.KOVA_AUTH_APP_ID)
+        : undefined,
   };
+  return options;
+}
+
+let liveVerifier: { key: string; verifier: KovaJwtVerifier } | undefined;
+
+/** This isolate's verifier, so the JWKS it fetched outlives one request. */
+function liveJwtVerifier(
+  url: string,
+  publishableKey: string,
+  appId: string | undefined,
+): KovaJwtVerifier {
+  const key = [url, publishableKey, appId ?? ""].join("|");
+  if (liveVerifier?.key !== key) {
+    liveVerifier = {
+      key,
+      verifier: createJwtVerifier({
+        kovaUrl: url,
+        publishableKey,
+        appId,
+        now: () => Date.now(),
+        fetch: (input, init) => fetch(input, init),
+        edge: () =>
+          typeof caches === "undefined"
+            ? null
+            : ((caches as unknown as { default?: Cache }).default ?? null),
+        revoked: (token) => liveSessionCache().tokenRevoked(token),
+      }),
+    };
+  }
+  return liveVerifier.verifier;
 }
 
 // Kova's get-session answer. Only `user.id` is required; the rest of the
@@ -248,6 +305,40 @@ function cachedLookup(
       Effect.tap((identity) => Effect.promise(() => cache.set(hash, identity))),
       Effect.ensuring(record("miss")),
     );
+  });
+}
+
+/**
+ * A bearer that is an app JWT, checked without calling Kova. Whatever it
+ * answers is final: Kova's get-session would not know the token. A token that
+ * cannot be judged (JWKS or revocation markers unreachable) is
+ * `AuthUnavailable`, so the client retries instead of signing out.
+ */
+function jwtLookup(
+  options: KovaOptions,
+  verifier: KovaJwtVerifier,
+  token: string,
+): Effect.Effect<KovaIdentity, Unauthenticated | AuthUnavailable> {
+  return Effect.gen(function* () {
+    const timing = Option.getOrUndefined(
+      yield* Effect.serviceOption(RequestTiming),
+    );
+    const start = timing?.now() ?? 0;
+    const outcome = yield* Effect.promise(() => verifier.verify(token)).pipe(
+      Effect.timeoutOrElse({
+        duration: options.timeout,
+        orElse: () =>
+          Effect.succeed({ kind: "unavailable", why: "timeout" } as const),
+      }),
+      Effect.ensuring(
+        Effect.sync(() => timing?.record("kova", timing.now() - start, "jwt")),
+      ),
+    );
+    if (outcome.kind === "valid") return outcome.identity;
+    if (outcome.kind === "unavailable") {
+      return yield* new AuthUnavailable({ reason: outcome.why });
+    }
+    return yield* new Unauthenticated();
   });
 }
 
@@ -354,6 +445,11 @@ function appSessionCall(
   Unauthenticated | AuthUnavailable | ServiceFailure
 > {
   if (!headers.authorization && !headers.cookie) {
+    return Effect.fail(new Unauthenticated());
+  }
+  // Kova's app-session endpoints want the session token, which an app JWT is
+  // not: a client sending one is told to sign in with its session token.
+  if (options.jwt && bearerJwt(headers.authorization)) {
     return Effect.fail(new Unauthenticated());
   }
 

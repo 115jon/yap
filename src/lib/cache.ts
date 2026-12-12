@@ -102,12 +102,12 @@ export async function cacheGet<T>(
 /**
  * Read from KV cache, but let a failed read throw. For a value whose absence
  * means "allowed" (a revocation marker): the caller must tell "not there"
- * from "could not look". No KV binding at all is "not there": nothing could
- * have been written either.
+ * from "could not look". A missing KV binding is "could not look": a marker
+ * may well exist behind it, so it throws too.
  */
 export async function cacheGetStrict<T>(key: string): Promise<T | null> {
   const kv = getKV();
-  if (!kv) return null;
+  if (!kv) throw new Error("KV binding unavailable");
   const value = await kv.get(key, kvJsonReadOptions());
   return value as T | null;
 }
@@ -179,6 +179,22 @@ export function cacheSet(
   })();
   keepAlive(write);
   return write;
+}
+
+/**
+ * Write to KV cache and wait for it, letting a failed write throw. For a value
+ * that must not be lost silently (a revocation marker): the caller answers
+ * with an error, or has its delivery retried, when this throws. A missing KV
+ * binding throws too.
+ */
+export async function cacheSetStrict(
+  key: string,
+  value: unknown,
+  ttlSeconds: number,
+): Promise<void> {
+  const kv = getKV();
+  if (!kv) throw new Error("KV binding unavailable");
+  await kv.put(key, JSON.stringify(value), { expirationTtl: ttlSeconds });
 }
 
 /**

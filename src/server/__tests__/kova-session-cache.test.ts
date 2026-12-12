@@ -145,6 +145,70 @@ describe("session cache", () => {
     expect(kova.fetch).toHaveBeenCalledTimes(1);
   });
 
+  describe("a session that has expired", () => {
+    // Expires 20 s after the clock starts, well inside the 60 s cache TTL.
+    const expiresAt = new Date(1_000_000 + 20_000).toISOString();
+    const EXPIRING = {
+      user: { id: "user-1" },
+      session: { id: "session-1", expiresAt },
+    };
+
+    it("is a miss in the isolate layer, so Kova is asked", async () => {
+      const world = fakeWorld();
+      const kova = fakeKova(
+        Response.json(EXPIRING),
+        new Response(null, { status: 401 }),
+      );
+      const cache = createSessionCache(world.deps);
+
+      await lookup(kova.options, cache);
+      world.clock.ms += 10_000;
+      expect(await lookup(kova.options, cache)).toMatchObject({ ok: true });
+      expect(kova.fetch).toHaveBeenCalledTimes(1);
+
+      world.clock.ms += 10_000; // now == expiresAt
+      const result = await lookup(kova.options, cache);
+
+      expect(result.ok).toBe(false);
+      // Asked again (twice: the bearer-alone retry follows a refusal).
+      expect(kova.fetch).toHaveBeenCalledTimes(3);
+    });
+
+    it("is a miss in the colo layer, and the entry is dropped", async () => {
+      const world = fakeWorld();
+      const kova = fakeKova(
+        Response.json(EXPIRING),
+        new Response(null, { status: 401 }),
+      );
+      await lookup(kova.options, createSessionCache(world.deps));
+      expect(world.store.size).toBe(1);
+
+      world.clock.ms += 25_000;
+      // A new isolate: empty memory, so only the colo layer holds the entry.
+      const result = await lookup(kova.options, createSessionCache(world.deps));
+
+      expect(result.ok).toBe(false);
+      // Asked again (twice: the bearer-alone retry follows a refusal).
+      expect(kova.fetch).toHaveBeenCalledTimes(3);
+      expect(world.store.size).toBe(0);
+    });
+
+    it("reads epoch milliseconds and leaves a session with no expiry alone", async () => {
+      const world = fakeWorld();
+      const cache = createSessionCache(world.deps);
+      await cache.set("numeric", {
+        user: { id: "user-1" },
+        session: { id: "s1", expiresAt: 1_000_000 + 5_000 },
+      });
+      await cache.set("open", SIGNED_IN);
+
+      world.clock.ms += 6_000;
+
+      expect(await cache.get("numeric")).toBeNull();
+      expect(await cache.get("open")).toMatchObject(SIGNED_IN);
+    });
+  });
+
   it("stores the identity under a hash, never under the token", async () => {
     const world = fakeWorld();
     const kova = fakeKova(Response.json(SIGNED_IN));

@@ -25,13 +25,14 @@
 // What is stored is the projection in `storable`: the identity fields that
 // callers read, never the session token, address or client string.
 
-import { cacheGetStrict, cacheSet } from "@/lib/cache";
+import { cacheGetStrict, cacheSetStrict } from "@/lib/cache";
 import type {
   KovaAuthSession,
   KovaAuthUser,
   KovaIdentity,
   SessionHeaders,
 } from "@/server/kova-auth";
+import { JWT_CLOCK_SKEW_S } from "@/server/kova-jwt";
 import type { TimingCollector } from "@/server/timing";
 
 export const KOVA_SESSION_CACHE_TTL_S = 60;
@@ -78,6 +79,25 @@ function storable(identity: KovaIdentity): KovaIdentity {
   return { user: kept, session: keptSession };
 }
 
+/**
+ * Whether the identity's own session has ended: `expiresAt` is at or before
+ * `now`. A session that says nothing, or something unreadable, is not expired
+ * here: Kova decided that, and the entry's own TTL still bounds it.
+ */
+function sessionEnded(identity: KovaIdentity, now: number): boolean {
+  const { expiresAt } = identity.session;
+  if (expiresAt === undefined || expiresAt === null) return false;
+  const ms =
+    expiresAt instanceof Date
+      ? expiresAt.getTime()
+      : typeof expiresAt === "number"
+        ? expiresAt
+        : Number.isFinite(Number(expiresAt))
+          ? Number(expiresAt)
+          : Date.parse(expiresAt);
+  return Number.isFinite(ms) && ms <= now;
+}
+
 interface Entry {
   identity: KovaIdentity;
   cachedAt: number;
@@ -94,6 +114,7 @@ export interface SessionCacheDeps {
   readonly edge: () => Cache | null;
   /** Throws when the store cannot be read; null is "no marker". */
   readonly kvGet: (key: string) => Promise<Marker | null>;
+  /** Throws when the marker cannot be written. */
   readonly kvSet: (key: string, value: Marker, ttlS: number) => Promise<void>;
 }
 
@@ -113,6 +134,20 @@ export interface SessionCache {
     userId: string,
     exceptSessionId?: string,
   ) => Promise<void>;
+  /**
+   * Whether an app JWT (server/kova-jwt) is refused by a marker: its session
+   * was signed out, or its user's sessions were (all of them, or all but
+   * another one, issued before the marker). Unlike `get`, a marker that
+   * cannot be read throws: no cached entry is at stake, only a token that
+   * would otherwise pass unseen. A token's `iat` is Kova's clock and a marker's
+   * time is this Worker's, so a token issued up to `JWT_CLOCK_SKEW_S` after a
+   * user marker still counts as issued before it.
+   */
+  readonly tokenRevoked: (token: {
+    readonly sub: string;
+    readonly sid: string;
+    readonly issuedAtMs: number;
+  }) => Promise<boolean>;
 }
 
 /** SHA-256 hex of `authorization + "\n" + cookie`. */
@@ -140,8 +175,9 @@ const liveDeps: SessionCacheDeps = {
   now: () => Date.now(),
   edge: liveEdge,
   // A failed KV read throws: a marker that could not be read is not "absent".
+  // Likewise a marker that could not be written is not "recorded".
   kvGet: (key) => cacheGetStrict<Marker>(key),
-  kvSet: (key, value, ttlS) => cacheSet(key, value, ttlS),
+  kvSet: (key, value, ttlS) => cacheSetStrict(key, value, ttlS),
 };
 
 function markerKey(kind: "session" | "user", id: string): string {
@@ -285,7 +321,11 @@ export function createSessionCache(
 
       const hot = memory.get(hash);
       if (hot) {
-        if (now >= hot.expiresAt || refusedInMemory(hot)) {
+        if (
+          now >= hot.expiresAt ||
+          sessionEnded(hot.identity, now) ||
+          refusedInMemory(hot)
+        ) {
           memory.delete(hash);
           return null;
         }
@@ -296,7 +336,11 @@ export function createSessionCache(
 
       const warm = await readEdge(hash);
       if (!warm) return null;
-      if (now >= warm.cachedAt + ttlMs || refusedInMemory(warm)) {
+      if (
+        now >= warm.cachedAt + ttlMs ||
+        sessionEnded(warm.identity, now) ||
+        refusedInMemory(warm)
+      ) {
         await evictEdge(hash);
         return null;
       }
@@ -338,6 +382,33 @@ export function createSessionCache(
     async evict(hash) {
       memory.delete(hash);
       await evictEdge(hash);
+    },
+
+    async tokenRevoked({ sub, sid, issuedAtMs }) {
+      // A signed-out session never comes back, whenever the token was made;
+      // a user marker refuses what was made before it, bar its excepted session.
+      const refused = (
+        session: Marker | null | undefined,
+        user: Marker | null | undefined,
+      ) =>
+        !!session ||
+        refusedBy(
+          {
+            identity: { user: { id: sub }, session: { id: sid } },
+            // Allow the clocks to differ: refuse on the side of the marker.
+            cachedAt: issuedAtMs - JWT_CLOCK_SKEW_S * 1000,
+          },
+          null,
+          user,
+        );
+      if (refused(memoryMarker("session", sid), memoryMarker("user", sub))) {
+        return true;
+      }
+      const [session, user] = await Promise.all([
+        deps.kvGet(markerKey("session", sid)),
+        deps.kvGet(markerKey("user", sub)),
+      ]);
+      return refused(session, user);
     },
 
     async revokeSession(sessionId) {

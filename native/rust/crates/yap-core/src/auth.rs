@@ -153,8 +153,26 @@ pub async fn cancel(http: &Client, device_code: &str) {
     let _ = device_post(http, "cancel", json!({ "deviceCode": device_code })).await;
 }
 
-/// Revokes this app session on Kova (best effort).
+/// How long Yap's sign-out notice may take: the sign-out goes on without it.
+const YAP_SIGN_OUT_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Tells Yap this session is signing out (`POST /api/auth/sign-out`), so it
+/// drops what it cached for the session and refuses its tokens at once.
+/// Best effort: offline, refused or slow, the sign-out still revokes.
+pub async fn report_sign_out(http: &Client, token: &Token) {
+    let cfg = config::get();
+    let _ = http
+        .post(format!("{}/api/auth/sign-out", cfg.api_base))
+        .bearer_auth(token.as_str())
+        .header("X-Publishable-Key", &cfg.publishable_key)
+        .timeout(YAP_SIGN_OUT_TIMEOUT)
+        .send()
+        .await;
+}
+
+/// Revokes this app session: Yap is told first, then Kova (both best effort).
 pub async fn revoke(http: &Client, token: &Token) {
+    report_sign_out(http, token).await;
     let cfg = config::get();
     let _ = http
         .post(format!(
