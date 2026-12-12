@@ -24,6 +24,7 @@ import { earlyDataRejection } from "./src/server/early-data";
 import { legacyHostRedirect } from "./src/server/legacy-host";
 import { withRequestOrigin } from "./src/server/media-proxy/origin";
 import { noteIsolateRequest } from "./src/server/isolate";
+import { requireAuthenticatedWebSocket } from "./src/server/realtime-admission";
 import { forwardUpgrade, startUpgrade } from "./src/server/socket-upgrade";
 import { serveWithTiming } from "./src/server/timing";
 import { handleYtDlpRequest } from "./src/lib/ytdlp/http";
@@ -35,11 +36,6 @@ import {
   isSoundboardMediaRead,
   isStaticAssetRead,
 } from "./src/lib/api-rate-limit";
-import {
-  parseSocketTicketProtocols,
-  verifySocketTicket,
-  type SocketTicketAudience,
-} from "./src/lib/voice/socket-ticket";
 import { RateLimiter } from "./realtime/rate-limiter";
 import {
   consumeBackgroundTaskBatch,
@@ -50,7 +46,6 @@ import {
 import { retryR2Cleanup } from "./src/services/r2-cleanup.service";
 import { sweepAutoBadges } from "./src/services/badge.service";
 import { pruneProfileActivity } from "./src/services/profile-activity.service";
-import { cfTimeZone, TIME_ZONE_HEADER } from "./src/lib/request-time-zone";
 import { cleanupStalePendingUploads } from "./src/services/multipart-upload.service";
 import {
   COLLECTIBLES_SYNC_CRON,
@@ -67,12 +62,6 @@ import {
 const MAINTENANCE_CRON = "0 */6 * * *";
 /** wrangler.toml [triggers]: the Deadlock stats sweep, every 10 minutes. */
 const DEADLOCK_CRON = "*/10 * * * *";
-import {
-  appendRealtimeAdmissionHeaders,
-  createRealtimeAdmissionContext,
-  getRealtimeAdmissionConfig,
-  stripRealtimeAdmissionHeaders,
-} from "./realtime/realtime-admission";
 import { handlePartyTracksProxyRequest } from "./realtime/partytracks-proxy";
 
 // DO classes are exported from the root Worker so its bindings and migration
@@ -94,22 +83,6 @@ const rateLimiter = new RateLimiter();
 // Previously this was called inside fetch() on every request, re-initializing
 // the entire SSR pipeline (router tree, React server components, etc.) each time.
 const handler = createStartHandler(defaultStreamHandler);
-
-function requireWebSocket(request: Request): Response | null {
-  const upgradeHeader = request.headers.get("Upgrade");
-  if (!upgradeHeader || upgradeHeader.toLowerCase() !== "websocket") {
-    return new Response("Expected WebSocket upgrade", { status: 426 });
-  }
-  return null;
-}
-
-type VerifiedWebSocketRequest = {
-  request: Request;
-};
-
-function unauthorizedWebSocket(reason: string) {
-  return new Response(reason, { status: 401 });
-}
 
 function buildDocumentContentSecurityPolicy(authOrigin: string): string {
   return (
@@ -197,98 +170,6 @@ interface Env {
   REALTIME_TICKET_SECRET?: string;
   FCM_SERVICE_ACCOUNT?: string;
   [key: string]: unknown;
-}
-
-function isAllowedRealtimeOrigin(request: Request, env: Env): boolean {
-  const origin = request.headers.get("Origin");
-  if (!origin) return false;
-
-  const allowedOrigins = new Set([
-    new URL(request.url).origin,
-    ...(env.REALTIME_ALLOWED_ORIGINS ?? "")
-      .split(",")
-      .map((value) => value.trim())
-      .filter(Boolean),
-  ]);
-  return allowedOrigins.has(origin);
-}
-
-async function requireAuthenticatedWebSocket(
-  request: Request,
-  env: Env,
-  audience: SocketTicketAudience,
-  roomSlug: string,
-): Promise<VerifiedWebSocketRequest | Response> {
-  const upgradeError = requireWebSocket(request);
-  if (upgradeError) return upgradeError;
-  if (!isAllowedRealtimeOrigin(request, env)) {
-    logger.warn("Realtime WebSocket origin rejected", {
-      audience,
-      roomSlug,
-      origin: request.headers.get("Origin"),
-    });
-    return new Response("Realtime origin is not allowed", { status: 403 });
-  }
-
-  const config = getRealtimeAdmissionConfig(env);
-  if (!config.ok) {
-    logger.error("Realtime WebSocket configuration is incomplete", {
-      audience,
-      roomSlug,
-      reason: config.reason,
-    });
-    return unauthorizedWebSocket("Realtime admission is not configured");
-  }
-
-  const protocol = parseSocketTicketProtocols(
-    request.headers.get("Sec-WebSocket-Protocol"),
-  );
-  if (!protocol.ok) {
-    logger.warn("Realtime WebSocket protocol rejected", {
-      audience,
-      roomSlug,
-      reason: protocol.reason,
-      hasProtocolHeader: !!request.headers.get("Sec-WebSocket-Protocol"),
-    });
-    return unauthorizedWebSocket("Missing realtime capability");
-  }
-
-  const verification = await verifySocketTicket(
-    protocol.value.ticket,
-    config.config.ticketSecret,
-    {
-      audience,
-      now: Date.now(),
-      roomSlug,
-    },
-  );
-  if (!verification.ok) {
-    logger.warn("Realtime WebSocket ticket rejected", {
-      audience,
-      roomSlug,
-      reason: verification.reason,
-    });
-    return unauthorizedWebSocket("Invalid realtime capability");
-  }
-
-  const context = await createRealtimeAdmissionContext(verification.claims);
-  const headers = appendRealtimeAdmissionHeaders(
-    stripRealtimeAdmissionHeaders(new Headers(request.headers)),
-    context,
-  );
-  headers.delete("Sec-WebSocket-Protocol");
-  headers.set("Sec-WebSocket-Protocol", protocol.value.responseProtocol);
-  // Cloudflare's time zone for the client (Night owl), never the client's
-  // own: the strip above removed any x-ralph-realtime-* header it sent.
-  const timeZone = cfTimeZone(request);
-  if (timeZone) headers.set(TIME_ZONE_HEADER, timeZone);
-
-  // The Durable Object that accepts the socket spends the ticket's nonce
-  // (consumeRealtimeTicketNonce) before it upgrades: one round trip, not a
-  // separate consume call first.
-  return {
-    request: new Request(request, { headers }),
-  };
 }
 
 const worker = {
