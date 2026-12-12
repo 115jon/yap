@@ -52,19 +52,35 @@ const lastActiveChannelsKey = (userId: string) =>
   `lastActiveChannels:${userId}`;
 
 /**
+ * A path segment of the address bar, decoded (the pathname is read raw, not
+ * through the router). Null when it is absent or not valid percent-encoding.
+ */
+function decodeSegment(segment: string | undefined): string | null {
+  if (!segment) return null;
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Where this load opens: the URL's server and channel, or the channel last
- * used in that server. The startup request reads that place's data.
+ * used in that server. The startup request reads that place's data. A URL
+ * that does not decode is no place: the first server opens.
  */
 function startupPlace(
   slug: readonly string[],
   userId: string | undefined,
 ): StartupPlace {
-  const serverId = slug[0] ? decodeURIComponent(slug[0]) : null;
-  if (serverId === null) return { serverId: null, channelId: null };
+  const serverId = decodeSegment(slug[0]);
+  const urlChannel = decodeSegment(slug[1]);
+  const unknown = { serverId: null, channelId: null };
+  if (serverId === null) return unknown;
+  if (slug[1] && urlChannel === null) return unknown;
   if (serverId === "@me" || serverId === "%40me") {
     return { serverId: "@me", channelId: null };
   }
-  const urlChannel = slug[1] ? decodeURIComponent(slug[1]) : null;
   if (urlChannel) return { serverId, channelId: urlChannel };
   const stored = userId
     ? readStoredJson(
@@ -361,12 +377,8 @@ export function useChatPageLogic() {
       }
     }
 
-    const urlServer = currentSlug[0]
-      ? decodeURIComponent(currentSlug[0])
-      : null;
-    const urlChannel = currentSlug[1]
-      ? decodeURIComponent(currentSlug[1])
-      : null;
+    const urlServer = decodeSegment(currentSlug[0]);
+    const urlChannel = decodeSegment(currentSlug[1]);
     const urlMessage =
       typeof window !== "undefined"
         ? new URLSearchParams(window.location.search).get("message")

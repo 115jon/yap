@@ -73,6 +73,21 @@ describe("useChatPageLogic bootstrap", () => {
     });
   });
 
+  it("opens a URL with malformed percent-encoding with the generic bootstrap", async () => {
+    window.history.replaceState(null, "", "/chat/%E0%A4%A/%zz");
+
+    expect(() => renderHook(() => useChatPageLogic())).not.toThrow();
+
+    await waitFor(() => {
+      expect(mocks.actions.bootstrapChat).toHaveBeenCalledOnce();
+    });
+    expect(mocks.actions.bootstrapChat).toHaveBeenCalledWith(
+      expect.objectContaining({
+        startup: { serverId: null, channelId: null },
+      }),
+    );
+  });
+
   it("does not bootstrap a fresh web session until a bearer token exists", async () => {
     const {
       getDesktopAuthHandoffToken,
