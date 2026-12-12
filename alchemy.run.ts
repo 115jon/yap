@@ -4,7 +4,6 @@ import * as Alchemy from "alchemy";
 import * as Effect from "effect/Effect";
 
 import { YapData } from "./infra/data.ts";
-import { YapGateway } from "./infra/gateway.ts";
 import { YapWorker } from "./infra/worker.ts";
 
 export default Alchemy.Stack(
@@ -13,7 +12,6 @@ export default Alchemy.Stack(
   Effect.gen(function* () {
     const data = yield* YapData;
     const { web } = yield* YapWorker(data);
-    yield* YapGateway(web);
     return {
       url: web.url,
       workerName: web.workerName,
