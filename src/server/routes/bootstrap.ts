@@ -29,6 +29,7 @@ import { Database } from "@/server/bindings";
 import { runRoute, type RouteServices } from "@/server/edge";
 import { service } from "@/server/errors";
 import { signedInUserId } from "@/server/kova-auth";
+import { timingFor, type TimingCollector } from "@/server/timing";
 import {
   fetchServerMembers,
   fetchUserServers,
@@ -282,6 +283,22 @@ function slices<K extends string>(
 }
 
 /**
+ * `statements` as one D1 batch. With a collector, its statements are counted
+ * into the d1 entry of `Server-Timing` and the round trip is timed as the
+ * phase `phase`.
+ */
+function runBatch(
+  db: D1Database,
+  timing: TimingCollector | undefined,
+  phase: string,
+  statements: D1PreparedStatement[],
+): Promise<D1Result<unknown>[]> {
+  if (timing === undefined) return db.batch(statements);
+  timing.addStatements(statements.length);
+  return timing.phase(phase, () => db.batch(statements));
+}
+
+/**
  * Everything bootstrap answers with in TWO D1 round trips. The first batch
  * holds every read that needs nothing from another: the profile, the
  * servers, the read states, each notification channel's unread count, the
@@ -296,10 +313,11 @@ export async function loadInTwoTrips(
   userId: string,
   wantedServer: string | null,
   wantedChannel: string | null,
+  timing?: TimingCollector,
 ): Promise<Outcome> {
   const first = slices(
     FIRST_BATCH,
-    await db.batch([
+    await runBatch(db, timing, "boot1", [
       ...meStatements(db, userId),
       userServersStatement(db, userId),
       ...readStateStatements(db, userId),
@@ -331,7 +349,7 @@ export async function loadInTwoTrips(
       : messagePageStatements(db, chosen.channelId, {
           limit: normalizeMessageLimit(PAGE_LIMIT),
         });
-  const second = await db.batch([
+  const second = await runBatch(db, timing, "boot2", [
     notificationsPageStatement(
       db,
       userId,
@@ -432,6 +450,7 @@ const bootstrap = Effect.fn("bootstrap.get")(function* (request: Request) {
   const wantedServer = query.get("server") || null;
   const wantedChannel = query.get("channel") || null;
 
+  const timing = timingFor(request);
   const outcome = yield* service(async () => {
     try {
       return await loadInTwoTrips(
@@ -440,6 +459,7 @@ const bootstrap = Effect.fn("bootstrap.get")(function* (request: Request) {
         userId,
         wantedServer,
         wantedChannel,
+        timing,
       );
     } catch (error) {
       // A batch fails as a whole: a database missing something one read

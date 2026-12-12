@@ -14,9 +14,14 @@
 //  - Outside the entry (tests, scripts) a collector is made per Request on
 //    first use, and the legacy response helpers stamp it.
 //
-// Segments: kova (with desc hit|miss), d1 (desc "N queries"), kv, do, r2,
-// total. A segment shows only when something recorded it. Never put tokens,
-// cookies, user ids or SQL in a segment.
+// Segments: kova (with desc hit|miss), d1 (desc "N queries", plus ", M
+// statements" when a route counted the statements of its batches), kv, do,
+// r2, total. A segment shows only when something recorded it. Never put
+// tokens, cookies, user ids or SQL in a segment.
+//
+// Phases: a route that works in steps can time each with `phase` (bootstrap's
+// two round trips are `boot1` and `boot2`). A phase shows as its own entry
+// after the segments, so it is the wall-clock time of that step alone.
 //
 // Parallel spans: a segment measured with `begin`/`measure`/`timed` is the
 // wall-clock time during which at least one of its spans was in flight, so
@@ -31,6 +36,9 @@ import { Context, Effect, Option } from "effect";
 
 export const TIMING_SEGMENTS = ["kova", "d1", "kv", "do", "r2"] as const;
 export type TimingSegment = (typeof TIMING_SEGMENTS)[number];
+
+/** What a phase may be called: it is a header token and a log field. */
+const PHASE_NAME = /^[a-z][a-z0-9]*$/;
 
 /** Share of requests that log a `route.timing` line. */
 export const TIMING_LOG_SAMPLE_RATE = 0.1;
@@ -52,6 +60,8 @@ function round(ms: number): number {
 
 export class TimingCollector {
   private readonly segments = new Map<TimingSegment, Segment>();
+  private readonly phases = new Map<string, number>();
+  private d1Statements = 0;
   private readonly startedAt: number;
 
   constructor(readonly now: () => number = () => performance.now()) {
@@ -128,6 +138,34 @@ export class TimingCollector {
     }
   }
 
+  /**
+   * Notes that `count` statements went to D1 in a batch. A batch is one
+   * query however many statements it carries; this is how a route shows
+   * how much it folded into one.
+   */
+  addStatements(count: number): void {
+    this.d1Statements += Math.max(0, Math.floor(count));
+  }
+
+  /**
+   * Times `run` as the phase `name` (lowercase letters and digits), kept
+   * apart from the segments; a phase run twice adds up. Recorded even when
+   * `run` throws.
+   */
+  async phase<T>(name: string, run: () => Promise<T>): Promise<T> {
+    const startedAt = this.now();
+    try {
+      return await run();
+    } finally {
+      if (PHASE_NAME.test(name)) {
+        this.phases.set(
+          name,
+          (this.phases.get(name) ?? 0) + Math.max(0, this.now() - startedAt),
+        );
+      }
+    }
+  }
+
   totalMs(): number {
     return this.now() - this.startedAt;
   }
@@ -140,12 +178,16 @@ export class TimingCollector {
       if (!segment) continue;
       const desc =
         name === "d1"
-          ? `${segment.count} ${segment.count === 1 ? "query" : "queries"}`
+          ? `${segment.count} ${segment.count === 1 ? "query" : "queries"}` +
+            (this.d1Statements > 0 ? `, ${this.d1Statements} statements` : "")
           : segment.desc;
       parts.push(
         `${name};dur=${round(this.durationOf(segment))}` +
           (desc ? `;desc="${desc}"` : ""),
       );
+    }
+    for (const [name, durationMs] of this.phases) {
+      parts.push(`${name};dur=${round(durationMs)}`);
     }
     if (options.total !== false) {
       parts.push(`total;dur=${round(this.totalMs())}`);
@@ -160,8 +202,13 @@ export class TimingCollector {
       const segment = this.segments.get(name);
       if (!segment) continue;
       out[`${name}Ms`] = round(this.durationOf(segment));
-      if (name === "d1") out.d1Count = segment.count;
-      else if (segment.desc) out[`${name}Cache`] = segment.desc;
+      if (name === "d1") {
+        out.d1Count = segment.count;
+        if (this.d1Statements > 0) out.d1Statements = this.d1Statements;
+      } else if (segment.desc) out[`${name}Cache`] = segment.desc;
+    }
+    for (const [name, durationMs] of this.phases) {
+      out[`${name}Ms`] = round(durationMs);
     }
     out.totalMs = round(this.totalMs());
     return out;

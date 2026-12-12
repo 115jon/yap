@@ -557,6 +557,14 @@ describe("GET /api/bootstrap in two round trips", () => {
     }
   });
 
+  it("times the two round trips as boot1 and boot2 in Server-Timing", async () => {
+    const { res } = await boot();
+
+    expect(res.headers.get("server-timing")).toMatch(
+      /boot1;dur=[\d.]+, boot2;dur=[\d.]+, total;dur=/,
+    );
+  });
+
   it("answers each server's tree with the hidden channel left out", async () => {
     const { body } = await boot();
 

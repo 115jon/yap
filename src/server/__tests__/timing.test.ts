@@ -94,6 +94,57 @@ describe("TimingCollector", () => {
     });
   });
 
+  it("counts the statements of batches beside the queries, and times phases apart", async () => {
+    let now = 0;
+    const timing = new TimingCollector(() => now);
+
+    await timing.phase("boot1", async () => {
+      const end = timing.begin("d1");
+      now += 12;
+      end();
+    });
+    timing.addStatements(30);
+    await timing.phase("boot2", async () => {
+      const end = timing.begin("d1");
+      now += 4;
+      end();
+    });
+    timing.addStatements(3);
+    now += 1;
+
+    expect(timing.header()).toBe(
+      'd1;dur=16;desc="2 queries, 33 statements", boot1;dur=12, boot2;dur=4, total;dur=17',
+    );
+    expect(timing.fields()).toEqual({
+      d1Ms: 16,
+      d1Count: 2,
+      d1Statements: 33,
+      boot1Ms: 12,
+      boot2Ms: 4,
+      totalMs: 17,
+    });
+  });
+
+  it("adds up a phase run twice, records one that throws, and drops a name that is no token", async () => {
+    let now = 0;
+    const timing = new TimingCollector(() => now);
+
+    await timing.phase("step", async () => {
+      now += 5;
+    });
+    await expect(
+      timing.phase("step", async () => {
+        now += 2;
+        throw new Error("boom");
+      }),
+    ).rejects.toThrow("boom");
+    await timing.phase('bad", x', async () => {
+      now += 1;
+    });
+
+    expect(timing.header()).toBe("step;dur=7, total;dur=8");
+  });
+
   it("records a call that throws", async () => {
     const timing = new TimingCollector();
 
