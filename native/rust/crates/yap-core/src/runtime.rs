@@ -310,6 +310,9 @@ pub struct Runner {
     /// each sign-in and sign-out.
     bootstrap_unsupported: Arc<Unsupported>,
     gateway: Option<GatewayHandle>,
+    /// A gateway ticket asked for ahead of the connect (a cold launch), with
+    /// the session it is for.
+    ticket_prefetch: Option<(Token, crate::api::TicketPrefetch)>,
     calls: HashMap<CallId, UnboundedSender<VoiceCommand>>,
     /// The running device sign-in, and what wakes its poll early.
     sign_in: Option<(JoinHandle<()>, Arc<Notify>)>,
@@ -376,6 +379,7 @@ impl Runner {
             http_slots: Arc::new(Semaphore::new(MAX_HTTP_IN_FLIGHT)),
             bootstrap_unsupported: Arc::new(Unsupported::default()),
             gateway: None,
+            ticket_prefetch: None,
             calls: HashMap::new(),
             sign_in: None,
             sign_out_requests: Vec::new(),
@@ -502,6 +506,7 @@ impl Runner {
             Effect::CancelUpload(_)
             | Effect::GatewaySend(_)
             | Effect::GatewayDisconnect
+            | Effect::PrefetchGatewayTicket { .. }
             | Effect::StoreToken(_)
             | Effect::ClearToken
             | Effect::Revoke(_)
@@ -669,7 +674,17 @@ impl Runner {
                 user_id,
             } => {
                 self.disconnect_gateway();
-                let api = Api::new(self.http.clone(), token);
+                let mut api = Api::new(self.http.clone(), token.clone());
+                // The ticket asked for with `me` is single use: only this
+                // session's is handed on (the `Api` drops it if it is stale
+                // by the time the first attempt asks).
+                if let Some((for_token, prefetch)) = self.ticket_prefetch.take() {
+                    if for_token == token {
+                        api = api.with_first_ticket(prefetch);
+                    } else {
+                        prefetch.abort();
+                    }
+                }
                 let events = GatewayEvents {
                     session,
                     inbox: self.inbox.clone(),
@@ -682,7 +697,15 @@ impl Runner {
                     let _ = gateway.outgoing.send(frame.encode());
                 }
             }
-            Effect::GatewayDisconnect => self.disconnect_gateway(),
+            Effect::PrefetchGatewayTicket { token } => {
+                self.drop_ticket_prefetch();
+                let prefetch = Api::new(self.http.clone(), token.clone()).prefetch_gateway_ticket();
+                self.ticket_prefetch = Some((token, prefetch));
+            }
+            Effect::GatewayDisconnect => {
+                self.disconnect_gateway();
+                self.drop_ticket_prefetch();
+            }
             Effect::LoadToken => self.keyring(KeyringOp::Load),
             Effect::LoadSnapshot => self.load_snapshot(),
             Effect::LoadCatalog => {
@@ -735,6 +758,7 @@ impl Runner {
                 self.keyring(KeyringOp::Store(token));
             }
             Effect::ClearToken => {
+                self.drop_ticket_prefetch();
                 self.bootstrap_unsupported.reset();
                 self.keyring(KeyringOp::Clear);
             }
@@ -1102,6 +1126,12 @@ impl Runner {
     fn disconnect_gateway(&mut self) {
         if let Some(gateway) = self.gateway.take() {
             gateway.task.abort();
+        }
+    }
+
+    fn drop_ticket_prefetch(&mut self) {
+        if let Some((_, prefetch)) = self.ticket_prefetch.take() {
+            prefetch.abort();
         }
     }
 

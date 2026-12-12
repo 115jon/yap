@@ -283,12 +283,64 @@ pub fn http_client() -> reqwest::Result<Client> {
 pub struct Api {
     http: Client,
     token: Token,
+    /// A ticket asked for ahead of the first connection attempt; the first
+    /// [`Api::gateway_ticket`] of any clone takes it.
+    first_ticket: Arc<std::sync::Mutex<Option<TicketPrefetch>>>,
+}
+
+/// How long a ticket asked for ahead of the gateway is used, counted from
+/// the request (a ticket is valid for 60 s; a later attempt asks for its own).
+#[cfg(feature = "runtime")]
+pub const TICKET_PREFETCH_FRESH: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// A gateway ticket request already under way ([`Api::prefetch_gateway_ticket`]),
+/// with when it was asked.
+#[cfg(feature = "runtime")]
+pub struct TicketPrefetch {
+    at: std::time::Instant,
+    fetch: tokio::task::JoinHandle<Result<String, ApiError>>,
+}
+
+#[cfg(feature = "runtime")]
+impl TicketPrefetch {
+    pub fn new(
+        fetch: tokio::task::JoinHandle<Result<String, ApiError>>,
+        at: std::time::Instant,
+    ) -> Self {
+        Self { at, fetch }
+    }
+
+    pub fn abort(&self) {
+        self.fetch.abort();
+    }
 }
 
 #[cfg(feature = "runtime")]
 impl Api {
     pub fn new(http: Client, token: Token) -> Self {
-        Self { http, token }
+        Self {
+            http,
+            token,
+            first_ticket: Arc::default(),
+        }
+    }
+
+    /// Starts a gateway ticket request now; hand it to the `Api` that will
+    /// open the gateway ([`Api::with_first_ticket`]).
+    pub fn prefetch_gateway_ticket(&self) -> TicketPrefetch {
+        let api = self.clone();
+        let fetch = tokio::spawn(async move { api.gateway_ticket().await });
+        TicketPrefetch::new(fetch, std::time::Instant::now())
+    }
+
+    /// This `Api`, whose first gateway ticket is the one `fetch` is getting.
+    #[must_use]
+    pub fn with_first_ticket(self, prefetch: TicketPrefetch) -> Self {
+        *self
+            .first_ticket
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(prefetch);
+        self
     }
 
     fn request(&self, method: Method, path: &str) -> RequestBuilder {
@@ -615,6 +667,24 @@ impl Api {
     /// stays on `socket-ticket` with the `global` audience; the call sockets
     /// get theirs from `POST /api/voice/admission` (`realtime/ADMISSION.md`).
     pub async fn gateway_ticket(&self) -> Result<String, ApiError> {
+        let first = self
+            .first_ticket
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(prefetch) = first {
+            // Judged when it is used, not when it was handed over: a first
+            // attempt that waited (a slow `me`, a backoff) may hold a ticket
+            // the server no longer takes.
+            if prefetch.at.elapsed() >= TICKET_PREFETCH_FRESH {
+                prefetch.abort();
+            } else if let Ok(Ok(ticket)) = prefetch.fetch.await {
+                // A failed prefetch asks again below, so errors keep their
+                // one path (the pending-deletion and 401 handling of the
+                // caller).
+                return Ok(ticket);
+            }
+        }
         let body = self
             .post(
                 "/api/voice/socket-ticket",
@@ -702,7 +772,9 @@ mod tests {
         assert!(!ApiError::Unauthorized.is_bootstrap_unsupported());
         assert!(!ApiError::Network("dns error".into()).is_bootstrap_unsupported());
         // A body that does not decode is a bad answer, not a missing route.
-        assert!(!ApiError::Decode("bootstrap: not a JSON object".into()).is_bootstrap_unsupported());
+        assert!(
+            !ApiError::Decode("bootstrap: not a JSON object".into()).is_bootstrap_unsupported()
+        );
     }
 
     const API: &str = "https://api.test";

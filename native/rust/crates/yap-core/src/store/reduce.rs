@@ -2210,6 +2210,13 @@ impl State {
         // one session check); without it, independent requests overlap.
         self.begin_bootstrap(fx, None, None);
         self.pending.me = self.http(fx, ApiRequest::Me);
+        // The gateway waits for `me` (it needs the account), but its ticket
+        // does not.
+        if let Some(session) = &self.session {
+            fx.push(Effect::PrefetchGatewayTicket {
+                token: session.token.clone(),
+            });
+        }
         self.pending.servers = self.http(fx, ApiRequest::Servers);
     }
 
