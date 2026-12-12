@@ -1,3 +1,5 @@
+import { hydrateRoot } from "react-dom/client";
+
 import { afterLoadIdle } from "@/lib/idle";
 
 async function bootstrap() {
@@ -13,10 +15,7 @@ async function bootstrap() {
     scan({ enabled: true });
   }
 
-  const [{ StartClient }, { hydrateRoot }] = await Promise.all([
-    import("@tanstack/react-start/client"),
-    import("react-dom/client"),
-  ]);
+  const { StartClient } = await import("@tanstack/react-start/client");
 
   hydrateRoot(document, <StartClient />);
 
