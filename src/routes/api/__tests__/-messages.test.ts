@@ -29,6 +29,7 @@ const mocks = vi.hoisted(() => ({
   recordMessagePostprocessingJob: vi.fn(),
   scheduleMessagePostprocessing: vi.fn(),
   scheduleR2Cleanup: vi.fn(),
+  scheduleSearchIndex: vi.fn(),
   scheduleMessageSent: vi.fn(),
 }));
 
@@ -81,6 +82,7 @@ vi.mock("@/lib/background-tasks", () => ({
   recordMessagePostprocessingJob: mocks.recordMessagePostprocessingJob,
   scheduleMessagePostprocessing: mocks.scheduleMessagePostprocessing,
   scheduleR2Cleanup: mocks.scheduleR2Cleanup,
+  scheduleSearchIndex: mocks.scheduleSearchIndex,
 }));
 
 vi.mock("@/services/message.service", async (importOriginal) => {
@@ -153,6 +155,7 @@ describe("message send round trips", () => {
     mocks.hasPermission.mockReset();
     mocks.hasPermission.mockReturnValue(true);
     mocks.scheduleMessagePostprocessing.mockReset();
+    mocks.scheduleSearchIndex.mockReset();
     mocks.waitUntil.mockReset();
     mocks.requireAuth.mockResolvedValue({ userId: "user-1" });
     mocks.getDB.mockReturnValue({});
@@ -596,6 +599,11 @@ describe("message history GET limit", () => {
       },
     ]);
     expect(vi.mocked(createMessage)).toHaveBeenCalledOnce();
+    expect(mocks.scheduleSearchIndex).toHaveBeenCalledWith(
+      {},
+      "message-1",
+      mocks.waitUntil,
+    );
     expect(order).toEqual(["broadcast", "schedule"]);
     // The sender's message count, off the critical path; no offset sent,
     // so Night owl reads UTC.
@@ -648,6 +656,11 @@ describe("message history GET limit", () => {
         notify: false,
       },
     ]);
+    expect(mocks.scheduleSearchIndex).toHaveBeenCalledWith(
+      {},
+      "message-1",
+      mocks.waitUntil,
+    );
     expect(order).toEqual(["broadcast", "schedule"]);
   });
 
@@ -734,6 +747,11 @@ describe("message history GET limit", () => {
     });
 
     expect(response.status).toBe(200);
+    expect(mocks.scheduleSearchIndex).toHaveBeenCalledWith(
+      {},
+      "message-1",
+      mocks.waitUntil,
+    );
     expect(bucket.delete).toHaveBeenCalledWith(fileKey);
     expect(mocks.recordR2CleanupFailure).toHaveBeenCalledWith(
       {},
@@ -998,6 +1016,11 @@ describe("message history GET limit", () => {
       const response = await patchEmbeds([]);
       expect(response.status).toBe(200);
       expect(writes[0]?.[0]).toBe("[]");
+      expect(mocks.scheduleSearchIndex).toHaveBeenCalledWith(
+        {},
+        "message-1",
+        mocks.waitUntil,
+      );
     });
 
     it("keeps the stored copy of a preview the client still shows", async () => {

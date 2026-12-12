@@ -157,6 +157,7 @@ import {
 import {
   scheduleMessagePostprocessing,
   scheduleR2Cleanup,
+  scheduleSearchIndex,
   type BackgroundTaskEnvelope,
 } from "../src/lib/background-tasks";
 import { recordR2CleanupFailure } from "../src/services/r2-cleanup.service";
@@ -208,6 +209,9 @@ interface Env {
   BUCKET: R2Bucket;
   CACHE: KVNamespace;
   BACKGROUND_TASKS?: Queue<BackgroundTaskEnvelope>;
+  PG?: Hyperdrive;
+  POSTGRES_ENABLED?: string;
+  POSTGRES_DEV?: string;
   DEBUG?: string;
   VOICE_ROOM?: DurableObjectNamespace;
   /** This class's own namespace: rooms push rosters to the global gateway. */
@@ -5906,6 +5910,9 @@ export class MeetingRoom extends DurableObject<Env> {
     // Night owl reads the time zone the Worker stamped at upgrade. A repeat
     // is not a new message, so it is not counted.
     if (!earlier) {
+      scheduleSearchIndex(this.env, messageId, (promise) =>
+        this.ctx.waitUntil(promise),
+      );
       this.ctx.waitUntil(
         recordMessageSent(
           this.env.DB,
@@ -6093,6 +6100,9 @@ export class MeetingRoom extends DurableObject<Env> {
       return;
     }
 
+    scheduleSearchIndex(this.env, d.message_id, (promise) =>
+      this.ctx.waitUntil(promise),
+    );
     const postprocessingTask = {
       messageId: d.message_id,
       channelId: messageRow.channel_id,
@@ -6216,6 +6226,9 @@ export class MeetingRoom extends DurableObject<Env> {
       log.error("Failed to delete message:", err);
       return;
     }
+    scheduleSearchIndex(this.env, d.message_id, (promise) =>
+      this.ctx.waitUntil(promise),
+    );
 
     for (const fileKey of attachmentKeys) {
       try {
@@ -7233,6 +7246,9 @@ export class MeetingRoom extends DurableObject<Env> {
         channelId,
         crypto.randomUUID(),
         record,
+      );
+      scheduleSearchIndex(this.env, message.id, (promise) =>
+        this.ctx.waitUntil(promise),
       );
       const dispatch = {
         op: Op.Dispatch,

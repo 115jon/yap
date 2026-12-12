@@ -329,10 +329,22 @@ describe("deleteServer", () => {
         { file_key: "attachments/channel-2/sound-2/boop.ogg" },
       ],
     });
+    db.mockQuery(/SELECT id FROM channels WHERE server_id/, {
+      results: [{ id: "channel-1" }, { id: "channel-2" }],
+    });
 
     const result = await deleteServer(db as any, SERVER_ID, USER_ID);
 
     db.assertCalledWith("DELETE FROM servers WHERE id", [SERVER_ID]);
+    // The channel ids are read before the cascade removes them.
+    db.assertCalledWith("SELECT id FROM channels WHERE server_id", [SERVER_ID]);
+    const sqls = db.calls.map((call) => call.sql);
+    expect(
+      sqls.findIndex((sql) => sql.includes("SELECT id FROM channels")),
+    ).toBeLessThan(
+      sqls.findIndex((sql) => sql.includes("DELETE FROM servers")),
+    );
+    expect(result.channelIds).toEqual(["channel-1", "channel-2"]);
     // Soundboard files are looked up by server, directly and through messages.
     db.assertCalledWith("SELECT file_key FROM attachments", [
       SERVER_ID,

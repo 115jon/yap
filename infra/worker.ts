@@ -6,7 +6,8 @@ import * as Option from "effect/Option";
 import type * as Redacted from "effect/Redacted";
 
 import type { YapData } from "./data.ts";
-import { stageDomain } from "./stages.ts";
+import { POSTGRES_STACK, POSTGRES_STAGE } from "./postgres.ts";
+import { MOBILE_DEV_STAGE, PROD_STAGE, stageDomain } from "./stages.ts";
 
 type Data = Effect.Success<typeof YapData>;
 
@@ -62,6 +63,7 @@ export const SECRET_NAMES = [
   "MEDIA_PROXY_SECRET",
   "RALPH_AUTH_WEBHOOK_SECRET",
   "REALTIME_TICKET_SECRET",
+  "SEARCH_ADMIN_USER_IDS",
   "TURN_TOKEN_SECRET",
 ] as const;
 
@@ -99,12 +101,37 @@ const placementRegion = Config.option(
   Config.NonEmptyString("YAP_PLACEMENT_REGION"),
 );
 
+/**
+ * Message search runs against Postgres (via Hyperdrive) as a trial: the
+ * flag turns every Postgres call off. Only "true" or "1" enable it, so the
+ * default is an explicit "true". With no `PG` binding (every stage but the
+ * two below) nothing connects whatever the flag says.
+ */
+const postgresEnabledFlag = Config.String("POSTGRES_ENABLED").pipe(
+  Config.withDefault("true"),
+);
+
+/** Stages that bind the shared Postgres Hyperdrive config. */
+const POSTGRES_STAGES: readonly string[] = [PROD_STAGE, MOBILE_DEV_STAGE];
+
+/**
+ * The Hyperdrive config is owned by the Postgres stack (postgres.ts) and
+ * bound here by reference, so this stack never creates or changes it.
+ */
+
 /** The Yap Worker: TanStack Start built by Vite, with its Durable Objects. */
 export const YapWorker = (data: Data) =>
   Effect.gen(function* () {
     const { stage } = yield* Alchemy.Stack;
     const secrets = yield* presentSecrets.pipe(Effect.orDie);
     const region = yield* placementRegion.pipe(Effect.orDie);
+    const postgresEnabled = yield* postgresEnabledFlag.pipe(Effect.orDie);
+    const pg = POSTGRES_STAGES.includes(stage)
+      ? yield* Cloudflare.Hyperdrive.Connection.ref("PostgresFresh", {
+          stack: POSTGRES_STACK,
+          stage: POSTGRES_STAGE,
+        })
+      : undefined;
     const web = yield* Cloudflare.Website.Vite("Web", {
       main: "custom-server-entry.ts",
       compatibility: COMPATIBILITY,
@@ -115,6 +142,8 @@ export const YapWorker = (data: Data) =>
         CACHE: data.cache,
         BUCKET: data.bucket,
         BACKGROUND_TASKS: data.backgroundTasks,
+        POSTGRES_ENABLED: postgresEnabled,
+        ...(pg ? { PG: pg } : {}),
         // Binding names and classes match wrangler.toml, which is what lets
         // adoption reuse the live namespaces.
         MEETING_ROOM: Cloudflare.DurableObject("MeetingRoom", {

@@ -31,6 +31,7 @@ assets = { binding = "ASSETS" }
 #   wrangler secret put FCM_SERVICE_ACCOUNT < fcm-service-account.json  # mobile push; unset = off
 #   wrangler secret put EGRESS_PROXY_SECRET  # signs TikTok lookups sent via egress.115jon.com; unset = direct only
 #   wrangler secret put MEDIA_PROXY_SECRET  # optional: signs /api/proxy-media URLs; unset = derived from REALTIME_TICKET_SECRET
+#   wrangler secret put SEARCH_ADMIN_USER_IDS  # Kova user ids (comma separated) that may use /api/admin/search/backfill; unset = nobody
 
 [vars]
 CALLS_APP_ID = "19e070aa92dd233340bfb829a1ffd742"
@@ -42,6 +43,12 @@ VITE_KOVA_AUTH_PUBLISHABLE_KEY = "pk_live_yl2Z9ssEwlWuOYHVRWozk9WThozu4nFP3QAhCW
 # separated). The catalog refresh moved to the admin console (yap-admin).
 COLLECTIBLES_ADMIN_USER_IDS = "DADtHxPYMksiibowh0LmZFu8TWT5DI9b"
 REALTIME_ALLOWED_ORIGINS = "https://yap.115jon.com,http://localhost:5173"
+# Message search uses Postgres (the PG Hyperdrive binding below) as a trial.
+# Only "true" or "1" turns Postgres on; unset or anything else is off, and
+# search stays on D1. Local dev builds additionally need POSTGRES_DEV=1 (put
+# it in .dev.vars) and a real database behind the placeholder binding below;
+# without it local dev never connects.
+POSTGRES_ENABLED = "true"
 
 # ── Durable Objects ──────────────────────────────────────────────────────
 
@@ -113,6 +120,15 @@ id = "0ee41653bb684978af83430e53623019"
 binding = "BUCKET"
 bucket_name = "ralph-chat-attachments"
 
+# ── Postgres (message search index) ──────────────────────────────────────
+# D1 stays the source of truth; Postgres holds a derived search index only.
+# `localConnectionString` is for `wrangler dev` / vite dev, never deployed.
+
+[[hyperdrive]]
+binding = "PG"
+id = "d241ef4a7fca4272b2f6706601e79c92"
+localConnectionString = "postgres://yap:yap@localhost:5432/yap"
+
 # ── Image transformer ────────────────────────────────────────────────
 # Scaled previews of attachments (`?w=` on /api/attachments, see
 # src/lib/attachment-thumbnail.ts). Optional in code: without the binding
@@ -155,6 +171,8 @@ VITE_KOVA_AUTH_PUBLISHABLE_KEY = "pk_live_yl2Z9ssEwlWuOYHVRWozk9WThozu4nFP3QAhCW
 COLLECTIBLES_ADMIN_USER_IDS = "DADtHxPYMksiibowh0LmZFu8TWT5DI9b"
 # The Preview's own origin is always allowed; the production origin is not.
 REALTIME_ALLOWED_ORIGINS = "http://localhost:5173"
+# No PG binding in a Preview: search stays on D1.
+POSTGRES_ENABLED = "false"
 
 [[previews.durable_objects.bindings]]
 name = "MEETING_ROOM"

@@ -7,16 +7,26 @@ const mocks = vi.hoisted(() => ({
   executeInvalidation: vi.fn(),
   getBucket: vi.fn(),
   getDB: vi.fn(),
+  getEnv: vi.fn(),
   recordR2CleanupFailure: vi.fn(),
   requireAuth: vi.fn(),
   retryR2Cleanup: vi.fn(),
+  scheduleSearchPurge: vi.fn(),
+  waitUntil: vi.fn(),
 }));
 
 vi.mock("@/lib/api-helpers", () => ({
   apiSuccess: mocks.apiSuccess,
   getBucket: mocks.getBucket,
   getDB: mocks.getDB,
+  getEnv: mocks.getEnv,
   requireAuth: mocks.requireAuth,
+}));
+
+vi.mock("cloudflare:workers", () => ({ waitUntil: mocks.waitUntil }));
+
+vi.mock("@/lib/background-tasks", () => ({
+  scheduleSearchPurge: mocks.scheduleSearchPurge,
 }));
 
 vi.mock("@/services/server.service", () => ({
@@ -45,17 +55,39 @@ describe("server deletion cleanup", () => {
     mocks.executeInvalidation.mockReset();
     mocks.getBucket.mockReset();
     mocks.getDB.mockReset();
+    mocks.getEnv.mockReset();
+    mocks.scheduleSearchPurge.mockReset();
     mocks.recordR2CleanupFailure.mockReset();
     mocks.requireAuth.mockReset();
     mocks.retryR2Cleanup.mockReset();
     mocks.requireAuth.mockResolvedValue({ userId: "owner-1" });
     mocks.getDB.mockReturnValue({});
+    mocks.getEnv.mockReturnValue({ name: "env" });
     mocks.retryR2Cleanup.mockResolvedValue(undefined);
     mocks.deleteServer.mockResolvedValue({
       soundboardFileKeys: ["attachments/channel-1/sound-1/file.mp3"],
       cacheKeysToInvalidate: [],
       broadcasts: [],
+      channelIds: ["channel-1", "channel-2"],
     });
+  });
+
+  it("queues a search index purge for the deleted channels", async () => {
+    mocks.getBucket.mockReturnValue({ delete: vi.fn() });
+
+    const response = await DELETE({
+      request: new Request("https://meet.test/api/servers/server-1/settings", {
+        method: "DELETE",
+      }),
+      params: { id: "server-1" },
+    });
+
+    expect(response.status).toBe(200);
+    expect(mocks.scheduleSearchPurge).toHaveBeenCalledWith(
+      { name: "env" },
+      ["channel-1", "channel-2"],
+      mocks.waitUntil,
+    );
   });
 
   it("queues a server sound key when deletion fails after the D1 cascade", async () => {

@@ -8,11 +8,14 @@ const mocks = vi.hoisted(() => ({
   searchMessages: vi.fn(),
 }));
 
+vi.mock("cloudflare:workers", () => ({ waitUntil: vi.fn() }));
+
 vi.mock("@/lib/api-helpers", () => ({
   apiError: (message: string, status: number) =>
     Response.json({ error: message }, { status }),
   apiSuccess: (data: unknown, status = 200) => Response.json(data, { status }),
   getDB: mocks.getDB,
+  getEnv: () => ({}),
   requireAuth: mocks.requireAuth,
 }));
 
@@ -123,7 +126,8 @@ describe("GET /api/channels/:id/search", () => {
       params: { id: "dm-1" },
     });
     expect(res.status).toBe(200);
-    const [, scope, query] = mocks.searchMessages.mock.calls[0]!;
+    const [, scope, query, options] = mocks.searchMessages.mock.calls[0]!;
+    expect(options.textSearch).toBeTypeOf("function");
     expect(scope).toEqual({ serverId: null, channelIds: ["dm-1"] });
     expect(query.channelIds).toEqual([]);
     expect(query.text).toBe("lunch");

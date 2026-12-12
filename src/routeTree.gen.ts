@@ -79,6 +79,7 @@ import { Route as ApiAvatarsSplatRouteImport } from './routes/api/avatars/$'
 import { Route as ApiAuthSyncRouteImport } from './routes/api/auth/sync'
 import { Route as ApiAttachmentsSplatRouteImport } from './routes/api/attachments/$'
 import { Route as ApiAdminBadgesRouteImport } from './routes/api/admin/badges'
+import { Route as ApiAdminSearchBackfillRouteImport } from './routes/api/admin/search/backfill'
 import { Route as ApiAccountDeletionRouteImport } from './routes/api/account/deletion'
 import { Route as ApiInvitesCodeIndexRouteImport } from './routes/api/invites/$code/index'
 import { Route as ApiUsersIdWishlistRouteImport } from './routes/api/users/$id/wishlist'
@@ -495,6 +496,11 @@ const ApiAdminBadgesRoute = ApiAdminBadgesRouteImport.update({
   path: '/api/admin/badges',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiAdminSearchBackfillRoute = ApiAdminSearchBackfillRouteImport.update({
+  id: '/api/admin/search/backfill',
+  path: '/api/admin/search/backfill',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiAccountDeletionRoute = ApiAccountDeletionRouteImport.update({
   id: '/api/account/deletion',
   path: '/api/account/deletion',
@@ -867,6 +873,7 @@ export interface FileRoutesByFullPath {
   '/share/$token': typeof ShareTokenRoute
   '/api/account/deletion': typeof ApiAccountDeletionRoute
   '/api/admin/badges': typeof ApiAdminBadgesRoute
+  '/api/admin/search/backfill': typeof ApiAdminSearchBackfillRoute
   '/api/attachments/$': typeof ApiAttachmentsSplatRoute
   '/api/auth/sync': typeof ApiAuthSyncRoute
   '/api/avatars/$': typeof ApiAvatarsSplatRoute
@@ -1001,6 +1008,7 @@ export interface FileRoutesByTo {
   '/share/$token': typeof ShareTokenRoute
   '/api/account/deletion': typeof ApiAccountDeletionRoute
   '/api/admin/badges': typeof ApiAdminBadgesRoute
+  '/api/admin/search/backfill': typeof ApiAdminSearchBackfillRoute
   '/api/attachments/$': typeof ApiAttachmentsSplatRoute
   '/api/auth/sync': typeof ApiAuthSyncRoute
   '/api/avatars/$': typeof ApiAvatarsSplatRoute
@@ -1136,6 +1144,7 @@ export interface FileRoutesById {
   '/share/$token': typeof ShareTokenRoute
   '/api/account/deletion': typeof ApiAccountDeletionRoute
   '/api/admin/badges': typeof ApiAdminBadgesRoute
+  '/api/admin/search/backfill': typeof ApiAdminSearchBackfillRoute
   '/api/attachments/$': typeof ApiAttachmentsSplatRoute
   '/api/auth/sync': typeof ApiAuthSyncRoute
   '/api/avatars/$': typeof ApiAvatarsSplatRoute
@@ -1272,6 +1281,7 @@ export interface FileRouteTypes {
     | '/share/$token'
     | '/api/account/deletion'
     | '/api/admin/badges'
+    | '/api/admin/search/backfill'
     | '/api/attachments/$'
     | '/api/auth/sync'
     | '/api/avatars/$'
@@ -1406,6 +1416,7 @@ export interface FileRouteTypes {
     | '/share/$token'
     | '/api/account/deletion'
     | '/api/admin/badges'
+    | '/api/admin/search/backfill'
     | '/api/attachments/$'
     | '/api/auth/sync'
     | '/api/avatars/$'
@@ -1540,6 +1551,7 @@ export interface FileRouteTypes {
     | '/share/$token'
     | '/api/account/deletion'
     | '/api/admin/badges'
+    | '/api/admin/search/backfill'
     | '/api/attachments/$'
     | '/api/auth/sync'
     | '/api/avatars/$'
@@ -1674,6 +1686,7 @@ export interface RootRouteChildren {
   ShareTokenRoute: typeof ShareTokenRoute
   ApiAccountDeletionRoute: typeof ApiAccountDeletionRoute
   ApiAdminBadgesRoute: typeof ApiAdminBadgesRoute
+  ApiAdminSearchBackfillRoute: typeof ApiAdminSearchBackfillRoute
   ApiAttachmentsSplatRoute: typeof ApiAttachmentsSplatRoute
   ApiAuthSyncRoute: typeof ApiAuthSyncRoute
   ApiAvatarsSplatRoute: typeof ApiAvatarsSplatRoute
@@ -2209,6 +2222,13 @@ declare module '@tanstack/react-router' {
       path: '/api/admin/badges'
       fullPath: '/api/admin/badges'
       preLoaderRoute: typeof ApiAdminBadgesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/admin/search/backfill': {
+      id: '/api/admin/search/backfill'
+      path: '/api/admin/search/backfill'
+      fullPath: '/api/admin/search/backfill'
+      preLoaderRoute: typeof ApiAdminSearchBackfillRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/account/deletion': {
@@ -3043,6 +3063,7 @@ const rootRouteChildren: RootRouteChildren = {
   ShareTokenRoute: ShareTokenRoute,
   ApiAccountDeletionRoute: ApiAccountDeletionRoute,
   ApiAdminBadgesRoute: ApiAdminBadgesRoute,
+  ApiAdminSearchBackfillRoute: ApiAdminSearchBackfillRoute,
   ApiAttachmentsSplatRoute: ApiAttachmentsSplatRoute,
   ApiAuthSyncRoute: ApiAuthSyncRoute,
   ApiAvatarsSplatRoute: ApiAvatarsSplatRoute,

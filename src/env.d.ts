@@ -24,6 +24,17 @@ declare global {
     VOICE_ROOM: DurableObjectNamespace;
     RATE_LIMITER: DurableObjectNamespace;
     BACKGROUND_TASKS?: Queue<BackgroundTaskEnvelope>;
+    /**
+     * Hyperdrive to Postgres, which holds the message search index (derived
+     * from D1). Unbound in Previews; local dev binds a placeholder.
+     */
+    PG?: Hyperdrive;
+    /** Only "true" or "1" turns Postgres on. Unset = off. */
+    POSTGRES_ENABLED?: string;
+    /** Dev builds also need "1" here before Postgres is used. */
+    POSTGRES_DEV?: string;
+    /** Admin user ids ("id1, id2"): /api/admin/search/backfill. */
+    SEARCH_ADMIN_USER_IDS?: string;
     INSTAGRAM_SESSIONID?: string;
     INSTAGRAM_CSRFTOKEN?: string;
     INSTAGRAM_DS_USER_ID?: string;

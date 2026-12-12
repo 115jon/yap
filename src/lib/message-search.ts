@@ -15,7 +15,7 @@
  *   after    ISO instant, inclusive
  *   pinned   true | false
  *   sort     newest | oldest | relevant
- *   limit    1..50, offset >= 0
+ *   limit    1..50, offset 0..10000
  */
 
 const SEARCH_FILTER_KEYS = [
@@ -45,6 +45,8 @@ export type SearchSort = (typeof SEARCH_SORTS)[number];
 
 const SEARCH_PAGE_SIZE = 25;
 const SEARCH_MAX_LIMIT = 50;
+/** Deepest page a search can ask for: a deep OFFSET still scans every skipped row. */
+export const MAX_SEARCH_OFFSET = 10_000;
 const SEARCH_MIN_TEXT = 2;
 const SEARCH_MAX_TEXT = 200;
 const SEARCH_MAX_IDS = 10;
@@ -604,7 +606,9 @@ export function parseSearchParams(params: URLSearchParams): ParsedSearchParams {
       limit: Number.isFinite(limitRaw)
         ? Math.min(Math.max(limitRaw, 1), SEARCH_MAX_LIMIT)
         : SEARCH_PAGE_SIZE,
-      offset: Number.isFinite(offsetRaw) ? Math.max(offsetRaw, 0) : 0,
+      offset: Number.isFinite(offsetRaw)
+        ? Math.min(Math.max(offsetRaw, 0), MAX_SEARCH_OFFSET)
+        : 0,
     },
   };
 }
