@@ -1,26 +1,9 @@
-import CommandMenu from "@/components/CommandMenu";
-import { ChatGateway } from "@/components/chat/ChatGateway";
-import ChatPageClient from "@/components/chat/ChatPageClient";
-import { ConnectionReturn } from "@/components/chat/ConnectionReturn";
-import { ConnectionOverlay } from "@/components/chat/ConnectionOverlay";
-import { ImageViewerModal } from "@/components/chat/ImageViewerModal";
-import { PendingDeletionGate } from "@/components/chat/PendingDeletionGate";
-import { SettingsHost } from "@/components/chat/SettingsHost";
-import {
-  getStoredKovaAuthSessionToken,
-  setStoredKovaAuthSessionToken,
-} from "@/lib/desktop-auth";
-import { useAuthCodeExchangePending } from "@/lib/auth-code-exchange";
+import { ChatLayout } from "@/components/chat/ChatLayout";
+import { SplashScreen } from "@/components/SplashScreen";
+import { getStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
 import { primeMediaGrant } from "@/lib/media-grant";
-import { useAuth } from "@kova/react";
-import {
-  createFileRoute,
-  Navigate,
-  redirect,
-  useNavigate,
-} from "@tanstack/react-router";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 import { createServerFn } from "@tanstack/react-start";
-import { useEffect, useState } from "react";
 
 const authGuard = createServerFn().handler(async () => {
   const { auth } = await import("@/lib/kova-auth-server");
@@ -47,19 +30,14 @@ function buildRedirectUrl(location: {
   return `${location.pathname}${search}${hash}`;
 }
 
-function buildPostAuthCallbackUrl(): string {
-  if (typeof window === "undefined") return "/chat";
-
-  const url = new URL(window.location.href);
-  url.searchParams.delete("kova_auth_code");
-  url.searchParams.delete("ralph_auth_code");
-  url.searchParams.delete("code");
-
-  return `${url.pathname}${url.search}${url.hash}`;
-}
-
 export const Route = createFileRoute("/chat")({
-  component: ChatLayout,
+  // The signed-in shell needs the browser (gateway socket, local token,
+  // WebGL, workers), so the server runs only beforeLoad and sends the
+  // splash; the shell renders after hydration. See vite.config.ts for the
+  // modules this keeps out of the Worker bundle.
+  ssr: "data-only",
+  pendingComponent: SplashScreen,
+  component: ChatRoute,
   beforeLoad: async ({ location }) => {
     const search = location.search as Record<string, unknown>;
     const hasAuthTransferCode =
@@ -95,78 +73,7 @@ export const Route = createFileRoute("/chat")({
   }),
 });
 
-function ChatLayout() {
+function ChatRoute() {
   const { userId } = Route.useRouteContext();
-
-  if (userId === "oauth-callback") {
-    return <ChatAuthCallbackGate />;
-  }
-
-  return (
-    // An account waiting for deletion gets the restore screen instead.
-    <PendingDeletionGate>
-      <ChatGateway authenticatedUserId={userId} />
-      {/* The app is inert while the cold-load screen covers it. */}
-      <ConnectionOverlay>
-        <ChatPageClient />
-        <ImageViewerModal />
-        <SettingsHost />
-        <ConnectionReturn />
-        <CommandMenu />
-      </ConnectionOverlay>
-    </PendingDeletionGate>
-  );
-}
-
-function ChatAuthCallbackGate() {
-  const { getToken, isLoaded, isSignedIn } = useAuth();
-  const exchangePending = useAuthCodeExchangePending();
-  const navigate = useNavigate();
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    // Signed out until the SDK has traded the code for a token.
-    if (!isLoaded || exchangePending) return;
-
-    let cancelled = false;
-
-    async function finishCallback() {
-      if (!isSignedIn) {
-        setFailed(true);
-        return;
-      }
-
-      const token = await getToken().catch(() => null);
-      if (cancelled) return;
-
-      if (token) {
-        setStoredKovaAuthSessionToken(token);
-        const target = buildPostAuthCallbackUrl();
-        void navigate({ to: target as any, replace: true } as any).catch(() => {
-          window.location.replace(target);
-        });
-        return;
-      }
-
-      setFailed(true);
-    }
-
-    void finishCallback();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [exchangePending, getToken, isLoaded, isSignedIn, navigate]);
-
-  if (failed) {
-    return (
-      <Navigate
-        to="/sign-in"
-        search={{ redirect_url: buildPostAuthCallbackUrl() }}
-        replace
-      />
-    );
-  }
-
-  return <div className="min-h-dvh bg-[var(--rm-bg-primary)]" />;
+  return <ChatLayout userId={userId} />;
 }
