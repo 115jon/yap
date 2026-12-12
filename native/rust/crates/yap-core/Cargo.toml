@@ -59,6 +59,10 @@ name = "http2"
 required-features = ["runtime"]
 
 [[test]]
+name = "gateway_ticket"
+required-features = ["runtime"]
+
+[[test]]
 name = "chunked"
 required-features = ["runtime"]
 

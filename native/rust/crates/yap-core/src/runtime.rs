@@ -93,10 +93,6 @@ pub const PREFETCH_BUSY: &str = "prefetch skipped: busy";
 /// The snapshot writer commits at most this often.
 const CACHE_WRITE_INTERVAL: Duration = Duration::from_millis(500);
 
-/// How long a ticket asked for ahead of the gateway is used (it is valid for
-/// 60 s; a later connect asks for its own).
-const TICKET_PREFETCH_FRESH: Duration = Duration::from_secs(30);
-
 /// How long [`shutdown`] waits for the last snapshot write.
 const CACHE_SHUTDOWN_WAIT: Duration = Duration::from_secs(1);
 
@@ -315,8 +311,8 @@ pub struct Runner {
     bootstrap_unsupported: Arc<Unsupported>,
     gateway: Option<GatewayHandle>,
     /// A gateway ticket asked for ahead of the connect (a cold launch), with
-    /// the session it is for and when it was asked.
-    ticket_prefetch: Option<(Token, Instant, crate::api::TicketFetch)>,
+    /// the session it is for.
+    ticket_prefetch: Option<(Token, crate::api::TicketPrefetch)>,
     calls: HashMap<CallId, UnboundedSender<VoiceCommand>>,
     /// The running device sign-in, and what wakes its poll early.
     sign_in: Option<(JoinHandle<()>, Arc<Notify>)>,
@@ -679,14 +675,14 @@ impl Runner {
             } => {
                 self.disconnect_gateway();
                 let mut api = Api::new(self.http.clone(), token.clone());
-                // The ticket asked for with `me` is single use and lives 60 s:
-                // only a fresh one for this session is worth waiting for.
-                let prefetched = self.ticket_prefetch.take();
-                if let Some((for_token, at, fetch)) = prefetched {
-                    if for_token == token && at.elapsed() < TICKET_PREFETCH_FRESH {
-                        api = api.with_first_ticket(fetch);
+                // The ticket asked for with `me` is single use: only this
+                // session's is handed on (the `Api` drops it if it is stale
+                // by the time the first attempt asks).
+                if let Some((for_token, prefetch)) = self.ticket_prefetch.take() {
+                    if for_token == token {
+                        api = api.with_first_ticket(prefetch);
                     } else {
-                        fetch.abort();
+                        prefetch.abort();
                     }
                 }
                 let events = GatewayEvents {
@@ -703,8 +699,8 @@ impl Runner {
             }
             Effect::PrefetchGatewayTicket { token } => {
                 self.drop_ticket_prefetch();
-                let fetch = Api::new(self.http.clone(), token.clone()).prefetch_gateway_ticket();
-                self.ticket_prefetch = Some((token, Instant::now(), fetch));
+                let prefetch = Api::new(self.http.clone(), token.clone()).prefetch_gateway_ticket();
+                self.ticket_prefetch = Some((token, prefetch));
             }
             Effect::GatewayDisconnect => {
                 self.disconnect_gateway();
@@ -1134,8 +1130,8 @@ impl Runner {
     }
 
     fn drop_ticket_prefetch(&mut self) {
-        if let Some((_, _, fetch)) = self.ticket_prefetch.take() {
-            fetch.abort();
+        if let Some((_, prefetch)) = self.ticket_prefetch.take() {
+            prefetch.abort();
         }
     }
 
