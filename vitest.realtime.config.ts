@@ -14,6 +14,8 @@ export default defineConfig({
   test: {
     include: [
       "realtime/__tests__/**/*.worker.test.ts",
+      // The realtime gateway Worker (gateway/) upgrades into the same DOs.
+      "gateway/__tests__/**/*.worker.test.ts",
       // The admin Worker (apps/admin) runs against the same D1 and DOs.
       "apps/admin/test/**/*.worker.test.ts",
     ],

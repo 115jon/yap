@@ -14,6 +14,7 @@
   },
   "include": [
     "realtime/**/*.ts",
+    "gateway/**/*.ts",
     "custom-server-entry.ts",
     "realtime-test-entry.ts",
     "src/env.d.ts"
