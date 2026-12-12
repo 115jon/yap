@@ -1,0 +1,29 @@
+# The realtime gateway Worker (gateway/worker.ts): WebSocket upgrades under
+# /api/rt, handed to the app Worker's Durable Objects.
+#
+# This file is for local checks (bundle size, startup, `wrangler dev`). The
+# deployed Worker, its route and its bindings come from infra/gateway.ts
+# (Alchemy), so there is no `routes` entry here.
+#
+# The objects belong to the app Worker (wrangler.toml): these are bindings to
+# them, with no migrations and no classes of their own.
+name = "ralph-meet-gateway"
+main = "worker.ts"
+compatibility_date = "2026-02-28"
+workers_dev = false
+
+[vars]
+# The Worker's own origin is always allowed.
+REALTIME_ALLOWED_ORIGINS = "http://localhost:5173"
+
+# Secret: REALTIME_TICKET_SECRET, the same value as the app Worker's.
+
+[[durable_objects.bindings]]
+name = "MEETING_ROOM"
+class_name = "RootMeetingRoom"
+script_name = "ralph-meet"
+
+[[durable_objects.bindings]]
+name = "VOICE_ROOM"
+class_name = "RootVoiceRoom"
+script_name = "ralph-meet"
