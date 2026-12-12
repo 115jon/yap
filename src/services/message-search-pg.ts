@@ -179,7 +179,7 @@ class SearchDeadlineError extends Error {
  */
 export function pgTextSearch(
   env: PostgresEnv,
-  db: D1Database,
+  db: Pick<D1Database, "prepare" | "batch">,
   waitUntil?: WaitUntil,
   knownGeneration?: string,
 ): (request: TextSearchRequest) => Promise<TextSearchPage | null> {

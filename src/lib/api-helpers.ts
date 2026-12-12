@@ -26,6 +26,16 @@ export function getDB(): CloudflareEnv["DB"] {
   return timedD1(env.DB);
 }
 
+/**
+ * D1 for reads that may trail the primary by a moment: a read-replica session
+ * when the database replicates, the primary otherwise. Only for read-only
+ * paths that tolerate that lag (search); never for writes, or for permission
+ * checks that guard one.
+ */
+export function getReplicaReadDB(): D1DatabaseSession {
+  return timedD1(env.DB.withSession("first-unconstrained"));
+}
+
 export function getBucket(): CloudflareEnv["BUCKET"] {
   return env.BUCKET;
 }

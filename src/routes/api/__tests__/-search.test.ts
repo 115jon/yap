@@ -17,6 +17,7 @@ vi.mock("@/lib/api-helpers", () => ({
     Response.json({ error: message }, { status }),
   apiSuccess: (data: unknown, status = 200) => Response.json(data, { status }),
   getDB: mocks.getDB,
+  getReplicaReadDB: mocks.getDB,
   getEnv: mocks.getEnv,
   requireAuth: mocks.requireAuth,
 }));
