@@ -595,8 +595,13 @@ async fn the_debug_drop_should_fire_once_and_resume() {
 }
 
 /// Accepts one connection, answering any upgrade under `/api/rt/` with
-/// `rt_status` (None: accepted) and recording its path.
-async fn accept_path(server: &Server, rt_status: Option<u16>) -> (String, Option<Ws>) {
+/// `rt_status` (None: accepted) and recording its path; `fail_main` answers
+/// the original paths that way too.
+async fn accept_path(
+    server: &Server,
+    rt_status: Option<u16>,
+    fail_main: bool,
+) -> (String, Option<Ws>) {
     let (stream, _) = timeout(WAIT, server.listener.accept())
         .await
         .expect("no connection")
@@ -607,7 +612,7 @@ async fn accept_path(server: &Server, rt_status: Option<u16>) -> (String, Option
     let callback = move |req: &Request, mut res: Response| {
         *seen.lock().unwrap() = req.uri().path().to_owned();
         match rt_status {
-            Some(status) if req.uri().path().starts_with("/api/rt/") => {
+            Some(status) if fail_main || req.uri().path().starts_with("/api/rt/") => {
                 Err(Response::builder().status(status).body(None).unwrap())
             }
             _ => {
@@ -641,9 +646,9 @@ async fn a_gateway_5xx_should_connect_on_main_with_a_fresh_ticket_and_stick() {
     let (tickets, count) = counting_tickets();
     let _conn = Connection::spawn(gateway_config(&server, &routes), tickets, tx);
 
-    let (path, _) = accept_path(&server, Some(503)).await;
+    let (path, _) = accept_path(&server, Some(503), false).await;
     assert_eq!(path, "/api/rt/gateway");
-    let (path, ws) = accept_path(&server, Some(503)).await;
+    let (path, ws) = accept_path(&server, Some(503), false).await;
     assert_eq!(path, "/api/gateway");
     handshake(&mut ws.unwrap()).await;
     assert_eq!(rx.recv().await, Some(Event::Connected));
@@ -659,7 +664,7 @@ async fn a_healthy_gateway_should_connect_on_it() {
     let (tickets, count) = counting_tickets();
     let _conn = Connection::spawn(gateway_config(&server, &routes), tickets, tx);
 
-    let (path, ws) = accept_path(&server, None).await;
+    let (path, ws) = accept_path(&server, None, false).await;
     assert_eq!(path, "/api/rt/gateway");
     handshake(&mut ws.unwrap()).await;
     assert_eq!(rx.recv().await, Some(Event::Connected));
@@ -677,8 +682,24 @@ async fn a_refused_gateway_upgrade_should_not_fall_back() {
 
     // The retry after backoff goes to the gateway again, never to main.
     for _ in 0..3 {
-        let (path, _) = accept_path(&server, Some(403)).await;
+        let (path, _) = accept_path(&server, Some(403), false).await;
         assert_eq!(path, "/api/rt/gateway");
+    }
+    assert_eq!(routes.route(), Route::Gateway);
+}
+
+#[tokio::test]
+async fn a_gateway_failure_with_main_down_too_should_try_the_gateway_again() {
+    let server = Server::new().await;
+    let routes = Arc::new(Routes::new());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let (tickets, _) = counting_tickets();
+    let _conn = Connection::spawn(gateway_config(&server, &routes), tickets, tx);
+
+    // 503 on both: one immediate main dial, then backoff, then the gateway.
+    for expected in ["/api/rt/gateway", "/api/gateway", "/api/rt/gateway"] {
+        let (path, _) = accept_path(&server, Some(503), true).await;
+        assert_eq!(path, expected);
     }
     assert_eq!(routes.route(), Route::Gateway);
 }

@@ -344,7 +344,8 @@ impl<T: TicketSource> Actor<T> {
 
     /// One ticket, one socket: on the gateway path first when it is in use,
     /// then the original path, on a fresh ticket, if the gateway failed
-    /// before opening (see [`crate::route`]).
+    /// before opening (see [`crate::route`]). The original paths stick only
+    /// when that second dial opened.
     async fn attempt(&mut self) -> Ended {
         if debug_offline() {
             return Ended::Failed("offline (debug)".into());
@@ -355,18 +356,10 @@ impl<T: TicketSource> Actor<T> {
             _ => None,
         };
         let mut first = None;
+        let mut gateway_error = None;
         if let Some(url) = gateway {
             match self.dial(&url).await {
-                Dial::Transport(error) => {
-                    if let Some(routes) = &self.config.routes {
-                        routes.note_gateway_failure();
-                    }
-                    eprintln!(
-                        "[{}] gateway path failed ({error}); using main paths for {} s",
-                        self.config.label,
-                        crate::route::STICKY.as_secs()
-                    );
-                }
+                Dial::Transport(error) => gateway_error = Some(error),
                 dial => first = Some(dial),
             }
         }
@@ -374,6 +367,25 @@ impl<T: TicketSource> Actor<T> {
             Some(dial) => (dial, Route::Gateway),
             None => (self.dial(&main).await, Route::Main),
         };
+        if let Some(error) = gateway_error {
+            // Only a main path that opened shows the gateway alone is down;
+            // if main failed too, the next attempt tries the gateway again.
+            if matches!(dial, Dial::Open(_)) {
+                if let Some(routes) = &self.config.routes {
+                    routes.note_gateway_failure();
+                }
+                eprintln!(
+                    "[{}] gateway path failed ({error}); using main paths for {} s",
+                    self.config.label,
+                    crate::route::STICKY.as_secs()
+                );
+            } else {
+                eprintln!(
+                    "[{}] gateway path failed ({error}); main did not open either",
+                    self.config.label
+                );
+            }
+        }
         match dial {
             Dial::Open(socket) => {
                 eprintln!(
