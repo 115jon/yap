@@ -105,7 +105,19 @@ import {
   isAccessChangingEvent,
   ServerAccessCache,
 } from "./access-cache";
-import { bootTimingEntry, type BootTimingState } from "./boot-timing";
+import {
+  bootServerTiming,
+  readBoot,
+  type BootReading,
+  type BootTimingState,
+} from "./boot-timing";
+import {
+  parseUpgradeForward,
+  roomLogLabel,
+  UPGRADE_FORWARD_HEADER,
+  UpgradeStopwatch,
+} from "./connect-timing";
+import { logger } from "../src/lib/logger";
 import { initRealtimeTicketNonces } from "./realtime-admission";
 import { MAX_SESSION_SECONDS, sessionSeconds } from "../src/lib/user-stats";
 import { isTimeZone, TIME_ZONE_HEADER } from "../src/lib/request-time-zone";
@@ -1006,12 +1018,8 @@ export class MeetingRoom extends DurableObject<Env> {
     }
   }
 
-  /** `Server-Timing` entry for an upgrade (see `bootTimingEntry`). */
-  private bootTiming(): string {
-    return bootTimingEntry(this.boot);
-  }
-
   async fetch(request: Request): Promise<Response> {
+    const stopwatch = new UpgradeStopwatch();
     notePublicOrigin(request);
     const url = new URL(request.url);
     const gatewayVersion = requestedGatewayVersion(url);
@@ -1043,6 +1051,7 @@ export class MeetingRoom extends DurableObject<Env> {
         return unauthorizedUpgrade();
       }
       const { admission } = admitted;
+      stopwatch.admitted();
       // A ticket issued before its session was signed out elsewhere: the
       // client asks for a new one, which finds the session gone.
       if (this.ticketSignedOut(admission)) return unauthorizedUpgrade();
@@ -1066,7 +1075,9 @@ export class MeetingRoom extends DurableObject<Env> {
       const stampedTimeZone = request.headers.get(TIME_ZONE_HEADER);
       const timeZone = isTimeZone(stampedTimeZone) ? stampedTimeZone : null;
       log.info(`New connection, gateway_version=${gatewayVersion}`);
-      const { response } = acceptSocket(
+      // Read once the socket is accepted: the boot reports to one upgrade.
+      let boot: BootReading = { label: "warm", ms: 0 };
+      const { response, timing } = acceptSocket(
         this.ctx,
         {
           admission: {
@@ -1081,8 +1092,21 @@ export class MeetingRoom extends DurableObject<Env> {
           },
         },
         gatewayVersion,
+        () => {
+          boot = readBoot(this.boot);
+          return stopwatch.timing(
+            parseUpgradeForward(request.headers.get(UPGRADE_FORWARD_HEADER)),
+            boot,
+          );
+        },
       );
-      response.headers.set("Server-Timing", this.bootTiming());
+      logger.info("realtime.upgrade.accepted", {
+        audience: expectedAudience,
+        room_kind: roomLogLabel(this.roomSlug),
+        gateway_version: gatewayVersion,
+        ...timing,
+      });
+      response.headers.set("Server-Timing", bootServerTiming(boot));
       return response;
     }
 

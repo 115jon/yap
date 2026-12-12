@@ -327,6 +327,18 @@ fn unknown_payload_fields_should_be_ignored() {
 }
 
 #[test]
+fn hello_should_ignore_the_servers_connect_timing() {
+    let frame = Frame::decode(
+        r#"{"op":8,"d":{"heartbeat_interval":15000,"gateway_version":1,"timing":{"verify_ms":4.2,"isolate":"cold","transit_ms":31.5,"boot":"first-since-wake","boot_ms":8.1,"admit_ms":0,"accept_ms":0.2}}}"#,
+    )
+    .expect("frame");
+    assert_eq!(frame.gateway_op(), Some(GatewayOp::Hello));
+    let hello: Hello = frame.payload().expect("hello with timing decodes");
+    assert_eq!(hello.heartbeat_interval, Some(15_000));
+    assert_eq!(hello.gateway_version, Some(json!(1)));
+}
+
+#[test]
 fn a_full_profile_board_should_decode_every_widget_and_its_data() {
     use yap_protocol::profile_board::BoardResponse;
     let board: BoardResponse = rest("profile-board.json");

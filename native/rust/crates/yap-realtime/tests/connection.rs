@@ -224,6 +224,25 @@ async fn heartbeat_should_be_exactly_op_3() {
 }
 
 #[tokio::test]
+async fn hello_with_connect_timing_should_start_the_heartbeat_all_the_same() {
+    let server = Server::new().await;
+    let (_conn, _rx) = spawn(&server, Reconnect::Resume);
+    let mut ws = server.accept().await.ws;
+    send(
+        &mut ws,
+        json!({ "op": 8, "d": {
+            "heartbeat_interval": 20,
+            "gateway_version": 1,
+            "timing": { "verify_ms": 4.2, "isolate": "cold", "transit_ms": 31.5,
+                        "boot": "cold", "boot_ms": 8.1, "admit_ms": 0, "accept_ms": 0.2 },
+        } }),
+    )
+    .await;
+    text(&mut ws).await; // identify
+    assert_eq!(text(&mut ws).await, r#"{"op":3}"#);
+}
+
+#[tokio::test]
 async fn acknowledged_heartbeats_should_keep_the_socket() {
     let server = Server::new().await;
     let (_conn, _rx) = spawn(&server, Reconnect::Resume);
