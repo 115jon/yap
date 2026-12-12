@@ -308,6 +308,12 @@ describe("search statement sorts", () => {
 });
 
 describe("prefixTsQuery", () => {
+  it("leaves one-letter words out of the prefix query", () => {
+    expect(prefixTsQuery("a")).toBeNull();
+    expect(prefixTsQuery("a b 1")).toBeNull();
+    expect(prefixTsQuery("a pizza")).toBe("pizza:*");
+    expect(prefixTsQuery("go")).toBe("go:*");
+  });
   it("turns each word into a prefix term", () => {
     expect(prefixTsQuery("piz")).toBe("piz:*");
     expect(prefixTsQuery("Pizza night")).toBe("pizza:* & night:*");
@@ -327,9 +333,9 @@ describe("prefixTsQuery", () => {
   });
 
   it("never lets a tsquery operator through", () => {
-    const query = prefixTsQuery("a:* & b | !c <-> (d) 'e' \\f");
-    expect(query).toBe("a:* & b:* & c:* & d:* & e:* & f:*");
-    expect(prefixTsQuery("x:y&z")).toBe("x:* & y:* & z:*");
+    const query = prefixTsQuery("ab:* & bc | !cd <-> (de) 'ef' \\fg");
+    expect(query).toBe("ab:* & bc:* & cd:* & de:* & ef:* & fg:*");
+    expect(prefixTsQuery("xy:yz&za")).toBe("xy:* & yz:* & za:*");
     expect(prefixTsQuery(":&|!")).toBeNull();
   });
 

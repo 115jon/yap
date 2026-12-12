@@ -54,16 +54,24 @@ export function usesFuzzyMatch(text: string): boolean {
 }
 
 /**
+ * Shortest word that is matched as a prefix. A one-letter prefix (`a:*`)
+ * matches most of the index and would run into the statement timeout.
+ */
+export const PREFIX_MIN_LENGTH = 2;
+
+/**
  * A prefix tsquery for the same plain words (`piz:* & night:*`), so a partial
  * word finds the whole one ("piz" finds "pizza"), as the substring match of
  * the D1 search did. Only the letter and digit runs reach the query text, so
  * no tsquery operator can leak in. Null for a quoted phrase or an exclusion
- * (exact matching only), and for text with no words.
+ * (exact matching only), and for text with no words of 2+ characters.
  */
 export function prefixTsQuery(text: string): string | null {
   if (!allowsFuzzyMatch(text)) return null;
-  const words = text.toLowerCase().match(/[\p{L}\p{N}]+/gu);
-  if (!words || words.length === 0) return null;
+  const words = (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter(
+    (word) => [...word].length >= PREFIX_MIN_LENGTH,
+  );
+  if (words.length === 0) return null;
   return words.map((word) => `${word}:*`).join(" & ");
 }
 

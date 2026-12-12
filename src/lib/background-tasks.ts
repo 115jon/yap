@@ -758,6 +758,10 @@ export function scheduleR2Cleanup(
  * starts from the new generation. Every skipped update bumps it (a backfill
  * that started between two skips must not be taken as covering the second).
  * D1 only; never touches Postgres.
+ *
+ * Without a PG binding nothing is recorded. So if search is turned off for
+ * good, remove the binding as well as the flag: with the flag off and the
+ * binding present, every message write costs a background D1 write.
  */
 export function noteSearchIndexFlagOff(env: {
   DB?: D1Database;
