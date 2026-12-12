@@ -13,8 +13,9 @@ import { Navigate, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 
 /**
- * The signed-in shell behind /chat: the one module the server build leaves
- * out (vite.config.ts, importProtection), because the route renders only in
+ * The signed-in shell behind /chat: one of four modules the server build leaves
+ * out (vite.config.ts, importProtection: ChatLayout, ChatPageClient,
+ * RoomVoiceView, ProfilePanel), because the route renders only in
  * the browser (`ssr: "data-only"`). Nothing the server renders may import it.
  */
 

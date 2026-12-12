@@ -167,7 +167,9 @@ export default defineConfig(({ command, isPreview }) => {
         // server build. Denied imports become empty stubs there; nothing the
         // server renders may reach these files.
         importProtection: {
-          behavior: { build: "mock" },
+          // Only the production build mocks; dev (TanStack defaults it to
+          // "mock") must fail loudly if the server ever reaches these files.
+          behavior: { dev: "error", build: "mock" },
           server: {
             files: [
               "**/components/chat/ChatLayout.tsx",
