@@ -20,6 +20,13 @@ One admission request returns both call tickets and the participant's voice
 credentials; [ADMISSION.md](./ADMISSION.md) is the contract.
 `/api/voice/socket-ticket` issues only the `global` ticket.
 
+The same three upgrades are also served by the realtime gateway Worker
+(`gateway/worker.ts`) under `/api/rt`: `/api/rt/gateway`,
+`/api/rt/channels/:slug/ws` and `/api/rt/channels/:slug/voice`. It runs the
+same admission and hands the upgrade to the same objects under the paths in
+the table, so tickets and objects are the same on either path. It is a small
+Worker so that a cold start loads little.
+
 The room's slug decides a `MeetingRoom`'s role. A room that has not learned
 its slug yet (no socket admitted since its storage was written) accepts both
 MeetingRoom tables, which is how every MeetingRoom behaved before roles.
@@ -28,7 +35,8 @@ MeetingRoom tables, which is how every MeetingRoom behaved before roles.
 
 For each upgrade:
 
-1. **Admission.** The worker (`custom-server-entry.ts`) verifies the ticket's
+1. **Admission.** The worker (`src/server/realtime-admission.ts`, run by both
+   `custom-server-entry.ts` and the gateway) verifies the ticket's
    HMAC and forwards its claims as `x-ralph-realtime-*` headers. The object
    checks that the audience and room match. A mismatch returns 401, and the
    nonce is not spent there. Admission tickets also carry `media` (room) and

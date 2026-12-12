@@ -58,6 +58,25 @@ describe("earlyDataRejection", () => {
     },
   );
 
+  it.each([
+    "/api/rt/gateway",
+    "/api/rt/gateway/",
+    "/API/RT/Gateway",
+    "/api/rt/channels/c1/ws",
+    "/api/rt/channels/c1/voice",
+    "/api//rt/channels/c1/Voice/",
+    "/api/%72t/channels/c1/ws",
+  ])(
+    "answers an early GET %s on the realtime gateway paths with 425",
+    (path) => {
+      expectTooEarly(earlyDataRejection(request(path)));
+    },
+  );
+
+  it("lets an early GET of another /api/rt path through", () => {
+    expect(earlyDataRejection(request("/api/rt/channels/c1/other"))).toBeNull();
+  });
+
   it("answers an early upgrade on any path with 425", () => {
     expectTooEarly(
       earlyDataRejection(
