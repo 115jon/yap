@@ -18,8 +18,17 @@ import {
   type NotificationSettingsChange,
 } from "@/lib/notification-settings-client";
 
+/** The body of `GET /api/notification-settings`. */
+export interface NotificationSettingsBody {
+  settings?: unknown[];
+  server_time?: string;
+}
+
 export interface NotificationSettingsActions {
-  loadNotificationSettings: () => Promise<void>;
+  /** Loads the settings; `read` supplies the body (the GET by default). */
+  loadNotificationSettings: (
+    read?: () => Promise<NotificationSettingsBody>,
+  ) => Promise<void>;
   /** Saves a level and/or mute; resolves false when it was rolled back. */
   updateNotificationSettings: (
     change: NotificationSettingsChange,
@@ -79,14 +88,14 @@ export function createNotificationSettingsActions(
     scheduleExpiry();
   };
 
-  const loadNotificationSettings = async () => {
+  const loadNotificationSettings = async (
+    read: () => Promise<NotificationSettingsBody> = () =>
+      apiGet<NotificationSettingsBody>("/api/notification-settings"),
+  ) => {
     const generation = ++loadGeneration;
     changedDuringLoad.clear();
     try {
-      const data = await apiGet<{
-        settings?: unknown[];
-        server_time?: string;
-      }>("/api/notification-settings");
+      const data = await read();
       if (generation !== loadGeneration) return;
       const serverTime = Date.parse(data.server_time ?? "");
       if (!Number.isNaN(serverTime)) clockSkewMs = serverTime - Date.now();
