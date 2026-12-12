@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { waitUntil } from "cloudflare:workers";
 
 import {
+  accountGateRefusal,
   apiError,
   apiSuccess,
   broadcastToChannel,
@@ -132,8 +133,8 @@ const messageCreateSchema = Schema.Struct({
 
 /**
  * Why this user may not send in the channel: the 403 for it, or null when the
- * channel access, SEND_MESSAGES and (in a 1:1 DM) block and contact checks
- * all pass. The send itself does not run these: its INSERT carries the same
+ * account, channel access, SEND_MESSAGES and (in a 1:1 DM) block and contact
+ * checks all pass. The send itself does not run these: its INSERT carries the same
  * rules as SQL (lib/channel-send-guard), so this runs only to name the
  * refusal after a send stored nothing, or to put a 403 ahead of a 400/429.
  */
@@ -142,6 +143,8 @@ async function sendRefusal(
   channelId: string,
 ): Promise<Response | null> {
   return measureCurrent("perm", async () => {
+    const gate = await accountGateRefusal(userId);
+    if (gate) return gate;
     const accessResult = await requireChannelAccess(userId, channelId);
     if (accessResult instanceof Response) return accessResult;
 
@@ -175,7 +178,8 @@ async function sendRefusal(
 // one batch (createMessage with `guarded`), and the 201 is built from what
 // the batch returns. Only a refusal pays for more queries, to say which one.
 export const POST = async ({ request, params }: any) => {
-  const authResult = await requireAuth();
+  // The suspension and pending-deletion checks are in the INSERT's guard.
+  const authResult = await requireAuth(undefined, { deferAccountGate: true });
   if (authResult instanceof Response) return authResult;
   const { userId } = authResult;
 

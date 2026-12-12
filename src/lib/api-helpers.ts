@@ -323,6 +323,17 @@ export async function requireActiveVoiceChannelSession(
   );
 }
 
+export interface AuthOptions {
+  allowPendingDeletion?: boolean;
+  /**
+   * Leave the suspension and pending-deletion checks to the caller, which
+   * must make them itself (in the same query as its write, or with
+   * `accountGateRefusal`). They are D1 reads, kept per isolate for 15 s, and
+   * a caller whose own D1 round trip can carry them need not wait for them.
+   */
+  deferAccountGate?: boolean;
+}
+
 /**
  * Who is calling, or the response to send instead: 401 when Kova says there
  * is no session, 503 (AUTH_UNAVAILABLE) when Kova could not answer. Clients
@@ -333,7 +344,7 @@ export async function requireActiveVoiceChannelSession(
  */
 export async function requireAuth(
   req?: Request,
-  options: { allowPendingDeletion?: boolean } = {},
+  options: AuthOptions = {},
 ): Promise<{ userId: string } | Response> {
   const { requestCredentials } = await import("@/lib/kova-auth-server");
   return requireCredentials(req, requestCredentials(req), options);
@@ -346,7 +357,7 @@ export async function requireAuth(
 export async function requireCredentials(
   req: Request | undefined,
   credentials: Credentials,
-  options: { allowPendingDeletion?: boolean } = {},
+  options: AuthOptions = {},
 ): Promise<{ userId: string } | Response> {
   const { checkCredentials } = await import("@/lib/kova-auth-server");
   const requestContext = getRequestLogContext(req);
@@ -359,17 +370,12 @@ export async function requireCredentials(
     );
 
     if (check.status === "signed-in") {
-      // A suspended account is signed in to Kova but refused here.
-      if (await isSuspended(check.user.id)) {
-        authLog.warn("Suspended account refused", requestContext);
-        return suspendedResponse(req);
-      }
-      // An account waiting for deletion may only see or undo that.
-      if (!options.allowPendingDeletion) {
-        const deleteAfter = await pendingDeletionDate(check.user.id);
-        if (deleteAfter) return pendingDeletionResponse(deleteAfter, req);
-      }
-      return { userId: check.user.id };
+      if (options.deferAccountGate) return { userId: check.user.id };
+      return (
+        (await accountGateRefusal(check.user.id, req, options)) ?? {
+          userId: check.user.id,
+        }
+      );
     }
 
     const credentialContext = {
@@ -399,6 +405,31 @@ export async function requireCredentials(
     });
     return authUnavailableResponse(req);
   }
+}
+
+/**
+ * The 403 for a suspended account or one waiting for deletion, or null. The
+ * two reads run together: neither needs the other's answer.
+ */
+export async function accountGateRefusal(
+  userId: string,
+  req?: Request,
+  options: Pick<AuthOptions, "allowPendingDeletion"> = {},
+): Promise<Response | null> {
+  const [suspended, deleteAfter] = await Promise.all([
+    isSuspended(userId),
+    // An account waiting for deletion may only see or undo that.
+    options.allowPendingDeletion
+      ? Promise.resolve(null)
+      : pendingDeletionDate(userId),
+  ]);
+  // A suspended account is signed in to Kova but refused here.
+  if (suspended) {
+    authLog.warn("Suspended account refused", getRequestLogContext(req));
+    return suspendedResponse(req);
+  }
+  if (deleteAfter) return pendingDeletionResponse(deleteAfter, req);
+  return null;
 }
 
 /** The 403 a suspended account gets instead of its answer (lib/suspension). */

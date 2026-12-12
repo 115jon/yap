@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+  accountGateRefusal: vi.fn(),
   apiError: vi.fn((message: string, status: number) =>
     Response.json({ error: message }, { status }),
   ),
@@ -45,6 +46,7 @@ vi.mock("@/services/stats.service", () => ({
 }));
 
 vi.mock("@/lib/api-helpers", () => ({
+  accountGateRefusal: mocks.accountGateRefusal,
   apiError: mocks.apiError,
   apiSuccess: mocks.apiSuccess,
   broadcastToChannel: mocks.broadcastToChannel,
@@ -156,6 +158,8 @@ describe("message send round trips", () => {
     mocks.getDB.mockReturnValue({});
     mocks.genId.mockReturnValue("message-1");
     mocks.dmContactRefusal.mockResolvedValue(null);
+    mocks.accountGateRefusal.mockReset();
+    mocks.accountGateRefusal.mockResolvedValue(null);
     mocks.requireChannelAccess.mockReset();
     mocks.requireChannelAccess.mockResolvedValue({
       serverId: "server-1",
@@ -183,11 +187,31 @@ describe("message send round trips", () => {
       expect.objectContaining({ content: "hello" }),
       { guarded: true },
     );
-    // The permission check is in the INSERT: nothing else read it.
+    // The permission and account checks are in the INSERT: nothing else read
+    // them, and auth left the account gate to it.
+    expect(mocks.requireAuth).toHaveBeenCalledWith(undefined, {
+      deferAccountGate: true,
+    });
+    expect(mocks.accountGateRefusal).not.toHaveBeenCalled();
     expect(mocks.requireChannelAccess).not.toHaveBeenCalled();
     expect(mocks.hasPermission).not.toHaveBeenCalled();
     expect(mocks.dmContactRefusal).not.toHaveBeenCalled();
     expect(mocks.getUserChannelPermissions).not.toHaveBeenCalled();
+  });
+
+  it("names a refused send: a suspended account", async () => {
+    const { createMessage } = await import("@/services/message.service");
+    vi.mocked(createMessage).mockResolvedValue(null);
+    mocks.accountGateRefusal.mockResolvedValue(
+      Response.json({ error: "suspended" }, { status: 403 }),
+    );
+
+    const response = await sendMessage();
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: "suspended" });
+    expect(mocks.accountGateRefusal).toHaveBeenCalledWith("user-1");
+    expect(mocks.requireChannelAccess).not.toHaveBeenCalled();
   });
 
   it("names a refused send: no access to the channel", async () => {
