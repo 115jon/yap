@@ -79,6 +79,13 @@ const presentSecrets = Effect.gen(function* () {
 
 const PROD_KOVA_KEY = "pk_live_yl2Z9ssEwlWuOYHVRWozk9WThozu4nFP3QAhCWAsPhE";
 
+/**
+ * Origins besides a Worker's own that may open realtime sockets. A Worker's
+ * own origin is always allowed; production's is not, off prod. The realtime
+ * gateway (gateway.ts) takes the same list, so both accept the same pages.
+ */
+export const REALTIME_ALLOWED_ORIGINS = "http://localhost:5173";
+
 const vars = {
   CALLS_APP_ID: "19e070aa92dd233340bfb829a1ffd742",
   TURN_TOKEN_ID: "7355d949dedf888e6d89a5298f3ffde7",
@@ -87,8 +94,7 @@ const vars = {
   VITE_KOVA_AUTH_PUBLISHABLE_KEY: PROD_KOVA_KEY,
   // Kova user ids allowed to award manual badges (POST /api/admin/badges).
   COLLECTIBLES_ADMIN_USER_IDS: "DADtHxPYMksiibowh0LmZFu8TWT5DI9b",
-  // A Worker's own origin is always allowed; production's is not, off prod.
-  REALTIME_ALLOWED_ORIGINS: "http://localhost:5173",
+  REALTIME_ALLOWED_ORIGINS,
 };
 
 /**
