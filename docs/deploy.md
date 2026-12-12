@@ -11,13 +11,15 @@ On every push to `main`, after the CI workflow succeeds, `deploy-web` checks out
 that commit and runs:
 
 1. `pnpm run build`. Every later step uses this one build.
-2. `node scripts/write-preview-config.mjs`, which writes
+2. `node scripts/merge-previous-assets.mjs`, which copies the hashed files of
+   earlier builds into `dist/client/assets` (see [Earlier builds' assets](#earlier-builds-assets)).
+3. `node scripts/write-preview-config.mjs`, which writes
    `dist/server/wrangler.preview.json` (see [Durable Object migrations](#durable-object-migrations-in-previews)).
-3. `node scripts/migrate-preview-d1.mjs`, which applies pending migrations to
+4. `node scripts/migrate-preview-d1.mjs`, which applies pending migrations to
    the preview D1 database.
-4. `wrangler preview --name main`, which updates the Preview named `main`.
-5. `node scripts/smoke-web.mjs <preview URL>`. If it fails, the run stops here.
-6. Production, only when the [kill switch](#kill-switch) is on and the commit is
+5. `wrangler preview --name main`, which updates the Preview named `main`.
+6. `node scripts/smoke-web.mjs <preview URL>`. If it fails, the run stops here.
+7. Production, only when the [kill switch](#kill-switch) is on and the commit is
    still the tip of `main`:
    1. Record the version production is serving (`wrangler deployments list`).
    2. `wrangler d1 migrations apply ralph-chat-db --remote`.
@@ -43,6 +45,40 @@ Run **Deploy web** from the Actions tab (`workflow_dispatch`):
   runs `wrangler rollback <id>`, then smoke tests production.
 - `production_url`: optional, overrides the URL that the production smoke test
   uses.
+
+## Earlier builds' assets
+
+A deploy serves only the static files of its own build, so a hashed file from
+any other build answers 404. Right after a deploy the previous build's HTML can
+still be served for a short while, and tabs that were open across a deploy
+request lazy chunks of their own build; both would stall on 404s.
+
+`scripts/merge-previous-assets.mjs` (logic in `scripts/lib/carry-assets.mjs`)
+runs after the build. It keeps a store of hashed files in the Actions cache
+(`web-assets-*`, restored from the newest entry and saved under a new key per
+run when the job succeeds), and:
+
+- copies every stored file the new build does not have into
+  `dist/client/assets`; it never replaces a file of the new build;
+- adds the new build's files to the store and prunes it: a file stays while it
+  was part of one of the last 5 builds or was last part of a build less than 7
+  days ago, whichever keeps more;
+- carries only plain files directly under `assets/` whose names end in a
+  content hash, never HTML, the server bundle or other files;
+- skips the oldest carried files, with a warning, if the build would go over
+  the static assets limits (20,000 files, 25 MiB per file by default).
+
+A cache miss (first run, or the cache expired after 7 days without a run) means
+nothing is carried, and a failure of the script only logs a warning, so neither
+fails the deploy. A rollback does not build and is not affected: each Worker
+version keeps the static files it was uploaded with.
+
+A rollback serves only the files the older version was uploaded with, so tabs
+opened on a newer build lose their lazy chunks; the client reloads once on a
+failed chunk load (`src/lib/chunk-reload.ts`) to pick up the rolled-back build.
+Every successful run registers its build, including runs that only update the
+Preview because production deploys are switched off, so such runs also use
+one of the 5 build slots.
 
 ## Kill switch
 
