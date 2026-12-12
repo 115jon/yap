@@ -9,6 +9,11 @@ import {
 } from "@/lib/notification-settings-client";
 import { getCurrentPresencePlatform, wsUrl } from "@/lib/platform";
 import {
+  noteRealtimeOpened,
+  realtimeFailedBeforeOpen,
+  realtimePath,
+} from "@/lib/realtime-path";
+import {
   normalizePresencePlatforms,
   type PresencePlatform,
 } from "@/lib/presence-platform";
@@ -162,7 +167,7 @@ export function createChatGateway(
     policy: CHAT_SOCKET_POLICY,
     decode: decodeChatGatewayServerFrame,
     acquireTicket: async (signal) => ({
-      url: wsUrl("/api/gateway"),
+      url: wsUrl(realtimePath("/api/gateway")),
       protocols: await fetchSocketProtocols({ audience: "global" }, signal),
     }),
     // A desktop session without a user id never identifies: do not retry it.
@@ -190,12 +195,15 @@ export function createChatGateway(
         authFailureShown = true;
         dispatch({ type: "SET_GATEWAY_FAILURE", failure: "auth" });
       },
-      opened: () => {
+      opened: (ticket) => {
+        noteRealtimeOpened(ticket.url);
         dispatch({ type: "SET_CONNECTED", connected: true });
         dispatch({ type: "SET_RECONNECT_ATTEMPT", attempt: 0 });
         if (!hasConnectedBefore)
           dispatch({ type: "SET_CONNECT_STEP", step: 2 });
       },
+      failedBeforeOpen: (ticket, { code }) =>
+        realtimeFailedBeforeOpen(ticket.url, code),
       // The replay cursor is read from every well-formed frame, whatever its
       // opcode and whether or not its payload decodes.
       frame: (frame) => {

@@ -10,6 +10,7 @@ import {
   type TrackInfo,
 } from "@/lib/types";
 import { GatewayCloseCode, GatewayOp } from "@/lib/gateway-protocol";
+import { realtimePath } from "@/lib/realtime-path";
 import { markVoice } from "@/lib/voice/latency-marks";
 import { takeVoiceSocketTicket } from "@/lib/voice/voice-admission-client";
 import { BaseGateway, type BaseGatewayEvents } from "./base-gateway";
@@ -130,7 +131,9 @@ export class VoiceGateway extends BaseGateway<
       signal,
     );
     return {
-      url: target.wsUrlGenerator(`/api/channels/${target.roomSlug}/voice?v=1`),
+      url: target.wsUrlGenerator(
+        realtimePath(`/api/channels/${target.roomSlug}/voice?v=1`),
+      ),
       protocols,
     };
   }

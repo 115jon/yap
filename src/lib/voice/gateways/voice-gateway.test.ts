@@ -551,7 +551,7 @@ describe("VoiceGateway", () => {
 
     expect(TestWebSocket.instances).toHaveLength(1);
     expect(TestWebSocket.instances[0]).toMatchObject({
-      url: "ws://meet.test/api/channels/voice-server-channel/voice?v=1",
+      url: "ws://meet.test/api/rt/channels/voice-server-channel/voice?v=1",
     });
   });
 
@@ -1032,6 +1032,7 @@ describe("VoiceGateway lifecycle", () => {
       await vi.advanceTimersByTimeAsync(0);
       const first = TestWebSocket.instances[0]!;
       first.readyState = TestWebSocket.OPEN;
+      first.onopen?.({} as Event);
       first.onclose?.({ code: 1006, reason: "" } as CloseEvent);
       expect(mocks.takeVoiceSocketTicket).toHaveBeenCalledOnce();
 
