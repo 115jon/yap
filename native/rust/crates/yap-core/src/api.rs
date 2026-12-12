@@ -283,12 +283,40 @@ pub fn http_client() -> reqwest::Result<Client> {
 pub struct Api {
     http: Client,
     token: Token,
+    /// A ticket asked for ahead of the first connection attempt; the first
+    /// [`Api::gateway_ticket`] of any clone takes it.
+    first_ticket: Arc<std::sync::Mutex<Option<TicketFetch>>>,
 }
+
+/// A gateway ticket request already under way ([`Api::prefetch_gateway_ticket`]).
+#[cfg(feature = "runtime")]
+pub type TicketFetch = tokio::task::JoinHandle<Result<String, ApiError>>;
 
 #[cfg(feature = "runtime")]
 impl Api {
     pub fn new(http: Client, token: Token) -> Self {
-        Self { http, token }
+        Self {
+            http,
+            token,
+            first_ticket: Arc::default(),
+        }
+    }
+
+    /// Starts a gateway ticket request now; hand it to the `Api` that will
+    /// open the gateway ([`Api::with_first_ticket`]).
+    pub fn prefetch_gateway_ticket(&self) -> TicketFetch {
+        let api = self.clone();
+        tokio::spawn(async move { api.gateway_ticket().await })
+    }
+
+    /// This `Api`, whose first gateway ticket is the one `fetch` is getting.
+    #[must_use]
+    pub fn with_first_ticket(self, fetch: TicketFetch) -> Self {
+        *self
+            .first_ticket
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(fetch);
+        self
     }
 
     fn request(&self, method: Method, path: &str) -> RequestBuilder {
@@ -615,6 +643,18 @@ impl Api {
     /// stays on `socket-ticket` with the `global` audience; the call sockets
     /// get theirs from `POST /api/voice/admission` (`realtime/ADMISSION.md`).
     pub async fn gateway_ticket(&self) -> Result<String, ApiError> {
+        let first = self
+            .first_ticket
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(fetch) = first {
+            // A failed prefetch asks again below, so errors keep their one
+            // path (the pending-deletion and 401 handling of the caller).
+            if let Ok(Ok(ticket)) = fetch.await {
+                return Ok(ticket);
+            }
+        }
         let body = self
             .post(
                 "/api/voice/socket-ticket",

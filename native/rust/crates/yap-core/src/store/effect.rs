@@ -43,6 +43,11 @@ pub enum Effect {
         source: Option<SwitchSource>,
         rows: usize,
     },
+    /// Ask for a gateway ticket now, ahead of the gateway: a cold launch
+    /// does it alongside `me`, and the connect that follows uses it.
+    PrefetchGatewayTicket {
+        token: Token,
+    },
     /// Open the gateway for a session (replacing any open one).
     GatewayConnect {
         session: SessionId,

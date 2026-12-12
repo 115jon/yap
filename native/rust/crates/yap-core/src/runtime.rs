@@ -93,6 +93,10 @@ pub const PREFETCH_BUSY: &str = "prefetch skipped: busy";
 /// The snapshot writer commits at most this often.
 const CACHE_WRITE_INTERVAL: Duration = Duration::from_millis(500);
 
+/// How long a ticket asked for ahead of the gateway is used (it is valid for
+/// 60 s; a later connect asks for its own).
+const TICKET_PREFETCH_FRESH: Duration = Duration::from_secs(30);
+
 /// How long [`shutdown`] waits for the last snapshot write.
 const CACHE_SHUTDOWN_WAIT: Duration = Duration::from_secs(1);
 
@@ -310,6 +314,9 @@ pub struct Runner {
     /// each sign-in and sign-out.
     bootstrap_unsupported: Arc<Unsupported>,
     gateway: Option<GatewayHandle>,
+    /// A gateway ticket asked for ahead of the connect (a cold launch), with
+    /// the session it is for and when it was asked.
+    ticket_prefetch: Option<(Token, Instant, crate::api::TicketFetch)>,
     calls: HashMap<CallId, UnboundedSender<VoiceCommand>>,
     /// The running device sign-in, and what wakes its poll early.
     sign_in: Option<(JoinHandle<()>, Arc<Notify>)>,
@@ -376,6 +383,7 @@ impl Runner {
             http_slots: Arc::new(Semaphore::new(MAX_HTTP_IN_FLIGHT)),
             bootstrap_unsupported: Arc::new(Unsupported::default()),
             gateway: None,
+            ticket_prefetch: None,
             calls: HashMap::new(),
             sign_in: None,
             sign_out_requests: Vec::new(),
@@ -502,6 +510,7 @@ impl Runner {
             Effect::CancelUpload(_)
             | Effect::GatewaySend(_)
             | Effect::GatewayDisconnect
+            | Effect::PrefetchGatewayTicket { .. }
             | Effect::StoreToken(_)
             | Effect::ClearToken
             | Effect::Revoke(_)
@@ -669,7 +678,17 @@ impl Runner {
                 user_id,
             } => {
                 self.disconnect_gateway();
-                let api = Api::new(self.http.clone(), token);
+                let mut api = Api::new(self.http.clone(), token.clone());
+                // The ticket asked for with `me` is single use and lives 60 s:
+                // only a fresh one for this session is worth waiting for.
+                let prefetched = self.ticket_prefetch.take();
+                if let Some((for_token, at, fetch)) = prefetched {
+                    if for_token == token && at.elapsed() < TICKET_PREFETCH_FRESH {
+                        api = api.with_first_ticket(fetch);
+                    } else {
+                        fetch.abort();
+                    }
+                }
                 let events = GatewayEvents {
                     session,
                     inbox: self.inbox.clone(),
@@ -682,7 +701,15 @@ impl Runner {
                     let _ = gateway.outgoing.send(frame.encode());
                 }
             }
-            Effect::GatewayDisconnect => self.disconnect_gateway(),
+            Effect::PrefetchGatewayTicket { token } => {
+                self.drop_ticket_prefetch();
+                let fetch = Api::new(self.http.clone(), token.clone()).prefetch_gateway_ticket();
+                self.ticket_prefetch = Some((token, Instant::now(), fetch));
+            }
+            Effect::GatewayDisconnect => {
+                self.disconnect_gateway();
+                self.drop_ticket_prefetch();
+            }
             Effect::LoadToken => self.keyring(KeyringOp::Load),
             Effect::LoadSnapshot => self.load_snapshot(),
             Effect::LoadCatalog => {
@@ -735,6 +762,7 @@ impl Runner {
                 self.keyring(KeyringOp::Store(token));
             }
             Effect::ClearToken => {
+                self.drop_ticket_prefetch();
                 self.bootstrap_unsupported.reset();
                 self.keyring(KeyringOp::Clear);
             }
@@ -1102,6 +1130,12 @@ impl Runner {
     fn disconnect_gateway(&mut self) {
         if let Some(gateway) = self.gateway.take() {
             gateway.task.abort();
+        }
+    }
+
+    fn drop_ticket_prefetch(&mut self) {
+        if let Some((_, _, fetch)) = self.ticket_prefetch.take() {
+            fetch.abort();
         }
     }
 

@@ -265,6 +265,67 @@ fn boot_with_token_should_request_me_and_servers_in_one_batch() {
 }
 
 #[test]
+fn cold_boot_should_ask_for_the_gateway_ticket_alongside_me_but_connect_after_it() {
+    let mut client = Client::new();
+    let fx = client.input(Input::TokenLoaded(Some(Token::new("tok_fixture"))));
+    // The ticket request goes out in the same batch as `me`.
+    let me = fx
+        .iter()
+        .position(|e| {
+            matches!(
+                e,
+                Effect::Http {
+                    request: ApiRequest::Me,
+                    ..
+                }
+            )
+        })
+        .expect("me requested");
+    let ticket = fx
+        .iter()
+        .position(|e| {
+            *e == Effect::PrefetchGatewayTicket {
+                token: Token::new("tok_fixture"),
+            }
+        })
+        .expect("ticket prefetched");
+    assert!(me < ticket, "{fx:#?}");
+    // The gateway itself needs the account, so it waits for `me`.
+    assert!(!fx
+        .iter()
+        .any(|e| matches!(e, Effect::GatewayConnect { .. })));
+    let fx = client.respond(
+        request_for(&fx, &ApiRequest::Me),
+        &ApiRequest::Me,
+        fixture("user-me.json"),
+    );
+    // Not asked for twice, and connected once.
+    assert!(!fx
+        .iter()
+        .any(|e| matches!(e, Effect::PrefetchGatewayTicket { .. })));
+    assert_eq!(
+        fx.iter()
+            .filter(|e| matches!(e, Effect::GatewayConnect { .. }))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn cached_launch_should_not_prefetch_a_ticket() {
+    let (_client, boot) = Client::launch(Some(snapshot()));
+    assert!(!boot
+        .iter()
+        .any(|e| matches!(e, Effect::PrefetchGatewayTicket { .. })));
+    assert_eq!(
+        boot.iter()
+            .filter(|e| matches!(e, Effect::GatewayConnect { .. }))
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn me_should_store_the_token_show_me_and_connect_the_gateway() {
     let mut client = Client::new();
     let fx = client.command(Command::UseToken("  tok_fixture ".into()));
@@ -1052,7 +1113,15 @@ fn unauthorized_anywhere_should_sign_out() {
 fn unauthorized_me_should_clear_the_stored_token() {
     let mut client = Client::new();
     let fx = client.command(Command::UseToken("tok_fixture".into()));
+    assert!(fx.contains(&Effect::PrefetchGatewayTicket {
+        token: Token::new("tok_fixture")
+    }));
     let fx = client.fail(request_for(&fx, &ApiRequest::Me), ApiError::Unauthorized);
+    // No socket was opened yet, so none is opened for the dead session; the
+    // token clear is what drops the ticket asked for ahead.
+    assert!(!fx
+        .iter()
+        .any(|e| matches!(e, Effect::GatewayConnect { .. })));
     assert!(fx.contains(&Effect::ClearToken));
     assert_eq!(client.state.phase(), Phase::SignedOut);
     assert_eq!(client.state.status(), SESSION_ENDED);
