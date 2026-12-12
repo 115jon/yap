@@ -30,14 +30,25 @@ function hyperdrive(connectionString = "postgres://hyperdrive.test/db") {
   return { binding, read };
 }
 
+const enabled = () => ({
+  PG: hyperdrive().binding,
+  POSTGRES_ENABLED: "true",
+});
+
 describe("postgresEnabled", () => {
+  const on = () => ({ PG: hyperdrive().binding, POSTGRES_ENABLED: "true" });
+
   it("needs the PG binding", () => {
     expect(postgresEnabled({})).toBe(false);
     expect(postgresEnabled({ POSTGRES_ENABLED: "true" })).toBe(false);
-    expect(postgresEnabled({ PG: hyperdrive().binding })).toBe(true);
+    expect(postgresEnabled(on())).toBe(true);
   });
 
-  it.each(["false", "0", "off", "FALSE", "Off", " false "])(
+  it("is off when the flag is unset", () => {
+    expect(postgresEnabled({ PG: hyperdrive().binding })).toBe(false);
+  });
+
+  it.each(["", "false", "0", "off", "on", "yes", "enabled", "tru", "2"])(
     "is off for the flag %j",
     (flag) => {
       expect(
@@ -46,7 +57,7 @@ describe("postgresEnabled", () => {
     },
   );
 
-  it.each([undefined, "", "true", "1", "on"])(
+  it.each(["true", "1", "TRUE", "True", " true ", " 1 "])(
     "is on for the flag %j with a binding",
     (flag) => {
       expect(
@@ -55,9 +66,25 @@ describe("postgresEnabled", () => {
     },
   );
 
+  it("also needs POSTGRES_DEV=1 in a dev build", () => {
+    expect(postgresEnabled(on(), true)).toBe(false);
+    expect(postgresEnabled({ ...on(), POSTGRES_DEV: "0" }, true)).toBe(false);
+    expect(postgresEnabled({ ...on(), POSTGRES_DEV: "true" }, true)).toBe(
+      false,
+    );
+    expect(postgresEnabled({ ...on(), POSTGRES_DEV: "1" }, true)).toBe(true);
+    expect(postgresEnabled({ ...on(), POSTGRES_DEV: " 1 " }, true)).toBe(true);
+    // Not a dev build: POSTGRES_DEV is ignored.
+    expect(postgresEnabled(on(), false)).toBe(true);
+  });
+
+  it("is not a dev build under vitest", () => {
+    expect(postgresEnabled(on())).toBe(true);
+  });
+
   it("never reads the connection string", () => {
     const { binding, read } = hyperdrive();
-    postgresEnabled({ PG: binding });
+    postgresEnabled({ PG: binding, POSTGRES_ENABLED: "true" });
     expect(read).not.toHaveBeenCalled();
   });
 });
@@ -96,10 +123,13 @@ describe("withPostgres", () => {
     setPostgresFactory(factory);
     const { binding, read } = hyperdrive("postgres://hyperdrive.test/db");
 
-    const result = await withPostgres({ PG: binding }, async (client) => {
-      expect(client).toBe(sql);
-      return 42;
-    });
+    const result = await withPostgres(
+      { PG: binding, POSTGRES_ENABLED: "true" },
+      async (client) => {
+        expect(client).toBe(sql);
+        return 42;
+      },
+    );
 
     expect(result).toBe(42);
     expect(read).toHaveBeenCalledOnce();
@@ -108,10 +138,41 @@ describe("withPostgres", () => {
       max: 1,
       prepare: true,
       fetch_types: false,
-      connection: { application_name: "yap" },
+      connect_timeout: 3,
+      connection: { application_name: "yap", statement_timeout: 2000 },
     });
     expect(end).toHaveBeenCalledOnce();
     expect(end).toHaveBeenCalledWith({ timeout: 5 });
+  });
+
+  it("hands the close to waitUntil when given, and does not await it", async () => {
+    const { sql, end } = fakeSql();
+    let release: () => void = () => undefined;
+    end.mockImplementation(
+      () => new Promise<void>((resolve) => (release = resolve)),
+    );
+    setPostgresFactory(() => sql);
+    const waitUntil = vi.fn();
+
+    await expect(
+      withPostgres(enabled(), async () => "done", waitUntil),
+    ).resolves.toBe("done");
+
+    expect(end).toHaveBeenCalledWith({ timeout: 5 });
+    expect(waitUntil).toHaveBeenCalledOnce();
+    release();
+    await waitUntil.mock.calls[0]?.[0];
+  });
+
+  it("awaits the close when there is no waitUntil", async () => {
+    const { sql, end } = fakeSql();
+    let closed = false;
+    end.mockImplementation(async () => {
+      closed = true;
+    });
+    setPostgresFactory(() => sql);
+    await withPostgres(enabled(), async () => "done");
+    expect(closed).toBe(true);
   });
 
   it("propagates errors from run and still ends the client", async () => {
@@ -120,7 +181,7 @@ describe("withPostgres", () => {
     const failure = new Error("boom");
 
     await expect(
-      withPostgres({ PG: hyperdrive().binding }, async () => {
+      withPostgres({ ...enabled() }, async () => {
         throw failure;
       }),
     ).rejects.toBe(failure);
@@ -134,7 +195,7 @@ describe("withPostgres", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
 
     await expect(
-      withPostgres({ PG: hyperdrive().binding }, async () => "ok"),
+      withPostgres({ ...enabled() }, async () => "ok"),
     ).resolves.toBe("ok");
     expect(warn).toHaveBeenCalled();
     warn.mockRestore();
@@ -146,7 +207,7 @@ describe("withPostgres", () => {
     const response = await serveWithTiming(
       new Request("https://example.test/api/ping"),
       async () => {
-        await withPostgres({ PG: hyperdrive().binding }, async () => 1);
+        await withPostgres({ ...enabled() }, async () => 1);
         return new Response("ok");
       },
     );

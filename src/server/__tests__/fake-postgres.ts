@@ -10,6 +10,8 @@ import { type PostgresClient, setPostgresFactory } from "@/server/postgres";
 export interface RecordedStatement {
   text: string;
   values: unknown[];
+  /** Set for `sql.unsafe(text, values, options)` calls. */
+  unsafeOptions?: Record<string, unknown>;
 }
 
 export interface FakePostgres {
@@ -38,7 +40,18 @@ export function installFakePostgres(
       statements.push(statement);
       return answer(statement);
     },
-    { end },
+    {
+      end,
+      unsafe: async (
+        text: string,
+        values: unknown[] = [],
+        unsafeOptions: Record<string, unknown> = {},
+      ) => {
+        const statement = { text, values, unsafeOptions };
+        statements.push(statement);
+        return answer(statement);
+      },
+    },
   ) as unknown as PostgresClient;
   const factory = vi.fn(() => sql);
   setPostgresFactory(factory);

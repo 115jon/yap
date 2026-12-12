@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createMockD1 } from "@/lib/__tests__/mock-d1";
 import type { MessageSearchQuery } from "@/lib/message-search";
-import { searchMessages } from "../message-search.service";
+import {
+  type TextSearchPage,
+  type TextSearchRequest,
+  searchMessages,
+} from "../message-search.service";
 
 const NOW = "2026-10-22T14:32:00.000Z";
 
@@ -188,82 +192,250 @@ describe("searchMessages", () => {
   });
 });
 
-describe("searchMessages with a text candidate source", () => {
+function hydrationRow(id: string, revision: number | null, over = {}) {
+  return {
+    id,
+    channel_id: "c-1",
+    author_id: "u1",
+    content: `message ${id}`,
+    created_at: NOW,
+    updated_at: null,
+    is_pinned: 0,
+    embeds: null,
+    content_revision: revision,
+    author_username: "ada",
+    author_display_name: null,
+    author_avatar_url: null,
+    author_avatar_display: null,
+    author_display_name_style: null,
+    channel_name: "general",
+    ...over,
+  };
+}
+
+const HYDRATE = "m.id IN (SELECT value FROM json_each(?))";
+
+describe("searchMessages with a text search source", () => {
   let db: ReturnType<typeof createMockD1>;
 
   beforeEach(() => {
     db = createMockD1();
   });
 
-  it("replaces the per-term match with the candidate ids and keeps their order", async () => {
-    const textCandidates = vi.fn(async () => ["m9", "m2", "m5"]);
+  const source = (page: TextSearchPage | null) =>
+    vi.fn(async (_request: TextSearchRequest) => page);
 
-    await searchMessages(
+  const hydration = () => db.calls.filter((call) => call.sql.includes(HYDRATE));
+
+  it("sends the whole text query to the source and hydrates only its page", async () => {
+    db.mockQuery(HYDRATE, {
+      results: [hydrationRow("m2", 0), hydrationRow("m9", 4)],
+    });
+    const textSearch = source({
+      hits: [
+        { id: "m9", revision: 4 },
+        { id: "m2", revision: 0 },
+      ],
+      total: 60,
+    });
+
+    const result = await searchMessages(
       db as never,
       scope,
-      query({ text: "token scale", sort: "relevant" }),
-      { textCandidates },
+      query({
+        text: "token scale",
+        sort: "relevant",
+        authorIds: ["u1"],
+        after: "2026-10-01T00:00:00.000Z",
+        before: "2026-11-01T00:00:00.000Z",
+        limit: 2,
+        offset: 10,
+      }),
+      { textSearch },
     );
 
-    expect(textCandidates).toHaveBeenCalledWith(["c-1", "c-2"], "token scale");
-    const call = db.getCalls("ORDER BY")[0]!;
-    expect(call.sql).not.toContain("instr(lower(m.content)");
-    expect(call.sql).toContain("m.id IN (SELECT value FROM json_each(?))");
-    expect(call.sql).toContain(
-      "(SELECT key FROM json_each(?) WHERE value = m.id)",
+    expect(textSearch).toHaveBeenCalledWith({
+      channelIds: ["c-1", "c-2"],
+      text: "token scale",
+      authorIds: ["u1"],
+      after: "2026-10-01T00:00:00.000Z",
+      before: "2026-11-01T00:00:00.000Z",
+      sort: "relevant",
+      limit: 2,
+      offset: 10,
+    });
+    // Source order, not D1's.
+    expect(result.messages.map((m) => m.id)).toEqual(["m9", "m2"]);
+    expect(result.total).toBe(60);
+    expect(result.limit).toBe(2);
+    expect(result.offset).toBe(10);
+    // 10 + 2 < 60
+    expect(result.has_more).toBe(true);
+    // One read of the page, scoped to the server and channels; no count, no
+    // ORDER BY or LIMIT of its own, no filters the source already applied.
+    const [read] = hydration();
+    expect(hydration()).toHaveLength(1);
+    expect(read?.sql).toContain("c.server_id = ?");
+    expect(read?.sql).toContain(
+      "m.channel_id IN (SELECT value FROM json_each(?))",
     );
-    expect(call.sql).toContain("m.created_at DESC");
-    const ids = JSON.stringify(["m9", "m2", "m5"]);
-    expect(call.bindings).toEqual([
+    expect(read?.sql).not.toContain("ORDER BY");
+    expect(read?.sql).not.toContain("LIMIT");
+    expect(read?.sql).not.toContain("instr(lower(m.content)");
+    expect(read?.bindings).toEqual([
       "s-1",
       JSON.stringify(["c-1", "c-2"]),
-      ids,
-      ids,
-      25,
-      0,
+      JSON.stringify(["m9", "m2"]),
     ]);
-    // The count sees the same candidates.
-    db.assertCalledWith("SELECT COUNT", [
-      "s-1",
-      JSON.stringify(["c-1", "c-2"]),
-      ids,
-    ]);
+    expect(db.calls.some((call) => call.sql.includes("COUNT"))).toBe(false);
   });
 
-  it("keeps other sorts and filters when candidates are used", async () => {
-    await searchMessages(
+  it("drops a hit whose revision differs: an edited message is not found by its old text", async () => {
+    db.mockQuery(HYDRATE, {
+      results: [
+        hydrationRow("m1", 2), // edited since the index matched revision 1
+        hydrationRow("m2", 5), // current
+        hydrationRow("m3", null), // revision null counts as 0
+      ],
+    });
+
+    const result = await searchMessages(
       db as never,
       scope,
-      query({ text: "token", sort: "oldest", authorIds: ["u1"], pinned: true }),
-      { textCandidates: async () => ["m1"] },
+      query({ text: "token" }),
+      {
+        textSearch: source({
+          hits: [
+            { id: "m1", revision: 1 },
+            { id: "m2", revision: 5 },
+            { id: "m3", revision: 0 },
+          ],
+          total: 3,
+        }),
+      },
     );
-    const call = db.getCalls("ORDER BY")[0]!;
-    expect(call.sql).toContain("ORDER BY m.created_at ASC, m.id ASC");
-    expect(call.sql).toContain("m.author_id IN");
-    expect(call.sql).toContain("m.is_pinned = ?");
-    expect(call.sql).not.toContain("json_each(?) WHERE value = m.id");
+
+    expect(result.messages.map((m) => m.id)).toEqual(["m2", "m3"]);
+    // The total is the source's; has_more counts the source's rows.
+    expect(result.total).toBe(3);
+    expect(result.has_more).toBe(false);
   });
 
-  it("returns nothing, without reading D1, for an empty candidate list", async () => {
+  it("drops a hit whose message is gone or outside the scope", async () => {
+    db.mockQuery(HYDRATE, { results: [hydrationRow("m2", 0)] });
+    const result = await searchMessages(
+      db as never,
+      scope,
+      query({ text: "token" }),
+      {
+        textSearch: source({
+          hits: [
+            { id: "gone", revision: 0 },
+            { id: "m2", revision: 0 },
+          ],
+          total: 2,
+        }),
+      },
+    );
+    expect(result.messages.map((m) => m.id)).toEqual(["m2"]);
+  });
+
+  it("computes has_more from the offset, the source's rows and its total", async () => {
+    db.mockQuery(HYDRATE, { results: [hydrationRow("m1", 0)] });
+    const page = (offset: number, total: number) =>
+      searchMessages(db as never, scope, query({ text: "token", offset }), {
+        textSearch: source({ hits: [{ id: "m1", revision: 0 }], total }),
+      });
+    expect((await page(0, 1)).has_more).toBe(false);
+    expect((await page(0, 2)).has_more).toBe(true);
+    expect((await page(24, 26)).has_more).toBe(true);
+    expect((await page(25, 26)).has_more).toBe(false);
+  });
+
+  it("returns the source's total for an empty page without reading D1", async () => {
     const result = await searchMessages(
       db as never,
       scope,
       query({ text: "nothing like this" }),
-      { textCandidates: async () => [] },
+      { textSearch: source({ hits: [], total: 0 }) },
     );
     expect(result).toMatchObject({ messages: [], total: 0, has_more: false });
     expect(db.calls).toHaveLength(0);
   });
 
-  it("does not ask for candidates when there are no terms", async () => {
-    const textCandidates = vi.fn(async () => ["m1"]);
-    await searchMessages(db as never, scope, query({ text: "" }), {
-      textCandidates,
+  it("loads attachments for the hydrated page only", async () => {
+    db.mockQuery(HYDRATE, { results: [hydrationRow("m1", 1)] });
+    db.mockQuery("FROM attachments", {
+      results: [
+        {
+          id: "a1",
+          message_id: "m1",
+          filename: "x.png",
+          content_type: "image/png",
+          size_bytes: 3,
+        },
+      ],
     });
-    expect(textCandidates).not.toHaveBeenCalled();
-    expect(db.getCalls("ORDER BY")[0]!.sql).not.toContain(
-      "m.id IN (SELECT value FROM json_each(?))",
+    const result = await searchMessages(
+      db as never,
+      scope,
+      query({ text: "token" }),
+      { textSearch: source({ hits: [{ id: "m1", revision: 1 }], total: 1 }) },
     );
+    expect(result.messages[0]?.attachments).toHaveLength(1);
+  });
+
+  describe("queries the source cannot answer", () => {
+    const cases: [string, Partial<MessageSearchQuery>][] = [
+      ["a mention", { mentionIds: ["u2"] }],
+      ["has:", { has: ["image"] }],
+      ["has: link", { has: ["link"] }],
+      ["pinned:true", { pinned: true }],
+      ["pinned:false", { pinned: false }],
+    ];
+
+    it.each(cases)(
+      "runs %s through the D1 instr path with no source call",
+      async (_name, over) => {
+        const textSearch = source({
+          hits: [{ id: "m1", revision: 0 }],
+          total: 1,
+        });
+        await searchMessages(
+          db as never,
+          scope,
+          query({ text: "token", ...over }),
+          { textSearch },
+        );
+        expect(textSearch).not.toHaveBeenCalled();
+        const call = db.getCalls("ORDER BY")[0]!;
+        expect(call.sql).toContain("instr(lower(m.content), lower(?)) > 0");
+        expect(call.bindings).toContain("token");
+        expect(db.calls.some((c) => c.sql.includes("COUNT"))).toBe(true);
+      },
+    );
+
+    it("does not ask for a query with no text terms", async () => {
+      const textSearch = source({ hits: [], total: 0 });
+      await searchMessages(db as never, scope, query({ text: "" }), {
+        textSearch,
+      });
+      expect(textSearch).not.toHaveBeenCalled();
+      expect(db.getCalls("ORDER BY")[0]!.sql).not.toContain("instr(lower");
+    });
+
+    it("lets every sort through to the source", async () => {
+      for (const sort of ["relevant", "newest", "oldest"] as const) {
+        const textSearch = source({ hits: [], total: 0 });
+        await searchMessages(
+          db as never,
+          scope,
+          query({ text: "token", sort }),
+          { textSearch },
+        );
+        expect(textSearch.mock.calls[0]?.[0].sort).toBe(sort);
+      }
+    });
   });
 
   it("runs the original D1 match when the source has no answer", async () => {
@@ -271,7 +443,7 @@ describe("searchMessages with a text candidate source", () => {
       db as never,
       scope,
       query({ text: "token scale", sort: "relevant" }),
-      { textCandidates: async () => null },
+      { textSearch: source(null) },
     );
     const withNull = db.getCalls("ORDER BY")[0]!;
 
@@ -294,7 +466,7 @@ describe("searchMessages with a text candidate source", () => {
       .mockImplementation(() => undefined);
 
     await searchMessages(db as never, scope, query({ text: "token" }), {
-      textCandidates: async () => {
+      textSearch: async () => {
         throw new Error("pg down");
       },
     });
@@ -303,6 +475,30 @@ describe("searchMessages with a text candidate source", () => {
     const call = db.getCalls("ORDER BY")[0]!;
     expect(call.sql).toContain("instr(lower(m.content), lower(?)) > 0");
     expect(call.bindings).toContain("token");
+    error.mockRestore();
+  });
+
+  it("falls back to D1 when hydrating the page fails", async () => {
+    const error = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    const failing = createMockD1();
+    const real = failing.prepare.bind(failing);
+    let first = true;
+    failing.prepare = ((sql: string) => {
+      if (first && sql.includes(HYDRATE) && !sql.includes("ORDER BY")) {
+        first = false;
+        throw new Error("d1 down");
+      }
+      return real(sql);
+    }) as typeof failing.prepare;
+
+    await searchMessages(failing as never, scope, query({ text: "token" }), {
+      textSearch: source({ hits: [{ id: "m1", revision: 0 }], total: 1 }),
+    });
+    expect(failing.getCalls("ORDER BY")[0]!.sql).toContain(
+      "instr(lower(m.content), lower(?)) > 0",
+    );
     error.mockRestore();
   });
 });

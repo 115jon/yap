@@ -188,6 +188,7 @@ interface Env {
   BACKGROUND_TASKS?: Queue<BackgroundTaskEnvelope>;
   PG?: Hyperdrive;
   POSTGRES_ENABLED?: string;
+  POSTGRES_DEV?: string;
   REALTIME_ALLOWED_ORIGINS?: string;
   KOVA_AUTH_URL?: string;
   REALTIME_TICKET_SECRET?: string;
@@ -674,6 +675,7 @@ const worker = {
       FCM_SERVICE_ACCOUNT: env.FCM_SERVICE_ACCOUNT,
       PG: env.PG,
       POSTGRES_ENABLED: env.POSTGRES_ENABLED,
+      POSTGRES_DEV: env.POSTGRES_DEV,
     });
   },
 };

@@ -19,7 +19,11 @@ import {
 } from "@/services/r2-cleanup.service";
 import {
   backfillSearchPage,
+  claimSearchBackfill,
   indexMessage,
+  markSearchIndexDirtySafely,
+  readSearchGeneration,
+  releaseSearchBackfill,
   type SearchBackfillCursor,
 } from "@/services/message-search-index.service";
 
@@ -33,6 +37,12 @@ const MESSAGE_POSTPROCESS_TASK = "message.postprocess" as const;
 const R2_CLEANUP_TASK = "r2.cleanup" as const;
 const SEARCH_INDEX_TASK = "search.index" as const;
 const SEARCH_BACKFILL_TASK = "search.backfill" as const;
+/**
+ * Delivery attempts after which a failing search.index update counts as lost:
+ * the consumer's `max_retries` (wrangler.toml, infra/worker.ts). Marking at
+ * this attempt, not after it, errs toward distrusting the index.
+ */
+const SEARCH_INDEX_MAX_ATTEMPTS = 5;
 const MAX_QUEUE_MESSAGE_BYTES = 120 * 1024;
 const MESSAGE_POSTPROCESSING_MAX_ATTEMPTS = 10;
 const MESSAGE_POSTPROCESSING_BASE_DELAY_MS = 60_000;
@@ -76,9 +86,14 @@ interface SearchIndexTask {
   messageId: string;
 }
 
-/** Index one page of D1 messages after `after`, then queue the next page. */
+/**
+ * Index one page of D1 messages after `after`, then queue the next page.
+ * `generation` is the D1 search generation the backfill started from: the
+ * last page records it as the one the index is complete for.
+ */
 interface SearchBackfillTask {
   type: typeof SEARCH_BACKFILL_TASK;
+  generation: string;
   after?: SearchBackfillCursor;
 }
 
@@ -104,6 +119,7 @@ export interface BackgroundTaskRuntimeEnv {
   /** Postgres (message search index) via Hyperdrive, and its on/off flag. */
   PG?: Hyperdrive;
   POSTGRES_ENABLED?: string;
+  POSTGRES_DEV?: string;
 }
 
 export interface BackgroundTaskConsumerEnv {
@@ -115,6 +131,7 @@ export interface BackgroundTaskConsumerEnv {
   FCM_SERVICE_ACCOUNT?: string;
   PG?: Hyperdrive;
   POSTGRES_ENABLED?: string;
+  POSTGRES_DEV?: string;
 }
 
 /** The postprocessing push hook for this env's database and FCM secret. */
@@ -189,6 +206,7 @@ export function createSearchIndexTask(
 }
 
 function makeSearchBackfillTask(
+  generation: string,
   after?: SearchBackfillCursor,
 ): BackgroundTaskEnvelope {
   return {
@@ -196,16 +214,18 @@ function makeSearchBackfillTask(
     task: after
       ? {
           type: SEARCH_BACKFILL_TASK,
+          generation,
           after: { createdAt: after.createdAt, id: after.id },
         }
-      : { type: SEARCH_BACKFILL_TASK },
+      : { type: SEARCH_BACKFILL_TASK, generation },
   };
 }
 
 export function createSearchBackfillTask(
+  generation: string,
   after?: SearchBackfillCursor,
 ): BackgroundTaskEnvelope {
-  return makeSearchBackfillTask(after);
+  return makeSearchBackfillTask(generation, after);
 }
 
 export function parseBackgroundTask(value: unknown): BackgroundTaskParseResult {
@@ -277,8 +297,12 @@ export function parseBackgroundTask(value: unknown): BackgroundTaskParseResult {
   }
 
   if (task.type === SEARCH_BACKFILL_TASK) {
+    if (typeof task.generation !== "string" || !/^\d+$/.test(task.generation)) {
+      return { ok: false, reason: "malformed-task" };
+    }
+    const generation = task.generation;
     if (task.after === undefined) {
-      return { ok: true, value: makeSearchBackfillTask() };
+      return { ok: true, value: makeSearchBackfillTask(generation) };
     }
     const after = task.after;
     if (
@@ -291,7 +315,7 @@ export function parseBackgroundTask(value: unknown): BackgroundTaskParseResult {
     }
     return {
       ok: true,
-      value: makeSearchBackfillTask({
+      value: makeSearchBackfillTask(generation, {
         createdAt: after.createdAt,
         id: after.id,
       }),
@@ -673,44 +697,106 @@ export function scheduleR2Cleanup(
   return settledWork;
 }
 
+/** Each skip reason bumps the generation once per isolate (see below). */
+const dirtiedFor = { flagOff: false, noQueue: false };
+
+/**
+ * Records, once per isolate per off period, that search index updates are
+ * being skipped because the Postgres flag is off while a PG binding exists:
+ * the index no longer covers D1, so the D1 generation moves on and search
+ * stops trusting the index until a backfill starts from the new generation.
+ * D1 only; never touches Postgres. Resets when the flag is seen on.
+ */
+export function noteSearchIndexFlagOff(env: {
+  DB?: D1Database;
+  PG?: Hyperdrive;
+  POSTGRES_ENABLED?: string;
+  POSTGRES_DEV?: string;
+}): Promise<void> {
+  if (postgresEnabled(env)) {
+    dirtiedFor.flagOff = false;
+    return Promise.resolve();
+  }
+  if (!env.PG || !env.DB || dirtiedFor.flagOff) return Promise.resolve();
+  dirtiedFor.flagOff = true;
+  return markSearchIndexDirtySafely(env.DB, "flag-off");
+}
+
+/** Test seam: forget which skips this isolate already recorded. */
+export function resetSearchDirtyGuards(): void {
+  dirtiedFor.flagOff = false;
+  dirtiedFor.noQueue = false;
+}
+
 /**
  * Queue a search index update for a message after it was created, edited or
- * deleted. A trial behind the Postgres flag: with it off, or without a
- * queue, this does nothing at all (there is no inline fallback; the index is
- * derived data and the backfill catches up). Never throws and never delays
- * the D1 write: pass it to `waitUntil`, do not await it on the write path.
+ * deleted. A trial behind the Postgres flag: there is no inline fallback (the
+ * index is derived data), so an update that is skipped (flag off, no queue) or
+ * lost (the queue refused it) moves the D1 search generation instead, and
+ * search stays on D1 until a backfill catches the index up. Never throws and
+ * never delays the D1 write: pass it to `waitUntil`, do not await it on the
+ * write path.
  */
 export function scheduleSearchIndex(
   env: BackgroundTaskRuntimeEnv,
   messageId: string,
   waitUntil?: (promise: Promise<unknown>) => void,
 ): Promise<void> {
-  const queue = env.BACKGROUND_TASKS;
-  if (!postgresEnabled(env) || !queue) return Promise.resolve();
   const work = (async () => {
+    if (!postgresEnabled(env)) {
+      await noteSearchIndexFlagOff(env);
+      return;
+    }
+    dirtiedFor.flagOff = false;
+    const queue = env.BACKGROUND_TASKS;
+    if (!queue) {
+      if (!dirtiedFor.noQueue && env.DB) {
+        dirtiedFor.noQueue = true;
+        await markSearchIndexDirtySafely(env.DB, "no-queue");
+      }
+      return;
+    }
     try {
       await queue.send(createSearchIndexTask(messageId), {
         contentType: "json",
       });
     } catch (error: unknown) {
-      console.error("Search index publish failed", error);
+      console.error("search.index.publish_failed", error);
+      if (env.DB) await markSearchIndexDirtySafely(env.DB, "publish-failed");
     }
   })();
   if (waitUntil) waitUntil(work);
   return work;
 }
 
+export type SearchBackfillStart = "started" | "running" | "unavailable";
+
 /**
- * Start indexing every existing D1 message. Resolves false when nothing was
- * sent (Postgres off, or no queue); throws when the queue refuses the task.
+ * Start indexing every existing D1 message. "unavailable" when nothing was
+ * sent (Postgres off, no queue or no database); "running" when a backfill
+ * claimed less than 30 minutes ago still holds the lock (unless `force`).
+ * Throws when the queue refuses the task, after releasing the lock.
  */
 export async function startSearchBackfill(
   env: BackgroundTaskRuntimeEnv,
-): Promise<boolean> {
+  options: { force?: boolean } = {},
+): Promise<SearchBackfillStart> {
   const queue = env.BACKGROUND_TASKS;
-  if (!postgresEnabled(env) || !queue) return false;
-  await queue.send(createSearchBackfillTask(), { contentType: "json" });
-  return true;
+  const db = env.DB;
+  if (!postgresEnabled(env) || !queue || !db) return "unavailable";
+  if (!(await claimSearchBackfill(db, options.force === true))) {
+    return "running";
+  }
+  try {
+    const generation = await readSearchGeneration(db);
+    await queue.send(createSearchBackfillTask(generation), {
+      contentType: "json",
+    });
+  } catch (error: unknown) {
+    await releaseSearchBackfill(db).catch(() => undefined);
+    throw error;
+  }
+  return "started";
 }
 
 export async function consumeBackgroundTaskBatch(
@@ -759,16 +845,22 @@ async function consumeBackgroundTask(
         env.BACKGROUND_TASKS,
       );
     } else if (task.type === SEARCH_INDEX_TASK) {
-      await indexMessage(env, task.messageId);
+      if (postgresEnabled(env)) {
+        await indexMessage(env, task.messageId);
+      } else {
+        // Dropped, not retried: the index no longer covers D1.
+        await noteSearchIndexFlagOff(env);
+      }
     } else if (task.type === SEARCH_BACKFILL_TASK) {
-      const next = await backfillSearchPage(env, task.after);
+      const next = await backfillSearchPage(env, task.after, task.generation);
       if (next) {
         if (!env.BACKGROUND_TASKS) {
           throw new Error("Search backfill needs the background task queue");
         }
-        await env.BACKGROUND_TASKS.send(createSearchBackfillTask(next), {
-          contentType: "json",
-        });
+        await env.BACKGROUND_TASKS.send(
+          createSearchBackfillTask(task.generation, next),
+          { contentType: "json" },
+        );
       }
     } else if (task.type === DEADLOCK_REFRESH_TASK) {
       // Loaded on demand: most queue messages are embeds and cleanups.
@@ -795,6 +887,14 @@ async function consumeBackgroundTask(
       }
     }
     console.error("Background task processing failed; retrying message", error);
+    if (
+      task.type === SEARCH_INDEX_TASK &&
+      message.attempts >= SEARCH_INDEX_MAX_ATTEMPTS
+    ) {
+      // The queue gives up on this update: the index is now behind D1.
+      console.error("search.index.gave_up", task.messageId);
+      await markSearchIndexDirtySafely(env.DB, "gave-up");
+    }
     message.retry();
   }
 }

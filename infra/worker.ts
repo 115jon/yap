@@ -85,6 +85,8 @@ const vars = {
   VITE_KOVA_AUTH_PUBLISHABLE_KEY: PROD_KOVA_KEY,
   // Kova user ids allowed to award manual badges (POST /api/admin/badges).
   COLLECTIBLES_ADMIN_USER_IDS: "DADtHxPYMksiibowh0LmZFu8TWT5DI9b",
+  // Kova user ids allowed to start and inspect the message search backfill.
+  SEARCH_ADMIN_USER_IDS: "DADtHxPYMksiibowh0LmZFu8TWT5DI9b",
   // A Worker's own origin is always allowed; production's is not, off prod.
   REALTIME_ALLOWED_ORIGINS: "http://localhost:5173",
 };
@@ -102,9 +104,9 @@ const placementRegion = Config.option(
 
 /**
  * Message search runs against Postgres (via Hyperdrive) as a trial: the
- * flag turns every Postgres call off without a redeploy of anything else.
- * Default on; with no `PG` binding (every stage but the two below) nothing
- * connects whatever the flag says.
+ * flag turns every Postgres call off. Only "true" or "1" enable it, so the
+ * default is an explicit "true". With no `PG` binding (every stage but the
+ * two below) nothing connects whatever the flag says.
  */
 const postgresEnabledFlag = Config.String("POSTGRES_ENABLED").pipe(
   Config.withDefault("true"),

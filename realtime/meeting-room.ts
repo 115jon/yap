@@ -211,6 +211,7 @@ interface Env {
   BACKGROUND_TASKS?: Queue<BackgroundTaskEnvelope>;
   PG?: Hyperdrive;
   POSTGRES_ENABLED?: string;
+  POSTGRES_DEV?: string;
   DEBUG?: string;
   VOICE_ROOM?: DurableObjectNamespace;
   /** This class's own namespace: rooms push rosters to the global gateway. */
@@ -7245,6 +7246,9 @@ export class MeetingRoom extends DurableObject<Env> {
         channelId,
         crypto.randomUUID(),
         record,
+      );
+      scheduleSearchIndex(this.env, message.id, (promise) =>
+        this.ctx.waitUntil(promise),
       );
       const dispatch = {
         op: Op.Dispatch,

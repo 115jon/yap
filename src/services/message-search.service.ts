@@ -8,11 +8,14 @@
  * top of that: whole phrase first, then a whole-word hit on the first term,
  * then shorter messages, then recency.
  *
- * Optionally the free text is matched by a candidate source instead (the
- * Postgres index, services/message-search-pg.ts): it names message ids,
- * best match first, and everything else (scope, filters, paging, the rows
- * themselves) still comes from D1. Without a source, or when it has no
- * answer or fails, the substring match above runs unchanged.
+ * Optionally a text search source (the Postgres index,
+ * services/message-search-pg.ts) answers plain text queries instead: text,
+ * channels, authors, a date window and a sort, nothing else. The source
+ * matches, ranks and pages; D1 only hydrates that page (the rows, the channel
+ * scope and server join, attachments), and drops a row whose revision differs
+ * from the one the source matched, because the message was edited since and
+ * the source matched its old text. Any other query, or a source that has no
+ * answer or fails, runs the substring match above unchanged.
  */
 
 import {
@@ -21,6 +24,7 @@ import {
   type SearchHasValue,
   type SearchResultAttachment,
   type SearchResultMessage,
+  type SearchSort,
 } from "@/lib/message-search";
 import { extractSearchTerms } from "@/lib/yap-core-wasm/server";
 import type { D1Database } from "@cloudflare/workers-types";
@@ -67,16 +71,177 @@ function countEmbeds(raw: unknown): number {
 const str = (v: unknown): string | null =>
   typeof v === "string" && v !== "" ? v : null;
 
+/** What a text search source is asked: one page of a plain text query. */
+export interface TextSearchRequest {
+  /** Channels to search, already limited to what the caller may read. */
+  channelIds: string[];
+  text: string;
+  /** Any of these authors; empty means anyone. */
+  authorIds: string[];
+  /** ISO instants: `after` inclusive, `before` exclusive. */
+  after: string | null;
+  before: string | null;
+  sort: SearchSort;
+  limit: number;
+  offset: number;
+}
+
+/** A matched message and the revision of the text that matched. */
+export interface TextSearchHit {
+  id: string;
+  revision: number;
+}
+
+export interface TextSearchPage {
+  /** This page's matches, in result order. */
+  hits: TextSearchHit[];
+  /** Matches on all pages. */
+  total: number;
+}
+
 export interface MessageSearchOptions {
   /**
-   * Ids of messages in `channelIds` matching `text`, best match first (at
-   * most 1000), or null when the source cannot answer (then D1 matches the
-   * text itself). May throw: the caller falls back to D1.
+   * Matches, ranks and pages a plain text query, or answers null when it
+   * cannot (then D1 matches the text itself). May throw: the caller falls
+   * back to D1.
    */
-  textCandidates?: (
-    channelIds: string[],
-    text: string,
-  ) => Promise<string[] | null>;
+  textSearch?: (request: TextSearchRequest) => Promise<TextSearchPage | null>;
+}
+
+/** Whether the source can answer this query: text plus nothing it lacks. */
+function isTextOnly(query: MessageSearchQuery): boolean {
+  return (
+    query.mentionIds.length === 0 &&
+    query.has.length === 0 &&
+    query.pinned === null
+  );
+}
+
+const MESSAGE_SELECT = `SELECT m.id, m.channel_id, m.author_id, m.content, m.created_at, m.updated_at,
+              m.is_pinned, m.embeds, coalesce(m.content_revision, 0) AS content_revision,
+              u.username AS author_username, u.display_name AS author_display_name,
+              u.avatar_url AS author_avatar_url, u.avatar_display AS author_avatar_display,
+              u.display_name_style AS author_display_name_style,
+              c.name AS channel_name`;
+
+async function loadAttachments(
+  db: D1Database,
+  ids: string[],
+): Promise<Map<string, SearchResultAttachment[]>> {
+  const attachmentsByMessage = new Map<string, SearchResultAttachment[]>();
+  if (ids.length === 0) return attachmentsByMessage;
+  const { results: attachmentRows } = await db
+    .prepare(
+      `SELECT id, message_id, filename, content_type, size_bytes
+       FROM attachments
+       WHERE message_id IN (SELECT value FROM json_each(?))
+       ORDER BY created_at ASC`,
+    )
+    .bind(JSON.stringify(ids))
+    .all();
+  for (const row of (attachmentRows ?? []) as Record<string, unknown>[]) {
+    const messageId = String(row.message_id);
+    const list = attachmentsByMessage.get(messageId) ?? [];
+    list.push({
+      id: String(row.id),
+      filename: String(row.filename ?? "file"),
+      content_type: str(row.content_type),
+      size_bytes: Number(row.size_bytes ?? 0),
+    });
+    attachmentsByMessage.set(messageId, list);
+  }
+  return attachmentsByMessage;
+}
+
+async function buildMessages(
+  db: D1Database,
+  rows: Record<string, unknown>[],
+): Promise<SearchResultMessage[]> {
+  const attachmentsByMessage = await loadAttachments(
+    db,
+    rows.map((r) => String(r.id)),
+  );
+  return rows.map((row) => {
+    const id = String(row.id);
+    const authorId = String(row.author_id);
+    return {
+      id,
+      channel_id: String(row.channel_id),
+      channel_name: str(row.channel_name),
+      author_id: authorId,
+      author: {
+        id: authorId,
+        username: str(row.author_username) ?? "Unknown",
+        display_name: str(row.author_display_name),
+        avatar_url: str(row.author_avatar_url),
+        avatar_display: str(row.author_avatar_display),
+        display_name_style: str(row.author_display_name_style),
+      },
+      content: typeof row.content === "string" ? row.content : "",
+      is_pinned: !!row.is_pinned,
+      created_at: String(row.created_at),
+      updated_at: str(row.updated_at),
+      attachments: attachmentsByMessage.get(id) ?? [],
+      embed_count: countEmbeds(row.embeds),
+    };
+  });
+}
+
+/**
+ * Reads one page of matches from D1, in the source's order. Rows are read
+ * inside the caller's scope (channels, and the server for a server search);
+ * a hit whose message is gone, outside the scope, or at another revision than
+ * the one matched is dropped.
+ */
+async function hydrateTextSearchPage(
+  db: D1Database,
+  scope: MessageSearchScope,
+  channelIds: string[],
+  query: MessageSearchQuery,
+  page: TextSearchPage,
+): Promise<MessageSearchResponse> {
+  const { hits, total } = page;
+  let messages: SearchResultMessage[] = [];
+  if (hits.length > 0) {
+    const join = scope.serverId
+      ? "JOIN channels c ON c.id = m.channel_id AND c.server_id = ?"
+      : "JOIN channels c ON c.id = m.channel_id";
+    const joinBinds = scope.serverId ? [scope.serverId] : [];
+    const { results } = await db
+      .prepare(
+        `${MESSAGE_SELECT}
+         FROM messages m
+         ${join}
+         LEFT JOIN users u ON u.id = m.author_id
+         WHERE m.channel_id IN (SELECT value FROM json_each(?))
+           AND m.id IN (SELECT value FROM json_each(?))`,
+      )
+      .bind(
+        ...joinBinds,
+        JSON.stringify(channelIds),
+        JSON.stringify(hits.map((hit) => hit.id)),
+      )
+      .all();
+    const position = new Map(hits.map((hit, index) => [hit.id, index]));
+    const revision = new Map(hits.map((hit) => [hit.id, hit.revision]));
+    const rows = ((results ?? []) as Record<string, unknown>[])
+      .filter(
+        (row) =>
+          Number(row.content_revision ?? 0) === revision.get(String(row.id)),
+      )
+      .sort(
+        (a, b) =>
+          (position.get(String(a.id)) ?? 0) - (position.get(String(b.id)) ?? 0),
+      );
+    messages = await buildMessages(db, rows);
+  }
+  return {
+    messages,
+    total,
+    limit: query.limit,
+    offset: query.offset,
+    has_more: query.offset + hits.length < total,
+  };
 }
 
 export async function searchMessages(
@@ -92,32 +257,33 @@ export async function searchMessages(
       : [...allowed];
   if (channelIds.length === 0) return emptyResponse(query);
 
+  const terms = extractSearchTerms(query.text);
+  if (terms.length > 0 && options?.textSearch && isTextOnly(query)) {
+    try {
+      const page = await options.textSearch({
+        channelIds,
+        text: query.text,
+        authorIds: query.authorIds,
+        after: query.after,
+        before: query.before,
+        sort: query.sort,
+        limit: query.limit,
+        offset: query.offset,
+      });
+      if (page) {
+        return await hydrateTextSearchPage(db, scope, channelIds, query, page);
+      }
+    } catch (error: unknown) {
+      console.error("Text search source failed; matching text in D1", error);
+    }
+  }
+
   const where: string[] = ["m.channel_id IN (SELECT value FROM json_each(?))"];
   const binds: unknown[] = [JSON.stringify(channelIds)];
 
-  const terms = extractSearchTerms(query.text);
-  let candidates: string[] | null = null;
-  if (terms.length > 0 && options?.textCandidates) {
-    try {
-      candidates = await options.textCandidates(channelIds, query.text);
-    } catch (error: unknown) {
-      console.error("Search candidates failed; matching text in D1", error);
-    }
-  }
-  if (candidates) {
-    // The index can hold rows for messages deleted in bulk (a channel, a
-    // server, an account: those deletes do not update it) or edited since.
-    // That is safe: only ids are taken from it, and the rows, the channel
-    // scope and every filter below are read from D1, so a stale id matches
-    // nothing.
-    if (candidates.length === 0) return emptyResponse(query);
-    where.push("m.id IN (SELECT value FROM json_each(?))");
-    binds.push(JSON.stringify(candidates));
-  } else {
-    for (const term of terms) {
-      where.push("instr(lower(m.content), lower(?)) > 0");
-      binds.push(term);
-    }
+  for (const term of terms) {
+    where.push("instr(lower(m.content), lower(?)) > 0");
+    binds.push(term);
   }
   if (query.authorIds.length > 0) {
     where.push("m.author_id IN (SELECT value FROM json_each(?))");
@@ -155,12 +321,7 @@ export async function searchMessages(
   let orderSql = "m.created_at DESC, m.id DESC";
   const orderBinds: unknown[] = [];
   if (query.sort === "oldest") orderSql = "m.created_at ASC, m.id ASC";
-  if (query.sort === "relevant" && candidates) {
-    // The index's own ranking: position in its list, then recency.
-    orderSql = `(SELECT key FROM json_each(?) WHERE value = m.id),
-                m.created_at DESC`;
-    orderBinds.push(JSON.stringify(candidates));
-  } else if (query.sort === "relevant" && terms.length > 0) {
+  if (query.sort === "relevant" && terms.length > 0) {
     orderSql = `CASE WHEN instr(lower(m.content), lower(?)) > 0 THEN 0 ELSE 1 END,
                 CASE WHEN instr(' ' || lower(m.content) || ' ', ' ' || lower(?) || ' ') > 0 THEN 0 ELSE 1 END,
                 length(m.content) ASC,
@@ -170,12 +331,7 @@ export async function searchMessages(
 
   const { results } = await db
     .prepare(
-      `SELECT m.id, m.channel_id, m.author_id, m.content, m.created_at, m.updated_at,
-              m.is_pinned, m.embeds,
-              u.username AS author_username, u.display_name AS author_display_name,
-              u.avatar_url AS author_avatar_url, u.avatar_display AS author_avatar_display,
-              u.display_name_style AS author_display_name_style,
-              c.name AS channel_name
+      `${MESSAGE_SELECT}
        FROM messages m
        ${join}
        LEFT JOIN users u ON u.id = m.author_id
@@ -196,56 +352,10 @@ export async function searchMessages(
     .bind(...joinBinds, ...binds)
     .first()) as { total: number } | null;
 
-  const rows = (results ?? []) as Record<string, unknown>[];
-  const ids = rows.map((r) => String(r.id));
-  const attachmentsByMessage = new Map<string, SearchResultAttachment[]>();
-  if (ids.length > 0) {
-    const { results: attachmentRows } = await db
-      .prepare(
-        `SELECT id, message_id, filename, content_type, size_bytes
-         FROM attachments
-         WHERE message_id IN (SELECT value FROM json_each(?))
-         ORDER BY created_at ASC`,
-      )
-      .bind(JSON.stringify(ids))
-      .all();
-    for (const row of (attachmentRows ?? []) as Record<string, unknown>[]) {
-      const messageId = String(row.message_id);
-      const list = attachmentsByMessage.get(messageId) ?? [];
-      list.push({
-        id: String(row.id),
-        filename: String(row.filename ?? "file"),
-        content_type: str(row.content_type),
-        size_bytes: Number(row.size_bytes ?? 0),
-      });
-      attachmentsByMessage.set(messageId, list);
-    }
-  }
-
-  const messages: SearchResultMessage[] = rows.map((row) => {
-    const id = String(row.id);
-    const authorId = String(row.author_id);
-    return {
-      id,
-      channel_id: String(row.channel_id),
-      channel_name: str(row.channel_name),
-      author_id: authorId,
-      author: {
-        id: authorId,
-        username: str(row.author_username) ?? "Unknown",
-        display_name: str(row.author_display_name),
-        avatar_url: str(row.author_avatar_url),
-        avatar_display: str(row.author_avatar_display),
-        display_name_style: str(row.author_display_name_style),
-      },
-      content: typeof row.content === "string" ? row.content : "",
-      is_pinned: !!row.is_pinned,
-      created_at: String(row.created_at),
-      updated_at: str(row.updated_at),
-      attachments: attachmentsByMessage.get(id) ?? [],
-      embed_count: countEmbeds(row.embeds),
-    };
-  });
+  const messages = await buildMessages(
+    db,
+    (results ?? []) as Record<string, unknown>[],
+  );
 
   const total = Number(countRow?.total ?? 0);
   return {

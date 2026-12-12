@@ -27,11 +27,16 @@ import type { Options, Sql } from "postgres";
 
 import { measureCurrent } from "@/server/timing";
 
-/** The Hyperdrive binding and flag a caller's env may carry. */
+/** The Hyperdrive binding and flags a caller's env may carry. */
 export interface PostgresEnv {
   PG?: Hyperdrive;
   POSTGRES_ENABLED?: string;
+  /** Dev builds only: "1" also lets local dev use Postgres. */
+  POSTGRES_DEV?: string;
 }
+
+/** Hands a promise to the request's `waitUntil`. */
+export type WaitUntil = (promise: Promise<unknown>) => void;
 
 export type PostgresClient = Sql;
 
@@ -41,16 +46,25 @@ export type PostgresFactory = (
   options: Options<Record<string, never>>,
 ) => Promise<PostgresClient> | PostgresClient;
 
-const OFF_VALUES = new Set(["false", "0", "off"]);
+const ON_VALUES = new Set(["true", "1"]);
+
+/** A `vite dev` build (never a production bundle, never a vitest run). */
+function isDevBuild(): boolean {
+  return import.meta.env.DEV && import.meta.env.MODE !== "test";
+}
 
 /**
- * The flag allows Postgres (anything but "false", "0" or "off", in any case;
- * unset counts as on) and the Hyperdrive binding exists. Reads no property
- * of the binding.
+ * The flag allows Postgres (only "true" or "1", trimmed, in any case; unset
+ * or anything else is off), the Hyperdrive binding exists and, in a dev
+ * build, `POSTGRES_DEV` is "1". Reads no property of the binding.
  */
-export function postgresEnabled(env: PostgresEnv): boolean {
+export function postgresEnabled(
+  env: PostgresEnv,
+  dev: boolean = isDevBuild(),
+): boolean {
   const flag = env.POSTGRES_ENABLED?.trim().toLowerCase();
-  if (flag !== undefined && OFF_VALUES.has(flag)) return false;
+  if (flag === undefined || !ON_VALUES.has(flag)) return false;
+  if (dev && env.POSTGRES_DEV?.trim() !== "1") return false;
   return Boolean(env.PG);
 }
 
@@ -67,14 +81,22 @@ export function setPostgresFactory(next: PostgresFactory | null): void {
   factory = next ?? defaultFactory;
 }
 
+/** Seconds to wait for a connection. */
+export const POSTGRES_CONNECT_TIMEOUT_S = 3;
+/** Milliseconds a statement may run before the server cancels it. */
+export const POSTGRES_STATEMENT_TIMEOUT_MS = 2000;
+
 /**
  * Runs `run` with a one-connection client for this call, timed as the `pg`
  * segment of the request. Returns null, touching nothing, when Postgres is
- * off. Errors from `run` propagate; the client is always ended afterwards.
+ * off. Errors from `run` propagate; the client is always ended afterwards,
+ * through `waitUntil` when given (the response need not wait for the close),
+ * awaited otherwise.
  */
 export async function withPostgres<T>(
   env: PostgresEnv,
   run: (sql: PostgresClient) => Promise<T>,
+  waitUntil?: WaitUntil,
 ): Promise<T | null> {
   if (!postgresEnabled(env)) return null;
   const hyperdrive = env.PG;
@@ -84,16 +106,27 @@ export async function withPostgres<T>(
     max: 1,
     prepare: true,
     fetch_types: false,
-    connection: { application_name: "yap" },
+    connect_timeout: POSTGRES_CONNECT_TIMEOUT_S,
+    connection: {
+      application_name: "yap",
+      statement_timeout: POSTGRES_STATEMENT_TIMEOUT_MS,
+    },
   });
   try {
     return await measureCurrent("pg", () => run(sql));
   } finally {
-    try {
-      await sql.end({ timeout: 5 });
-    } catch (error: unknown) {
-      console.warn("Postgres client did not close cleanly", error);
-    }
+    const closing = endClient(sql);
+    if (waitUntil) waitUntil(closing);
+    else await closing;
+  }
+}
+
+/** Ends a client, warning (never throwing) when it does not close cleanly. */
+export async function endClient(sql: PostgresClient): Promise<void> {
+  try {
+    await sql.end({ timeout: 5 });
+  } catch (error: unknown) {
+    console.warn("Postgres client did not close cleanly", error);
   }
 }
 

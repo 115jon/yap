@@ -43,10 +43,14 @@ VITE_KOVA_AUTH_PUBLISHABLE_KEY = "pk_live_yl2Z9ssEwlWuOYHVRWozk9WThozu4nFP3QAhCW
 COLLECTIBLES_ADMIN_USER_IDS = "DADtHxPYMksiibowh0LmZFu8TWT5DI9b"
 REALTIME_ALLOWED_ORIGINS = "https://yap.115jon.com,http://localhost:5173"
 # Message search uses Postgres (the PG Hyperdrive binding below) as a trial.
-# "false", "0" or "off" turns every Postgres call off and search stays on D1.
-# Local dev has no database behind the placeholder below: put
-# POSTGRES_ENABLED=false in .dev.vars.
+# Only "true" or "1" turns Postgres on; unset or anything else is off, and
+# search stays on D1. Local dev builds additionally need POSTGRES_DEV=1 (put
+# it in .dev.vars) and a real database behind the placeholder binding below;
+# without it local dev never connects.
 POSTGRES_ENABLED = "true"
+# Kova user ids that may start and inspect the search backfill
+# (/api/admin/search/backfill), comma separated.
+SEARCH_ADMIN_USER_IDS = "DADtHxPYMksiibowh0LmZFu8TWT5DI9b"
 
 # ── Durable Objects ──────────────────────────────────────────────────────
 
@@ -171,6 +175,7 @@ COLLECTIBLES_ADMIN_USER_IDS = "DADtHxPYMksiibowh0LmZFu8TWT5DI9b"
 REALTIME_ALLOWED_ORIGINS = "http://localhost:5173"
 # No PG binding in a Preview: search stays on D1.
 POSTGRES_ENABLED = "false"
+SEARCH_ADMIN_USER_IDS = "DADtHxPYMksiibowh0LmZFu8TWT5DI9b"
 
 [[previews.durable_objects.bindings]]
 name = "MEETING_ROOM"

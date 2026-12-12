@@ -795,3 +795,18 @@ CREATE TABLE IF NOT EXISTS notification_settings (
 
 CREATE INDEX IF NOT EXISTS idx_notification_settings_target
     ON notification_settings(target_type, target_id);
+
+-- Message search index bookkeeping (migration 052).
+CREATE TABLE IF NOT EXISTS search_index_state (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT
+);
+
+INSERT OR IGNORE INTO search_index_state (key, value, updated_at)
+VALUES ('generation', '1', NULL);
+
+INSERT OR IGNORE INTO search_index_state (key, value, updated_at)
+VALUES ('backfill_running_since', '', NULL);
+
+CREATE INDEX IF NOT EXISTS idx_messages_created_id ON messages(created_at, id);

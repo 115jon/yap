@@ -5,9 +5,11 @@ import { describe, expect, it } from "vitest";
 // The site-admin console is its own Worker (apps/admin). The main Worker
 // must carry no admin surface: no /admin page and no /api/admin route but
 // the collectibles-era POST /api/admin/badges, which predates the console
-// and the search backfill trigger (POST /api/admin/search/backfill), which
-// queues from the Worker that owns the queue and Postgres bindings. Both keep
-// the COLLECTIBLES_ADMIN_USER_IDS gate.
+// and the search backfill trigger and status (POST and GET
+// /api/admin/search/backfill), which queues from the Worker that owns the
+// queue and Postgres bindings. The badges route keeps the
+// COLLECTIBLES_ADMIN_USER_IDS gate; the backfill has its own,
+// SEARCH_ADMIN_USER_IDS.
 
 const routesDir = path.resolve(__dirname);
 const tree = readFileSync(path.join(routesDir, "../routeTree.gen.ts"), "utf8");
