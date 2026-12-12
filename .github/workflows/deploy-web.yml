@@ -129,6 +129,10 @@ jobs:
         uses: ./.github/actions/setup-core-wasm
 
       - name: Build
+        env:
+          # The client trades its session token for a short-lived app JWT that
+          # the server verifies locally (src/lib/app-jwt.ts, KOVA_JWT_VERIFY).
+          VITE_KOVA_JWT_EXCHANGE: "1"
         run: pnpm run build
 
       - name: Write the Preview config
