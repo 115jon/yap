@@ -78,6 +78,25 @@ function storable(identity: KovaIdentity): KovaIdentity {
   return { user: kept, session: keptSession };
 }
 
+/**
+ * Whether the identity's own session has ended: `expiresAt` is at or before
+ * `now`. A session that says nothing, or something unreadable, is not expired
+ * here: Kova decided that, and the entry's own TTL still bounds it.
+ */
+function sessionEnded(identity: KovaIdentity, now: number): boolean {
+  const { expiresAt } = identity.session;
+  if (expiresAt === undefined || expiresAt === null) return false;
+  const ms =
+    expiresAt instanceof Date
+      ? expiresAt.getTime()
+      : typeof expiresAt === "number"
+        ? expiresAt
+        : Number.isFinite(Number(expiresAt))
+          ? Number(expiresAt)
+          : Date.parse(expiresAt);
+  return Number.isFinite(ms) && ms <= now;
+}
+
 interface Entry {
   identity: KovaIdentity;
   cachedAt: number;
@@ -297,7 +316,11 @@ export function createSessionCache(
 
       const hot = memory.get(hash);
       if (hot) {
-        if (now >= hot.expiresAt || refusedInMemory(hot)) {
+        if (
+          now >= hot.expiresAt ||
+          sessionEnded(hot.identity, now) ||
+          refusedInMemory(hot)
+        ) {
           memory.delete(hash);
           return null;
         }
@@ -308,7 +331,11 @@ export function createSessionCache(
 
       const warm = await readEdge(hash);
       if (!warm) return null;
-      if (now >= warm.cachedAt + ttlMs || refusedInMemory(warm)) {
+      if (
+        now >= warm.cachedAt + ttlMs ||
+        sessionEnded(warm.identity, now) ||
+        refusedInMemory(warm)
+      ) {
         await evictEdge(hash);
         return null;
       }
