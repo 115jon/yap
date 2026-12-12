@@ -161,6 +161,22 @@ export default defineConfig(({ command, isPreview }) => {
           routesDirectory: "routes",
           generatedRouteTree: "routeTree.gen.ts",
         },
+        // The Worker uploads every chunk its bundle holds, and a cold start
+        // pays for their size, so the signed-in shell (the /chat route is
+        // `ssr: "data-only"`: the browser alone renders it) stays out of the
+        // server build. Denied imports become empty stubs there; nothing the
+        // server renders may reach these files.
+        importProtection: {
+          behavior: { build: "mock" },
+          server: {
+            files: [
+              "**/components/chat/ChatLayout.tsx",
+              "**/components/chat/ChatPageClient.tsx",
+              "**/components/RoomVoiceView.tsx",
+              "**/components/profile-board/ProfilePanel.tsx",
+            ],
+          },
+        },
       }),
       cloudflare({
         config:
