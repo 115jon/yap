@@ -39,6 +39,7 @@ import {
   resolveChannelAccessForUsers,
   type ChannelAccess,
 } from "@/lib/channel-access";
+import { SEND_GUARD_WITH } from "@/lib/channel-send-guard";
 import {
   effectiveSettingsForUsers,
   usersWantingAllMessages,
@@ -1477,26 +1478,81 @@ export interface CreateMessageInput {
   nsfw_attachment_ids?: string[];
 }
 
+export interface CreatedMessage {
+  message: FormattedMessage;
+  /** The channel's server; null for a DM. Picks the fan-out. */
+  serverId: string | null;
+}
+
+interface InsertedRow {
+  id: string;
+  channel_id: string;
+  author_id: string;
+  content: string;
+  reply_to_id: string | null;
+  created_at: string;
+  content_revision: number;
+}
+
+interface ContextRow {
+  server_id: string | null;
+  username: string | null;
+  display_name: string | null;
+  avatar_url: string | null;
+  avatar_display: string | null;
+}
+
+/**
+ * Stores a message and answers with it, in ONE D1 round trip: a single batch
+ * holds the (optionally guarded) INSERT ... RETURNING, its postprocessing job,
+ * the author and channel lookup, the attachment links and the reply preview.
+ * The response is built from RETURNING and the request: nothing is read back.
+ *
+ * With `guarded` the INSERT is `INSERT ... SELECT ... WHERE <send guard>`
+ * (lib/channel-send-guard): a user who may not send here stores nothing, every
+ * other statement of the batch finds no message and does nothing, and this
+ * returns null. The caller works out which refusal it was, off the hot path.
+ * Without `guarded` the caller has already checked and the INSERT is plain.
+ */
 export async function createMessage(
   db: D1Database,
   channelId: string,
   userId: string,
   messageId: string,
   input: CreateMessageInput,
-): Promise<FormattedMessage> {
+  options: { guarded?: boolean } = {},
+): Promise<CreatedMessage | null> {
   const now = new Date().toISOString();
   const content = (input.content ?? "").trim();
   // Links the composer prefetched (or that were posted recently) are cached:
   // store and broadcast their embeds with the message itself.
   const cachedEmbeds = await lookupCachedEmbeds(content);
+  const embedsJson = JSON.stringify(cachedEmbeds);
 
-  await measureCurrent("insert", () =>
-    db.batch([
-      db
+  const insert = options.guarded
+    ? db
+        .prepare(
+          `${SEND_GUARD_WITH}
+         INSERT INTO messages
+           (id, channel_id, author_id, content, reply_to_id, created_at, content_revision, embeds)
+         SELECT ?3, ?1, ?2, ?4, ?5, ?6, 1, ?7 FROM guard
+         RETURNING id, channel_id, author_id, content, reply_to_id, created_at, content_revision`,
+        )
+        .bind(
+          channelId,
+          userId,
+          messageId,
+          content,
+          input.reply_to_id ?? null,
+          now,
+          embedsJson,
+        )
+    : db
         .prepare(
           `INSERT INTO messages
            (id, channel_id, author_id, content, reply_to_id, created_at, content_revision, embeds)
-         VALUES (?, ?, ?, ?, ?, ?, 1, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+         RETURNING id, channel_id, author_id, content, reply_to_id, created_at, content_revision`,
         )
         .bind(
           messageId,
@@ -1505,45 +1561,54 @@ export async function createMessage(
           content,
           input.reply_to_id ?? null,
           now,
-          JSON.stringify(cachedEmbeds),
-        ),
-      db
-        .prepare(
-          `INSERT INTO message_postprocessing_jobs
-           (message_id, revision, channel_id, notify)
-         VALUES (?, 1, ?, 1)`,
-        )
-        .bind(messageId, channelId),
-    ]),
-  );
+          embedsJson,
+        );
 
-  // Link pre-uploaded attachments
-  let attachments: Attachment[] = [];
-  if (input.attachment_ids?.length) {
-    const attIds = [...new Set(input.attachment_ids)];
-    const sensitiveAttachmentIds = new Set(
-      (input.nsfw_attachment_ids ?? []).filter((attachmentId) =>
-        attIds.includes(attachmentId),
-      ),
+  // Everything after the INSERT is conditional on the message existing, so a
+  // refused guarded send leaves no job, no linked attachment and no read.
+  const statements: D1PreparedStatement[] = [
+    insert,
+    db
+      .prepare(
+        `INSERT INTO message_postprocessing_jobs
+           (message_id, revision, channel_id, notify)
+         SELECT id, 1, channel_id, 1 FROM messages WHERE id = ?`,
+      )
+      .bind(messageId),
+    db
+      .prepare(
+        `SELECT (SELECT server_id FROM channels WHERE id = ?1) AS server_id,
+                u.username AS username, u.display_name AS display_name,
+                u.avatar_url AS avatar_url, u.avatar_display AS avatar_display
+           FROM (SELECT 1) AS one
+           LEFT JOIN users u ON u.id = ?2`,
+      )
+      .bind(channelId, userId),
+  ];
+
+  let attachmentsAt = -1;
+  const attIds = [...new Set(input.attachment_ids ?? [])];
+  if (attIds.length > 0) {
+    const sensitiveIds = [...new Set(input.nsfw_attachment_ids ?? [])].filter(
+      (attachmentId) => attIds.includes(attachmentId),
     );
     const placeholders = attIds.map(() => "?").join(",");
-    await measureCurrent("insert", () =>
+    // Pre-uploaded attachments: link them to the message, then read them.
+    statements.push(
       db
         .prepare(
           `UPDATE attachments SET message_id = ?, is_nsfw = 0
          WHERE id IN (${placeholders}) AND user_id = ?
            AND soundboard_server_id IS NULL
            AND message_id IS NULL
-           AND channel_id = ?`,
+           AND channel_id = ?
+           AND EXISTS (SELECT 1 FROM messages WHERE id = ?)`,
         )
-        .bind(messageId, ...attIds, userId, channelId)
-        .run(),
+        .bind(messageId, ...attIds, userId, channelId, messageId),
     );
-
-    if (sensitiveAttachmentIds.size > 0) {
-      const sensitiveIds = [...sensitiveAttachmentIds];
+    if (sensitiveIds.length > 0) {
       const sensitivePlaceholders = sensitiveIds.map(() => "?").join(",");
-      await measureCurrent("insert", () =>
+      statements.push(
         db
           .prepare(
             `UPDATE attachments SET is_nsfw = 1
@@ -1551,12 +1616,11 @@ export async function createMessage(
               AND soundboard_server_id IS NULL
               AND channel_id = ?`,
           )
-          .bind(messageId, userId, ...sensitiveIds, channelId)
-          .run(),
+          .bind(messageId, userId, ...sensitiveIds, channelId),
       );
     }
-
-    const { results: attRows } = await measureCurrent("readback", () =>
+    attachmentsAt = statements.length;
+    statements.push(
       db
         .prepare(
           `SELECT id, filename, file_key, content_type, size_bytes, is_nsfw
@@ -1565,69 +1629,75 @@ export async function createMessage(
            AND soundboard_server_id IS NULL
            AND channel_id = ?`,
         )
-        .bind(...attIds, messageId, userId, channelId)
-        .all(),
+        .bind(...attIds, messageId, userId, channelId),
     );
-
-    attachments = (attRows ?? []).map((r: Record<string, unknown>) => ({
-      id: r.id as string,
-      filename: r.filename as string,
-      file_key: r.file_key as string,
-      content_type: r.content_type as string | null,
-      size_bytes: r.size_bytes as number,
-      is_nsfw: r.is_nsfw === 1,
-      url: proxyAttachmentUrlForDelivery(r.file_key as string),
-    }));
   }
 
-  // Get author info
-  const authorRow = (await measureCurrent("readback", () =>
-    db
-      .prepare(
-        `SELECT username, display_name, avatar_url, avatar_display FROM users WHERE id = ?`,
-      )
-      .bind(userId)
-      .first(),
-  )) as {
-    username: string;
-    display_name: string | null;
-    avatar_url: string | null;
-    avatar_display: string | null;
-  } | null;
-
-  // Get reply-to preview
-  let replyTo: ReplyPreview | undefined;
+  let replyAt = -1;
   if (input.reply_to_id) {
-    const previews = await measureCurrent("readback", () =>
-      batchFetchReplyPreviews(db, [input.reply_to_id as string]),
-    );
-    replyTo = previews[input.reply_to_id];
+    replyAt = statements.length;
+    statements.push(...replyPreviewStatements(db, [input.reply_to_id]));
   }
+
+  const results = await measureCurrent("insert", () => db.batch(statements));
+
+  const row = (results[0]?.results?.[0] ?? null) as InsertedRow | null;
+  if (!row) return null;
+
+  const context = (results[2]?.results?.[0] ?? null) as ContextRow | null;
+
+  const attachments: Attachment[] =
+    attachmentsAt < 0
+      ? []
+      : (
+          (results[attachmentsAt]?.results ?? []) as Record<string, unknown>[]
+        ).map((r) => ({
+          id: r.id as string,
+          filename: r.filename as string,
+          file_key: r.file_key as string,
+          content_type: r.content_type as string | null,
+          size_bytes: r.size_bytes as number,
+          is_nsfw: r.is_nsfw === 1,
+          url: proxyAttachmentUrlForDelivery(r.file_key as string),
+        }));
+
+  const replyTo: ReplyPreview | undefined =
+    replyAt < 0 || !input.reply_to_id
+      ? undefined
+      : buildReplyPreviews(
+          results[replyAt]?.results as Record<string, unknown>[] | undefined,
+          results[replyAt + 1]?.results as
+            | Record<string, unknown>[]
+            | undefined,
+        )[input.reply_to_id];
 
   return {
-    id: messageId,
-    channel_id: channelId,
-    author_id: userId,
-    author: {
-      id: userId,
-      username: authorRow?.username ?? "User",
-      display_name: authorRow?.display_name ?? null,
-      avatar_url: proxyAvatarUrlForDelivery(authorRow?.avatar_url ?? null),
-      avatar_display: authorRow?.avatar_display ?? null,
+    serverId: context?.server_id ?? null,
+    message: {
+      id: row.id,
+      channel_id: row.channel_id,
+      author_id: row.author_id,
+      author: {
+        id: userId,
+        username: context?.username ?? "User",
+        display_name: context?.display_name ?? null,
+        avatar_url: proxyAvatarUrlForDelivery(context?.avatar_url ?? null),
+        avatar_display: context?.avatar_display ?? null,
+      },
+      content: row.content,
+      reply_to_id: row.reply_to_id,
+      reply_to: replyTo,
+      attachment_count: attachments.length,
+      is_pinned: false,
+      created_at: row.created_at,
+      updated_at: null,
+      nonce: input.nonce,
+      attachments,
+      reactions: [],
+      reply_count: 0,
+      content_revision: Number(row.content_revision),
+      embeds: proxyEmbedsForDelivery(cachedEmbeds),
     },
-    content,
-    reply_to_id: input.reply_to_id ?? null,
-    reply_to: replyTo,
-    attachment_count: attachments.length,
-    is_pinned: false,
-    created_at: now,
-    updated_at: null,
-    nonce: input.nonce,
-    attachments,
-    reactions: [],
-    reply_count: 0,
-    content_revision: 1,
-    embeds: proxyEmbedsForDelivery(cachedEmbeds),
   };
 }
 

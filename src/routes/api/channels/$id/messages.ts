@@ -130,24 +130,23 @@ const messageCreateSchema = Schema.Struct({
   ),
 });
 
-// POST /api/channels/:id/messages — send a message
-export const POST = async ({ request, params }: any) => {
-  const authResult = await requireAuth();
-  if (authResult instanceof Response) return authResult;
-  const { userId } = authResult;
-
-  const { id: channelId } = params;
-
-  // `perm`: who may send here, from the channel access check (roles and
-  // overrides, or DM membership) and, for a 1:1 DM, the block and contact
-  // settings.
-  const access = await measureCurrent("perm", async () => {
+/**
+ * Why this user may not send in the channel: the 403 for it, or null when the
+ * channel access, SEND_MESSAGES and (in a 1:1 DM) block and contact checks
+ * all pass. The send itself does not run these: its INSERT carries the same
+ * rules as SQL (lib/channel-send-guard), so this runs only to name the
+ * refusal after a send stored nothing, or to put a 403 ahead of a 400/429.
+ */
+async function sendRefusal(
+  userId: string,
+  channelId: string,
+): Promise<Response | null> {
+  return measureCurrent("perm", async () => {
     const accessResult = await requireChannelAccess(userId, channelId);
     if (accessResult instanceof Response) return accessResult;
 
-    // Enforce SEND_MESSAGES permission for server channels. The access check
-    // already computed the final bitfield (roles + overrides): no second
-    // query.
+    // SEND_MESSAGES for server channels. The access check already computed
+    // the final bitfield (roles + overrides): no second query.
     const { serverId, permissions: perms } = accessResult;
     if (serverId) {
       if (perms === null || !hasPermission(perms, PERMISSIONS.SEND_MESSAGES)) {
@@ -166,30 +165,63 @@ export const POST = async ({ request, params }: any) => {
         return apiError(refusal.message, refusal.status, refusal.code);
       }
     }
-    return { serverId };
+    return null;
   });
-  if (access instanceof Response) return access;
-  const { serverId } = access;
+}
 
-  // Rate limit
-  const rl = checkRateLimit(userId, "message-send", RATE_LIMITS.MESSAGE_SEND);
-  if (rl) return rl;
+// POST /api/channels/:id/messages — send a message
+//
+// One D1 round trip on the way in: the permission check and the INSERT are
+// one batch (createMessage with `guarded`), and the 201 is built from what
+// the batch returns. Only a refusal pays for more queries, to say which one.
+export const POST = async ({ request, params }: any) => {
+  const authResult = await requireAuth();
+  if (authResult instanceof Response) return authResult;
+  const { userId } = authResult;
 
-  const bodyResult = await validateBody(request, messageCreateSchema, request);
-  if (bodyResult instanceof Response) return bodyResult;
-  const body = bodyResult;
+  const { id: channelId } = params;
 
-  const hasContent = body.content?.trim();
-  const hasAttachments = body.attachment_ids && body.attachment_ids.length > 0;
-
-  if (!hasContent && !hasAttachments) {
-    return apiError("Content or attachments required", 400);
+  // What is wrong with the request itself comes second to who may send: a
+  // caller who may not send here gets the 403, not a 429 or a 400.
+  let early = checkRateLimit(userId, "message-send", RATE_LIMITS.MESSAGE_SEND);
+  let body: typeof messageCreateSchema.Type | undefined;
+  if (!early) {
+    const bodyResult = await validateBody(
+      request,
+      messageCreateSchema,
+      request,
+    );
+    if (bodyResult instanceof Response) {
+      early = bodyResult;
+    } else if (
+      !bodyResult.content?.trim() &&
+      !(bodyResult.attachment_ids && bodyResult.attachment_ids.length > 0)
+    ) {
+      early = apiError("Content or attachments required", 400);
+    } else {
+      body = bodyResult;
+    }
+  }
+  if (early || !body) {
+    return (await sendRefusal(userId, channelId)) ?? early!;
   }
 
   const db = getDB();
   const messageId = genId();
 
-  const message = await createMessage(db, channelId, userId, messageId, body);
+  let created = await createMessage(db, channelId, userId, messageId, body, {
+    guarded: true,
+  });
+  if (!created) {
+    const refusal = await sendRefusal(userId, channelId);
+    if (refusal) return refusal;
+    // The checks above allow it though the guard did not (a role or override
+    // changed in between). They are the rules; send on their word.
+    logger.warn("message.send_guard_disagreed", { channelId });
+    created = await createMessage(db, channelId, userId, messageId, body);
+    if (!created) return apiError("Message could not be sent", 409);
+  }
+  const { message, serverId } = created;
   const sentAt = new Date(String(message.created_at));
   scheduleMessageSent(
     waitUntil,
