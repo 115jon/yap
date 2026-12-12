@@ -9,11 +9,29 @@
 
 const EARLY_DATA_HEADERS = ["Early-Data", "Cf-0rtt-Unique"] as const;
 
-const PROVIDER_CALLBACK = /^\/api\/connections\/[^/]+\/callback\/?$/u;
-const CHANNEL_SOCKET = /^\/api\/channels\/[^/]+\/(?:ws|voice)\/?$/u;
+// These match the normalized path (see `normalizePath`): lowercase, no
+// repeated or trailing slashes, percent-decoded.
+const PROVIDER_CALLBACK = /^\/api\/connections\/[^/]+\/callback$/u;
+const CHANNEL_SOCKET = /^\/api\/channels\/[^/]+\/(?:ws|voice)$/u;
 const PARTYTRACKS = /^\/api\/channels\/[^/]+\/partytracks(?:\/|$)/u;
 // Only the bare token bumps the view count; /media and /preview-image don't.
-const SHARED_MESSAGE = /^\/api\/shared-messages\/[^/]+\/?$/u;
+const SHARED_MESSAGE = /^\/api\/shared-messages\/[^/]+$/u;
+
+/**
+ * The path the router will match: it ignores case and repeated or trailing
+ * slashes, and percent-decodes before matching. Returns null when the path
+ * does not decode, which the caller treats as replay-sensitive.
+ */
+function normalizePath(pathname: string): string | null {
+  let decoded: string;
+  try {
+    decoded = decodeURI(pathname);
+  } catch {
+    return null;
+  }
+  const path = decoded.toLowerCase().replace(/\/{2,}/gu, "/");
+  return path.length > 1 && path.endsWith("/") ? path.slice(0, -1) : path;
+}
 
 function isEarlyData(request: Request): boolean {
   for (const name of EARLY_DATA_HEADERS) {
@@ -31,12 +49,14 @@ function isReplaySensitive(request: Request, url: URL): boolean {
     return true;
   }
 
-  const path = url.pathname;
+  const path = normalizePath(url.pathname);
+  if (path === null) return true;
   if (path === "/api/gateway") return true;
   if (CHANNEL_SOCKET.test(path) || PARTYTRACKS.test(path)) return true;
   if (PROVIDER_CALLBACK.test(path) || SHARED_MESSAGE.test(path)) return true;
   return (
-    path === "/api/gifs" && url.searchParams.get("mode") === "register-share"
+    path === "/api/gifs" &&
+    url.searchParams.get("mode")?.toLowerCase() === "register-share"
   );
 }
 
@@ -48,6 +68,9 @@ function isReplaySensitive(request: Request, url: URL): boolean {
 export function earlyDataRejection(request: Request): Response | null {
   if (!isEarlyData(request)) return null;
   if (!isReplaySensitive(request, new URL(request.url))) return null;
+  // No CORS headers: RFC 8470 has the client retry a 425 after the handshake,
+  // before the response reaches CORS handling, so the retry is what gets
+  // checked.
   return new Response(null, {
     status: 425,
     headers: { "Cache-Control": "no-store" },

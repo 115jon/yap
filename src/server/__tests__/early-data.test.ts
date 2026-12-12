@@ -27,6 +27,26 @@ describe("earlyDataRejection", () => {
     expectTooEarly(earlyDataRejection(request(path)));
   });
 
+  it.each([
+    "/api/gifs/?mode=register-share",
+    "/api/gifs?mode=Register-Share",
+    "/API/shared-messages/tok",
+    "/api/Connections/x/callback",
+    "/api/connections/x/callback/",
+    "/api/shared-messages/tok/",
+    "/api//shared-messages//tok",
+    "/api/%67ifs?mode=register-share",
+    "/api/shared-messages/%74ok",
+    "/api/Channels/c1/PartyTracks/session/new",
+    "/api/gifs///?mode=register-share",
+    "/api/%E0%A4%A",
+  ])(
+    "answers an early GET %s with 425 despite router normalization",
+    (path) => {
+      expectTooEarly(earlyDataRejection(request(path)));
+    },
+  );
+
   it.each(["/api/gateway", "/api/channels/c1/ws", "/api/channels/c1/voice"])(
     "answers an early WebSocket upgrade on %s with 425",
     (path) => {
@@ -89,6 +109,8 @@ describe("earlyDataRejection", () => {
     "/api/connections/github/begin",
     "/api/channels/c1/messages",
     "/api/channels/c1/wsx",
+    "/api/gifs/?mode=search",
+    "/API/shared-messages/tok/preview-image",
   ])("lets an early GET %s through", (path) => {
     expect(earlyDataRejection(request(path))).toBeNull();
     expect(earlyDataRejection(request(path, { method: "HEAD" }))).toBeNull();
