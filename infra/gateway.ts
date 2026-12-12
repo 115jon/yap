@@ -2,7 +2,6 @@ import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Alchemy from "alchemy";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 
 import { stageDomain, ZONE } from "./stages.ts";
 import {
@@ -28,10 +27,9 @@ type Web = Effect.Success<ReturnType<typeof YapWorker>>["web"];
  * stage without a custom domain has no origin for the route, so it gets no
  * gateway.
  *
- * `REALTIME_TICKET_SECRET` is bound when its value is set in the deploy
- * environment, as for the Yap Worker (see SECRET_NAMES in worker.ts); it must
- * be the same value, since the gateway checks the tickets the Yap Worker
- * issues.
+ * `REALTIME_TICKET_SECRET` must be set in the deploy environment for every
+ * stage that gets a gateway, and be the same value as the Yap Worker's, since
+ * the gateway checks the tickets the Yap Worker issues.
  */
 export const YapGateway = (web: Web) =>
   Effect.gen(function* () {
@@ -39,18 +37,18 @@ export const YapGateway = (web: Web) =>
     const domain = stageDomain(stage);
     if (!domain) return undefined;
 
-    const ticketSecret = yield* Config.option(
-      Config.Redacted("REALTIME_TICKET_SECRET"),
-    ).pipe(Effect.orDie);
+    // Required: a gateway without the secret would answer 401 to every
+    // upgrade, so a missing value fails the plan instead.
+    const ticketSecret = yield* Config.Redacted("REALTIME_TICKET_SECRET").pipe(
+      Effect.orDie,
+    );
 
     return yield* Cloudflare.Worker("Gateway", {
       main: "gateway/worker.ts",
       compatibility: { date: COMPATIBILITY.date },
       env: {
         REALTIME_ALLOWED_ORIGINS,
-        ...(Option.isSome(ticketSecret)
-          ? { REALTIME_TICKET_SECRET: ticketSecret.value }
-          : {}),
+        REALTIME_TICKET_SECRET: ticketSecret,
         MEETING_ROOM: Cloudflare.DurableObject("MeetingRoom", {
           className: "RootMeetingRoom",
           scriptName: web.workerName,
