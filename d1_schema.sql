@@ -796,7 +796,7 @@ CREATE TABLE IF NOT EXISTS notification_settings (
 CREATE INDEX IF NOT EXISTS idx_notification_settings_target
     ON notification_settings(target_type, target_id);
 
--- Message search index bookkeeping (migration 052).
+-- Message search index bookkeeping (migration 054).
 CREATE TABLE IF NOT EXISTS search_index_state (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL,

@@ -238,7 +238,7 @@ export const POST = async ({ request, params }: any) => {
   }
   const repeated = created.duplicate === true;
   if (!repeated) {
-    scheduleSearchIndex(getEnv(), message.id, waitUntil);
+    scheduleSearchIndex(getEnv(), messageId, waitUntil);
     const sentAt = new Date(String(message.created_at));
     scheduleMessageSent(
       waitUntil,
