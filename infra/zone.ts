@@ -12,6 +12,9 @@
  * - Early Hints: send `103 Early Hints` for `Link` preload headers.
  * - Minimum TLS 1.2. A per-hostname override needs Advanced Certificate
  *   Manager, so the minimum is set for the whole zone.
+ * - 0-RTT: resumed TLS connections may send the request with the handshake.
+ *   Such early data can be replayed, so the server answers non-idempotent
+ *   requests sent in it with `425 Too Early` and the client retries.
  */
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import { adopt } from "alchemy/AdoptPolicy";
@@ -41,5 +44,11 @@ export const YapZone = Effect.gen(function* () {
     value: "1.2",
   }).pipe(RemovalPolicy.retain());
 
-  return { zone, earlyHints, minTls };
+  const zeroRtt = yield* Cloudflare.Zone.Setting("ZeroRtt", {
+    zoneId: zone.zoneId,
+    settingId: "0rtt",
+    value: "on",
+  }).pipe(RemovalPolicy.retain());
+
+  return { zone, earlyHints, minTls, zeroRtt };
 });
