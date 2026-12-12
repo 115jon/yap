@@ -9,7 +9,25 @@ import {
 const hoisted = vi.hoisted(() => ({
   cache: undefined as undefined | SessionCache,
   statements: [] as string[],
+  binds: [] as Array<{ sql: string; args: unknown[] }>,
+  deliveries: new Map<string, unknown>(),
+  deliveryKvDown: false,
 }));
+
+vi.mock("@/lib/cache", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/cache")>();
+  return {
+    ...actual,
+    cacheGetStrict: vi.fn(async (key: string) => {
+      if (hoisted.deliveryKvDown) throw new Error("kv down");
+      return hoisted.deliveries.get(key) ?? null;
+    }),
+    cacheSetStrict: vi.fn(async (key: string, value: unknown) => {
+      if (hoisted.deliveryKvDown) throw new Error("kv down");
+      hoisted.deliveries.set(key, value);
+    }),
+  };
+});
 
 vi.mock("@/server/kova-session-cache", async (importOriginal) => {
   const actual =
@@ -26,7 +44,10 @@ vi.mock("@/lib/api-helpers", async (importOriginal) => {
       prepare: (sql: string) => {
         hoisted.statements.push(sql);
         const statement = {
-          bind: () => statement,
+          bind: (...args: unknown[]) => {
+            hoisted.binds.push({ sql, args });
+            return statement;
+          },
           run: async () => ({ success: true }),
           first: async () => null,
         };
@@ -45,15 +66,31 @@ vi.mock("@/services/site-flags.service", () => ({
   isFeatureEnabled: vi.fn(async () => true),
 }));
 
+import { broadcastToUserServers } from "@/lib/api-helpers";
 import { POST } from "../auth/sync";
 
 const SECRET = "webhook-secret";
 
-async function signed(payload: unknown, secret = SECRET): Promise<Request> {
-  const body = JSON.stringify(payload);
+let deliveryCounter = 0;
+
+/**
+ * A signed delivery as Kova sends it: `id` and `timestamp` in the body, the
+ * same id in a header. Pass `id` or `timestamp` in the payload to set them;
+ * `timestamp: undefined` leaves it out.
+ */
+async function signed(
+  payload: Record<string, unknown>,
+  options: { secret?: string; headers?: Record<string, string> } = {},
+): Promise<Request> {
+  const full = {
+    id: `delivery-${++deliveryCounter}`,
+    timestamp: Date.now(),
+    ...payload,
+  };
+  const body = JSON.stringify(full);
   const key = await crypto.subtle.importKey(
     "raw",
-    new TextEncoder().encode(secret),
+    new TextEncoder().encode(options.secret ?? SECRET),
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign"],
@@ -66,7 +103,12 @@ async function signed(payload: unknown, secret = SECRET): Promise<Request> {
   );
   return new Request("https://meet.test/api/auth/sync", {
     method: "POST",
-    headers: { "x-webhook-signature": `sha256=${hex}` },
+    headers: {
+      "x-webhook-signature": `sha256=${hex}`,
+      "x-webhook-delivery": String(payload.id ?? full.id),
+      "x-webhook-event": String(payload.event),
+      ...options.headers,
+    },
     body,
   });
 }
@@ -85,7 +127,12 @@ function world() {
 
 beforeEach(() => {
   (env as unknown as Record<string, unknown>).KOVA_AUTH_WEBHOOK_SECRET = SECRET;
+  delete (env as unknown as Record<string, unknown>).KOVA_AUTH_APP_ID;
   hoisted.statements.length = 0;
+  hoisted.binds.length = 0;
+  hoisted.deliveries.clear();
+  hoisted.deliveryKvDown = false;
+  vi.mocked(broadcastToUserServers).mockClear();
 });
 
 describe("POST /api/auth/sync revocations", () => {
@@ -187,10 +234,277 @@ describe("POST /api/auth/sync revocations", () => {
           event: "session.revoked",
           data: { userId: "u", sessions: [{ sid: "x" }] },
         },
-        "wrong-secret",
+        { secret: "wrong-secret" },
       ),
     });
     expect(response.status).toBe(400);
     expect(kv.size).toBe(0);
+  });
+});
+
+describe("POST /api/auth/sync replay protection", () => {
+  const revoked = (extra: Record<string, unknown> = {}) => ({
+    event: "session.revoked",
+    data: { userId: "user-1", sessions: [{ sid: "sid-a" }] },
+    ...extra,
+  });
+
+  it("refuses a stale timestamp and writes nothing", async () => {
+    const kv = world();
+    const response = await POST({
+      request: await signed(revoked({ timestamp: Date.now() - 301_000 })),
+    });
+    expect(response.status).toBe(400);
+    expect(kv.size).toBe(0);
+    expect(hoisted.deliveries.size).toBe(0);
+  });
+
+  it("refuses a timestamp from the future", async () => {
+    const kv = world();
+    const response = await POST({
+      request: await signed(revoked({ timestamp: Date.now() + 301_000 })),
+    });
+    expect(response.status).toBe(400);
+    expect(kv.size).toBe(0);
+  });
+
+  it("accepts a timestamp inside the window", async () => {
+    world();
+    const response = await POST({
+      request: await signed(revoked({ timestamp: Date.now() - 200_000 })),
+    });
+    expect(response.status).toBe(200);
+  });
+
+  it("refuses a missing or non-numeric timestamp", async () => {
+    const kv = world();
+    for (const timestamp of [undefined, "soon", null]) {
+      const response = await POST({
+        request: await signed(revoked({ timestamp })),
+      });
+      expect(response.status).toBe(400);
+    }
+    expect(kv.size).toBe(0);
+  });
+
+  it("refuses a body without a delivery id", async () => {
+    const kv = world();
+    const response = await POST({
+      request: await signed(revoked({ id: undefined })),
+    });
+    expect(response.status).toBe(400);
+    expect(kv.size).toBe(0);
+  });
+
+  it("answers a repeated delivery id with 200 and does nothing", async () => {
+    const kv = world();
+    const first = await POST({
+      request: await signed(revoked({ id: "dup-1" })),
+    });
+    expect(first.status).toBe(200);
+    expect(hoisted.deliveries.has("kova-webhook:delivery:dup-1")).toBe(true);
+    kv.clear();
+
+    const second = await POST({
+      request: await signed(revoked({ id: "dup-1" })),
+    });
+    expect(second.status).toBe(200);
+    expect(kv.size).toBe(0);
+  });
+
+  it("does not record the id when the handler fails, so the retry runs", async () => {
+    hoisted.cache = createSessionCache({
+      edge: () => null,
+      kvGet: async () => null,
+      kvSet: async () => {
+        throw new Error("kv down");
+      },
+    });
+    const failed = await POST({
+      request: await signed(revoked({ id: "retry-1" })),
+    });
+    expect(failed.status).toBe(503);
+    expect(hoisted.deliveries.size).toBe(0);
+
+    const kv = world();
+    const retried = await POST({
+      request: await signed(revoked({ id: "retry-1" })),
+    });
+    expect(retried.status).toBe(200);
+    expect([...kv.keys()]).toEqual(["kova-revoked:session:sid-a"]);
+    expect(hoisted.deliveries.has("kova-webhook:delivery:retry-1")).toBe(true);
+  });
+
+  it("refuses a delivery header that differs from the body id", async () => {
+    const kv = world();
+    const response = await POST({
+      request: await signed(revoked({ id: "body-id" }), {
+        headers: { "x-webhook-delivery": "other-id" },
+      }),
+    });
+    expect(response.status).toBe(400);
+    expect(kv.size).toBe(0);
+    expect(hoisted.deliveries.size).toBe(0);
+  });
+
+  it("answers 503 when the delivery record cannot be read", async () => {
+    const kv = world();
+    hoisted.deliveryKvDown = true;
+    const response = await POST({ request: await signed(revoked()) });
+    expect(response.status).toBe(503);
+    expect(kv.size).toBe(0);
+  });
+});
+
+describe("POST /api/auth/sync session.revoked across users and apps", () => {
+  const multi = {
+    event: "session.revoked",
+    data: {
+      reason: "password-changed",
+      sessions: [
+        { sid: "sid-a", userId: "user-1", appId: "yap-app" },
+        { sid: "sid-b", userId: "user-2", appId: "yap-app" },
+        { sid: "sid-c", userId: "user-3", appId: "other-app" },
+      ],
+    },
+  };
+
+  it("revokes every session of every user without a top-level userId", async () => {
+    const kv = world();
+    const response = await POST({ request: await signed(multi) });
+    expect(response.status).toBe(200);
+    expect([...kv.keys()].sort()).toEqual([
+      "kova-revoked:session:sid-a",
+      "kova-revoked:session:sid-b",
+      "kova-revoked:session:sid-c",
+    ]);
+  });
+
+  it("ignores entries of another app when an app id is configured", async () => {
+    (env as unknown as Record<string, unknown>).KOVA_AUTH_APP_ID = "yap-app";
+    const kv = world();
+    const response = await POST({ request: await signed(multi) });
+    expect(response.status).toBe(200);
+    expect([...kv.keys()].sort()).toEqual([
+      "kova-revoked:session:sid-a",
+      "kova-revoked:session:sid-b",
+    ]);
+  });
+
+  it("acknowledges a delivery whose entries are all for another app", async () => {
+    (env as unknown as Record<string, unknown>).KOVA_AUTH_APP_ID = "yap-app";
+    const kv = world();
+    const response = await POST({
+      request: await signed({
+        event: "session.revoked",
+        data: { sessions: [{ sid: "s", userId: "u", appId: "other-app" }] },
+      }),
+    });
+    expect(response.status).toBe(200);
+    expect(kv.size).toBe(0);
+  });
+
+  it("refuses a session.revoked that names no user at all", async () => {
+    world();
+    const response = await POST({
+      request: await signed({ event: "session.revoked", data: {} }),
+    });
+    expect(response.status).toBe(400);
+  });
+});
+
+describe("POST /api/auth/sync profile events", () => {
+  const profileUpdates = () =>
+    hoisted.binds.filter((entry) => entry.sql.includes("UPDATE users SET\n"));
+
+  it.each(["user.updated", "user.update", "user.fieldsUpdated"])(
+    "%s updates the profile from the payload and broadcasts it",
+    async (event) => {
+      world();
+      const response = await POST({
+        request: await signed({
+          event,
+          data: {
+            userId: "user-1",
+            username: "newname",
+            displayName: "New Name",
+            avatarUrl: "https://cdn.test/a.png",
+          },
+        }),
+      });
+      expect(response.status).toBe(200);
+      const [update] = profileUpdates();
+      expect(update?.args).toEqual([
+        "newname",
+        "New Name",
+        1,
+        "https://cdn.test/a.png",
+        null,
+        "user-1",
+      ]);
+      expect(broadcastToUserServers).toHaveBeenCalledWith(
+        "user-1",
+        "USER_PROFILE_UPDATE",
+        expect.objectContaining({ user_id: "user-1", username: "newname" }),
+      );
+    },
+  );
+
+  it("user.avatarUpdated writes the avatar and leaves the username alone", async () => {
+    world();
+    const response = await POST({
+      request: await signed({
+        event: "user.avatarUpdated",
+        data: { userId: "user-1", imageUrl: "https://cdn.test/b.png" },
+      }),
+    });
+    expect(response.status).toBe(200);
+    const [update] = profileUpdates();
+    expect(update?.args[0]).toBeNull();
+    expect(update?.args.slice(2, 4)).toEqual([1, "https://cdn.test/b.png"]);
+    expect(broadcastToUserServers).toHaveBeenCalledTimes(1);
+  });
+
+  it("user.fieldsUpdated without an avatar key keeps the stored avatar", async () => {
+    world();
+    const response = await POST({
+      request: await signed({
+        event: "user.fieldsUpdated",
+        data: { userId: "user-1", firstName: "Ada", lastName: "L" },
+      }),
+    });
+    expect(response.status).toBe(200);
+    const [update] = profileUpdates();
+    expect(update?.args[0]).toBeNull();
+    expect(update?.args.slice(1, 4)).toEqual(["Ada L", 0, null]);
+  });
+
+  it("user.signUp still creates the profile", async () => {
+    world();
+    const response = await POST({
+      request: await signed({
+        event: "user.signUp",
+        data: { userId: "user-1", username: "fresh" },
+      }),
+    });
+    expect(response.status).toBe(200);
+    expect(
+      hoisted.statements.some((sql) => sql.includes("INSERT INTO users")),
+    ).toBe(true);
+  });
+
+  it.each([
+    "user.emailVerified",
+    "user.passwordChanged",
+    "user.wallpaperUpdated",
+  ])("%s is acknowledged and changes nothing", async (event) => {
+    const kv = world();
+    const response = await POST({
+      request: await signed({ event, data: { userId: "user-1" } }),
+    });
+    expect(response.status).toBe(200);
+    expect(hoisted.statements).toEqual([]);
+    expect(kv.size).toBe(0);
+    expect(broadcastToUserServers).not.toHaveBeenCalled();
   });
 });
