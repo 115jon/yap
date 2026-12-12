@@ -57,6 +57,8 @@ export function installChunkReloadGuard(
       );
       return;
     }
+    // preventDefault makes the failed import resolve to undefined, so its
+    // caller may log a TypeError just before the reload. That is expected.
     event.preventDefault();
     win.location.reload();
   };
