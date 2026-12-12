@@ -16,10 +16,15 @@ export function noteIsolateRequest(): void {
 }
 
 /**
- * `isolate;desc="cold"` for the isolate's first invocation, else `"warm"`.
- * Read it when the request starts, not after awaiting: later invocations on
- * the same isolate would turn the label warm.
+ * `cold` for the isolate's first invocation, else `warm`. Read it when the
+ * request starts, not after awaiting: later invocations on the same isolate
+ * would turn the label warm.
  */
+export function isolateLabel(): "cold" | "warm" {
+  return requests <= 1 ? "cold" : "warm";
+}
+
+/** The label as a `Server-Timing` entry: `isolate;desc="cold"`. */
 export function isolateTiming(): string {
-  return `isolate;desc="${requests <= 1 ? "cold" : "warm"}"`;
+  return `isolate;desc="${isolateLabel()}"`;
 }

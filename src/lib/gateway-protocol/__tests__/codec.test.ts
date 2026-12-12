@@ -503,6 +503,33 @@ describe("server → client rules", () => {
     });
   });
 
+  it("accepts a Hello that carries the server's connect timing, unchanged", () => {
+    const d = {
+      heartbeat_interval: 15_000,
+      gateway_version: 1,
+      timing: {
+        verify_ms: 4.2,
+        isolate: "cold",
+        transit_ms: 31.5,
+        boot: "first-since-wake",
+        boot_ms: 8.1,
+        admit_ms: 0,
+        accept_ms: 0.2,
+        some_future_field: [1, 2],
+      },
+    };
+    for (const decode of [
+      decodeRoomGatewayServerFrame,
+      decodeChatGatewayServerFrame,
+      decodeVoiceGatewayServerFrame,
+    ]) {
+      const decoded = decode(frame(GatewayOp.Hello, d));
+      expect(decoded).toMatchObject({ ok: true });
+      // The client receives the original object, extra keys and all.
+      expect(decoded.ok && decoded.message.d).toEqual(d);
+    }
+  });
+
   it("rejects a malformed RepublishRequest and keeps its opcode stable", () => {
     expect([GatewayOp.TrackUnavailable, GatewayOp.RepublishRequest]).toEqual([
       109, 110,

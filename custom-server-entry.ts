@@ -23,7 +23,8 @@ import { handleAssetLinksRequest } from "./src/server/assetlinks";
 import { earlyDataRejection } from "./src/server/early-data";
 import { legacyHostRedirect } from "./src/server/legacy-host";
 import { withRequestOrigin } from "./src/server/media-proxy/origin";
-import { isolateTiming, noteIsolateRequest } from "./src/server/isolate";
+import { noteIsolateRequest } from "./src/server/isolate";
+import { forwardUpgrade, startUpgrade } from "./src/server/socket-upgrade";
 import { serveWithTiming } from "./src/server/timing";
 import { handleYtDlpRequest } from "./src/lib/ytdlp/http";
 import { syncYtDlpUpstream } from "./src/lib/ytdlp/upstream";
@@ -290,34 +291,6 @@ async function requireAuthenticatedWebSocket(
   };
 }
 
-/**
- * Hands a verified upgrade to its Durable Object and stamps the 101 with
- * `Server-Timing`: `do` (the round trip to the object, including waking it),
- * `isolate` (cold when this Worker isolate had just started), and the
- * object's own entries (`boot`). Durations only; clients ignore the header.
- */
-async function forwardUpgrade(
-  stub: DurableObjectStub,
-  request: Request,
-): Promise<Response> {
-  const startedAt = performance.now();
-  // Read before the await: other requests count while the object answers, and
-  // the label is the isolate's state when this request started.
-  const isolate = isolateTiming();
-  const response = await stub.fetch(request);
-  if (response.status !== 101 || !response.webSocket) return response;
-  const headers = new Headers(response.headers);
-  headers.append(
-    "Server-Timing",
-    `do;dur=${(performance.now() - startedAt).toFixed(1)}, ${isolate}`,
-  );
-  return new Response(null, {
-    status: 101,
-    headers,
-    webSocket: response.webSocket,
-  });
-}
-
 const worker = {
   /**
    * Every /api request runs with a Server-Timing collector in scope, and its
@@ -337,6 +310,7 @@ const worker = {
     const tooEarly = earlyDataRejection(request);
     if (tooEarly) return tooEarly;
 
+    const upgradeStart = startUpgrade();
     const url = new URL(request.url);
 
     // The pre-rename host: everything there moves to Yap.
@@ -437,7 +411,10 @@ const worker = {
       const doNamespace = env.MEETING_ROOM as DurableObjectNamespace;
       const id = doNamespace.idFromName("global-gateway");
       const stub = doNamespace.get(id);
-      return forwardUpgrade(stub, verified.request);
+      return forwardUpgrade(stub, verified.request, upgradeStart, {
+        audience: "global",
+        roomSlug: "global-gateway",
+      });
     }
 
     // ── Channel-scoped Main Gateway → MeetingRoom DO ──────────────────
@@ -455,7 +432,10 @@ const worker = {
       const doNamespace = env.MEETING_ROOM as DurableObjectNamespace;
       const id = doNamespace.idFromName(channelId);
       const stub = doNamespace.get(id);
-      return forwardUpgrade(stub, verified.request);
+      return forwardUpgrade(stub, verified.request, upgradeStart, {
+        audience: "room",
+        roomSlug: channelId,
+      });
     }
 
     // ── Voice Gateway WebSocket → VoiceRoom DO ────────────────────────
@@ -473,7 +453,10 @@ const worker = {
       const doNamespace = env.VOICE_ROOM as DurableObjectNamespace;
       const id = doNamespace.idFromName(channelId);
       const stub = doNamespace.get(id);
-      return forwardUpgrade(stub, verified.request);
+      return forwardUpgrade(stub, verified.request, upgradeStart, {
+        audience: "voice",
+        roomSlug: channelId,
+      });
     }
 
     // ── Everything else → TanStack Start ──────────────────────────────

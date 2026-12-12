@@ -375,6 +375,11 @@ describe("socket admission", () => {
         d: {
           heartbeat_interval: SOCKET_HEARTBEAT_INTERVAL_MS,
           gateway_version: 3,
+          // How the connect went (realtime/connect-timing.ts).
+          timing: expect.objectContaining({
+            admit_ms: expect.any(Number),
+            accept_ms: expect.any(Number),
+          }),
         },
       });
 

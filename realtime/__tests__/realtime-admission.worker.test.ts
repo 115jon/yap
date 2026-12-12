@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 
+import { forwardUpgrade, startUpgrade } from "../../src/server/socket-upgrade";
 import {
   appendRealtimeAdmissionHeaders,
   createRealtimeAdmissionContext,
@@ -118,5 +119,106 @@ describe("room socket upgrade timing", () => {
     expect(second.status).toBe(101);
     expect(second.headers.get("Server-Timing")).toBe('boot;dur=0;desc="warm"');
     closeSockets([first, second]);
+  });
+});
+
+/** The first frame the server sends on an upgraded socket. */
+function firstFrame(response: Response): Promise<{
+  op: number;
+  d: Record<string, unknown>;
+}> {
+  const socket = response.webSocket;
+  if (!socket) throw new Error("no socket on the upgrade response");
+  return new Promise((resolve) => {
+    socket.addEventListener(
+      "message",
+      (event) => resolve(JSON.parse(String(event.data))),
+      { once: true },
+    );
+    socket.accept();
+  });
+}
+
+describe.each<Audience>(["room", "voice"])(
+  "%s connect timing in Hello",
+  (audience) => {
+    it("tells the client how the connect went, and keeps the rest of Hello", async () => {
+      const context = await admission(audience, crypto.randomUUID());
+      const response = await upgrade(audience, context);
+
+      expect(response.status).toBe(101);
+      const hello = await firstFrame(response);
+      expect(hello.op).toBe(8);
+      expect(hello.d).toMatchObject({
+        heartbeat_interval: expect.any(Number),
+        gateway_version: 1,
+        timing: {
+          accept_ms: expect.any(Number),
+          admit_ms: expect.any(Number),
+        },
+      });
+      // Nothing from a Worker that did not hand the upgrade over.
+      expect(hello.d.timing).not.toHaveProperty("verify_ms");
+      response.webSocket?.close(1000, "test done");
+    });
+  },
+);
+
+describe("socket upgrade through the Worker's hand-off", () => {
+  function handOff(audience: Audience, context: RealtimeAdmissionContext) {
+    const namespace = audience === "room" ? env.MEETING_ROOM : env.VOICE_ROOM;
+    const path = audience === "room" ? "ws" : "voice";
+    const stub = namespace.get(namespace.idFromName(context.roomSlug));
+    const start = startUpgrade();
+    const request = new Request(
+      `https://internal/api/channels/${context.roomSlug}/${path}?v=1`,
+      {
+        headers: appendRealtimeAdmissionHeaders(
+          new Headers({ Upgrade: "websocket" }),
+          context,
+        ),
+      },
+    );
+    return forwardUpgrade(stub, request, start, {
+      audience,
+      roomSlug: context.roomSlug,
+    });
+  }
+
+  it("hands the object the Worker's numbers for Hello", async () => {
+    const context = await admission("room", crypto.randomUUID());
+    const response = await handOff("room", context);
+
+    expect(response.status).toBe(101);
+    const hello = await firstFrame(response);
+    expect(hello.d.timing).toMatchObject({
+      verify_ms: expect.any(Number),
+      isolate: expect.stringMatching(/^(cold|warm)$/),
+      transit_ms: expect.any(Number),
+      boot: "cold",
+      boot_ms: expect.any(Number),
+    });
+    response.webSocket?.close(1000, "test done");
+  });
+
+  it("stamps the 101 with the object's entries, then do and isolate", async () => {
+    const context = await admission("room", crypto.randomUUID());
+    const response = await handOff("room", context);
+
+    expect(response.status).toBe(101);
+    expect(response.headers.get("Server-Timing")).toMatch(
+      /^boot;dur=\d+(\.\d+)?;desc="cold", do;dur=\d+(\.\d+)?, isolate;desc="(cold|warm)"$/,
+    );
+    closeSockets([response]);
+  });
+
+  it("passes a refusal through without a timing header", async () => {
+    const context = await admission("room", crypto.randomUUID());
+    const spent = await handOff("room", context);
+    closeSockets([spent]);
+    const replay = await handOff("room", context);
+
+    expect(replay.status).toBe(401);
+    expect(replay.headers.get("Server-Timing")).toBeNull();
   });
 });

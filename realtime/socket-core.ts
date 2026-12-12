@@ -33,6 +33,7 @@ import {
   SOCKET_PROTOCOL_NAME,
   type SocketTicketAudience,
 } from "../src/lib/voice/socket-ticket";
+import type { ConnectTiming } from "./connect-timing";
 import {
   consumeRealtimeTicketNonce,
   getRealtimeAdmissionFromHeaders,
@@ -255,11 +256,6 @@ export function unauthorizedUpgrade(): Response {
   return new Response("Unauthorized", { status: 401 });
 }
 
-/**
- * Accepts the upgrade under the Hibernation API: stores `attachment` on the
- * socket, sends Hello, and returns the 101 response with the realtime
- * subprotocol.
- */
 export interface AcceptedSocket {
   /** The 101 response to return from fetch. */
   response: Response;
@@ -267,10 +263,16 @@ export interface AcceptedSocket {
   socket: WebSocket;
 }
 
+/**
+ * Accepts the upgrade under the Hibernation API: stores `attachment` on the
+ * socket, sends Hello (with `timing` when the caller measured the connect),
+ * and returns the 101 response with the realtime subprotocol.
+ */
 export function acceptSocket(
   ctx: DurableObjectState<unknown>,
   attachment: unknown,
   gatewayVersion: number,
+  timing?: ConnectTiming,
 ): AcceptedSocket {
   const pair = new WebSocketPair();
   const [client, server] = Object.values(pair);
@@ -281,6 +283,9 @@ export function acceptSocket(
     d: {
       heartbeat_interval: SOCKET_HEARTBEAT_INTERVAL_MS,
       gateway_version: gatewayVersion,
+      // How the connect spent its time; clients ignore it. Left out of the
+      // JSON when the caller measured nothing.
+      timing,
     },
   });
   return {

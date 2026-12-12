@@ -110,6 +110,17 @@ participant must still hold a join grant from its room (`VoiceRoom` waits for
 the MeetingRoom's push, `voice-join-grant.ts`); the ticket alone never admits
 anyone to tracks.
 
+**Connect timing.** Each upgrade is timed on both sides, in milliseconds
+(`connect-timing.ts`). The Worker logs `realtime.upgrade` (`verify_ms`: ticket
+check, `do_ms`: the object's answer, `total_ms`, `isolate`) and tells the
+object its `verify_ms`, hand-off time and isolate in a header it always sets
+itself. The object logs `realtime.upgrade.accepted` and sends the same numbers
+in Hello's optional `timing` (`transit_ms`: hand-off to the object's fetch,
+which includes waking it and its boot; `boot`, `boot_ms`, `admit_ms`,
+`accept_ms`). Clients ignore `timing`. The 101 also carries `Server-Timing`
+(`boot`, `do`, `isolate`), but the numbers in Hello and the logs do not depend
+on a client reading it.
+
 ## Client flow
 
 1. **Join** (cold, warm standby, channel switch, move): one request,

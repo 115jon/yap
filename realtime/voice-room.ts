@@ -65,6 +65,12 @@ import {
   issuePartyTracksSessionCapability,
   verifyPartyTracksSessionCapability,
 } from "./partytracks-proxy";
+import {
+  parseUpgradeForward,
+  UPGRADE_FORWARD_HEADER,
+  UpgradeStopwatch,
+} from "./connect-timing";
+import { logger } from "../src/lib/logger";
 import { initRealtimeTicketNonces } from "./realtime-admission";
 import {
   acceptSocket,
@@ -519,6 +525,7 @@ export class VoiceRoom extends DurableObject<Env, unknown> {
   }
 
   async fetch(request: Request): Promise<Response> {
+    const stopwatch = new UpgradeStopwatch();
     notePublicOrigin(request);
     const url = new URL(request.url);
     const gatewayVersion = requestedGatewayVersion(url);
@@ -543,6 +550,7 @@ export class VoiceRoom extends DurableObject<Env, unknown> {
         return unauthorizedUpgrade();
       }
       const { admission } = admitted;
+      stopwatch.admitted();
       const admittedChannelId = resolveRoomVoiceChannelId(
         this.roomSlug,
         admission,
@@ -555,6 +563,15 @@ export class VoiceRoom extends DurableObject<Env, unknown> {
       }
 
       log.info(`New connection, gateway_version=${gatewayVersion}`);
+      const timing = stopwatch.timing(
+        parseUpgradeForward(request.headers.get(UPGRADE_FORWARD_HEADER)),
+      );
+      logger.info("realtime.upgrade.accepted", {
+        audience: "voice",
+        room: this.roomSlug,
+        gateway_version: gatewayVersion,
+        ...timing,
+      });
       const accepted = acceptSocket(
         this.ctx,
         {
@@ -569,6 +586,7 @@ export class VoiceRoom extends DurableObject<Env, unknown> {
           last_seen_at: Date.now(),
         } satisfies Partial<VoiceAttachment>,
         gatewayVersion,
+        timing,
       );
       // The alarm closes this socket if it goes silent before identifying.
       this.scheduleAlarm();
