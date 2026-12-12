@@ -30,7 +30,7 @@ export const isThrowawayStage = (stage: string): boolean => {
 
 /** Production's custom domain. The legacy domain is attached by hand, not here. */
 export const PROD_DOMAIN = "yap.115jon.com";
-const ZONE = "115jon.com";
+export const ZONE = "115jon.com";
 
 /**
  * The custom domain for a stage, or none (workers.dev only).
