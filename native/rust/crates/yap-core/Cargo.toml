@@ -76,6 +76,12 @@ required-features = ["desktop"]
 
 [dev-dependencies]
 tempfile = "3.27.0"
+# A scripted HTTP server for the app JWT test (tests/app_jwt_api.rs).
+tokio = { workspace = true, features = ["net", "io-util"] }
+
+[[test]]
+name = "app_jwt_api"
+required-features = ["runtime"]
 
 [lints]
 workspace = true

@@ -16,6 +16,8 @@ pub mod account_deletion;
 pub mod admin;
 pub mod api;
 #[cfg(feature = "runtime")]
+pub mod app_jwt;
+#[cfg(feature = "runtime")]
 pub mod auth;
 pub mod badges;
 #[cfg(feature = "runtime")]
