@@ -321,6 +321,29 @@ describe("searchMessages with a text search source", () => {
     expect(result.has_more).toBe(false);
   });
 
+  it("keeps has_more true when stale hits are dropped from the page", async () => {
+    // Every hit on the page is stale, but the source holds more matches.
+    db.mockQuery(HYDRATE, { results: [hydrationRow("m1", 2)] });
+
+    const result = await searchMessages(
+      db as never,
+      scope,
+      query({ text: "token" }),
+      {
+        textSearch: source({
+          hits: [
+            { id: "m1", revision: 1 },
+            { id: "m2", revision: 0 },
+          ],
+          total: 40,
+        }),
+      },
+    );
+
+    expect(result.messages).toEqual([]);
+    expect(result.has_more).toBe(true);
+  });
+
   it("drops a hit whose message is gone or outside the scope", async () => {
     db.mockQuery(HYDRATE, { results: [hydrationRow("m2", 0)] });
     const result = await searchMessages(

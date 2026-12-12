@@ -8,6 +8,7 @@ import {
   getAutocompleteContext,
   groupResultsByChannel,
   hasSearchableInput,
+  MAX_SEARCH_OFFSET,
   parseSearchParams,
   resolveToken,
   toSearchParams,
@@ -249,6 +250,20 @@ describe("query building and parsing", () => {
     );
     expect(parsed.ok && parsed.query.limit).toBe(50);
     expect(parsed.ok && parsed.query.offset).toBe(0);
+  });
+
+  it("clamps offset to MAX_SEARCH_OFFSET", () => {
+    expect(MAX_SEARCH_OFFSET).toBe(10_000);
+    const offsetOf = (offset: string) => {
+      const parsed = parseSearchParams(
+        new URLSearchParams(`q=hi&offset=${offset}`),
+      );
+      return parsed.ok ? parsed.query.offset : null;
+    };
+    expect(offsetOf("10000")).toBe(10_000);
+    expect(offsetOf("10001")).toBe(10_000);
+    expect(offsetOf("999999999")).toBe(10_000);
+    expect(offsetOf("9999")).toBe(9_999);
   });
 });
 

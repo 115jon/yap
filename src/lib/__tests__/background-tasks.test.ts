@@ -18,9 +18,10 @@ import {
   createMessagePostprocessingTask,
   createSearchBackfillTask,
   createSearchIndexTask,
+  createSearchPurgeTask,
   noteSearchIndexFlagOff,
-  resetSearchDirtyGuards,
   scheduleSearchIndex,
+  scheduleSearchPurge,
   startSearchBackfill,
   createR2CleanupTask,
   parseBackgroundTask,
@@ -727,7 +728,6 @@ describe("search index tasks", () => {
   }
 
   beforeEach(() => {
-    resetSearchDirtyGuards();
     resetSearchGenerationCache();
   });
   afterEach(() => {
@@ -783,8 +783,172 @@ describe("search index tasks", () => {
     }
   });
 
+  describe("search.purge", () => {
+    it("round-trips through parse", () => {
+      const task = createSearchPurgeTask(["c1", "c2"]);
+      expect(task).toEqual({
+        version: 1,
+        task: { type: "search.purge", channelIds: ["c1", "c2"] },
+      });
+      expect(parseBackgroundTask(task)).toEqual({ ok: true, value: task });
+    });
+
+    it("rejects malformed tasks", () => {
+      const bad: unknown[] = [
+        undefined,
+        "c1",
+        [],
+        [""],
+        ["c1", " "],
+        ["c1", 2],
+        Array.from({ length: 1001 }, (_, i) => `c${i}`),
+      ];
+      for (const channelIds of bad) {
+        expect(
+          parseBackgroundTask({
+            version: 1,
+            task: { type: "search.purge", channelIds },
+          }),
+        ).toEqual({ ok: false, reason: "malformed-task" });
+      }
+      expect(() => createSearchPurgeTask([])).toThrow();
+      expect(() => createSearchPurgeTask([""])).toThrow();
+    });
+
+    it("accepts 1000 ids and rejects a task past the queue size limit", () => {
+      const ids = Array.from({ length: 1000 }, (_, i) => `c${i}`);
+      expect(parseBackgroundTask(createSearchPurgeTask(ids)).ok).toBe(true);
+      const huge = ["x".repeat(130 * 1024)];
+      expect(() => createSearchPurgeTask(huge)).toThrow(/size limit/);
+      expect(
+        parseBackgroundTask({
+          version: 1,
+          task: { type: "search.purge", channelIds: huge },
+        }),
+      ).toEqual({ ok: false, reason: "oversized-task" });
+    });
+
+    it("deletes the channels' index rows in the consumer", async () => {
+      const pg = installFakePostgres();
+      const d1 = fakeSearchD1();
+      const message = await consume(createSearchPurgeTask(["c1", "c2"]), {
+        ...consumerEnv(),
+        DB: d1.db,
+        PG: pg.binding,
+        ...ON,
+      });
+
+      expect(message.ack).toHaveBeenCalledOnce();
+      expect(pg.statements).toHaveLength(1);
+      expect(pg.statements[0]?.text.replaceAll(/\s+/g, " ")).toContain(
+        "DELETE FROM yap_search.messages WHERE channel_id = ANY(",
+      );
+      expect(pg.statements[0]?.values).toEqual(['{"c1","c2"}']);
+      expect(d1.generationBumps()).toHaveLength(0);
+    });
+
+    it("does no Postgres call and does not dirty the index while the flag is off", async () => {
+      const pg = installFakePostgres();
+      const d1 = fakeSearchD1();
+      const message = await consume(createSearchPurgeTask(["c1"]), {
+        ...consumerEnv(),
+        DB: d1.db,
+        PG: pg.binding,
+        POSTGRES_ENABLED: "false",
+      });
+
+      expect(message.ack).toHaveBeenCalledOnce();
+      expect(pg.factory).not.toHaveBeenCalled();
+      expect(pg.connectionStringReads).not.toHaveBeenCalled();
+      expect(d1.calls).toHaveLength(0);
+    });
+
+    it("retries when Postgres fails", async () => {
+      const pg = installFakePostgres(() => {
+        throw new Error("pg down");
+      });
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const message = await consume(createSearchPurgeTask(["c1"]), {
+        ...consumerEnv(),
+        DB: fakeSearchD1().db,
+        PG: pg.binding,
+        ...ON,
+      });
+      expect(message.retry).toHaveBeenCalledOnce();
+      expect(message.ack).not.toHaveBeenCalled();
+    });
+
+    describe("scheduleSearchPurge", () => {
+      const pg = installFakePostgres();
+      const runtimeEnv = (extra: object) =>
+        ({ CACHE: {} as KVNamespace, PG: pg.binding, ...extra }) as Parameters<
+          typeof scheduleSearchPurge
+        >[0];
+
+      it("sends the task through waitUntil when on", async () => {
+        const send = vi.fn(async () => undefined);
+        const waitUntil = vi.fn();
+        await scheduleSearchPurge(
+          runtimeEnv({ ...ON, BACKGROUND_TASKS: successfulQueue(send) }),
+          ["c1"],
+          waitUntil,
+        );
+        expect(send).toHaveBeenCalledWith(createSearchPurgeTask(["c1"]), {
+          contentType: "json",
+        });
+        expect(waitUntil).toHaveBeenCalledOnce();
+      });
+
+      it("splits more than 1000 channels across tasks", async () => {
+        const send = vi.fn(async () => undefined);
+        const ids = Array.from({ length: 1001 }, (_, i) => `c${i}`);
+        await scheduleSearchPurge(
+          runtimeEnv({ ...ON, BACKGROUND_TASKS: successfulQueue(send) }),
+          ids,
+        );
+        expect(send).toHaveBeenCalledTimes(2);
+      });
+
+      it("does nothing when off, without a queue or without ids", async () => {
+        const send = vi.fn();
+        await scheduleSearchPurge(
+          runtimeEnv({
+            POSTGRES_ENABLED: "false",
+            BACKGROUND_TASKS: successfulQueue(send),
+          }),
+          ["c1"],
+        );
+        await scheduleSearchPurge(runtimeEnv({ ...ON }), ["c1"]);
+        await scheduleSearchPurge(
+          runtimeEnv({ ...ON, BACKGROUND_TASKS: successfulQueue(send) }),
+          [],
+        );
+        expect(send).not.toHaveBeenCalled();
+      });
+
+      it("logs a publish failure and never throws", async () => {
+        const send = vi.fn(async () => {
+          throw new Error("queue down");
+        });
+        const error = vi
+          .spyOn(console, "error")
+          .mockImplementation(() => undefined);
+        await expect(
+          scheduleSearchPurge(
+            runtimeEnv({ ...ON, BACKGROUND_TASKS: successfulQueue(send) }),
+            ["c1"],
+          ),
+        ).resolves.toBeUndefined();
+        expect(error).toHaveBeenCalledWith(
+          "search.purge.publish_failed",
+          expect.any(Error),
+        );
+      });
+    });
+  });
+
   describe("search.index while the flag is off", () => {
-    it("acks, calls nothing in Postgres, and marks the index dirty once per isolate", async () => {
+    it("acks, calls nothing in Postgres, and marks the index dirty for every skipped update", async () => {
       const pg = installFakePostgres();
       const d1 = fakeSearchD1({ row: messageRow });
       const env = {
@@ -801,9 +965,9 @@ describe("search index tasks", () => {
         expect(message.ack).toHaveBeenCalledOnce();
         expect(message.retry).not.toHaveBeenCalled();
       }
-      expect(d1.generationBumps()).toHaveLength(1);
+      expect(d1.generationBumps()).toHaveLength(2);
       // No message read, no other D1 statement.
-      expect(d1.calls).toHaveLength(1);
+      expect(d1.calls).toHaveLength(2);
       expect(pg.factory).not.toHaveBeenCalled();
       expect(pg.connectionStringReads).not.toHaveBeenCalled();
     });
@@ -1023,7 +1187,7 @@ describe("search index tasks", () => {
         typeof scheduleSearchIndex
       >[0];
 
-    it("skips the queue and every Postgres call when the flag is off, marking dirty once", async () => {
+    it("skips the queue and every Postgres call when the flag is off, marking dirty for each skip", async () => {
       const pg = installFakePostgres();
       const d1 = fakeSearchD1();
       const send = vi.fn();
@@ -1041,7 +1205,7 @@ describe("search index tasks", () => {
       expect(send).not.toHaveBeenCalled();
       expect(pg.factory).not.toHaveBeenCalled();
       expect(pg.connectionStringReads).not.toHaveBeenCalled();
-      expect(d1.generationBumps()).toHaveLength(1);
+      expect(d1.generationBumps()).toHaveLength(2);
     });
 
     it("marks dirty again after the flag was seen on", async () => {
@@ -1075,13 +1239,13 @@ describe("search index tasks", () => {
       expect(d1.calls).toHaveLength(0);
     });
 
-    it("marks dirty, once, when there is no queue", async () => {
+    it("marks dirty for every update when there is no queue", async () => {
       const pg = installFakePostgres();
       const d1 = fakeSearchD1();
       const env = runtimeEnv({ DB: d1.db, PG: pg.binding, ...ON });
       await scheduleSearchIndex(env, "m1");
       await scheduleSearchIndex(env, "m2");
-      expect(d1.generationBumps()).toHaveLength(1);
+      expect(d1.generationBumps()).toHaveLength(2);
       expect(pg.factory).not.toHaveBeenCalled();
     });
 

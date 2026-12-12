@@ -10,6 +10,7 @@ import {
   SEARCH_DEADLINE_MS,
   SEARCH_ORDER,
   allowsFuzzyMatch,
+  prefixTsQuery,
   pgTextSearch,
   searchStatement,
   usesFuzzyMatch,
@@ -126,6 +127,7 @@ describe("pgTextSearch", () => {
       null,
       2,
       10,
+      "hello:* & world:*",
     ]);
   });
 
@@ -289,10 +291,59 @@ describe("search statement sorts", () => {
     }
   });
 
-  it("matches by tsquery, or by trigram only when asked", () => {
-    const text = searchStatement("newest");
-    expect(text).toContain("websearch_to_tsquery('simple', $3::text)");
+  it("matches by tsquery, by prefix tsquery and by trigram only when asked", () => {
+    const text = searchStatement("newest").replaceAll(/\s+/g, " ");
+    expect(text).toContain("m.tsv @@ websearch_to_tsquery('simple', $3::text)");
+    expect(text).toContain(
+      "($10::text IS NOT NULL AND m.tsv @@ to_tsquery('simple', $10::text))",
+    );
     expect(text).toContain("($4::boolean AND $3::text <% m.content)");
+  });
+
+  it("ranks by the prefix query when there is one", () => {
+    expect(searchStatement("relevant").replaceAll(/\s+/g, " ")).toContain(
+      "ts_rank_cd(m.tsv, COALESCE( to_tsquery('simple', $10::text), websearch_to_tsquery('simple', $3::text)))",
+    );
+  });
+});
+
+describe("prefixTsQuery", () => {
+  it("turns each word into a prefix term", () => {
+    expect(prefixTsQuery("piz")).toBe("piz:*");
+    expect(prefixTsQuery("Pizza night")).toBe("pizza:* & night:*");
+    expect(prefixTsQuery("re-deploy")).toBe("re:* & deploy:*");
+    expect(prefixTsQuery("café 2026")).toBe("café:* & 2026:*");
+  });
+
+  it("is null for phrases and exclusions, which ask for exact matching", () => {
+    expect(prefixTsQuery('"exact phrase"')).toBeNull();
+    expect(prefixTsQuery("pizza -tonight")).toBeNull();
+  });
+
+  it("is null when there are no words", () => {
+    expect(prefixTsQuery("")).toBeNull();
+    expect(prefixTsQuery("  ")).toBeNull();
+    expect(prefixTsQuery("!?...")).toBeNull();
+  });
+
+  it("never lets a tsquery operator through", () => {
+    const query = prefixTsQuery("a:* & b | !c <-> (d) 'e' \\f");
+    expect(query).toBe("a:* & b:* & c:* & d:* & e:* & f:*");
+    expect(prefixTsQuery("x:y&z")).toBe("x:* & y:* & z:*");
+    expect(prefixTsQuery(":&|!")).toBeNull();
+  });
+
+  it("is sent as the tenth parameter, null when absent", async () => {
+    const param = async (text: string) => {
+      const pg = installFakePostgres(() => [
+        { ready: true, id: null, revision: null, total: null },
+      ]);
+      await pgTextSearch(on(pg), fakeSearchD1().db)(request({ text }));
+      resetSearchGenerationCache();
+      return pg.statements[0]?.values[9];
+    };
+    expect(await param("piz")).toBe("piz:*");
+    expect(await param('"exact phrase"')).toBeNull();
   });
 });
 

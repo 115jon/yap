@@ -53,6 +53,20 @@ export function usesFuzzyMatch(text: string): boolean {
   return text.trim().length >= FUZZY_MIN_LENGTH && allowsFuzzyMatch(text);
 }
 
+/**
+ * A prefix tsquery for the same plain words (`piz:* & night:*`), so a partial
+ * word finds the whole one ("piz" finds "pizza"), as the substring match of
+ * the D1 search did. Only the letter and digit runs reach the query text, so
+ * no tsquery operator can leak in. Null for a quoted phrase or an exclusion
+ * (exact matching only), and for text with no words.
+ */
+export function prefixTsQuery(text: string): string | null {
+  if (!allowsFuzzyMatch(text)) return null;
+  const words = text.toLowerCase().match(/[\p{L}\p{N}]+/gu);
+  if (!words || words.length === 0) return null;
+  return words.map((word) => `${word}:*`).join(" & ");
+}
+
 /** The ORDER BY of each sort. Closed set: safe to put in the statement text. */
 export const SEARCH_ORDER: Record<SearchSort, string> = {
   relevant: "score DESC, created_ts DESC, id DESC",
@@ -77,7 +91,9 @@ export function searchStatement(sort: SearchSort): string {
     ),
     hits AS (
       SELECT m.id, m.revision, m.created_ts,
-             ts_rank_cd(m.tsv, websearch_to_tsquery('simple', $3::text))
+             ts_rank_cd(m.tsv, COALESCE(
+               to_tsquery('simple', $10::text),
+               websearch_to_tsquery('simple', $3::text)))
                + CASE WHEN $4::boolean
                       THEN word_similarity($3::text, m.content)
                       ELSE 0 END AS score,
@@ -90,6 +106,8 @@ export function searchStatement(sort: SearchSort): string {
         AND ($6::timestamptz IS NULL OR m.created_ts >= $6::timestamptz)
         AND ($7::timestamptz IS NULL OR m.created_ts < $7::timestamptz)
         AND (m.tsv @@ websearch_to_tsquery('simple', $3::text)
+             OR ($10::text IS NOT NULL
+                 AND m.tsv @@ to_tsquery('simple', $10::text))
              OR ($4::boolean AND $3::text <% m.content))
       ORDER BY ${order}
       LIMIT $8::int OFFSET $9::int
@@ -123,6 +141,7 @@ async function runSearch(
       request.before,
       request.limit,
       request.offset,
+      prefixTsQuery(request.text),
     ],
     { prepare: true },
   );

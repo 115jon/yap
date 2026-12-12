@@ -335,6 +335,25 @@ export async function indexMessage(
 }
 
 /**
+ * Deletes the index rows of channels D1 deleted (D1 cascades their messages;
+ * nothing else removes the index rows). Storage hygiene only: search scopes
+ * channels from D1, so rows of a deleted channel are never returned anyway.
+ * Throws on a Postgres error (the queue retries). Does nothing when Postgres
+ * is off or there are no ids.
+ */
+export async function purgeChannelsFromIndex(
+  env: PostgresEnv,
+  channelIds: readonly string[],
+): Promise<void> {
+  if (!postgresEnabled(env) || channelIds.length === 0) return;
+  await withPostgres(env, async (sql) => {
+    await sql`
+      DELETE FROM yap_search.messages
+      WHERE channel_id = ANY(${pgArray(channelIds)}::text[])`;
+  });
+}
+
+/**
  * Indexes one page of D1 messages after `after`, in (created_at, id) order.
  * Returns the cursor for the next page, or null when this was the last page,
  * in which case the index is marked complete for `generation` and the backfill

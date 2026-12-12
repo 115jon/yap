@@ -63,6 +63,7 @@ export const SECRET_NAMES = [
   "MEDIA_PROXY_SECRET",
   "RALPH_AUTH_WEBHOOK_SECRET",
   "REALTIME_TICKET_SECRET",
+  "SEARCH_ADMIN_USER_IDS",
   "TURN_TOKEN_SECRET",
 ] as const;
 
@@ -85,8 +86,6 @@ const vars = {
   VITE_KOVA_AUTH_PUBLISHABLE_KEY: PROD_KOVA_KEY,
   // Kova user ids allowed to award manual badges (POST /api/admin/badges).
   COLLECTIBLES_ADMIN_USER_IDS: "DADtHxPYMksiibowh0LmZFu8TWT5DI9b",
-  // Kova user ids allowed to start and inspect the message search backfill.
-  SEARCH_ADMIN_USER_IDS: "DADtHxPYMksiibowh0LmZFu8TWT5DI9b",
   // A Worker's own origin is always allowed; production's is not, off prod.
   REALTIME_ALLOWED_ORIGINS: "http://localhost:5173",
 };
@@ -116,10 +115,6 @@ const postgresEnabledFlag = Config.String("POSTGRES_ENABLED").pipe(
 const POSTGRES_STAGES: readonly string[] = [PROD_STAGE, MOBILE_DEV_STAGE];
 
 /**
- * The Worker stays unplaced on purpose: pinning it next to Postgres slows
- * the D1 and Kova paths, which dominate. A placed search-only Worker behind a
- * service binding is a possible follow-up.
- *
  * The Hyperdrive config is owned by the Postgres stack (postgres.ts) and
  * bound here by reference, so this stack never creates or changes it.
  */

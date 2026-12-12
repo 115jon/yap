@@ -10,6 +10,7 @@ import {
   getSearchGeneration,
   indexMessage,
   markSearchIndexDirty,
+  purgeChannelsFromIndex,
   readSearchIndexStatus,
   releaseSearchBackfill,
   resetSearchGenerationCache,
@@ -162,6 +163,35 @@ describe("indexMessage", () => {
       indexMessage({ DB: d1.db, PG: pg.binding, ...ON }, "m1"),
     ).rejects.toThrow("connection reset");
     expect(pg.end).toHaveBeenCalledOnce();
+  });
+});
+
+describe("purgeChannelsFromIndex", () => {
+  it("does nothing when Postgres is off or there are no ids", async () => {
+    const pg = installFakePostgres();
+    await purgeChannelsFromIndex({ PG: pg.binding }, ["c1"]);
+    await purgeChannelsFromIndex({ PG: pg.binding, ...ON }, []);
+    expect(pg.factory).not.toHaveBeenCalled();
+    expect(pg.connectionStringReads).not.toHaveBeenCalled();
+  });
+
+  it("deletes the channels' rows with one statement", async () => {
+    const pg = installFakePostgres();
+    await purgeChannelsFromIndex({ PG: pg.binding, ...ON }, ["c1", "c2"]);
+    expect(pg.statements).toHaveLength(1);
+    expect(pg.statements[0]?.text).toContain("DELETE FROM yap_search.messages");
+    expect(pg.statements[0]?.text).toContain("channel_id = ANY(?::text[])");
+    expect(pg.statements[0]?.values).toEqual(['{"c1","c2"}']);
+    expect(pg.end).toHaveBeenCalledOnce();
+  });
+
+  it("lets a Postgres error propagate so the queue retries", async () => {
+    const pg = installFakePostgres(() => {
+      throw new Error("connection reset");
+    });
+    await expect(
+      purgeChannelsFromIndex({ PG: pg.binding, ...ON }, ["c1"]),
+    ).rejects.toThrow("connection reset");
   });
 });
 

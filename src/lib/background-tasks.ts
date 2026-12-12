@@ -22,6 +22,7 @@ import {
   claimSearchBackfill,
   indexMessage,
   markSearchIndexDirtySafely,
+  purgeChannelsFromIndex,
   readSearchGeneration,
   releaseSearchBackfill,
   type SearchBackfillCursor,
@@ -37,6 +38,9 @@ const MESSAGE_POSTPROCESS_TASK = "message.postprocess" as const;
 const R2_CLEANUP_TASK = "r2.cleanup" as const;
 const SEARCH_INDEX_TASK = "search.index" as const;
 const SEARCH_BACKFILL_TASK = "search.backfill" as const;
+const SEARCH_PURGE_TASK = "search.purge" as const;
+/** Channel ids in one search.purge task (a server rarely has more). */
+const SEARCH_PURGE_MAX_CHANNELS = 1000;
 /**
  * Delivery attempts after which a failing search.index update counts as lost:
  * the consumer's `max_retries` (wrangler.toml, infra/worker.ts). Marking at
@@ -86,6 +90,12 @@ interface SearchIndexTask {
   messageId: string;
 }
 
+/** Remove the index rows of channels D1 deleted. */
+interface SearchPurgeTask {
+  type: typeof SEARCH_PURGE_TASK;
+  channelIds: string[];
+}
+
 /**
  * Index one page of D1 messages after `after`, then queue the next page.
  * `generation` is the D1 search generation the backfill started from: the
@@ -102,6 +112,7 @@ type BackgroundTask =
   | R2CleanupEnvelopeTask
   | SearchIndexTask
   | SearchBackfillTask
+  | SearchPurgeTask
   | DeadlockRefreshTask;
 
 export interface BackgroundTaskEnvelope {
@@ -205,6 +216,39 @@ export function createSearchIndexTask(
   return makeSearchIndexTask(messageId);
 }
 
+function makeSearchPurgeTask(
+  channelIds: readonly string[],
+): BackgroundTaskEnvelope {
+  return {
+    version: BACKGROUND_TASK_VERSION,
+    task: { type: SEARCH_PURGE_TASK, channelIds: [...channelIds] },
+  };
+}
+
+function validSearchPurgeIds(channelIds: unknown): channelIds is string[] {
+  return (
+    Array.isArray(channelIds) &&
+    channelIds.length > 0 &&
+    channelIds.length <= SEARCH_PURGE_MAX_CHANNELS &&
+    channelIds.every((id) => typeof id === "string" && id.trim().length > 0)
+  );
+}
+
+export function createSearchPurgeTask(
+  channelIds: readonly string[],
+): BackgroundTaskEnvelope {
+  if (!validSearchPurgeIds(channelIds)) {
+    throw new Error(
+      `Search purge task needs 1 to ${SEARCH_PURGE_MAX_CHANNELS} channel ids`,
+    );
+  }
+  const envelope = makeSearchPurgeTask(channelIds);
+  if (taskSizeBytes(envelope) > MAX_QUEUE_MESSAGE_BYTES) {
+    throw new Error("Search purge task exceeds Queue size limit");
+  }
+  return envelope;
+}
+
 function makeSearchBackfillTask(
   generation: string,
   after?: SearchBackfillCursor,
@@ -294,6 +338,16 @@ export function parseBackgroundTask(value: unknown): BackgroundTaskParseResult {
       return { ok: false, reason: "malformed-task" };
     }
     return { ok: true, value: makeSearchIndexTask(task.messageId) };
+  }
+
+  if (task.type === SEARCH_PURGE_TASK) {
+    if (!validSearchPurgeIds(task.channelIds)) {
+      return { ok: false, reason: "malformed-task" };
+    }
+    const normalized = makeSearchPurgeTask(task.channelIds);
+    return taskSizeBytes(normalized) > MAX_QUEUE_MESSAGE_BYTES
+      ? { ok: false, reason: "oversized-task" }
+      : { ok: true, value: normalized };
   }
 
   if (task.type === SEARCH_BACKFILL_TASK) {
@@ -697,15 +751,13 @@ export function scheduleR2Cleanup(
   return settledWork;
 }
 
-/** Each skip reason bumps the generation once per isolate (see below). */
-const dirtiedFor = { flagOff: false, noQueue: false };
-
 /**
- * Records, once per isolate per off period, that search index updates are
- * being skipped because the Postgres flag is off while a PG binding exists:
- * the index no longer covers D1, so the D1 generation moves on and search
- * stops trusting the index until a backfill starts from the new generation.
- * D1 only; never touches Postgres. Resets when the flag is seen on.
+ * Records that a search index update is being skipped because the Postgres
+ * flag is off while a PG binding exists: the index no longer covers D1, so the
+ * D1 generation moves on and search stops trusting the index until a backfill
+ * starts from the new generation. Every skipped update bumps it (a backfill
+ * that started between two skips must not be taken as covering the second).
+ * D1 only; never touches Postgres.
  */
 export function noteSearchIndexFlagOff(env: {
   DB?: D1Database;
@@ -713,26 +765,15 @@ export function noteSearchIndexFlagOff(env: {
   POSTGRES_ENABLED?: string;
   POSTGRES_DEV?: string;
 }): Promise<void> {
-  if (postgresEnabled(env)) {
-    dirtiedFor.flagOff = false;
-    return Promise.resolve();
-  }
-  if (!env.PG || !env.DB || dirtiedFor.flagOff) return Promise.resolve();
-  dirtiedFor.flagOff = true;
+  if (postgresEnabled(env) || !env.PG || !env.DB) return Promise.resolve();
   return markSearchIndexDirtySafely(env.DB, "flag-off");
-}
-
-/** Test seam: forget which skips this isolate already recorded. */
-export function resetSearchDirtyGuards(): void {
-  dirtiedFor.flagOff = false;
-  dirtiedFor.noQueue = false;
 }
 
 /**
  * Queue a search index update for a message after it was created, edited or
  * deleted. A trial behind the Postgres flag: there is no inline fallback (the
  * index is derived data), so an update that is skipped (flag off, no queue) or
- * lost (the queue refused it) moves the D1 search generation instead, and
+ * lost (the queue refused it) moves the D1 search generation, every time, and
  * search stays on D1 until a backfill catches the index up. Never throws and
  * never delays the D1 write: pass it to `waitUntil`, do not await it on the
  * write path.
@@ -747,13 +788,9 @@ export function scheduleSearchIndex(
       await noteSearchIndexFlagOff(env);
       return;
     }
-    dirtiedFor.flagOff = false;
     const queue = env.BACKGROUND_TASKS;
     if (!queue) {
-      if (!dirtiedFor.noQueue && env.DB) {
-        dirtiedFor.noQueue = true;
-        await markSearchIndexDirtySafely(env.DB, "no-queue");
-      }
+      if (env.DB) await markSearchIndexDirtySafely(env.DB, "no-queue");
       return;
     }
     try {
@@ -763,6 +800,43 @@ export function scheduleSearchIndex(
     } catch (error: unknown) {
       console.error("search.index.publish_failed", error);
       if (env.DB) await markSearchIndexDirtySafely(env.DB, "publish-failed");
+    }
+  })();
+  if (waitUntil) waitUntil(work);
+  return work;
+}
+
+/**
+ * Queue the removal of deleted channels' rows from the search index. Not
+ * dirtying: search scopes channels from D1, so rows of a deleted channel can
+ * never be returned; the purge is storage hygiene only. Does nothing when
+ * Postgres is off or there is no queue. Never throws and never delays the D1
+ * write: pass it to `waitUntil`, do not await it on the write path.
+ */
+export function scheduleSearchPurge(
+  env: BackgroundTaskRuntimeEnv,
+  channelIds: readonly string[],
+  waitUntil?: (promise: Promise<unknown>) => void,
+): Promise<void> {
+  const work = (async () => {
+    const queue = env.BACKGROUND_TASKS;
+    if (!postgresEnabled(env) || !queue || channelIds.length === 0) return;
+    try {
+      // A server can have more channels than one task holds.
+      for (
+        let start = 0;
+        start < channelIds.length;
+        start += SEARCH_PURGE_MAX_CHANNELS
+      ) {
+        await queue.send(
+          createSearchPurgeTask(
+            channelIds.slice(start, start + SEARCH_PURGE_MAX_CHANNELS),
+          ),
+          { contentType: "json" },
+        );
+      }
+    } catch (error: unknown) {
+      console.error("search.purge.publish_failed", error);
     }
   })();
   if (waitUntil) waitUntil(work);
@@ -850,6 +924,12 @@ async function consumeBackgroundTask(
       } else {
         // Dropped, not retried: the index no longer covers D1.
         await noteSearchIndexFlagOff(env);
+      }
+    } else if (task.type === SEARCH_PURGE_TASK) {
+      // Hygiene only: with the flag off there is nothing to do and nothing
+      // to mark (search never reads these channels' rows).
+      if (postgresEnabled(env)) {
+        await purgeChannelsFromIndex(env, task.channelIds);
       }
     } else if (task.type === SEARCH_BACKFILL_TASK) {
       const next = await backfillSearchPage(env, task.after, task.generation);

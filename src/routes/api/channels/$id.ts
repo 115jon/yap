@@ -1,6 +1,14 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { waitUntil } from "cloudflare:workers";
 
-import { apiError, apiSuccess, getDB, requireAuth } from "@/lib/api-helpers";
+import {
+  apiError,
+  apiSuccess,
+  getDB,
+  getEnv,
+  requireAuth,
+} from "@/lib/api-helpers";
+import { scheduleSearchPurge } from "@/lib/background-tasks";
 import { PERMISSIONS } from "@/lib/permissions";
 import { requireChannelPermission } from "@/lib/require-permission";
 import { ServiceError } from "@/lib/service-error";
@@ -112,6 +120,7 @@ const DELETE = async ({ request: _request, params }: any) => {
 
     await executeBroadcast(result.broadcast);
     await executeAuditLog(db, result.auditLog);
+    scheduleSearchPurge(getEnv(), [channelId], waitUntil);
 
     return apiSuccess({ success: true });
   } catch (e) {

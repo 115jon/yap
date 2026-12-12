@@ -46,3 +46,7 @@ CREATE TABLE yap_search.state (
   value text NOT NULL,
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+
+-- Every statement of the search role ends after 2 s on the server, even when
+-- the Worker has given up on it. Run as the role that owns the schema.
+ALTER ROLE CURRENT_USER SET statement_timeout = '2s';
