@@ -16,6 +16,7 @@ import {
   parseChannelTree,
 } from "@/services/channel.service";
 import { listServerMembers, listUserServers } from "@/services/server.service";
+import { dmChannelIdsStatement } from "@/services/social.service";
 import type { D1Database } from "@cloudflare/workers-types";
 
 /** The servers the user is in, as `GET /api/servers` lists them. */
@@ -169,4 +170,61 @@ export async function parseServerTrees(
     });
   }
   return trees;
+}
+
+/**
+ * The channels the caller can read: those of their trees (which already hold
+ * only what their roles and overrides let them see) and every DM they are in
+ * (`dmChannelIdsStatement`'s result). The same set `visibleChannelIds` finds
+ * among any channels, from what a batch already read.
+ */
+export function readableChannelIds(
+  trees: ReadonlyMap<string, ServerChannels>,
+  dmChannelIds: D1Result<unknown> | undefined,
+): Set<string> {
+  const readable = new Set<string>();
+  for (const tree of trees.values()) {
+    for (const channel of tree.channels) readable.add(channel.id);
+  }
+  for (const row of dmChannelIds?.results ?? []) {
+    const id = (row as { channel_id?: unknown }).channel_id;
+    if (typeof id === "string") readable.add(id);
+  }
+  return readable;
+}
+
+/**
+ * Everything `parseReadableChannels` needs, for a caller that has no trees
+ * of its own: the ids of the servers the user is in, the four statements of
+ * `serverTreesStatements`, and the user's DM channel ids.
+ */
+export function readableChannelsStatements(
+  db: D1Database,
+  userId: string,
+): D1PreparedStatement[] {
+  return [
+    db
+      .prepare(`SELECT server_id FROM server_members WHERE user_id = ?`)
+      .bind(userId),
+    ...serverTreesStatements(db, userId),
+    dmChannelIdsStatement(db, userId),
+  ];
+}
+
+/** The channels the user can read, from `readableChannelsStatements`' results. */
+export async function parseReadableChannels(
+  db: D1Database,
+  userId: string,
+  results: ReadonlyArray<D1Result<unknown>>,
+): Promise<Set<string>> {
+  const serverIds = (
+    (results[0]?.results ?? []) as { server_id: string }[]
+  ).map((row) => row.server_id);
+  const trees = await parseServerTrees(
+    db,
+    userId,
+    results.slice(1, 5),
+    serverIds,
+  );
+  return readableChannelIds(trees, results[5]);
 }
