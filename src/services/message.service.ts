@@ -14,6 +14,7 @@ import type { EmbedInfo } from "@/lib/types";
 import type {
   D1Database,
   D1PreparedStatement,
+  D1Result,
 } from "@cloudflare/workers-types";
 import { markSharesDeletedForMessage } from "./message-share.service";
 import type { BroadcastDescriptor } from "./server.service";
@@ -30,7 +31,12 @@ import {
 import type { MessagePush } from "./push.service";
 import { usersBlockedEitherWay } from "./block.service";
 import { shouldNotify } from "@/lib/notification-levels";
-import { resolveChannelAccessForUsers } from "@/lib/channel-access";
+import {
+  channelAccessStatements,
+  parseChannelAccess,
+  resolveChannelAccessForUsers,
+  type ChannelAccess,
+} from "@/lib/channel-access";
 import {
   effectiveSettingsForUsers,
   usersWantingAllMessages,
@@ -642,6 +648,177 @@ export interface ListMessagesResult {
   mode: "around" | "after" | "before" | "latest";
 }
 
+// The newest page and the pages either side of a cursor are read in ONE
+// batch: the page, then the reactions, attachments and reply previews of its
+// rows. Those read the page's ids through the same window the page uses (a
+// subquery), so none of them waits on the page's rows. "Around" has two sides
+// and stays on `fetchMessageRows`.
+
+interface PageWindow {
+  mode: "latest" | "before" | "after";
+  where: string;
+  order: string;
+  binds: unknown[];
+  limit: number;
+}
+
+/** What `messagePageStatements` sent, for `parseMessagePage` to read. */
+export interface MessagePagePlan {
+  statements: D1PreparedStatement[];
+  window: PageWindow;
+}
+
+function pageWindow(
+  channelId: string,
+  opts: ListMessagesOpts,
+): PageWindow | null {
+  if (opts.around) return null;
+  const limit = normalizeMessageLimit(opts.limit);
+
+  if (opts.before) {
+    const cursor = parseMessageCursor(opts.before);
+    return {
+      mode: "before",
+      limit,
+      order: "m.created_at DESC, m.id DESC",
+      ...(cursor?.id
+        ? {
+            where:
+              "m.channel_id = ? AND (m.created_at < ? OR (m.created_at = ? AND m.id < ?))",
+            binds: [channelId, cursor.createdAt, cursor.createdAt, cursor.id],
+          }
+        : {
+            where: "m.channel_id = ? AND m.created_at < ?",
+            binds: [channelId, cursor?.createdAt ?? opts.before],
+          }),
+    };
+  }
+
+  if (opts.after) {
+    const cursor = parseMessageCursor(opts.after);
+    return {
+      mode: "after",
+      limit,
+      order: "m.created_at ASC, m.id ASC",
+      ...(cursor?.id
+        ? {
+            where:
+              "m.channel_id = ? AND (m.created_at > ? OR (m.created_at = ? AND m.id > ?))",
+            binds: [channelId, cursor.createdAt, cursor.createdAt, cursor.id],
+          }
+        : {
+            where: "m.channel_id = ? AND m.created_at > ?",
+            binds: [channelId, cursor?.createdAt ?? opts.after],
+          }),
+    };
+  }
+
+  return {
+    mode: "latest",
+    limit,
+    order: "m.created_at DESC, m.id DESC",
+    where: "m.channel_id = ?",
+    binds: [channelId],
+  };
+}
+
+/**
+ * The five statements that read a page (the rows, reactions, attachments,
+ * reply previews and their attachment counts), for a caller that adds them to
+ * a batch of its own; `parseMessagePage` reads their results. Null for an
+ * "around" page.
+ */
+export function messagePageStatements(
+  db: D1Database,
+  channelId: string,
+  opts: ListMessagesOpts = {},
+): MessagePagePlan | null {
+  const window = pageWindow(channelId, opts);
+  if (window === null) return null;
+  const binds = [...window.binds, window.limit + 1];
+  const pageIds = `SELECT m.id AS id, m.reply_to_id AS reply_to_id FROM messages m WHERE ${window.where} ORDER BY ${window.order} LIMIT ?`;
+  const ids = `(SELECT id FROM (${pageIds}))`;
+  const replyIds = `(SELECT reply_to_id FROM (${pageIds}) WHERE reply_to_id IS NOT NULL)`;
+  return {
+    window,
+    statements: [
+      db
+        .prepare(
+          `${MESSAGE_SELECT} WHERE ${window.where} ORDER BY ${window.order} LIMIT ?`,
+        )
+        .bind(...binds),
+      db
+        .prepare(
+          `SELECT message_id, emoji, user_id FROM message_reactions
+       WHERE message_id IN ${ids}
+       ORDER BY created_at ASC`,
+        )
+        .bind(...binds),
+      db
+        .prepare(
+          `SELECT id, message_id, filename, file_key, content_type, size_bytes, is_nsfw
+       FROM attachments
+       WHERE message_id IN ${ids}
+       ORDER BY created_at ASC`,
+        )
+        .bind(...binds),
+      db
+        .prepare(
+          `SELECT m.id, m.content, m.author_id, u.username as author_username, u.display_name as author_display_name, u.avatar_url as author_avatar_url, u.avatar_display as author_avatar_display
+     FROM messages m LEFT JOIN users u ON u.id = m.author_id
+     WHERE m.id IN ${replyIds}`,
+        )
+        .bind(...binds),
+      db
+        .prepare(
+          `SELECT message_id, COUNT(*) as attachment_count
+       FROM attachments
+       WHERE message_id IN ${replyIds}
+       GROUP BY message_id`,
+        )
+        .bind(...binds),
+    ],
+  };
+}
+
+/** The page `messagePageStatements` read, formatted for `userId`. */
+export function parseMessagePage(
+  plan: MessagePagePlan,
+  results: ReadonlyArray<D1Result<unknown>>,
+  userId: string,
+): {
+  messages: FormattedMessage[];
+  hasMoreBefore: boolean;
+  hasMoreAfter: boolean;
+  mode: "latest" | "before" | "after";
+} {
+  const { mode, limit } = plan.window;
+  const found = (results[0]?.results ?? []) as Record<string, unknown>[];
+  const hasMore = found.length > limit;
+  const rows =
+    mode === "after" ? found.slice(0, limit) : found.slice(0, limit).reverse();
+  const at = (index: number) =>
+    (results[index]?.results ?? []) as Record<string, unknown>[];
+
+  const reactionsByMessage = groupReactions(at(1));
+  const attachmentsByMessage = groupAttachments(at(2));
+  const replyPreviews = buildReplyPreviews(at(3), at(4));
+  return {
+    messages: rows.map((row) =>
+      formatMessageRow(
+        row,
+        userId,
+        reactionsByMessage,
+        attachmentsByMessage,
+        replyPreviews,
+      ),
+    ),
+    hasMoreBefore: mode !== "after" && hasMore,
+    hasMoreAfter: mode === "after" && hasMore,
+    mode,
+  };
+}
+
 export async function fetchMessageRows(
   db: D1Database,
   channelId: string,
@@ -772,6 +949,16 @@ export async function listMessages(
   mode: string;
 }> {
   const startedAt = Date.now();
+  const plan = messagePageStatements(db, channelId, opts);
+  if (plan !== null) {
+    const page = parseMessagePage(
+      plan,
+      await db.batch(plan.statements),
+      userId,
+    );
+    logHistoryPage(channelId, page, startedAt);
+    return page;
+  }
   const { rows, hasMoreBefore, hasMoreAfter, mode } = await fetchMessageRows(
     db,
     channelId,
@@ -828,19 +1015,65 @@ export async function listMessages(
     ),
   );
 
+  const page = { messages, hasMoreBefore, hasMoreAfter, mode };
+  logHistoryPage(channelId, page, startedAt);
+  return page;
+}
+
+/**
+ * The caller's access to the channel and the page they asked for, from ONE
+ * D1 round trip: the access check's four statements and the page's five go
+ * out together. The page is read whether or not access is granted, but it
+ * is only ever handed back with the access that allows it (`access` null:
+ * the caller sends nothing from it).
+ *
+ * Null when the page cannot be read this way (an "around" page) or the batch
+ * failed; the caller then checks access and reads the page as it did before.
+ */
+export async function readHistoryPage(
+  db: D1Database,
+  userId: string,
+  channelId: string,
+  opts: ListMessagesOpts = {},
+): Promise<{
+  access: ChannelAccess | null;
+  page: ReturnType<typeof parseMessagePage> | null;
+} | null> {
+  try {
+    const startedAt = Date.now();
+    const plan = messagePageStatements(db, channelId, opts);
+    if (plan === null) return null;
+    const results = await db.batch([
+      ...channelAccessStatements(db, userId, channelId),
+      ...plan.statements,
+    ]);
+    const access = parseChannelAccess(results.slice(0, 4), userId);
+    if (access === null) return { access: null, page: null };
+    const page = parseMessagePage(plan, results.slice(4), userId);
+    logHistoryPage(channelId, page, startedAt);
+    return { access, page };
+  } catch {
+    return null;
+  }
+}
+
+/** Logs a page that was read: how many messages and embeds, and how long. */
+export function logHistoryPage(
+  channelId: string,
+  page: { messages: readonly FormattedMessage[]; mode: string },
+  startedAt: number,
+): void {
   messageHistoryLog.info("History page loaded", {
     channelId,
-    mode,
-    rowCount: rows.length,
-    embedCount: messages.reduce(
+    mode: page.mode,
+    rowCount: page.messages.length,
+    embedCount: page.messages.reduce(
       (count, message) =>
         count + (Array.isArray(message.embeds) ? message.embeds.length : 0),
       0,
     ),
     durationMs: Date.now() - startedAt,
   });
-
-  return { messages, hasMoreBefore, hasMoreAfter, mode };
 }
 
 export interface MessageEmbedUpdate {
