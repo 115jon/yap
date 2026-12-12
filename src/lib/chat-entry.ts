@@ -4,19 +4,49 @@ import { primeMediaGrant } from "@/lib/media-grant";
 
 /**
  * The headers a Kova session can ride on. Kova reads a session from the
- * request's authorization header or its cookies (server/kova-auth), so a
- * request with neither has nothing for the server to check.
+ * request's authorization header or from its session cookies.
  */
 export interface SessionCredentialHeaders {
   readonly authorization: string | null;
   readonly cookie: string | null;
 }
 
-/** True when the request carries anything a session could be read from. */
+/**
+ * The cookies Kova's get-session reads a session from. Kova is Better Auth
+ * with its default cookie prefix (`better-auth`): the session token, and the
+ * session-data cache cookie that can answer without a lookup. Each is sent
+ * as is over http and with `__Secure-` over https. The multi-session cookies
+ * (`...session_token_multi-<id>`) are not read by get-session.
+ *
+ * Any other cookie on this origin (demo session, connection links, edge and
+ * bot cookies such as `__cf_bm`) cannot hold a session, so it must not make
+ * a cold load look credentialed.
+ */
+export const KOVA_SESSION_COOKIE_NAMES: ReadonlySet<string> = new Set([
+  "better-auth.session_token",
+  "__Secure-better-auth.session_token",
+  "better-auth.session_data",
+  "__Secure-better-auth.session_data",
+]);
+
+/** True when a `Cookie` header carries a non-empty Kova session cookie. */
+function hasSessionCookie(cookie: string | null): boolean {
+  if (!cookie) return false;
+  for (const pair of cookie.split(";")) {
+    const separator = pair.indexOf("=");
+    if (separator < 0) continue;
+    const name = pair.slice(0, separator).trim();
+    if (!KOVA_SESSION_COOKIE_NAMES.has(name)) continue;
+    if (pair.slice(separator + 1).trim()) return true;
+  }
+  return false;
+}
+
+/** True when the request carries anything a Kova session could be read from. */
 export function hasSessionCredentials(
   headers: SessionCredentialHeaders,
 ): boolean {
-  return Boolean(headers.authorization || headers.cookie);
+  return Boolean(headers.authorization) || hasSessionCookie(headers.cookie);
 }
 
 /**

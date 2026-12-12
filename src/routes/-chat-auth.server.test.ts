@@ -101,7 +101,34 @@ describe("/chat on the server", () => {
   });
 
   it.each([
-    ["a cookie", { authorization: null, cookie: "a=b" }],
+    ["a demo-session cookie", "ralph_demo_session=abc"],
+    ["a connection link cookie", "__Host-yap_link_github=abc; theme=dark"],
+    ["an edge bot cookie", "__cf_bm=abc; cf_clearance=def"],
+    ["a session cookie with no value", "better-auth.session_token="],
+    ["a lookalike cookie name", "x-better-auth.session_token=abc"],
+  ])(
+    "(a) sends the shell to a request whose only cookie is %s",
+    async (_n, cookie) => {
+      mocks.credentials = { authorization: null, cookie };
+
+      expect(await load()).toEqual({ userId: null, deferAuth: true });
+      expect(mocks.auth).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    [
+      "a session cookie",
+      { authorization: null, cookie: "a=b; better-auth.session_token=s" },
+    ],
+    [
+      "a secure session cookie",
+      { authorization: null, cookie: "__Secure-better-auth.session_token=s" },
+    ],
+    [
+      "a session-data cookie",
+      { authorization: null, cookie: "__cf_bm=x;better-auth.session_data=s" },
+    ],
     ["an authorization header", { authorization: "Bearer x", cookie: null }],
   ])(
     "(b) redirects %s that Kova rejects to /sign-in, as before",
