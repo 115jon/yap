@@ -8,6 +8,7 @@ import {
   getEnv,
   requireAuth,
 } from "@/lib/api-helpers";
+import { logReplicaRead } from "@/lib/d1-replica-log";
 import { parseSearchParams } from "@/lib/message-search";
 import {
   getVisibleChannels,
@@ -45,6 +46,7 @@ export const GET = async ({ request, params }: any) => {
     db.prepare(`SELECT id FROM channels WHERE server_id = ?`).bind(serverId),
     ...(readGeneration ? [searchGenerationStatement(db)] : []),
   ]);
+  logReplicaRead("servers.search", results[0]?.meta);
   const visibility = parseServerVisibility(
     results.slice(0, visibilityReads.length),
   );
