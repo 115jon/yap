@@ -241,17 +241,33 @@ describe("readHistoryPage", () => {
     expect(db.batches).toEqual([]);
   });
 
-  it("leaves a failed batch to the caller", async () => {
+  function failingWith(message: string) {
     const db = memberDb();
-    const failing = {
+    let batches = 0;
+    return {
       prepare: db.prepare.bind(db),
       batch: async () => {
-        throw new Error("D1 down");
+        batches += 1;
+        throw new Error(message);
       },
+      batchesTried: () => batches,
     };
+  }
+
+  it("leaves a batch that failed on the schema to the caller", async () => {
+    const failing = failingWith("D1_ERROR: no such column: is_nsfw");
 
     expect(
       await readHistoryPage(failing as never, USER_ID, CHANNEL_ID),
     ).toBeNull();
+    expect(failing.batchesTried()).toBe(1);
+  });
+
+  it("lets any other failure of the batch through", async () => {
+    const failing = failingWith("D1_ERROR: network connection lost");
+
+    await expect(
+      readHistoryPage(failing as never, USER_ID, CHANNEL_ID),
+    ).rejects.toThrow("network connection lost");
   });
 });

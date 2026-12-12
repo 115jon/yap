@@ -488,8 +488,7 @@ export function readStateStatements(
       .bind(userId, userId, userId),
     db
       .prepare(
-        `SELECT channel_id, last_message_at FROM (
-         SELECT ch.channel_id AS channel_id,
+        `SELECT ch.channel_id AS channel_id,
                 (SELECT MAX(m.created_at) FROM messages m WHERE m.channel_id = ch.channel_id) AS last_message_at
            FROM (
              SELECT c.id AS channel_id FROM server_members sm
@@ -497,8 +496,7 @@ export function readStateStatements(
              WHERE sm.user_id = ?
              UNION
              SELECT dm.channel_id AS channel_id FROM dm_recipients dm WHERE dm.user_id = ?
-           ) ch
-       ) WHERE last_message_at IS NOT NULL`,
+           ) ch`,
       )
       .bind(userId, userId),
   ];
@@ -516,7 +514,11 @@ export function parseReadStates(
   const [readResult, latestResult] = results;
   return {
     read_states: (readResult?.results ?? []) as Record<string, unknown>[],
-    last_messages: (latestResult?.results ?? []) as Record<string, unknown>[],
+    // Channels with no message come back with a null time; filtering them
+    // here keeps the query from computing the latest time twice.
+    last_messages: (
+      (latestResult?.results ?? []) as Record<string, unknown>[]
+    ).filter((row) => row.last_message_at != null),
   };
 }
 

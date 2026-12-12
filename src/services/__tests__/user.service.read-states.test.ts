@@ -34,6 +34,22 @@ describe("fetchReadStates", () => {
     });
   });
 
+  it("leaves out channels with no message", async () => {
+    const db = createMockD1();
+    db.mockQuery("MAX(m.created_at)", {
+      results: [
+        { channel_id: "empty", last_message_at: null },
+        { channel_id: "c1", last_message_at: "2026-01-02T00:00:00.000Z" },
+      ],
+    });
+
+    const result = await fetchReadStates(db as never, USER_ID);
+
+    expect(result.last_messages).toEqual([
+      { channel_id: "c1", last_message_at: "2026-01-02T00:00:00.000Z" },
+    ]);
+  });
+
   it("asks only for channels of the user's servers and DMs", async () => {
     const db = createMockD1();
 
@@ -43,6 +59,7 @@ describe("fetchReadStates", () => {
     expect(states?.bindings).toEqual([USER_ID, USER_ID, USER_ID]);
     expect(latest?.bindings).toEqual([USER_ID, USER_ID]);
     expect(latest?.sql).not.toMatch(/GROUP BY/);
+    expect(latest?.sql.match(/MAX\(/g)).toHaveLength(1);
     expect(latest?.sql).toMatch(
       /SELECT MAX\(m\.created_at\) FROM messages m WHERE m\.channel_id = ch\.channel_id/,
     );

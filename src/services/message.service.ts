@@ -9,6 +9,7 @@
 import { ServiceError } from "@/lib/service-error";
 import type { AvatarDisplay } from "@/lib/avatar-display";
 import { cacheGet, cacheSet } from "@/lib/cache";
+import { isSchemaError } from "@/lib/schema-error";
 import { hydrateSocialEmbeds } from "@/lib/share-embed-refresh";
 import type { EmbedInfo } from "@/lib/types";
 import type {
@@ -1052,7 +1053,11 @@ export async function readHistoryPage(
     const page = parseMessagePage(plan, results.slice(4), userId);
     logHistoryPage(channelId, page, startedAt);
     return { access, page };
-  } catch {
+  } catch (error) {
+    // Only a database missing something the batch needs (a column, a table)
+    // is read the slower way; any other failure is the caller's to see.
+    if (!isSchemaError(error)) throw error;
+    messageHistoryLog.warn("History batch failed, reading apart", error);
     return null;
   }
 }

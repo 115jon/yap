@@ -25,6 +25,7 @@
 import { Effect, type Layer } from "effect";
 
 import { apiSuccess } from "@/lib/api-helpers";
+import { isSchemaError } from "@/lib/schema-error";
 import { Database } from "@/server/bindings";
 import { runRoute, type RouteServices } from "@/server/edge";
 import { service } from "@/server/errors";
@@ -261,7 +262,6 @@ const FIRST_BATCH = {
   me: 4,
   servers: 1,
   readStates: 2,
-  unread: 1,
   dms: 2,
   friends: 1,
   settings: 1,
@@ -301,11 +301,11 @@ function runBatch(
 /**
  * Everything bootstrap answers with in TWO D1 round trips. The first batch
  * holds every read that needs nothing from another: the profile, the
- * servers, the read states, each notification channel's unread count, the
- * DMs, the friends, the notification settings, and the trees of every server
+ * servers, the read states, the DMs, the friends, the notification settings, and the trees of every server
  * the caller is in. The second holds what the first decides: the open
  * server's members, the open channel's page, and the notifications page
- * (filtered to the channels the first batch showed the caller can read).
+ * (filtered to the channels the first batch showed the caller can read) with
+ * each notification channel's unread count beside it.
  */
 export async function loadInTwoTrips(
   request: Request,
@@ -321,7 +321,6 @@ export async function loadInTwoTrips(
       ...meStatements(db, userId),
       userServersStatement(db, userId),
       ...readStateStatements(db, userId),
-      unreadByChannelStatement(db, userId, { unreadOnly: true }),
       dmListStatement(db, userId),
       dmChannelIdsStatement(db, userId),
       relationshipsStatement(db, userId),
@@ -337,10 +336,6 @@ export async function loadInTwoTrips(
   const trees = await parseServerTrees(db, userId, first.trees, serverIds);
 
   const readable = readableChannelIds(trees, first.dms[1]);
-  const unread = parseUnreadByChannel(first.unread[0]);
-  const visible = new Set(
-    notificationChannels(unread).filter((id) => readable.has(id)),
-  );
 
   const chosen = chooseActive(servers, trees, wantedServer, wantedChannel);
   const pagePlan =
@@ -354,17 +349,23 @@ export async function loadInTwoTrips(
       db,
       userId,
       { limit: NOTIFICATION_LIMIT, unreadOnly: true },
-      visible,
+      readable,
     ),
+    unreadByChannelStatement(db, userId, { unreadOnly: true }),
     ...(chosen ? [serverMembersStatement(db, chosen.serverId)] : []),
     ...(pagePlan ? pagePlan.statements : []),
   ]);
 
+  // The count and the list come from the same batch, so they agree.
+  const unread = parseUnreadByChannel(second[1]);
+  const visible = new Set(
+    notificationChannels(unread).filter((id) => readable.has(id)),
+  );
   const members = chosen
-    ? parseServerMembers(second[1], { defaultStatus: "online" })
+    ? parseServerMembers(second[2], { defaultStatus: "online" })
     : [];
   const page = pagePlan
-    ? parseMessagePage(pagePlan, second.slice(2), userId)
+    ? parseMessagePage(pagePlan, second.slice(3), userId)
     : null;
 
   return {
@@ -464,7 +465,10 @@ const bootstrap = Effect.fn("bootstrap.get")(function* (request: Request) {
     } catch (error) {
       // A batch fails as a whole: a database missing something one read
       // needs (a column, a table) is read the slower way, one service at a
-      // time, each of which copes with that.
+      // time, each of which copes with that. Any other failure is thrown
+      // as it is: reading again would repeat the profile read's writes and
+      // double the load on a database that is already struggling.
+      if (!isSchemaError(error)) throw error;
       console.warn("bootstrap: batched read failed, reading apart", error);
       return await loadApart(request, db, userId, wantedServer, wantedChannel);
     }

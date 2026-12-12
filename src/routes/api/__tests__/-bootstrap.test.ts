@@ -582,11 +582,14 @@ describe("GET /api/bootstrap in two round trips", () => {
     const { db } = await boot();
 
     const [page] = db.getCalls(/FROM notifications n\s+LEFT JOIN users/);
-    // one-general and the caller's DM; not the hidden channel or a DM of
-    // someone else's.
+    // Every channel the caller can read (the open ones of both servers and
+    // the caller's DM); not the hidden channel or a DM of someone else's.
     expect(JSON.parse(page.bindings[3] as string).sort()).toEqual([
       "dm-1",
       "one-general",
+      "one-voice",
+      "two-first",
+      "two-second",
     ]);
     expect(page.bindings[4]).toBe(100);
   });
@@ -658,6 +661,35 @@ describe("GET /api/bootstrap in two round trips", () => {
     expect(mocks.listNotifications).toHaveBeenCalledTimes(1);
     expect((await bodyOf(res)).servers).toEqual([{ id: "srv-1" }]);
     expect(warn).toHaveBeenCalledOnce();
+    warn.mockRestore();
+  });
+
+  it("does not read again, nor write again, when a batch fails for any other reason", async () => {
+    const db = scriptedDb();
+    db.batch = async () => {
+      throw new Error("D1_ERROR: network connection lost");
+    };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const res = await routes(db).GET({ request: request() });
+
+    expect(res.status).toBeGreaterThanOrEqual(500);
+    expect(mocks.readMe).not.toHaveBeenCalled();
+    expect(mocks.fetchUserServers).not.toHaveBeenCalled();
+    expect(mocks.listNotifications).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it("does not read apart when the profile read (which writes) fails for any other reason", async () => {
+    mocks.readMe.mockRejectedValue(new Error("D1_ERROR: timed out"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const res = await routes(scriptedDb()).GET({ request: request() });
+
+    expect(res.status).toBeGreaterThanOrEqual(500);
+    expect(mocks.readMe).toHaveBeenCalledTimes(1);
+    expect(mocks.fetchUserServers).not.toHaveBeenCalled();
     warn.mockRestore();
   });
 
