@@ -104,6 +104,10 @@ vi.mock("../../../src/lib/collectibles-catalog", () => ({
   runCollectiblesCatalogCron,
 }));
 
+import {
+  buildSocketTicketProtocols,
+  issueSocketTicket,
+} from "@/lib/voice/socket-ticket";
 import server from "../../../custom-server-entry";
 import { SOUNDBOARD_MEDIA_RATE_LIMIT } from "../../../realtime/rate-limiter";
 
@@ -412,5 +416,47 @@ describe("custom server document security headers", () => {
     expect(response.body).toBeNull();
     expect(response.headers.get("X-Preserved")).toBe("yes");
     expect(response.headers.get("Content-Security-Policy")).toBeNull();
+  });
+});
+
+describe("custom server channel ids in socket paths", () => {
+  // The room id is the raw path segment, never percent-decoded; the gateway
+  // Worker (gateway/worker.ts) does the same, so both paths admit the same
+  // sockets. A ticket cannot name an encoded id, so one is refused (401)
+  // before any object is touched.
+  it("takes the room id raw: %41 is not A", async () => {
+    const ticket = await issueSocketTicket(
+      {
+        accessMode: "authenticated",
+        audience: "room",
+        expiresAt: Date.now() + 60_000,
+        nonce: "nonce-0123456789",
+        roomSlug: "A",
+        subject: "user-test",
+      },
+      "main-test-secret",
+    );
+    const idFromName = vi.fn();
+    const env = {
+      REALTIME_TICKET_SECRET: "main-test-secret",
+      MEETING_ROOM: { idFromName },
+    } as unknown as Parameters<typeof server.fetch>[1];
+    const ctx = { waitUntil: vi.fn() } as unknown as ExecutionContext;
+
+    const response = await server.fetch(
+      new Request("https://meet.test/api/channels/%41/ws", {
+        headers: {
+          Upgrade: "websocket",
+          Origin: "https://meet.test",
+          "Sec-WebSocket-Protocol":
+            buildSocketTicketProtocols(ticket).join(", "),
+        },
+      }),
+      env,
+      ctx,
+    );
+
+    expect(response.status).toBe(401);
+    expect(idFromName).not.toHaveBeenCalled();
   });
 });

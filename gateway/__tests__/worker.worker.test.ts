@@ -184,6 +184,38 @@ describe("gateway routing", () => {
   });
 });
 
+describe("gateway channel ids", () => {
+  // The app Worker takes the room id raw from the path (custom-server-entry
+  // test "takes the room id raw"); the gateway does the same. A ticket cannot
+  // name an encoded id, so one is refused (401) before any object is touched.
+  it.each(["ws", "voice"] as const)(
+    "takes the %s room id raw: %%41 is not A",
+    async (kind) => {
+      const { env: recording, forwarded } = recordingEnv();
+      const audience = kind === "ws" ? "room" : "voice";
+      const request = await upgrade(
+        `/api/rt/channels/%41/${kind}`,
+        audience,
+        "A",
+      );
+
+      expect((await gateway.fetch(request, recording)).status).toBe(401);
+      expect(forwarded).toEqual([]);
+    },
+  );
+
+  it("passes the raw id to the object name and the ticket check", async () => {
+    const { env: recording, forwarded } = recordingEnv();
+    const slug = "Room_1-b";
+    const response = await gateway.fetch(
+      await upgrade(`/api/rt/channels/${slug}/ws`, "room", slug),
+      recording,
+    );
+    expect(response.status).toBe(200);
+    expect(forwarded.map((call) => call.name)).toEqual([slug]);
+  });
+});
+
 describe("gateway admission", () => {
   it.each(["/api/rt/gateway", "/api/rt/channels/chan-1/ws"])(
     "answers a plain request to %s with 426",
