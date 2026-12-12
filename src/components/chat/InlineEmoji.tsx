@@ -11,6 +11,12 @@ interface InlineEmojiProps {
   selectionText?: string;
   selectable?: boolean;
   className?: string;
+  /**
+   * Stand in for an emoji image that has not loaded yet: show the native
+   * character inside the same box the image will fill, so swapping them
+   * moves nothing.
+   */
+  placeholder?: boolean;
   loading?: "eager" | "lazy";
   decoding?: "async" | "auto" | "sync";
   size?: "default" | "reaction" | "large";
@@ -24,6 +30,7 @@ export default function InlineEmoji({
   selectionText,
   selectable = false,
   className,
+  placeholder = false,
   loading,
   decoding,
   size = "default",
@@ -34,6 +41,13 @@ export default function InlineEmoji({
   const shouldRenderImage = resolvedImageUrl.length > 0 && !imageFailed;
   const emojiSize =
     size === "large" ? "2rem" : size === "reaction" ? "1rem" : "1.35em";
+  // The box an image fills; the placeholder reuses it so the two never differ.
+  const imageBoxStyle = {
+    aspectRatio: "1 / 1",
+    height: emojiSize,
+    verticalAlign: size === "default" ? "-0.3em" : "middle",
+    width: emojiSize,
+  };
 
   if (selectable) {
     return (
@@ -135,13 +149,25 @@ export default function InlineEmoji({
           "inline-block w-auto select-none object-contain",
           className,
         )}
-        style={{
-          aspectRatio: "1 / 1",
-          height: emojiSize,
-          verticalAlign: size === "default" ? "-0.3em" : "middle",
-          width: emojiSize,
-        }}
+        style={imageBoxStyle}
       />
+    );
+  }
+
+  if (native && placeholder) {
+    // Clipping makes the baseline the bottom edge, as it is for an image.
+    return (
+      <span
+        className={cn(
+          "inline-block select-none overflow-hidden text-center",
+          className,
+        )}
+        aria-label={alt}
+        data-emoji-placeholder=""
+        style={{ ...imageBoxStyle, lineHeight: emojiSize }}
+      >
+        {native}
+      </span>
     );
   }
 

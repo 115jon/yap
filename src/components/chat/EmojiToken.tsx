@@ -30,7 +30,7 @@ export default function EmojiToken({
   selectable = false,
   size = "default",
 }: EmojiTokenProps) {
-  // Re-render once the lazily loaded emoji set lands (desktop).
+  // Re-render once the lazily loaded emoji set lands.
   useEmojiDataReady();
   const customEmoji = parseCustomEmojiToken(value);
   if (customEmoji) {

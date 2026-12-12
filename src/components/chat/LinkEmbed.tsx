@@ -240,7 +240,7 @@ const EmbedInlineText = memo(
     linkClassName?: string;
     compactUrls?: boolean;
   }) => {
-    useEmojiDataReady(); // re-render once lazy emoji data lands (desktop)
+    useEmojiDataReady(); // re-render once lazy emoji data lands
     const customEmojiIds = extractCustomEmojiIds(text);
     const customEmojiMap = useCustomEmojiLookup(customEmojiIds);
 

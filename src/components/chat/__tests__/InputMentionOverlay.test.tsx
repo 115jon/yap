@@ -1,8 +1,8 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 
-import { NATIVE_EMOJI_STYLE_VERSION } from "@/lib/emoji";
+import { NATIVE_EMOJI_STYLE_VERSION, loadEmojiData } from "@/lib/emoji";
 import { InputMentionOverlay } from "../InputMentionOverlay";
 
 vi.mock("@/hooks/useCustomEmojiLookup", () => ({
@@ -23,6 +23,11 @@ vi.mock("@/hooks/useCustomEmojiLookup", () => ({
     },
   }),
 }));
+
+// The emoji set loads on demand; these tests render with it.
+beforeAll(async () => {
+  await loadEmojiData();
+});
 
 describe("InputMentionOverlay", () => {
   it("renders composer custom emoji placeholders in a fixed emoji-sized box", () => {

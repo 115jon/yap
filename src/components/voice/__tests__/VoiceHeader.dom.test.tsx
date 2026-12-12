@@ -1,11 +1,16 @@
 // @vitest-environment jsdom
 
 import { render } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
 import { VoiceHeader } from "@/components/voice/VoiceHeader";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { NATIVE_EMOJI_STYLE_VERSION } from "@/lib/emoji";
+import { loadEmojiData, NATIVE_EMOJI_STYLE_VERSION } from "@/lib/emoji";
+
+// The emoji set loads on demand; the stream name renders with it.
+beforeAll(async () => {
+  await loadEmojiData();
+});
 
 describe("VoiceHeader DOM behavior", () => {
   it("mounts the connected chat tooltip without entering an update loop", () => {

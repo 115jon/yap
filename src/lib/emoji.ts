@@ -1,4 +1,3 @@
-import emojiMartData from "@emoji-mart/data";
 import {
   orElse,
   readList,
@@ -118,22 +117,29 @@ type EmojiMartPayload = {
   aliases?: Record<string, string>;
 };
 
-// ── Emoji data: bundled on the web, lazy on desktop ─────────────────────
+// ── Emoji data: its own chunk, loaded after the first render ────────────
 //
-// The web build imports @emoji-mart/data statically, so everything below is
-// synchronous and ready at module evaluation (SSR included). The desktop
-// build aliases the bare "@emoji-mart/data" specifier to an empty payload
-// (desktop/shims/emoji-mart-data-empty.ts) so the ~400 KB JSON stays out of
-// the entry chunk; this module then fetches the real set with a dynamic
-// import as soon as it is evaluated, rebuilds the index and notifies
-// subscribers. Until then the sync API answers as if no native emoji existed
-// (plain text), which in practice lasts a few milliseconds of local disk
-// read, well before any message list renders.
+// The ~400 KB emoji set is parsed when its module evaluates, so it is never
+// imported statically: that would put the parse on the first render's path
+// for every page that shows a name or a message. It loads through one dynamic
+// import, started when the first emoji-aware component mounts (see
+// useEmojiDataReady) and run at idle. Until it lands, the sync API answers as
+// if no native emoji existed, and inline text reserves a box for each emoji
+// it can see coming (splitTextByEmojiCandidates), so the swap shifts nothing.
 //
 //   loadEmojiData()                   // the picker: skeleton until it lands
 //   useEmojiDataReady()               // inline renderers re-render on ready
 //                                     // (src/hooks/useEmojiDataReady.ts)
-const staticMartData = emojiMartData as unknown as EmojiMartPayload;
+const EMPTY_EMOJI_DATA: EmojiMartPayload = {
+  emojis: {},
+  categories: [],
+  aliases: {},
+};
+const EMOJI_IDLE_TIMEOUT_MS = 500;
+// One emoji: a flag, a keycap, or a pictograph with its skin tone, variation
+// selector, tag sequence and ZWJ-joined parts.
+const EMOJI_CANDIDATE_REGEX =
+  /\p{Regional_Indicator}{2}|[#*0-9]\uFE0F?\u20E3|\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier})?(?:[\u{E0020}-\u{E007E}]+\u{E007F})?(?:\u200D\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier})?)*/gu;
 const CUSTOM_EMOJI_TOKEN_REGEX = /^<:([a-z0-9_]+):([a-z0-9-]+)>$/i;
 const NATIVE_CATEGORY_META: Record<
   string,
@@ -415,14 +421,13 @@ function hasEmojiData(data: EmojiMartPayload | null | undefined): boolean {
   return !!data && Array.isArray(data.categories) && data.categories.length > 0;
 }
 
-let emojiIndex: NativeEmojiIndex = buildNativeEmojiIndex(staticMartData);
-let emojiDataReady = hasEmojiData(staticMartData);
-let emojiDataPromise: Promise<void> | null = emojiDataReady
-  ? Promise.resolve()
-  : null;
+let emojiIndex: NativeEmojiIndex = buildNativeEmojiIndex(EMPTY_EMOJI_DATA);
+let emojiDataReady = false;
+let emojiDataPromise: Promise<void> | null = null;
+let emojiDataLoadScheduled = false;
 const emojiDataListeners = new Set<() => void>();
 
-/** True once the native emoji set is indexed (always true on the web). */
+/** True once the native emoji set is indexed. */
 export function isEmojiDataReady(): boolean {
   return emojiDataReady;
 }
@@ -459,8 +464,8 @@ export function loadEmojiData(): Promise<void> {
 }
 
 /**
- * Called once when lazily loaded emoji data becomes available (desktop).
- * Returns an unsubscribe function. Never fires when the data was bundled.
+ * Called once when the lazily loaded emoji data becomes available. Returns an
+ * unsubscribe function.
  */
 export function subscribeEmojiData(listener: () => void): () => void {
   if (emojiDataReady) return () => {};
@@ -470,8 +475,59 @@ export function subscribeEmojiData(listener: () => void): () => void {
   };
 }
 
-if (!emojiDataReady && typeof window !== "undefined") {
-  void loadEmojiData();
+/**
+ * Start loading the emoji set once the browser is idle (at most a moment
+ * later), so the parse never competes with the first render. Safe to call
+ * from every consumer: only the first call does anything. Nothing on the
+ * server.
+ */
+export function scheduleEmojiDataLoad(): void {
+  if (emojiDataReady || emojiDataLoadScheduled || typeof window === "undefined")
+    return;
+  emojiDataLoadScheduled = true;
+  const run = () => {
+    // A load that came back empty may be scheduled again by the next consumer.
+    void loadEmojiData().then(() => {
+      if (!emojiDataReady) emojiDataLoadScheduled = false;
+    });
+  };
+  if (typeof window.requestIdleCallback === "function") {
+    window.requestIdleCallback(run, { timeout: EMOJI_IDLE_TIMEOUT_MS });
+  } else {
+    window.setTimeout(run, EMOJI_IDLE_TIMEOUT_MS);
+  }
+}
+
+export interface EmojiCandidateSegment {
+  type: "text" | "emoji";
+  value: string;
+}
+
+/**
+ * Cheap, dataset-free guess at where native emoji sit in a text: pictographs
+ * with their modifiers and joiners, flags and keycaps. Used while the emoji
+ * set is still loading, so the text can reserve a box for each emoji it will
+ * later show as an image. It may reserve a box the real set does not fill
+ * (a pictograph the set lacks); it never misses one the set knows.
+ */
+export function splitTextByEmojiCandidates(
+  text: string,
+): EmojiCandidateSegment[] {
+  if (!text) return [];
+  const segments: EmojiCandidateSegment[] = [];
+  let lastIndex = 0;
+  for (const match of text.matchAll(EMOJI_CANDIDATE_REGEX)) {
+    const index = match.index ?? 0;
+    if (index > lastIndex) {
+      segments.push({ type: "text", value: text.slice(lastIndex, index) });
+    }
+    segments.push({ type: "emoji", value: match[0] });
+    lastIndex = index + match[0].length;
+  }
+  if (lastIndex < text.length) {
+    segments.push({ type: "text", value: text.slice(lastIndex) });
+  }
+  return segments;
 }
 
 function applyNativeEmojiSkinTone(

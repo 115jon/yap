@@ -43,7 +43,7 @@ const BUDGETS = {
     "chat-store-": 26,
     "toast-": 12,
     "ChatPageClient-": 142,
-    "InlineEmojiText-": 86,
+    "InlineEmojiText-": 6,
     "voice-standby-": 77,
     "GifProviderBranding-": 96,
     "LinkEmbed-": 47,

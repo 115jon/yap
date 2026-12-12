@@ -1,9 +1,16 @@
 // @vitest-environment jsdom
 
 import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
 import EmojiToken from "../EmojiToken";
+
+import { loadEmojiData } from "@/lib/emoji";
+
+// The emoji set loads on demand; these tests render with it.
+beforeAll(async () => {
+  await loadEmojiData();
+});
 
 describe("EmojiToken DOM rendering", () => {
   it("falls back to the native glyph when a native emoji asset fails to load", () => {
