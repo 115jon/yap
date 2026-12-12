@@ -37,12 +37,15 @@ export const GET = async ({ request, params }: any) => {
   // when Postgres search is on, the index generation.
   const env = getEnv();
   const readGeneration = postgresEnabled(env);
+  const visibilityReads = serverVisibilityStatements(db, serverId, userId);
   const results = await db.batch([
-    ...serverVisibilityStatements(db, serverId, userId),
+    ...visibilityReads,
     db.prepare(`SELECT id FROM channels WHERE server_id = ?`).bind(serverId),
     ...(readGeneration ? [searchGenerationStatement(db)] : []),
   ]);
-  const visibility = parseServerVisibility(results.slice(0, 3));
+  const visibility = parseServerVisibility(
+    results.slice(0, visibilityReads.length),
+  );
   if (!visibility.isMember) {
     return apiError("Not a member", 403);
   }
@@ -52,9 +55,9 @@ export const GET = async ({ request, params }: any) => {
     return apiError(parsed.error, 400);
   }
 
-  const channels = ((results[3]?.results ?? []) as Array<{ id: unknown }>).map(
-    (row) => ({ id: String(row.id) }),
-  );
+  const channels = (
+    (results[visibilityReads.length]?.results ?? []) as Array<{ id: unknown }>
+  ).map((row) => ({ id: String(row.id) }));
   const visible = await getVisibleChannels(
     serverId,
     userId,
@@ -65,9 +68,10 @@ export const GET = async ({ request, params }: any) => {
 
   // No generation row: the search reads (and fails on) it itself, then D1 answers.
   let generation: string | undefined;
-  if (readGeneration && results[4]) {
+  const generationResult = results[visibilityReads.length + 1];
+  if (readGeneration && generationResult) {
     try {
-      generation = parseSearchGeneration(results[4]);
+      generation = parseSearchGeneration(generationResult);
     } catch {
       generation = undefined;
     }
