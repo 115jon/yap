@@ -14,6 +14,7 @@ pub mod apps;
 pub mod backgrounds;
 pub mod blocks;
 pub mod board;
+pub mod bootstrap;
 pub mod calls;
 pub mod connections;
 pub mod deletion;

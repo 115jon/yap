@@ -18,7 +18,7 @@ use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinHandle;
 use yap_cache::{Cache, Snapshot};
 
-use crate::api::{Api, Token};
+use crate::api::{Api, Token, Unsupported};
 use crate::auth::{self, TokenStore};
 use crate::config;
 use crate::fixture::Fixture;
@@ -306,6 +306,9 @@ pub struct Runner {
     realtime: Box<dyn Realtime>,
     keyring: UnboundedSender<KeyringOp>,
     http_slots: Arc<Semaphore>,
+    /// Whether the server was found not to serve `/api/bootstrap`; cleared on
+    /// each sign-in and sign-out.
+    bootstrap_unsupported: Arc<Unsupported>,
     gateway: Option<GatewayHandle>,
     calls: HashMap<CallId, UnboundedSender<VoiceCommand>>,
     /// The running device sign-in, and what wakes its poll early.
@@ -371,6 +374,7 @@ impl Runner {
             realtime,
             keyring,
             http_slots: Arc::new(Semaphore::new(MAX_HTTP_IN_FLIGHT)),
+            bootstrap_unsupported: Arc::new(Unsupported::default()),
             gateway: None,
             calls: HashMap::new(),
             sign_in: None,
@@ -570,6 +574,20 @@ impl Runner {
                     });
                     return;
                 }
+                let is_bootstrap = matches!(request, crate::store::ApiRequest::Bootstrap { .. });
+                if is_bootstrap
+                    && self
+                        .bootstrap_unsupported
+                        .is_remembered(&config::get().api_base, Instant::now())
+                {
+                    // Not asked again for a while: the reads go as before.
+                    let result = Err(crate::api::ApiError::Http {
+                        status: 404,
+                        message: "bootstrap not served (remembered)".into(),
+                    });
+                    let _ = inbox.send(Input::Http { id, result });
+                    return;
+                }
                 let busy = MAX_HTTP_IN_FLIGHT - self.http_slots.available_permits();
                 if reason == HttpReason::Prefetch && busy > PREFETCH_BUSY_ABOVE {
                     if trace_http() {
@@ -585,6 +603,8 @@ impl Runner {
                 }
                 let api = Api::new(self.http.clone(), token);
                 let slots = Arc::clone(&self.http_slots);
+                let unsupported = Arc::clone(&self.bootstrap_unsupported);
+                let session = unsupported.epoch();
                 let task = tokio::spawn(async move {
                     // The semaphore is never closed, so a permit always comes.
                     let _permit = slots.acquire_owned().await;
@@ -601,6 +621,10 @@ impl Runner {
                             .await
                     };
                     let result = body.and_then(|body| request.decode(body));
+                    if is_bootstrap && result.as_ref().is_err_and(|e| e.is_bootstrap_unsupported())
+                    {
+                        unsupported.remember(&config::get().api_base, session, Instant::now());
+                    }
                     if let Some(line) = traced {
                         let outcome = match &result {
                             Ok(_) => "ok".to_owned(),
@@ -705,9 +729,17 @@ impl Runner {
                     cache.clear(&user_id);
                 }
             }
-            Effect::StoreToken(token) => self.keyring(KeyringOp::Store(token)),
-            Effect::ClearToken => self.keyring(KeyringOp::Clear),
+            Effect::StoreToken(token) => {
+                // A new session asks the server about the bundle afresh.
+                self.bootstrap_unsupported.reset();
+                self.keyring(KeyringOp::Store(token));
+            }
+            Effect::ClearToken => {
+                self.bootstrap_unsupported.reset();
+                self.keyring(KeyringOp::Clear);
+            }
             Effect::Revoke(token) => {
+                self.bootstrap_unsupported.reset();
                 let http = self.http.clone();
                 let before = std::mem::take(&mut self.sign_out_requests);
                 tokio::spawn(async move {
@@ -1164,6 +1196,31 @@ async fn upload_attachment(
         .await
         .map_err(|error| crate::api::ApiError::Network(error.to_string()))?;
     let size = meta.len();
+    // A big JPEG or PNG goes up re-encoded (src/shrink.rs), as one request
+    // from memory; anything it cannot or need not shrink goes on as it is.
+    if crate::shrink::is_candidate(&job.content_type, size) {
+        check_size(&job.path, job.limit).await?;
+        let (path, name, content_type) =
+            (job.path.clone(), job.name.clone(), job.content_type.clone());
+        let shrunk =
+            tokio::task::spawn_blocking(move || crate::shrink::shrink(&path, &name, &content_type))
+                .await
+                .ok()
+                .flatten();
+        if let Some(shrunk) = shrunk {
+            let target = format!("/api/channels/{}/messages/upload", job.channel_id);
+            return upload_bytes(
+                &job.api,
+                &target,
+                shrunk.bytes,
+                shrunk.name,
+                shrunk.content_type.to_owned(),
+                job.id,
+                inbox,
+            )
+            .await;
+        }
+    }
     if !crate::limits::uses_multipart(size) {
         let cap = job.limit.min(crate::limits::WORKER_UPLOAD_CAP);
         let target = format!("/api/channels/{}/messages/upload", job.channel_id);
@@ -1256,7 +1313,6 @@ async fn upload(
     cap: u64,
     inbox: &UnboundedSender<Input>,
 ) -> Result<Value, crate::api::ApiError> {
-    use futures_util::StreamExt;
     check_size(&path, cap).await?;
     let read = tokio::task::spawn_blocking(move || std::fs::read(path)).await;
     let bytes = match read {
@@ -1264,6 +1320,21 @@ async fn upload(
         Ok(Err(error)) => return Err(crate::api::ApiError::Network(error.to_string())),
         Err(error) => return Err(crate::api::ApiError::Network(error.to_string())),
     };
+    upload_bytes(api, target, bytes, name, content_type, id, inbox).await
+}
+
+/// Posts `bytes` as multipart `file`, reporting the bytes handed to the
+/// connection as they go.
+async fn upload_bytes(
+    api: &Api,
+    target: &str,
+    bytes: Vec<u8>,
+    name: String,
+    content_type: String,
+    id: RequestId,
+    inbox: &UnboundedSender<Input>,
+) -> Result<Value, crate::api::ApiError> {
+    use futures_util::StreamExt;
     let total = bytes.len() as u64;
     let chunks: Vec<Vec<u8>> = bytes.chunks(UPLOAD_CHUNK).map(<[u8]>::to_vec).collect();
     let progress = inbox.clone();
@@ -1527,7 +1598,9 @@ pub fn spawn(
     let state = State::new(&config::get().api_base)
         .with_local_offset(local_offset)
         .with_voice_standby(config::get().voice_standby)
-        .with_activity_send(config::get().activity_send);
+        .with_activity_send(config::get().activity_send)
+        // A fixture answers each read itself.
+        .with_bootstrap(fixture.is_none());
     runtime().spawn(async move {
         // The fixture runs offline and never touches the cache.
         let cache = fixture.is_none().then(yap_cache::default_path).flatten();

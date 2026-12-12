@@ -15,13 +15,15 @@ import {
   SUSPENDED_MESSAGE,
 } from "@/lib/suspension";
 import type { Credentials } from "@/server/kova-auth";
+import { timedD1, timedKv } from "@/server/timed-bindings";
+import { measureCurrent, stampServerTiming, timingFor } from "@/server/timing";
 export { genId } from "@/lib/id";
 
 const authLog = clog("requireAuth");
 const voiceSessionLog = clog("voice-session");
 
 export function getDB(): CloudflareEnv["DB"] {
-  return env.DB;
+  return timedD1(env.DB);
 }
 
 export function getBucket(): CloudflareEnv["BUCKET"] {
@@ -29,7 +31,7 @@ export function getBucket(): CloudflareEnv["BUCKET"] {
 }
 
 export function getKV(): CloudflareEnv["CACHE"] {
-  return env.CACHE;
+  return timedKv(env.CACHE);
 }
 
 export function getEnv(): CloudflareEnv {
@@ -104,11 +106,13 @@ async function fetchVoiceSessionCheck(
 ): Promise<VoiceSessionCheckResponse | null> {
   const doId = env.MEETING_ROOM.idFromName(roomSlug);
   const stub = env.MEETING_ROOM.get(doId);
-  const response = await stub.fetch("https://internal/voice-session-check", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
+  const response = await measureCurrent("do", () =>
+    stub.fetch("https://internal/voice-session-check", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  );
 
   if (!response.ok) {
     return null;
@@ -347,7 +351,12 @@ export async function requireCredentials(
   const { checkCredentials } = await import("@/lib/kova-auth-server");
   const requestContext = getRequestLogContext(req);
   try {
-    const check = await checkCredentials(credentials);
+    // The `kova` segment of the request's Server-Timing, which the Worker
+    // entry stamps (or the response helpers below, outside it).
+    const check = await checkCredentials(
+      credentials,
+      req ? timingFor(req) : undefined,
+    );
 
     if (check.status === "signed-in") {
       // A suspended account is signed in to Kova but refused here.
@@ -415,10 +424,13 @@ const AUTH_RETRY_AFTER_SECONDS = 5;
 
 /**
  * The 401 for a request with no session. Clients read it as "sign in again".
- * `_req` is unused; kept so callers need not change.
+ * `req` only carries the request's Server-Timing, when it has one.
  */
-export function unauthorizedResponse(_req?: Request): Response {
-  return Response.json({ error: "Unauthorized" }, { status: 401 });
+export function unauthorizedResponse(req?: Request): Response {
+  return stampServerTiming(
+    Response.json({ error: "Unauthorized" }, { status: 401 }),
+    req,
+  );
 }
 
 /** The 503 for "Kova could not answer". Clients retry it; it is not a sign-out. */
@@ -434,8 +446,8 @@ export function authUnavailableResponse(req?: Request): Response {
 }
 
 /** Standardized successful API response — returns data directly */
-export function apiSuccess<T>(data: T, status = 200, _req?: Request): Response {
-  return Response.json(data, { status });
+export function apiSuccess<T>(data: T, status = 200, req?: Request): Response {
+  return stampServerTiming(Response.json(data, { status }), req);
 }
 
 /** Standardized error API response */
@@ -443,9 +455,12 @@ export function apiError(
   message: string,
   status = 400,
   code?: string,
-  _req?: Request,
+  req?: Request,
 ): Response {
-  return Response.json({ error: message, code }, { status });
+  return stampServerTiming(
+    Response.json({ error: message, code }, { status }),
+    req,
+  );
 }
 
 /** Who a broadcast is for, as the global gateway's `/broadcast` reads it. */
@@ -468,11 +483,13 @@ async function sendToGateway(
   try {
     const doId = env.MEETING_ROOM.idFromName("global-gateway");
     const stub = env.MEETING_ROOM.get(doId);
-    const response = await stub.fetch("https://internal/broadcast", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...target, event, data }),
-    });
+    const response = await measureCurrent("do", () =>
+      stub.fetch("https://internal/broadcast", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...target, event, data }),
+      }),
+    );
     if (!response.ok) {
       logDroppedBroadcast(target, event, { status: response.status });
     }

@@ -8,7 +8,6 @@ import {
   type ChannelVisibilityOverride,
   type ChannelVisibilityRole,
 } from "@/lib/channel-visibility";
-import { getUserChannelPermissionsForDb } from "@/lib/require-permission";
 import type { D1Database } from "@cloudflare/workers-types";
 
 export interface ChannelAccess {
@@ -296,34 +295,70 @@ function isBatchServerAccessRow(
   );
 }
 
+/**
+ * What one user may do in one channel, in ONE D1 round trip: a single batch
+ * of four statements keyed only by `channelId` and `userId` (the channel row,
+ * the DM membership, the member's roles in the channel's server, and the
+ * channel overrides that apply to the user or to those roles). Nothing in JS
+ * feeds one statement from another's result.
+ *
+ * `permissions` is the user's final bitfield in the channel (null for DMs);
+ * callers that also need a permission check use it instead of recomputing.
+ */
 export async function resolveChannelAccess(
   db: D1Database,
   userId: string,
   channelId: string,
 ): Promise<ChannelAccess | null> {
   try {
-    const channel = await db
-      .prepare(
-        "SELECT id, server_id, channel_type FROM channels WHERE id = ? LIMIT 1",
-      )
-      .bind(channelId)
-      .first<{
-        id: string;
-        server_id: string | null;
-        channel_type: string;
-      }>();
+    const [channelResult, dmResult, rolesResult, overridesResult] =
+      await db.batch([
+        db
+          .prepare(
+            "SELECT id, server_id, channel_type FROM channels WHERE id = ? LIMIT 1",
+          )
+          .bind(channelId),
+        db
+          .prepare(
+            "SELECT 1 AS present FROM dm_recipients WHERE channel_id = ? AND user_id = ? LIMIT 1",
+          )
+          .bind(channelId, userId),
+        // Roles through server_members: no membership, no roles, nothing.
+        db
+          .prepare(
+            `SELECT r.id AS id, r.permissions AS permissions, r.is_default AS is_default
+               FROM channels c
+               JOIN server_members sm ON sm.server_id = c.server_id AND sm.user_id = ?
+               JOIN member_roles mr ON mr.server_id = sm.server_id AND mr.user_id = sm.user_id
+               JOIN roles r ON r.id = mr.role_id
+              WHERE c.id = ?`,
+          )
+          .bind(userId, channelId),
+        db
+          .prepare(
+            `SELECT co.channel_id AS channel_id, co.target_id AS target_id,
+                    co.target_type AS target_type, co.allow AS allow, co.deny AS deny
+               FROM channel_permission_overrides co
+              WHERE co.channel_id = ?
+                AND (
+                  (co.target_type = 'user' AND co.target_id = ?) OR
+                  (co.target_type = 'role' AND co.target_id IN (
+                    SELECT mr.role_id
+                      FROM channels c
+                      JOIN member_roles mr ON mr.server_id = c.server_id AND mr.user_id = ?
+                     WHERE c.id = ?
+                  ))
+                )`,
+          )
+          .bind(channelId, userId, userId, channelId),
+      ]);
 
+    const channel = (channelResult?.results?.[0] ??
+      null) as BatchChannel | null;
     if (!channel) return null;
 
     if (channel.channel_type === "dm" || channel.server_id === null) {
-      const recipient = await db
-        .prepare(
-          "SELECT 1 FROM dm_recipients WHERE channel_id = ? AND user_id = ? LIMIT 1",
-        )
-        .bind(channelId, userId)
-        .first();
-
-      return recipient
+      return (dmResult?.results?.length ?? 0) > 0
         ? {
             channelId: channel.id,
             channelType: channel.channel_type,
@@ -333,22 +368,29 @@ export async function resolveChannelAccess(
         : null;
     }
 
-    // Independent lookups: one D1 round trip for both instead of two.
-    const [member, permissions] = await Promise.all([
-      db
-        .prepare(
-          "SELECT 1 FROM server_members WHERE server_id = ? AND user_id = ? LIMIT 1",
-        )
-        .bind(channel.server_id, userId)
-        .first(),
-      getUserChannelPermissionsForDb(db, channel.server_id, channel.id, userId),
-    ]);
-    if (
-      !member ||
-      permissions === null ||
-      !hasPermission(permissions, PERMISSIONS.VIEW_CHANNELS)
-    )
-      return null;
+    const roles = ((rolesResult?.results ?? []) as ChannelVisibilityRole[]).map(
+      (role) => ({
+        id: role.id,
+        permissions: Number(role.permissions ?? 0),
+        is_default: role.is_default,
+      }),
+    );
+    const overrides = (
+      (overridesResult?.results ?? []) as ChannelVisibilityOverride[]
+    ).map((override) => ({
+      ...override,
+      allow: Number(override.allow ?? 0),
+      deny: Number(override.deny ?? 0),
+    }));
+
+    // No roles is not a member; no VIEW_CHANNELS leaves the channel out.
+    const permissions = resolveVisibleChannelPermissions(
+      [{ id: channel.id }],
+      userId,
+      roles,
+      overrides,
+    )[channel.id];
+    if (permissions === undefined) return null;
 
     return {
       channelId: channel.id,

@@ -16,12 +16,16 @@ pub fn http_client() -> reqwest::Client {
         .user_agent(concat!("YapMobile/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(std::time::Duration::from_secs(10))
         .timeout(std::time::Duration::from_secs(30))
+        .pool_idle_timeout(std::time::Duration::from_secs(90))
+        .tcp_keepalive(std::time::Duration::from_secs(30))
+        .http2_keep_alive_interval(std::time::Duration::from_secs(20))
+        .http2_keep_alive_while_idle(true)
         .build()
         .expect("HTTP client")
 }
 
 /// The TLS configuration every client of the app uses: rustls with ring and
-/// the bundled web roots, HTTP/1.1.
+/// the bundled web roots, h2 with an HTTP/1.1 fallback.
 pub fn tls_config() -> rustls::ClientConfig {
     static PROVIDER: Once = Once::new();
     PROVIDER.call_once(|| {
@@ -35,7 +39,7 @@ pub fn tls_config() -> rustls::ClientConfig {
     let mut tls = rustls::ClientConfig::builder()
         .with_root_certificates(roots)
         .with_no_client_auth();
-    tls.alpn_protocols = vec![b"http/1.1".to_vec()];
+    tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     tls
 }
 

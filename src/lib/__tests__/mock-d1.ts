@@ -56,6 +56,9 @@ export interface MockD1 {
   /** All recorded query calls */
   readonly calls: ReadonlyArray<QueryCall>;
 
+  /** The statement count of each `batch()` call: one entry is one round trip. */
+  readonly batches: ReadonlyArray<number>;
+
   /**
    * Assert a read (SELECT) matching the pattern was run. Throws when the
    * match is a write: use `assertCalledWith` so the bound ids are checked too.
@@ -140,6 +143,7 @@ function safeJson(value: unknown): string {
 export function createMockD1(): MockD1 {
   const rules: MockQueryRule[] = [];
   const calls: QueryCall[] = [];
+  const batches: number[] = [];
 
   function findResponse(
     sql: string,
@@ -224,6 +228,7 @@ export function createMockD1(): MockD1 {
     },
 
     async batch(stmts: MockD1PreparedStatement[]): Promise<D1Result[]> {
+      batches.push(stmts.length);
       const results: D1Result[] = [];
       for (const stmt of stmts) {
         const result = await stmt.run();
@@ -242,6 +247,10 @@ export function createMockD1(): MockD1 {
 
     get calls() {
       return calls;
+    },
+
+    get batches() {
+      return batches;
     },
 
     assertCalled(pattern: RegExp | string) {
@@ -294,6 +303,7 @@ export function createMockD1(): MockD1 {
     reset() {
       rules.length = 0;
       calls.length = 0;
+      batches.length = 0;
     },
   };
 }

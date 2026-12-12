@@ -221,6 +221,35 @@ pub fn attachment_url(attachment: &Attachment, api_base: &str) -> String {
     format!("{api_base}{}", encode_path(&path))
 }
 
+/// Where an inline picture loads its scaled copy from: the attachment's URL
+/// with `?w=` (src/lib/attachment-thumbnail.ts), for the JPEGs and PNGs the
+/// server scales. Empty for anything else (an animated type, a video, another
+/// host, a local file), which loads `url`. The full-size viewer, the
+/// copy-link menu and downloads keep `url`.
+pub(crate) fn preview_url(url: &str, mime: &str, api_base: &str) -> String {
+    /// The widest the server makes; a picture is never drawn wider than its
+    /// 640 px box at 2x.
+    const PREVIEW_WIDTH: u32 = 1280;
+    let ours = !api_base.is_empty()
+        && url
+            .strip_prefix(api_base)
+            .is_some_and(|rest| rest.starts_with("/api/attachments/"));
+    let scaled = matches!(
+        mime.split(';')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
+        "image/jpeg" | "image/png"
+    );
+    if ours && scaled && !url.contains(['?', '#']) {
+        format!("{url}?w={PREVIEW_WIDTH}")
+    } else {
+        String::new()
+    }
+}
+
 /// A video attachment's star (MessageItem.tsx): a GIF (Klipy, Tenor, an
 /// X GIF) saves as that GIF, any other mp4 as a clip; other videos have
 /// none. The ids are the web's, so a star saved there shows here.
@@ -282,6 +311,7 @@ pub fn attachments_json(attachments: &[Attachment], api_base: &str) -> String {
         .map(|a| {
             let mime = a.content_type.as_deref().unwrap_or_default();
             let url = attachment_url(a, api_base);
+            let preview = preview_url(&url, mime, api_base);
             // media.ts `isAnimatedMedia`: an animated type, a GIF host, or a
             // GIF provider's file (KLIPY, Tenor, an X GIF on fxtwitter, often
             // an animated WebP), so it plays like the web's <img>.
@@ -309,6 +339,7 @@ pub fn attachments_json(attachments: &[Attachment], api_base: &str) -> String {
                 "id": a.id.as_deref().unwrap_or_default(),
                 "name": a.filename,
                 "url": url,
+                "preview": preview,
                 "kind": kind,
                 "mime": mime,
                 "size": if bytes > 0 { format_file_size(bytes) } else { String::new() },
@@ -976,6 +1007,59 @@ mod tests {
             serde_json::from_str(&attachments_json(&[a, still], "https://yap.test")).expect("json");
         assert_eq!(json[0]["gif"], true);
         assert_eq!(json[1]["gif"], false);
+    }
+
+    #[test]
+    fn only_our_jpegs_and_pngs_get_a_scaled_preview() {
+        let base = "https://yap.test";
+        let url = "https://yap.test/api/attachments/c/a/x.png";
+        assert_eq!(
+            preview_url(url, "image/png", base),
+            "https://yap.test/api/attachments/c/a/x.png?w=1280"
+        );
+        assert_eq!(
+            preview_url(url, "image/jpeg; charset=binary", base),
+            "https://yap.test/api/attachments/c/a/x.png?w=1280"
+        );
+        for mime in ["image/gif", "image/webp", "image/apng", "video/mp4", ""] {
+            assert_eq!(preview_url(url, mime, base), "", "{mime}");
+        }
+        assert_eq!(
+            preview_url(
+                "https://other.test/api/attachments/c/a/x.png",
+                "image/png",
+                base
+            ),
+            ""
+        );
+        assert_eq!(preview_url("file:///C:/x.png", "image/png", base), "");
+        assert_eq!(preview_url(&format!("{url}?w=320"), "image/png", base), "");
+    }
+
+    #[test]
+    fn the_attachment_json_carries_the_preview_next_to_the_original() {
+        let photo = Attachment {
+            url: Some("/api/attachments/c/a/photo.jpg".into()),
+            content_type: Some("image/jpeg".into()),
+            ..Attachment::default()
+        };
+        let animated = Attachment {
+            url: Some("/api/attachments/c/b/loop.gif".into()),
+            content_type: Some("image/gif".into()),
+            ..Attachment::default()
+        };
+        let json: Vec<serde_json::Value> =
+            serde_json::from_str(&attachments_json(&[photo, animated], "https://yap.test"))
+                .expect("json");
+        assert_eq!(
+            json[0]["url"],
+            "https://yap.test/api/attachments/c/a/photo.jpg"
+        );
+        assert_eq!(
+            json[0]["preview"],
+            "https://yap.test/api/attachments/c/a/photo.jpg?w=1280"
+        );
+        assert_eq!(json[1]["preview"], "");
     }
 
     #[test]

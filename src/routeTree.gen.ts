@@ -41,6 +41,7 @@ import { Route as ApiDmsRouteImport } from './routes/api/dms'
 import { Route as ApiConnectionsRouteImport } from './routes/api/connections'
 import { Route as ApiCheckUsernameRouteImport } from './routes/api/check-username'
 import { Route as ApiCameraBackgroundsRouteImport } from './routes/api/camera-backgrounds'
+import { Route as ApiBootstrapRouteImport } from './routes/api/bootstrap'
 import { Route as ApiAvatarUploadRouteImport } from './routes/api/avatar-upload'
 import { Route as ApiSharesIndexRouteImport } from './routes/api/shares/index'
 import { Route as ApiWordleTodayRouteImport } from './routes/api/wordle/today'
@@ -299,6 +300,11 @@ const ApiCheckUsernameRoute = ApiCheckUsernameRouteImport.update({
 const ApiCameraBackgroundsRoute = ApiCameraBackgroundsRouteImport.update({
   id: '/api/camera-backgrounds',
   path: '/api/camera-backgrounds',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiBootstrapRoute = ApiBootstrapRouteImport.update({
+  id: '/api/bootstrap',
+  path: '/api/bootstrap',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiAvatarUploadRoute = ApiAvatarUploadRouteImport.update({
@@ -833,6 +839,7 @@ export interface FileRoutesByFullPath {
   '/sign-up': typeof SignUpRoute
   '/ui-fixtures': typeof UiFixturesRoute
   '/api/avatar-upload': typeof ApiAvatarUploadRoute
+  '/api/bootstrap': typeof ApiBootstrapRoute
   '/api/camera-backgrounds': typeof ApiCameraBackgroundsRouteWithChildren
   '/api/check-username': typeof ApiCheckUsernameRoute
   '/api/connections': typeof ApiConnectionsRouteWithChildren
@@ -966,6 +973,7 @@ export interface FileRoutesByTo {
   '/sign-up': typeof SignUpRoute
   '/ui-fixtures': typeof UiFixturesRoute
   '/api/avatar-upload': typeof ApiAvatarUploadRoute
+  '/api/bootstrap': typeof ApiBootstrapRoute
   '/api/camera-backgrounds': typeof ApiCameraBackgroundsRouteWithChildren
   '/api/check-username': typeof ApiCheckUsernameRoute
   '/api/connections': typeof ApiConnectionsRouteWithChildren
@@ -1100,6 +1108,7 @@ export interface FileRoutesById {
   '/sign-up': typeof SignUpRoute
   '/ui-fixtures': typeof UiFixturesRoute
   '/api/avatar-upload': typeof ApiAvatarUploadRoute
+  '/api/bootstrap': typeof ApiBootstrapRoute
   '/api/camera-backgrounds': typeof ApiCameraBackgroundsRouteWithChildren
   '/api/check-username': typeof ApiCheckUsernameRoute
   '/api/connections': typeof ApiConnectionsRouteWithChildren
@@ -1235,6 +1244,7 @@ export interface FileRouteTypes {
     | '/sign-up'
     | '/ui-fixtures'
     | '/api/avatar-upload'
+    | '/api/bootstrap'
     | '/api/camera-backgrounds'
     | '/api/check-username'
     | '/api/connections'
@@ -1368,6 +1378,7 @@ export interface FileRouteTypes {
     | '/sign-up'
     | '/ui-fixtures'
     | '/api/avatar-upload'
+    | '/api/bootstrap'
     | '/api/camera-backgrounds'
     | '/api/check-username'
     | '/api/connections'
@@ -1501,6 +1512,7 @@ export interface FileRouteTypes {
     | '/sign-up'
     | '/ui-fixtures'
     | '/api/avatar-upload'
+    | '/api/bootstrap'
     | '/api/camera-backgrounds'
     | '/api/check-username'
     | '/api/connections'
@@ -1635,6 +1647,7 @@ export interface RootRouteChildren {
   SignUpRoute: typeof SignUpRoute
   UiFixturesRoute: typeof UiFixturesRoute
   ApiAvatarUploadRoute: typeof ApiAvatarUploadRoute
+  ApiBootstrapRoute: typeof ApiBootstrapRoute
   ApiCameraBackgroundsRoute: typeof ApiCameraBackgroundsRouteWithChildren
   ApiCheckUsernameRoute: typeof ApiCheckUsernameRoute
   ApiConnectionsRoute: typeof ApiConnectionsRouteWithChildren
@@ -1930,6 +1943,13 @@ declare module '@tanstack/react-router' {
       path: '/api/camera-backgrounds'
       fullPath: '/api/camera-backgrounds'
       preLoaderRoute: typeof ApiCameraBackgroundsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/bootstrap': {
+      id: '/api/bootstrap'
+      path: '/api/bootstrap'
+      fullPath: '/api/bootstrap'
+      preLoaderRoute: typeof ApiBootstrapRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/avatar-upload': {
@@ -2996,6 +3016,7 @@ const rootRouteChildren: RootRouteChildren = {
   SignUpRoute: SignUpRoute,
   UiFixturesRoute: UiFixturesRoute,
   ApiAvatarUploadRoute: ApiAvatarUploadRoute,
+  ApiBootstrapRoute: ApiBootstrapRoute,
   ApiCameraBackgroundsRoute: ApiCameraBackgroundsRouteWithChildren,
   ApiCheckUsernameRoute: ApiCheckUsernameRoute,
   ApiConnectionsRoute: ApiConnectionsRouteWithChildren,

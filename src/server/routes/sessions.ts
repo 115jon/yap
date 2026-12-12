@@ -35,6 +35,10 @@ import {
   type KovaAppSession,
   type KovaAuthSession,
 } from "@/server/kova-auth";
+import {
+  revokeSessionId,
+  revokeUserSessions,
+} from "@/server/kova-session-cache";
 import { deleteSessionPushTokens } from "@/services/push.service";
 import { closeSignedOutSockets } from "@/services/user-sockets.service";
 
@@ -233,6 +237,14 @@ const revokeSessions = Effect.fn("sessions.revoke")(function* (
       request,
     );
   }
+
+  // The signed-out devices must not ride a cached identity for up to a
+  // minute more (server/kova-session-cache). The caller's own stays.
+  yield* Effect.promise(() =>
+    body.sessionId
+      ? revokeSessionId(body.sessionId)
+      : revokeUserSessions(identity.user.id, identity.session.id),
+  );
 
   // Without the caller's own session id, "all others" cannot spare this
   // device's tokens: they are left for FCM to expire instead.

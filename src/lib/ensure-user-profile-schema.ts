@@ -1,39 +1,56 @@
 import type { D1Database } from "@cloudflare/workers-types";
 
+/**
+ * `users.pronouns` predates the migrations folder (which starts at 004) and
+ * has no migration of its own: SQLite cannot `ADD COLUMN IF NOT EXISTS`, so a
+ * plain migration would fail on every database that already has the column.
+ * The base schema (d1_schema.sql) defines it. A database that lacks it is
+ * repaired lazily, from the failure itself: the happy path pays nothing, and
+ * the repair runs at most once per isolate.
+ */
 let pronounsColumnEnsured = false;
-let soundSettingsColumnEnsured = false;
 
-function isDuplicateColumnError(error: unknown, columnName: string) {
-  if (!(error instanceof Error)) return false;
-  return error.message
-    .toLowerCase()
-    .includes(`duplicate column name: ${columnName.toLowerCase()}`);
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message.toLowerCase() : "";
 }
 
-export async function ensureUserProfileSchema(db: D1Database) {
-  if (pronounsColumnEnsured && soundSettingsColumnEnsured) return;
+export function isMissingPronounsColumnError(error: unknown): boolean {
+  return errorMessage(error).includes("no such column: pronouns");
+}
 
-  if (!pronounsColumnEnsured) {
-    try {
-      await db.prepare("ALTER TABLE users ADD COLUMN pronouns TEXT").run();
-    } catch (error) {
-      if (!isDuplicateColumnError(error, "pronouns")) {
-        throw error;
-      }
-    }
-    pronounsColumnEnsured = true;
-  }
+function isDuplicatePronounsColumnError(error: unknown): boolean {
+  return errorMessage(error).includes("duplicate column name: pronouns");
+}
 
-  if (!soundSettingsColumnEnsured) {
-    try {
-      await db
-        .prepare("ALTER TABLE users ADD COLUMN sound_settings TEXT")
-        .run();
-    } catch (error) {
-      if (!isDuplicateColumnError(error, "sound_settings")) {
-        throw error;
-      }
-    }
-    soundSettingsColumnEnsured = true;
+async function addPronounsColumn(db: D1Database): Promise<void> {
+  try {
+    await db.prepare("ALTER TABLE users ADD COLUMN pronouns TEXT").run();
+  } catch (error) {
+    if (!isDuplicatePronounsColumnError(error)) throw error;
   }
+  pronounsColumnEnsured = true;
+}
+
+/**
+ * Runs a statement that touches `users.pronouns`. If it fails because the
+ * column is missing, adds the column and runs it once more.
+ */
+export async function withPronounsColumn<T>(
+  db: D1Database,
+  run: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    if (pronounsColumnEnsured || !isMissingPronounsColumnError(error)) {
+      throw error;
+    }
+    await addPronounsColumn(db);
+    return run();
+  }
+}
+
+/** Test hook: forget that the column was added. */
+export function resetPronounsColumnEnsured(): void {
+  pronounsColumnEnsured = false;
 }

@@ -511,6 +511,52 @@ async function settleMessagePostprocessingJob(
   await clearMessagePostprocessingJob(db, task);
 }
 
+/** Settled jobs older than this are deleted by the maintenance cron. */
+export const SETTLED_POSTPROCESSING_JOB_RETENTION_DAYS = 7;
+const POSTPROCESSING_PRUNE_CHUNK = 500;
+const POSTPROCESSING_PRUNE_MAX_CHUNKS = 20;
+
+/**
+ * Delete jobs that ran out of attempts (settled: the retry sweep skips
+ * them for good) and are past the retention, in chunks so one statement
+ * never holds the database for long. `created_at` is SQLite's
+ * `datetime('now')` (UTC, `YYYY-MM-DD HH:MM:SS`). Returns the rows deleted.
+ */
+export async function pruneSettledMessagePostprocessingJobs(
+  db: D1Database,
+  now = Date.now(),
+): Promise<number> {
+  const cutoff = new Date(
+    now - SETTLED_POSTPROCESSING_JOB_RETENTION_DAYS * 24 * 60 * 60 * 1000,
+  )
+    .toISOString()
+    .slice(0, 19)
+    .replace("T", " ");
+  let deleted = 0;
+  for (let chunk = 0; chunk < POSTPROCESSING_PRUNE_MAX_CHUNKS; chunk += 1) {
+    const result = await db
+      .prepare(
+        `DELETE FROM message_postprocessing_jobs
+         WHERE rowid IN (
+           SELECT rowid FROM message_postprocessing_jobs
+           WHERE attempts >= ? AND created_at < ?
+           ORDER BY created_at ASC
+           LIMIT ?
+         )`,
+      )
+      .bind(
+        MESSAGE_POSTPROCESSING_MAX_ATTEMPTS,
+        cutoff,
+        POSTPROCESSING_PRUNE_CHUNK,
+      )
+      .run();
+    const changes = Number(result.meta?.changes ?? 0);
+    deleted += changes;
+    if (changes < POSTPROCESSING_PRUNE_CHUNK) break;
+  }
+  return deleted;
+}
+
 export async function retryMessagePostprocessing(
   env: BackgroundTaskRuntimeEnv,
   limit = MESSAGE_POSTPROCESSING_RETRY_LIMIT,

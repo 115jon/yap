@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   apiError: vi.fn((message: string, status: number) =>
@@ -9,6 +9,10 @@ const mocks = vi.hoisted(() => ({
   ),
   broadcastToChannel: vi.fn(),
   broadcastToServerMembers: vi.fn(),
+  broadcastToUser: vi.fn(),
+  getDMRecipients: vi.fn(),
+  dmContactRefusal: vi.fn(),
+  waitUntil: vi.fn(),
   getBucket: vi.fn(),
   getDB: vi.fn(),
   getEnv: vi.fn(() => ({})),
@@ -27,6 +31,15 @@ const mocks = vi.hoisted(() => ({
   scheduleMessageSent: vi.fn(),
 }));
 
+vi.mock("cloudflare:workers", () => ({ waitUntil: mocks.waitUntil }));
+
+vi.mock("@/services/dm-permission.service", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/services/dm-permission.service")
+  >()),
+  dmContactRefusal: mocks.dmContactRefusal,
+}));
+
 vi.mock("@/services/stats.service", () => ({
   scheduleMessageSent: mocks.scheduleMessageSent,
 }));
@@ -36,7 +49,7 @@ vi.mock("@/lib/api-helpers", () => ({
   apiSuccess: mocks.apiSuccess,
   broadcastToChannel: mocks.broadcastToChannel,
   broadcastToServerMembers: mocks.broadcastToServerMembers,
-  broadcastToUser: vi.fn(),
+  broadcastToUser: mocks.broadcastToUser,
   genId: mocks.genId,
   getBucket: mocks.getBucket,
   getDB: mocks.getDB,
@@ -53,7 +66,7 @@ vi.mock("@/lib/require-permission", () => ({
 }));
 
 vi.mock("@/lib/permissions", () => ({
-  PERMISSIONS: { MANAGE_MESSAGES: 1024 },
+  PERMISSIONS: { MANAGE_MESSAGES: 1024, SEND_MESSAGES: 512 },
   hasPermission: mocks.hasPermission,
 }));
 
@@ -77,13 +90,171 @@ vi.mock("@/services/message.service", async (importOriginal) => {
     deleteMessage: vi.fn(),
     editMessage: vi.fn(),
     generateMessageNotifications: vi.fn(),
-    getDMRecipients: vi.fn(),
+    getDMRecipients: mocks.getDMRecipients,
     listMessages: mocks.listMessages,
     refreshMessageEmbeds: mocks.refreshMessageEmbeds,
   };
 });
 
 import { DELETE, GET, PATCH, POST } from "../channels/$id/messages";
+
+/** Awaits everything the route handed to waitUntil. */
+async function settleWaitUntil() {
+  await Promise.all(mocks.waitUntil.mock.calls.map(([promise]) => promise));
+}
+
+const sentMessage = {
+  id: "message-1",
+  channel_id: "channel-1",
+  author_id: "user-1",
+  author: {
+    id: "user-1",
+    username: "author",
+    display_name: null,
+    avatar_url: null,
+  },
+  content: "hello",
+  reply_to_id: null,
+  is_pinned: false,
+  created_at: "2026-07-22T00:00:00.000Z",
+  updated_at: null,
+  attachments: [],
+  reactions: [],
+  reply_count: 0,
+  content_revision: 1,
+};
+
+function sendMessage() {
+  return POST({
+    request: new Request("https://meet.test/api/channels/channel-1/messages", {
+      method: "POST",
+      body: JSON.stringify({ content: "hello" }),
+    }),
+    params: { id: "channel-1" },
+  });
+}
+
+describe("message send round trips", () => {
+  afterEach(async () => {
+    const { createMessage } = await import("@/services/message.service");
+    vi.mocked(createMessage).mockReset();
+  });
+
+  beforeEach(async () => {
+    mocks.broadcastToServerMembers.mockReset();
+    mocks.broadcastToChannel.mockReset();
+    mocks.broadcastToUser.mockReset();
+    mocks.getDMRecipients.mockReset();
+    mocks.getUserChannelPermissions.mockReset();
+    mocks.hasPermission.mockReset();
+    mocks.hasPermission.mockReturnValue(true);
+    mocks.scheduleMessagePostprocessing.mockReset();
+    mocks.waitUntil.mockReset();
+    mocks.requireAuth.mockResolvedValue({ userId: "user-1" });
+    mocks.getDB.mockReturnValue({});
+    mocks.genId.mockReturnValue("message-1");
+    mocks.dmContactRefusal.mockResolvedValue(null);
+    const { createMessage } = await import("@/services/message.service");
+    vi.mocked(createMessage).mockResolvedValue(sentMessage);
+  });
+
+  it("checks SEND_MESSAGES against the permissions the access check computed", async () => {
+    mocks.requireChannelAccess.mockResolvedValue({
+      serverId: "server-1",
+      permissions: 3000,
+    });
+
+    const response = await sendMessage();
+
+    expect(response.status).toBe(201);
+    expect(mocks.hasPermission).toHaveBeenCalledWith(3000, 512);
+    // No second roles-and-overrides read for the same user and channel.
+    expect(mocks.getUserChannelPermissions).not.toHaveBeenCalled();
+  });
+
+  it("refuses a server channel whose computed permissions lack SEND_MESSAGES", async () => {
+    mocks.hasPermission.mockReturnValue(false);
+
+    const response = await sendMessage();
+
+    expect(response.status).toBe(403);
+    expect(mocks.broadcastToServerMembers).not.toHaveBeenCalled();
+  });
+
+  it("answers before the gateway has taken the broadcast, then schedules postprocessing after it", async () => {
+    let release: () => void = () => {};
+    mocks.broadcastToServerMembers.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+
+    const response = await sendMessage();
+
+    // The response is out while the broadcast is still in flight.
+    expect(response.status).toBe(201);
+    expect(await response.json()).toMatchObject({ id: "message-1" });
+    expect(mocks.broadcastToServerMembers).toHaveBeenCalledWith(
+      "server-1",
+      "MESSAGE_CREATE",
+      sentMessage,
+    );
+    expect(mocks.scheduleMessagePostprocessing).not.toHaveBeenCalled();
+
+    release();
+    await settleWaitUntil();
+    expect(mocks.scheduleMessagePostprocessing).toHaveBeenCalledOnce();
+  });
+
+  it("still schedules postprocessing when the broadcast fails", async () => {
+    mocks.broadcastToServerMembers.mockRejectedValue(new Error("gateway down"));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const response = await sendMessage();
+    await settleWaitUntil();
+
+    expect(response.status).toBe(201);
+    expect(mocks.scheduleMessagePostprocessing).toHaveBeenCalledOnce();
+  });
+
+  it("fans a DM out to the recipients together, not one after another", async () => {
+    mocks.requireChannelAccess.mockResolvedValue({
+      serverId: null,
+      permissions: null,
+    });
+    mocks.getDMRecipients.mockResolvedValue(["user-2", "user-3"]);
+    const releases: Array<() => void> = [];
+    mocks.broadcastToUser.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          releases.push(resolve);
+        }),
+    );
+
+    const response = await sendMessage();
+    expect(response.status).toBe(201);
+    // Let the fan-out reach the recipients.
+    await vi.waitFor(() =>
+      expect(mocks.broadcastToUser).toHaveBeenCalledTimes(2),
+    );
+    // Both were sent while the first was still unanswered.
+    expect(mocks.broadcastToUser.mock.calls.map(([id]) => id)).toEqual([
+      "user-2",
+      "user-3",
+    ]);
+    expect(mocks.broadcastToChannel).toHaveBeenCalledWith(
+      "channel-1",
+      "MESSAGE_CREATE",
+      sentMessage,
+    );
+    expect(mocks.scheduleMessagePostprocessing).not.toHaveBeenCalled();
+
+    for (const release of releases) release();
+    await settleWaitUntil();
+    expect(mocks.scheduleMessagePostprocessing).toHaveBeenCalledOnce();
+  });
+});
 
 describe("message history GET limit", () => {
   beforeEach(() => {
@@ -107,8 +278,16 @@ describe("message history GET limit", () => {
     mocks.refreshMessageEmbeds.mockReset();
     mocks.scheduleMessagePostprocessing.mockReset();
     mocks.scheduleR2Cleanup.mockReset();
+    mocks.broadcastToUser.mockReset();
+    mocks.getDMRecipients.mockReset();
+    mocks.dmContactRefusal.mockReset();
+    mocks.dmContactRefusal.mockResolvedValue(null);
+    mocks.waitUntil.mockReset();
     mocks.requireAuth.mockResolvedValue({ userId: "user-1" });
-    mocks.requireChannelAccess.mockResolvedValue({ serverId: "server-1" });
+    mocks.requireChannelAccess.mockResolvedValue({
+      serverId: "server-1",
+      permissions: 1024,
+    });
     mocks.getDB.mockReturnValue({});
     mocks.getUserChannelPermissions.mockResolvedValue(1024);
     mocks.hasPermission.mockReturnValue(true);
@@ -163,6 +342,9 @@ describe("message history GET limit", () => {
     });
 
     expect(response.status).toBe(201);
+    // The broadcast and the postprocessing run after the response, in
+    // that order, inside waitUntil.
+    await settleWaitUntil();
     expect(
       mocks.scheduleMessagePostprocessing.mock.calls[0]?.slice(0, 2),
     ).toEqual([
@@ -179,7 +361,7 @@ describe("message history GET limit", () => {
     // The sender's message count, off the critical path; no offset sent,
     // so Night owl reads UTC.
     expect(mocks.scheduleMessageSent).toHaveBeenCalledWith(
-      undefined,
+      mocks.waitUntil,
       {},
       "user-1",
       new Date("2026-07-22T00:00:00.000Z"),
@@ -322,7 +504,7 @@ describe("message history GET limit", () => {
     expect(mocks.scheduleR2Cleanup).toHaveBeenCalledWith(
       {},
       fileKey,
-      undefined,
+      mocks.waitUntil,
     );
     expect(mocks.retryR2Cleanup).not.toHaveBeenCalled();
   });
@@ -350,7 +532,7 @@ describe("message history GET limit", () => {
     expect(mocks.scheduleR2Cleanup).toHaveBeenCalledWith(
       {},
       fileKey,
-      undefined,
+      mocks.waitUntil,
     );
   });
 

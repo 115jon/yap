@@ -1253,6 +1253,14 @@ describe("room races", () => {
     await runInDurableObject(gateway, (instance) => {
       const live = instance as unknown as { env: { DB: D1Database } };
       const db = live.env.DB;
+      const isChannelCheck = (sql: string) =>
+        sql.includes("FROM channels WHERE id");
+      const hold = async () => {
+        gate.calls += 1;
+        while (!gate.released) {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+      };
       const held = {
         prepare: (sql: string) => {
           const statement = db.prepare(sql);
@@ -1260,14 +1268,11 @@ describe("room races", () => {
             bind: (...values: unknown[]) => {
               const bound = statement.bind(...values);
               return {
+                sql,
+                bound,
                 first: async () => {
                   // Only Resume's channel check; the close must not wait.
-                  if (sql.includes("FROM channels WHERE id")) {
-                    gate.calls += 1;
-                    while (!gate.released) {
-                      await new Promise((resolve) => setTimeout(resolve, 5));
-                    }
-                  }
+                  if (isChannelCheck(sql)) await hold();
                   return bound.first();
                 },
                 all: () => bound.all(),
@@ -1275,6 +1280,15 @@ describe("room races", () => {
               };
             },
           };
+        },
+        // Resume's channel check is the first statement of one batch.
+        batch: async (
+          statements: { sql: string; bound: D1PreparedStatement }[],
+        ) => {
+          if (statements.some((statement) => isChannelCheck(statement.sql))) {
+            await hold();
+          }
+          return db.batch(statements.map((statement) => statement.bound));
         },
       };
       live.env = { ...live.env, DB: held as unknown as D1Database };

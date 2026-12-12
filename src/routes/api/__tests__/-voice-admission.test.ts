@@ -66,14 +66,14 @@ const join = {
 function voiceChannel(
   permissions = PERMISSIONS.VIEW_CHANNELS | PERMISSIONS.CONNECT,
 ) {
+  // resolveChannelAccess reads these in one D1 batch, so each is a result set.
   db.mockQuery("SELECT id, server_id, channel_type FROM channels", {
-    id: "channel-1",
-    server_id: "server-1",
-    channel_type: "voice",
+    results: [
+      { id: "channel-1", server_id: "server-1", channel_type: "voice" },
+    ],
   });
-  db.mockQuery("SELECT 1 FROM server_members", { 1: 1 });
-  db.mockQuery("JOIN member_roles", {
-    results: [{ id: "role-everyone", permissions, position: 0, is_default: 1 }],
+  db.mockQuery("r.is_default AS is_default", {
+    results: [{ id: "role-everyone", permissions, is_default: 1 }],
   });
 }
 
@@ -127,8 +127,10 @@ describe("voice admission route", () => {
     expect(response.headers.get("Server-Timing")).toMatch(/admission;dur=/);
     // One Kova session check and one channel-access read for the whole join.
     expect(kovaLookups).toBe(1);
-    expect(db.getCalls("FROM channels")).toHaveLength(1);
-    expect(db.getCalls("JOIN member_roles")).toHaveLength(1);
+    // ...in a single D1 round trip: one batch, and nothing outside it.
+    expect(db.batches).toEqual([4]);
+    expect(db.calls).toHaveLength(4);
+    expect(db.getCalls("r.is_default AS is_default")).toHaveLength(1);
 
     // Short-lived: both tickets expire 60 s after issue.
     expect(body.expires_at).toBeGreaterThanOrEqual(before + 60_000);
@@ -262,9 +264,9 @@ describe("voice admission route", () => {
     });
 
     db.mockQuery("SELECT id, server_id, channel_type FROM channels", {
-      id: "channel-1",
-      server_id: "server-1",
-      channel_type: "text",
+      results: [
+        { id: "channel-1", server_id: "server-1", channel_type: "text" },
+      ],
     });
     const text = await admit(join);
     expect(text.status).toBe(400);

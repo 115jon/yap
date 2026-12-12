@@ -3,8 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   requireAuth: vi.fn(),
   getDB: vi.fn(),
-  ensureUserProfileSchema: vi.fn(),
-  getMe: vi.fn(),
+  getMeWithSoundSettings: vi.fn(),
   db: {
     prepare: vi.fn(),
   },
@@ -19,10 +18,9 @@ vi.mock("@/lib/api-helpers", () => ({
   getDB: mocks.getDB,
   requireAuth: mocks.requireAuth,
 }));
-vi.mock("@/lib/ensure-user-profile-schema", () => ({
-  ensureUserProfileSchema: mocks.ensureUserProfileSchema,
+vi.mock("@/services/user.service", () => ({
+  getMeWithSoundSettings: mocks.getMeWithSoundSettings,
 }));
-vi.mock("@/services/user.service", () => ({ getMe: mocks.getMe }));
 vi.mock("@/lib/kova-auth-server", () => ({ getCurrentUser: vi.fn() }));
 
 import { GET, PATCH } from "../users/me";
@@ -30,7 +28,6 @@ import { GET, PATCH } from "../users/me";
 describe("authenticated user sound settings", () => {
   beforeEach(() => {
     mocks.requireAuth.mockReset();
-    mocks.ensureUserProfileSchema.mockReset();
     mocks.getDB.mockReturnValue(mocks.db);
     mocks.db.prepare.mockReset();
     mocks.requireAuth.mockResolvedValue({ userId: "user-1" });
@@ -413,14 +410,16 @@ describe("authenticated user sound settings", () => {
     };
 
     async function readSettings(stored: string | null) {
-      mocks.getMe.mockResolvedValue({ id: "user-1", avatar_url: "a.png" });
-      mocks.db.prepare.mockImplementation(() => ({
-        bind: () => ({ first: async () => ({ sound_settings: stored }) }),
-      }));
+      // Profile and stored settings arrive together: no second D1 read.
+      mocks.getMeWithSoundSettings.mockResolvedValue({
+        profile: { id: "user-1", avatar_url: "a.png" },
+        soundSettings: stored,
+      });
       const response = await GET({
         request: new Request("https://meet.test/api/users/me"),
       });
       expect(response.status).toBe(200);
+      expect(mocks.db.prepare).not.toHaveBeenCalled();
       return ((await response.json()) as { sound_settings: unknown })
         .sound_settings;
     }

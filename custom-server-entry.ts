@@ -21,6 +21,7 @@ import { buildHealthzPayload } from "./src/lib/healthz";
 import { handleAssetLinksRequest } from "./src/server/assetlinks";
 import { legacyHostRedirect } from "./src/server/legacy-host";
 import { withRequestOrigin } from "./src/server/media-proxy/origin";
+import { serveWithTiming } from "./src/server/timing";
 import { handleYtDlpRequest } from "./src/lib/ytdlp/http";
 import { syncYtDlpUpstream } from "./src/lib/ytdlp/upstream";
 import {
@@ -38,6 +39,7 @@ import {
 import { RateLimiter } from "./realtime/rate-limiter";
 import {
   consumeBackgroundTaskBatch,
+  pruneSettledMessagePostprocessingJobs,
   retryMessagePostprocessing,
   type BackgroundTaskEnvelope,
 } from "./src/lib/background-tasks";
@@ -282,8 +284,16 @@ async function requireAuthenticatedWebSocket(
   };
 }
 
-export default {
-  async fetch(
+const worker = {
+  /**
+   * Every /api request runs with a Server-Timing collector in scope, and its
+   * response (rate limited, redirected or served) leaves with the header.
+   */
+  fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    return serveWithTiming(request, () => worker.serve(request, env, ctx));
+  },
+
+  async serve(
     request: Request,
     env: Env,
     _ctx: ExecutionContext,
@@ -465,6 +475,16 @@ export default {
             name: "R2 cleanup retry",
             run: () => retryR2Cleanup(env.DB, env.BUCKET),
           },
+          {
+            // Jobs that used up their attempts stay for a week, then go.
+            name: "Settled postprocessing job prune",
+            run: async () => {
+              const deleted = await pruneSettledMessagePostprocessingJobs(
+                env.DB,
+              );
+              console.info("Postprocessing jobs pruned", { deleted });
+            },
+          },
         ],
       },
       // Automatic badges are checked when a stat changes; the daily sweep
@@ -622,3 +642,5 @@ export default {
     });
   },
 };
+
+export default worker;

@@ -13,6 +13,8 @@
 
 import { env } from "cloudflare:workers";
 
+import { timedD1 } from "@/server/timed-bindings";
+
 export const SUSPENSION_TTL_MS = 15_000;
 export const ACCOUNT_SUSPENDED = "ACCOUNT_SUSPENDED";
 
@@ -21,7 +23,8 @@ type SuspensionDb = Pick<D1Database, "prepare">;
 let cached: { at: number; ids: ReadonlySet<string> } | null = null;
 
 function defaultDb(): SuspensionDb | null {
-  const db = (env as { DB?: SuspensionDb } | undefined)?.DB;
+  const raw = (env as { DB?: SuspensionDb } | undefined)?.DB;
+  const db = raw ? timedD1(raw) : undefined;
   return db && typeof db.prepare === "function" ? db : null;
 }
 

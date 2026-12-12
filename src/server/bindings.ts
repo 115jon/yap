@@ -3,12 +3,14 @@
 // `cloudflare:workers` env, so a test can hand in its own.
 
 import { env } from "cloudflare:workers";
-import { Context, Effect, Layer } from "effect";
+import { Context, Effect, Layer, Option } from "effect";
 
 import {
   checkRateLimitDOFailClosed,
   type RateLimitOptions,
 } from "@/lib/rate-limit";
+import { timedDatabase } from "@/server/timed-bindings";
+import { RequestTiming, timed } from "@/server/timing";
 import type { BroadcastDescriptor } from "@/services/server.service";
 import { executeBroadcast } from "@/services/service-helpers";
 
@@ -37,11 +39,18 @@ export class WorkerEnv extends Context.Service<WorkerEnv, WorkerBindings>()(
 export class Database extends Context.Service<Database, D1Database>()(
   "ralph-meet/server/Database",
 ) {
-  /** `env.DB`. */
+  /**
+   * `env.DB`, timed into the request's `d1` segment when `runRoute` gave the
+   * request a collector.
+   */
   static readonly layer: Layer.Layer<Database, never, WorkerEnv> = Layer.effect(
     Database,
     Effect.gen(function* () {
-      return (yield* WorkerEnv).DB;
+      const db = (yield* WorkerEnv).DB;
+      const timing = Option.getOrUndefined(
+        yield* Effect.serviceOption(RequestTiming),
+      );
+      return timing ? timedDatabase(db, timing) : db;
     }),
   );
 }
@@ -57,7 +66,11 @@ export class Gateway extends Context.Service<
   static readonly layer: Layer.Layer<Gateway> = Layer.succeed(
     Gateway,
     Gateway.of({
-      send: (broadcast) => Effect.promise(() => executeBroadcast(broadcast)),
+      send: (broadcast) =>
+        timed(
+          "do",
+          Effect.promise(() => executeBroadcast(broadcast)),
+        ),
     }),
   );
 }
@@ -80,8 +93,11 @@ export class RateLimiter extends Context.Service<
     RateLimiter,
     RateLimiter.of({
       check: (shardId, action, options) =>
-        Effect.promise(() =>
-          checkRateLimitDOFailClosed(shardId, action, options),
+        timed(
+          "do",
+          Effect.promise(() =>
+            checkRateLimitDOFailClosed(shardId, action, options),
+          ),
         ),
     }),
   );

@@ -1,0 +1,399 @@
+// ── Kova session cache ──────────────────────────────────────────────────────
+// Every authenticated request asks Kova (get-session) who it is, a network
+// call of its own. A found session is kept for `KOVA_SESSION_CACHE_TTL_S`:
+//
+//   layer 1  isolate memory, an LRU of `KOVA_SESSION_CACHE_MAX_ENTRIES`
+//   layer 2  `caches.default` (shared by isolates), under a synthetic URL
+//
+// Only found identities are stored. `Unauthenticated` and `AuthUnavailable`
+// are never cached: a sign-in must work on the next request, and an outage
+// must not outlast Kova's recovery.
+//
+// Keys are the SHA-256 hex of `authorization + "\n" + cookie`: a raw token is
+// never a key, a URL or a log field.
+//
+// Sign-out of a session Yap hears about (DELETE /api/sessions, the Kova
+// webhook) is a revocation marker, kept in isolate memory and in KV for
+// `KOVA_REVOCATION_TTL_S` (longer than any cached entry lives). A cached
+// identity cached before its session's (or its user's) marker is refused.
+// Layer 2 reads check KV; layer 1 reads check memory only, so a revocation
+// handled by another isolate reaches this one within the 60 s TTL, not
+// sooner. A sign-out Kova alone performs is not seen until the entry expires.
+// A layer 2 read whose marker lookup fails (KV unreachable) is a miss: Kova is
+// asked, since the entry may belong to a session that was signed out.
+//
+// What is stored is the projection in `storable`: the identity fields that
+// callers read, never the session token, address or client string.
+
+import { cacheGetStrict, cacheSet } from "@/lib/cache";
+import type {
+  KovaAuthSession,
+  KovaAuthUser,
+  KovaIdentity,
+  SessionHeaders,
+} from "@/server/kova-auth";
+import type { TimingCollector } from "@/server/timing";
+
+export const KOVA_SESSION_CACHE_TTL_S = 60;
+export const KOVA_SESSION_CACHE_MAX_ENTRIES = 5000;
+export const KOVA_REVOCATION_TTL_S = 600;
+
+// The path carries the shape of what is stored: a change to it starts a new
+// key space, and entries of the old shape are never read.
+const EDGE_CACHE_ORIGIN = "https://kova-session-cache.internal/v2";
+
+interface Marker {
+  /** When the revocation happened, ms. Entries cached after it are fine. */
+  at: number;
+  /** For a user marker: the one session that stays valid. */
+  except?: string;
+}
+
+/**
+ * What is kept of an identity: only the fields something reads. Never the
+ * session token, its address or its client string, which no caller needs
+ * and which must not sit in a shared cache.
+ */
+function storable(identity: KovaIdentity): KovaIdentity {
+  const { user, session } = identity;
+  const kept: KovaAuthUser = {
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    image: user.image,
+    imageUrl: user.imageUrl,
+    username: user.username,
+    firstName: user.firstName,
+    lastName: user.lastName,
+    bio: user.bio,
+    primaryEmailAddress: user.primaryEmailAddress
+      ? { emailAddress: user.primaryEmailAddress.emailAddress }
+      : user.primaryEmailAddress,
+  };
+  const keptSession: KovaAuthSession = {
+    id: session.id,
+    expiresAt: session.expiresAt,
+    createdAt: session.createdAt,
+  };
+  return { user: kept, session: keptSession };
+}
+
+interface Entry {
+  identity: KovaIdentity;
+  cachedAt: number;
+}
+
+interface MemoryEntry extends Entry {
+  expiresAt: number;
+}
+
+export interface SessionCacheDeps {
+  /** Epoch ms. */
+  readonly now: () => number;
+  /** Layer 2. Null where the Cache API does not exist. */
+  readonly edge: () => Cache | null;
+  /** Throws when the store cannot be read; null is "no marker". */
+  readonly kvGet: (key: string) => Promise<Marker | null>;
+  readonly kvSet: (key: string, value: Marker, ttlS: number) => Promise<void>;
+}
+
+export interface SessionCache {
+  /** The identity cached for this key, or null. */
+  readonly get: (
+    hash: string,
+    timing?: TimingCollector,
+  ) => Promise<KovaIdentity | null>;
+  readonly set: (hash: string, identity: KovaIdentity) => Promise<void>;
+  /** Drops one key from both layers. */
+  readonly evict: (hash: string) => Promise<void>;
+  /** Refuses cached identities of this session id. */
+  readonly revokeSession: (sessionId: string) => Promise<void>;
+  /** Refuses cached identities of this user, except one session. */
+  readonly revokeUser: (
+    userId: string,
+    exceptSessionId?: string,
+  ) => Promise<void>;
+}
+
+/** SHA-256 hex of `authorization + "\n" + cookie`. */
+export async function hashCredentials(
+  headers: SessionHeaders,
+): Promise<string> {
+  const bytes = new TextEncoder().encode(
+    `${headers.authorization ?? ""}\n${headers.cookie ?? ""}`,
+  );
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function edgeUrl(hash: string): string {
+  return `${EDGE_CACHE_ORIGIN}/${hash}`;
+}
+
+function liveEdge(): Cache | null {
+  return typeof caches === "undefined"
+    ? null
+    : ((caches as unknown as { default?: Cache }).default ?? null);
+}
+
+const liveDeps: SessionCacheDeps = {
+  now: () => Date.now(),
+  edge: liveEdge,
+  // A failed KV read throws: a marker that could not be read is not "absent".
+  kvGet: (key) => cacheGetStrict<Marker>(key),
+  kvSet: (key, value, ttlS) => cacheSet(key, value, ttlS),
+};
+
+function markerKey(kind: "session" | "user", id: string): string {
+  return `kova-revoked:${kind}:${id}`;
+}
+
+export function createSessionCache(
+  overrides: Partial<SessionCacheDeps> = {},
+): SessionCache {
+  const deps: SessionCacheDeps = { ...liveDeps, ...overrides };
+  const ttlMs = KOVA_SESSION_CACHE_TTL_S * 1000;
+  const markerTtlMs = KOVA_REVOCATION_TTL_S * 1000;
+
+  // Insertion order is recency: a hit moves the entry to the end.
+  const memory = new Map<string, MemoryEntry>();
+  const markers = new Map<string, Marker>();
+
+  function remember(hash: string, entry: Entry) {
+    memory.delete(hash);
+    memory.set(hash, { ...entry, expiresAt: entry.cachedAt + ttlMs });
+    while (memory.size > KOVA_SESSION_CACHE_MAX_ENTRIES) {
+      const oldest = memory.keys().next().value;
+      if (oldest === undefined) break;
+      memory.delete(oldest);
+    }
+  }
+
+  function memoryMarker(
+    kind: "session" | "user",
+    id: string,
+  ): Marker | undefined {
+    const key = markerKey(kind, id);
+    const marker = markers.get(key);
+    if (marker && deps.now() - marker.at > markerTtlMs) {
+      markers.delete(key);
+      return undefined;
+    }
+    return marker;
+  }
+
+  function refusedBy(
+    entry: Entry,
+    session: Marker | null | undefined,
+    user: Marker | null | undefined,
+  ): boolean {
+    if (session && entry.cachedAt <= session.at) return true;
+    if (
+      user &&
+      entry.cachedAt <= user.at &&
+      (user.except === undefined || entry.identity.session.id !== user.except)
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function refusedInMemory(entry: Entry): boolean {
+    const sessionId = entry.identity.session.id;
+    return refusedBy(
+      entry,
+      sessionId ? memoryMarker("session", sessionId) : undefined,
+      memoryMarker("user", entry.identity.user.id),
+    );
+  }
+
+  async function refusedInKv(
+    entry: Entry,
+    timing?: TimingCollector,
+  ): Promise<boolean> {
+    const sessionId = entry.identity.session.id;
+    const read = () =>
+      Promise.all([
+        sessionId
+          ? deps.kvGet(markerKey("session", sessionId))
+          : Promise.resolve(null),
+        deps.kvGet(markerKey("user", entry.identity.user.id)),
+      ]);
+    const [session, user] = timing
+      ? await timing.measure("kv", read)
+      : await read();
+    return refusedBy(entry, session, user);
+  }
+
+  function purgeMemory(matches: (identity: KovaIdentity) => boolean): void {
+    for (const [hash, entry] of memory) {
+      if (matches(entry.identity)) memory.delete(hash);
+    }
+  }
+
+  function pruneMarkers() {
+    if (markers.size <= KOVA_SESSION_CACHE_MAX_ENTRIES) return;
+    const now = deps.now();
+    for (const [key, marker] of markers) {
+      if (now - marker.at > markerTtlMs) markers.delete(key);
+    }
+  }
+
+  async function writeMarker(
+    kind: "session" | "user",
+    id: string,
+    marker: Marker,
+  ): Promise<void> {
+    markers.set(markerKey(kind, id), marker);
+    pruneMarkers();
+    await deps.kvSet(markerKey(kind, id), marker, KOVA_REVOCATION_TTL_S);
+  }
+
+  async function evictEdge(hash: string): Promise<void> {
+    try {
+      await deps.edge()?.delete(edgeUrl(hash));
+    } catch {
+      // A cache that cannot delete still expires in 60 s.
+    }
+  }
+
+  async function readEdge(hash: string): Promise<Entry | null> {
+    try {
+      const response = await deps.edge()?.match(edgeUrl(hash));
+      if (!response) return null;
+      const body: unknown = await response.json();
+      if (
+        typeof body !== "object" ||
+        body === null ||
+        !("identity" in body) ||
+        !("cachedAt" in body) ||
+        typeof body.cachedAt !== "number"
+      ) {
+        return null;
+      }
+      const identity = body.identity as KovaIdentity;
+      if (!identity?.user?.id || !identity.session) return null;
+      return { identity, cachedAt: body.cachedAt };
+    } catch {
+      return null;
+    }
+  }
+
+  return {
+    async get(hash, timing) {
+      const now = deps.now();
+
+      const hot = memory.get(hash);
+      if (hot) {
+        if (now >= hot.expiresAt || refusedInMemory(hot)) {
+          memory.delete(hash);
+          return null;
+        }
+        memory.delete(hash);
+        memory.set(hash, hot);
+        return structuredClone(hot.identity);
+      }
+
+      const warm = await readEdge(hash);
+      if (!warm) return null;
+      if (now >= warm.cachedAt + ttlMs || refusedInMemory(warm)) {
+        await evictEdge(hash);
+        return null;
+      }
+      let refused: boolean;
+      try {
+        refused = await refusedInKv(warm, timing);
+      } catch {
+        // Revocation markers could not be read: this entry may be of a
+        // signed-out session. A miss, so Kova is asked; the entry is kept
+        // for when the markers can be read again.
+        return null;
+      }
+      if (refused) {
+        await evictEdge(hash);
+        return null;
+      }
+      remember(hash, warm);
+      return structuredClone(warm.identity);
+    },
+
+    async set(hash, given) {
+      const entry: Entry = { identity: storable(given), cachedAt: deps.now() };
+      remember(hash, entry);
+      try {
+        await deps.edge()?.put(
+          edgeUrl(hash),
+          new Response(JSON.stringify(entry), {
+            headers: {
+              "content-type": "application/json",
+              "cache-control": `max-age=${KOVA_SESSION_CACHE_TTL_S}`,
+            },
+          }),
+        );
+      } catch {
+        // Layer 1 still serves this isolate.
+      }
+    },
+
+    async evict(hash) {
+      memory.delete(hash);
+      await evictEdge(hash);
+    },
+
+    async revokeSession(sessionId) {
+      purgeMemory((identity) => identity.session.id === sessionId);
+      await writeMarker("session", sessionId, { at: deps.now() });
+    },
+
+    async revokeUser(userId, exceptSessionId) {
+      purgeMemory(
+        (identity) =>
+          identity.user.id === userId &&
+          (exceptSessionId === undefined ||
+            identity.session.id !== exceptSessionId),
+      );
+      await writeMarker("user", userId, {
+        at: deps.now(),
+        except: exceptSessionId,
+      });
+    },
+  };
+}
+
+let live: SessionCache | undefined;
+
+/** This isolate's cache over the live Cache API and KV. */
+export function liveSessionCache(): SessionCache {
+  live ??= createSessionCache();
+  return live;
+}
+
+/** Drops one key (the SHA-256 hex) from both layers of the live cache. */
+export function evictSession(hash: string): Promise<void> {
+  return liveSessionCache().evict(hash);
+}
+
+/** Drops the entry for these headers from both layers of the live cache. */
+export async function evictCredentials(headers: SessionHeaders): Promise<void> {
+  await evictSession(await hashCredentials(headers));
+}
+
+/**
+ * A session Yap signed out or heard was revoked. Never throws: a route that
+ * already revoked must still answer.
+ */
+export async function revokeSessionId(sessionId: string): Promise<void> {
+  await liveSessionCache()
+    .revokeSession(sessionId)
+    .catch(() => undefined);
+}
+
+/** Every session of this user (except one), as when the account is deleted. */
+export async function revokeUserSessions(
+  userId: string,
+  exceptSessionId?: string,
+): Promise<void> {
+  await liveSessionCache()
+    .revokeUser(userId, exceptSessionId)
+    .catch(() => undefined);
+}

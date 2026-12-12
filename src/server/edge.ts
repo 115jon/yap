@@ -24,6 +24,12 @@ import { Database, Gateway, RateLimiter, WorkerEnv } from "@/server/bindings";
 import type { RouteFailure } from "@/server/errors";
 import { KovaAuth } from "@/server/kova-auth";
 import { REQUEST_SPAN, RouteLogger } from "@/server/log";
+import {
+  RequestTiming,
+  TIMING_LOG_SAMPLE_RATE,
+  timingFor,
+  withServerTiming,
+} from "@/server/timing";
 
 /** The services any route on the edge may use. Tests provide their own. */
 export type RouteServices =
@@ -46,6 +52,10 @@ const liveServices: Layer.Layer<RouteServices> = Layer.mergeAll(
  * reason); a defect logs `route.defect` at error with its cause. Service
  * failures (4xx answers) stay quiet. Never log tokens, cookies, headers or
  * bodies here.
+ *
+ * Every response carries `Server-Timing` (server/timing): kova (hit or
+ * miss), d1, kv, do, r2 where the route used them, and total. One request in
+ * ten also logs the same numbers as `route.timing`.
  */
 export function runRoute(
   route: string,
@@ -53,6 +63,8 @@ export function runRoute(
   program: Effect.Effect<Response, RouteFailure, RouteServices>,
   services: Layer.Layer<RouteServices> = liveServices,
 ): Promise<Response> {
+  const timing = timingFor(request);
+
   const answered = program.pipe(
     Effect.catchTags({
       Unauthenticated: () =>
@@ -78,6 +90,21 @@ export function runRoute(
           apiError("Internal server error", 500, "INTERNAL_ERROR", request),
         ),
       ),
+    ),
+    // Outside `provide(services)`, so the layers it builds (the timed
+    // Database) and the program see the collector.
+    Effect.provideService(RequestTiming, timing),
+    // Every answer, typed failure and defect included, carries the timing.
+    Effect.flatMap((response) =>
+      (Math.random() < TIMING_LOG_SAMPLE_RATE
+        ? Effect.logInfo("route.timing").pipe(
+            Effect.annotateLogs({
+              ...timing.fields(),
+              status: response.status,
+            }),
+          )
+        : Effect.void
+      ).pipe(Effect.as(withServerTiming(response, timing))),
     ),
     Effect.withLogSpan(REQUEST_SPAN),
     Effect.annotateLogs({ route, method: request.method }),

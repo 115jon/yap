@@ -1,7 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 
 import { apiError, apiSuccess, getDB, requireAuth } from "@/lib/api-helpers";
-import { ensureUserProfileSchema } from "@/lib/ensure-user-profile-schema";
 import { getCurrentUser } from "@/lib/kova-auth-server";
 import { DEFAULT_MEDIA_CONTENT_FILTER } from "@/lib/media-content-filter";
 import { DEFAULT_DM_PERMISSION, type DmPermission } from "@/lib/dm-permission";
@@ -14,7 +13,7 @@ import { ServiceError } from "@/lib/service-error";
 import { lenientNumber } from "@/lib/lenient-schema";
 import { looseStruct, safeParse, safeParseJson } from "@/lib/schema";
 import { Schema } from "effect";
-import { getMe } from "@/services/user.service";
+import { getMeWithSoundSettings } from "@/services/user.service";
 import {
   featurePausedResponse,
   isFeatureEnabled,
@@ -60,30 +59,32 @@ type UserProfileRow = {
   custom_status: string | null;
 };
 
-export const GET = async ({ request }: any) => {
-  const authResult = await requireAuth(request);
-  if (authResult instanceof Response) return authResult;
-  const { userId } = authResult;
-
-  const db = getDB();
-  await ensureUserProfileSchema(db);
-
+/**
+ * What `GET /api/users/me` answers with: the profile body, or the response
+ * that says why there is none (sign-ups paused, no profile to sync).
+ * `/api/bootstrap` reads the same body through here.
+ */
+export async function readMe(
+  request: Request,
+  db: D1Database,
+  userId: string,
+): Promise<Response | Record<string, unknown>> {
   try {
-    const user = await getMe(db, userId);
+    // The profile and the sound settings come from one read of the user row.
+    const { profile: user, soundSettings } = await getMeWithSoundSettings(
+      db,
+      userId,
+    );
     await backfillMissingAvatar(db, user, request.headers);
-    const settingsRow = await db
-      .prepare("SELECT sound_settings FROM users WHERE id = ?")
-      .bind(userId)
-      .first<{ sound_settings: string | null }>();
-    return apiSuccess({
+    return {
       ...user,
-      sound_settings: parseStoredSoundSettings(settingsRow?.sound_settings),
-    });
+      sound_settings: parseStoredSoundSettings(soundSettings),
+    };
   } catch (e) {
     if (e instanceof ServiceError && e.status === 404) {
       try {
         const synced = await syncUserFromRalphAuth(db, userId, request.headers);
-        if (synced) return apiSuccess(synced);
+        if (synced) return { ...synced };
       } catch (syncErr) {
         if (syncErr instanceof SignupsPausedError) {
           return featurePausedResponse("signups", request);
@@ -97,6 +98,15 @@ export const GET = async ({ request }: any) => {
     }
     throw e;
   }
+}
+
+export const GET = async ({ request }: any) => {
+  const authResult = await requireAuth(request);
+  if (authResult instanceof Response) return authResult;
+  const { userId } = authResult;
+
+  const me = await readMe(request, getDB(), userId);
+  return me instanceof Response ? me : apiSuccess(me);
 };
 
 // Envelope only; each field is validated against the caller's servers below.
@@ -122,7 +132,6 @@ export const PATCH = async ({ request }: { request: Request }) => {
   const raw = body.data.sound_settings;
 
   const db = getDB();
-  await ensureUserProfileSchema(db);
   const currentRow = await db
     .prepare("SELECT sound_settings FROM users WHERE id = ?")
     .bind(userId)

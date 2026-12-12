@@ -27,6 +27,12 @@ import {
   ServiceFailure,
   Unauthenticated,
 } from "@/server/errors";
+import {
+  hashCredentials,
+  liveSessionCache,
+  type SessionCache,
+} from "@/server/kova-session-cache";
+import { RequestTiming } from "@/server/timing";
 
 export interface KovaAuthUser {
   id: string;
@@ -143,20 +149,37 @@ export class KovaAuth extends Context.Service<
     >;
   }
 >()("ralph-meet/server/KovaAuth") {
-  /** Kova over HTTP with these options. Tests point `fetch` at a fake Kova. */
-  static layerWith(options: KovaOptions): Layer.Layer<KovaAuth> {
-    return Layer.succeed(KovaAuth, kovaOver(options));
+  /**
+   * Kova over HTTP with these options. Tests point `fetch` at a fake Kova.
+   * Uncached unless `cached` is given: `true` for this isolate's live cache
+   * (memory, `caches.default`, KV), or a cache of the test's own.
+   */
+  static layerWith(
+    options: KovaOptions,
+    config: { readonly cached?: boolean | SessionCache } = {},
+  ): Layer.Layer<KovaAuth> {
+    const cache =
+      config.cached === true ? liveSessionCache() : config.cached || undefined;
+    return Layer.succeed(KovaAuth, kovaOver(options, cache));
   }
 
   /** Kova from the Worker's env, falling back to the site defaults. */
   static readonly layer: Layer.Layer<KovaAuth> = Layer.sync(KovaAuth, () =>
-    kovaOver(liveOptions()),
+    // Not under vitest: a session one test caches must not answer the next
+    // test's lookup. A test that wants the cache asks `layerWith` for it.
+    kovaOver(
+      liveOptions(),
+      import.meta.env.MODE === "test" ? undefined : liveSessionCache(),
+    ),
   );
 }
 
-function kovaOver(options: KovaOptions) {
+function kovaOver(options: KovaOptions, cache?: SessionCache) {
   return KovaAuth.of({
-    lookup: (headers) => lookupSession(options, headers),
+    lookup: (headers) =>
+      cache
+        ? cachedLookup(options, cache, headers)
+        : lookupSession(options, headers),
     listAppSessions: (headers) => listAppSessions(options, headers),
     revokeAppSessions: (headers, revocation) =>
       revokeAppSessions(options, headers, revocation),
@@ -190,6 +213,43 @@ const decodeSessionBody = Schema.decodeUnknownOption(
     session: looseStruct({}),
   }),
 );
+
+/**
+ * `lookupSession` behind the session cache. Only a found identity is
+ * stored; both failures go to the caller as they are, every time. The
+ * request's `kova` timing segment says whether this was a hit or a miss.
+ */
+function cachedLookup(
+  options: KovaOptions,
+  cache: SessionCache,
+  headers: SessionHeaders,
+): Effect.Effect<KovaIdentity, Unauthenticated | AuthUnavailable> {
+  // Nothing to key on, nothing to ask Kova.
+  if (!headers.authorization && !headers.cookie) {
+    return Effect.fail(new Unauthenticated());
+  }
+
+  return Effect.gen(function* () {
+    const timing = Option.getOrUndefined(
+      yield* Effect.serviceOption(RequestTiming),
+    );
+    const start = timing?.now() ?? 0;
+    const record = (desc: "hit" | "miss") =>
+      Effect.sync(() => timing?.record("kova", timing.now() - start, desc));
+
+    const hash = yield* Effect.promise(() => hashCredentials(headers));
+    const cached = yield* Effect.promise(() => cache.get(hash, timing));
+    if (cached) {
+      yield* record("hit");
+      return cached;
+    }
+
+    return yield* lookupSession(options, headers).pipe(
+      Effect.tap((identity) => Effect.promise(() => cache.set(hash, identity))),
+      Effect.ensuring(record("miss")),
+    );
+  });
+}
 
 function lookupSession(
   options: KovaOptions,

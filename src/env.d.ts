@@ -18,6 +18,8 @@ declare global {
     DB: D1Database;
     BUCKET: R2Bucket;
     CACHE: KVNamespace;
+    /** Image transformer: scaled attachment previews. Unset, previews are the original. */
+    IMAGES?: ImagesBinding;
     MEETING_ROOM: DurableObjectNamespace;
     VOICE_ROOM: DurableObjectNamespace;
     RATE_LIMITER: DurableObjectNamespace;

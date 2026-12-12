@@ -2,8 +2,8 @@
  * User Service — user profile queries and mutations.
  */
 
+import { withPronounsColumn } from "@/lib/ensure-user-profile-schema";
 import type { ProfileAssetKind } from "@/lib/profile-assets";
-import { ensureUserProfileSchema } from "@/lib/ensure-user-profile-schema";
 import { ServiceError } from "@/lib/service-error";
 import { withVersionedAssetUrl } from "@/lib/versioned-asset-url";
 import {
@@ -101,37 +101,53 @@ export async function getMe(
   db: D1Database,
   userId: string,
 ): Promise<UserProfile> {
-  await ensureUserProfileSchema(db);
+  return (await getMeWithSoundSettings(db, userId)).profile;
+}
 
-  const [user, extras, connections] = await Promise.all([
-    db
-      .prepare(
-        `SELECT id, username, display_name, avatar_url, avatar_display, banner_url, banner_content_type, nameplate_url, nameplate_content_type, profile_accent_color, profile_background_color, profile_banner_color, display_name_style, theme_preference, theme_sync_enabled, media_content_filter, share_activity, dm_permission, updated_at, created_at, bio, pronouns, status, custom_status FROM users WHERE id = ?`,
-      )
-      .bind(userId)
-      .first<UserProfileRow>(),
+/**
+ * `getMe` plus the raw stored `sound_settings` of the same row, read in the
+ * same round trip. The settings are the user's own: they are kept out of the
+ * profile so a caller that serves it to others cannot leak them.
+ */
+export async function getMeWithSoundSettings(
+  db: D1Database,
+  userId: string,
+): Promise<{ profile: UserProfile; soundSettings: string | null }> {
+  const [row, extras, connections] = await Promise.all([
+    withPronounsColumn(db, () =>
+      db
+        .prepare(
+          `SELECT id, username, display_name, avatar_url, avatar_display, banner_url, banner_content_type, nameplate_url, nameplate_content_type, profile_accent_color, profile_background_color, profile_banner_color, display_name_style, theme_preference, theme_sync_enabled, media_content_filter, share_activity, dm_permission, updated_at, created_at, bio, pronouns, status, custom_status, sound_settings FROM users WHERE id = ?`,
+        )
+        .bind(userId)
+        .first<UserProfileRow & { sound_settings?: string | null }>(),
+    ),
     getProfileExtras(db, userId),
     getShownConnections(db, userId),
   ]);
 
-  if (!user) {
+  if (!row) {
     throw ServiceError.notFound("User not found");
   }
 
+  const { sound_settings: soundSettings = null, ...user } = row;
   const resolvedTheme = applyProfileThemeDefaults(user);
 
   return {
-    ...user,
-    profile_accent_color: resolvedTheme.profile_accent_color,
-    profile_background_color: resolvedTheme.profile_background_color,
-    profile_banner_color: resolvedTheme.profile_banner_color,
-    avatar_display: normalizeAvatarDisplay(user.avatar_display),
-    display_name_style: normalizeDisplayNameStyle(user.display_name_style),
-    share_activity: user.share_activity !== 0,
-    dm_permission: dmPermissionOf(user.dm_permission),
-    entitlement: extras.entitlement,
-    badges: extras.badges,
-    connections,
+    profile: {
+      ...user,
+      profile_accent_color: resolvedTheme.profile_accent_color,
+      profile_background_color: resolvedTheme.profile_background_color,
+      profile_banner_color: resolvedTheme.profile_banner_color,
+      avatar_display: normalizeAvatarDisplay(user.avatar_display),
+      display_name_style: normalizeDisplayNameStyle(user.display_name_style),
+      share_activity: user.share_activity !== 0,
+      dm_permission: dmPermissionOf(user.dm_permission),
+      entitlement: extras.entitlement,
+      badges: extras.badges,
+      connections,
+    },
+    soundSettings,
   };
 }
 

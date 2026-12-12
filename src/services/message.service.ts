@@ -11,7 +11,10 @@ import type { AvatarDisplay } from "@/lib/avatar-display";
 import { cacheGet, cacheSet } from "@/lib/cache";
 import { hydrateSocialEmbeds } from "@/lib/share-embed-refresh";
 import type { EmbedInfo } from "@/lib/types";
-import type { D1Database } from "@cloudflare/workers-types";
+import type {
+  D1Database,
+  D1PreparedStatement,
+} from "@cloudflare/workers-types";
 import { markSharesDeletedForMessage } from "./message-share.service";
 import type { BroadcastDescriptor } from "./server.service";
 import { clog } from "@/lib/console-logger";
@@ -101,22 +104,23 @@ export interface FormattedMessage {
 
 // ─── batchFetchReactions ─────────────────────────────────────────────────────
 
-export async function batchFetchReactions(
+function reactionsStatement(
   db: D1Database,
-  messageIds: string[],
-): Promise<Record<string, ReactionGroup[]>> {
-  if (messageIds.length === 0) return {};
-
+  messageIds: readonly string[],
+): D1PreparedStatement {
   const placeholders = messageIds.map(() => "?").join(",");
-  const { results } = await db
+  return db
     .prepare(
       `SELECT message_id, emoji, user_id FROM message_reactions
        WHERE message_id IN (${placeholders})
        ORDER BY created_at ASC`,
     )
-    .bind(...messageIds)
-    .all();
+    .bind(...messageIds);
+}
 
+function groupReactions(
+  results: readonly Record<string, unknown>[] | undefined,
+): Record<string, ReactionGroup[]> {
   const map: Record<string, ReactionGroup[]> = {};
   for (const r of results ?? []) {
     const msgId = r.message_id as string;
@@ -133,25 +137,36 @@ export async function batchFetchReactions(
   return map;
 }
 
-// ─── batchFetchAttachments ───────────────────────────────────────────────────
-
-export async function batchFetchAttachments(
+export async function batchFetchReactions(
   db: D1Database,
   messageIds: string[],
-): Promise<Record<string, Attachment[]>> {
+): Promise<Record<string, ReactionGroup[]>> {
   if (messageIds.length === 0) return {};
 
+  const { results } = await reactionsStatement(db, messageIds).all();
+  return groupReactions(results);
+}
+
+// ─── batchFetchAttachments ───────────────────────────────────────────────────
+
+function attachmentsStatement(
+  db: D1Database,
+  messageIds: readonly string[],
+): D1PreparedStatement {
   const placeholders = messageIds.map(() => "?").join(",");
-  const { results } = await db
+  return db
     .prepare(
       `SELECT id, message_id, filename, file_key, content_type, size_bytes, is_nsfw
        FROM attachments
        WHERE message_id IN (${placeholders})
        ORDER BY created_at ASC`,
     )
-    .bind(...messageIds)
-    .all();
+    .bind(...messageIds);
+}
 
+function groupAttachments(
+  results: readonly Record<string, unknown>[] | undefined,
+): Record<string, Attachment[]> {
   const map: Record<string, Attachment[]> = {};
   for (const r of results ?? []) {
     const msgId = r.message_id as string;
@@ -167,6 +182,16 @@ export async function batchFetchAttachments(
     });
   }
   return map;
+}
+
+export async function batchFetchAttachments(
+  db: D1Database,
+  messageIds: string[],
+): Promise<Record<string, Attachment[]>> {
+  if (messageIds.length === 0) return {};
+
+  const { results } = await attachmentsStatement(db, messageIds).all();
+  return groupAttachments(results);
 }
 
 // ─── formatMessageRow ────────────────────────────────────────────────────────
@@ -501,36 +526,35 @@ export async function fetchChannelThreads(
 
 // ─── batchFetchReplyPreviews ─────────────────────────────────────────────────
 
-export async function batchFetchReplyPreviews(
+function replyPreviewStatements(
   db: D1Database,
-  replyToIds: string[],
-): Promise<Record<string, ReplyPreview>> {
-  const result: Record<string, ReplyPreview> = {};
-  if (replyToIds.length === 0) return result;
-
-  const uniqueIds = [...new Set(replyToIds)];
+  uniqueIds: readonly string[],
+): [D1PreparedStatement, D1PreparedStatement] {
   const placeholders = uniqueIds.map(() => "?").join(",");
-  const [{ results: messageResults }, { results: attachmentResults }] =
-    await Promise.all([
-      db
-        .prepare(
-          `SELECT m.id, m.content, m.author_id, u.username as author_username, u.display_name as author_display_name, u.avatar_url as author_avatar_url, u.avatar_display as author_avatar_display
+  return [
+    db
+      .prepare(
+        `SELECT m.id, m.content, m.author_id, u.username as author_username, u.display_name as author_display_name, u.avatar_url as author_avatar_url, u.avatar_display as author_avatar_display
      FROM messages m LEFT JOIN users u ON u.id = m.author_id
      WHERE m.id IN (${placeholders})`,
-        )
-        .bind(...uniqueIds)
-        .all(),
-      db
-        .prepare(
-          `SELECT message_id, COUNT(*) as attachment_count
+      )
+      .bind(...uniqueIds),
+    db
+      .prepare(
+        `SELECT message_id, COUNT(*) as attachment_count
        FROM attachments
        WHERE message_id IN (${placeholders})
        GROUP BY message_id`,
-        )
-        .bind(...uniqueIds)
-        .all(),
-    ]);
+      )
+      .bind(...uniqueIds),
+  ];
+}
 
+function buildReplyPreviews(
+  messageResults: readonly Record<string, unknown>[] | undefined,
+  attachmentResults: readonly Record<string, unknown>[] | undefined,
+): Record<string, ReplyPreview> {
+  const result: Record<string, ReplyPreview> = {};
   const attachmentCountByMessageId: Record<string, number> = {};
   for (const row of attachmentResults ?? []) {
     attachmentCountByMessageId[row.message_id as string] =
@@ -553,6 +577,20 @@ export async function batchFetchReplyPreviews(
     };
   }
   return result;
+}
+
+export async function batchFetchReplyPreviews(
+  db: D1Database,
+  replyToIds: string[],
+): Promise<Record<string, ReplyPreview>> {
+  if (replyToIds.length === 0) return {};
+
+  const [messages, attachments] = replyPreviewStatements(db, [
+    ...new Set(replyToIds),
+  ]);
+  const [{ results: messageResults }, { results: attachmentResults }] =
+    await Promise.all([messages.all(), attachments.all()]);
+  return buildReplyPreviews(messageResults, attachmentResults);
 }
 
 // ─── MESSAGE_SELECT (shared SQL fragment) ────────────────────────────────────
@@ -618,36 +656,33 @@ export async function fetchMessageRows(
     const halfBefore = 25;
     const halfAfter = 24;
 
-    const anchor = (await db
-      .prepare(
-        `SELECT id, created_at FROM messages WHERE id = ? AND channel_id = ?`,
-      )
-      .bind(opts.around, channelId)
-      .first()) as { id: string; created_at: string } | null;
+    // One batch (one D1 round trip) for both sides of the anchor: the anchor
+    // is a CTE the statements read, not a JS value fed from a previous query.
+    // The "before" side includes the anchor, so it is empty only when the
+    // anchor does not exist in this channel.
+    const ANCHOR = `WITH anchor AS (SELECT id, created_at FROM messages WHERE id = ? AND channel_id = ?)`;
+    const [beforeResult, afterResult] = await db.batch([
+      db
+        .prepare(
+          `${ANCHOR} ${MESSAGE_SELECT} WHERE m.channel_id = ? AND (m.created_at < (SELECT created_at FROM anchor) OR (m.created_at = (SELECT created_at FROM anchor) AND m.id <= (SELECT id FROM anchor))) ORDER BY m.created_at DESC, m.id DESC LIMIT ?`,
+        )
+        .bind(opts.around, channelId, channelId, halfBefore + 1),
+      db
+        .prepare(
+          `${ANCHOR} ${MESSAGE_SELECT} WHERE m.channel_id = ? AND (m.created_at > (SELECT created_at FROM anchor) OR (m.created_at = (SELECT created_at FROM anchor) AND m.id > (SELECT id FROM anchor))) ORDER BY m.created_at ASC, m.id ASC LIMIT ?`,
+        )
+        .bind(opts.around, channelId, channelId, halfAfter + 1),
+    ]);
+    const beforeRows = beforeResult?.results as
+      | Record<string, unknown>[]
+      | undefined;
+    const afterRows = afterResult?.results as
+      | Record<string, unknown>[]
+      | undefined;
 
-    if (!anchor) {
+    if (!beforeRows || beforeRows.length === 0) {
       throw ServiceError.notFound("Message not found");
     }
-
-    const anchorTime = anchor.created_at;
-    const anchorId = anchor.id;
-
-    const [{ results: beforeRows }, { results: afterRows }] = await Promise.all(
-      [
-        db
-          .prepare(
-            `${MESSAGE_SELECT} WHERE m.channel_id = ? AND (m.created_at < ? OR (m.created_at = ? AND m.id <= ?)) ORDER BY m.created_at DESC, m.id DESC LIMIT ?`,
-          )
-          .bind(channelId, anchorTime, anchorTime, anchorId, halfBefore + 1)
-          .all(),
-        db
-          .prepare(
-            `${MESSAGE_SELECT} WHERE m.channel_id = ? AND (m.created_at > ? OR (m.created_at = ? AND m.id > ?)) ORDER BY m.created_at ASC, m.id ASC LIMIT ?`,
-          )
-          .bind(channelId, anchorTime, anchorTime, anchorId, halfAfter + 1)
-          .all(),
-      ],
-    );
 
     hasMoreBefore = (beforeRows?.length ?? 0) > halfBefore;
     hasMoreAfter = (afterRows?.length ?? 0) > halfAfter;
@@ -748,12 +783,40 @@ export async function listMessages(
     .map((r) => r.reply_to_id as string | null)
     .filter((id): id is string => !!id);
 
-  const [reactionsByMessage, attachmentsByMessage, replyPreviews] =
-    await Promise.all([
-      batchFetchReactions(db, messageIds),
-      batchFetchAttachments(db, messageIds),
-      batchFetchReplyPreviews(db, replyToIds),
-    ]);
+  // Everything that hangs off the page's rows goes out as ONE batch (one D1
+  // round trip): reactions, attachments and the reply previews.
+  const uniqueReplyIds = [...new Set(replyToIds)];
+  const statements: D1PreparedStatement[] = [];
+  let reactionsAt: number | undefined;
+  let attachmentsAt: number | undefined;
+  let replyMessagesAt: number | undefined;
+  if (messageIds.length > 0) {
+    reactionsAt = statements.push(reactionsStatement(db, messageIds)) - 1;
+    attachmentsAt = statements.push(attachmentsStatement(db, messageIds)) - 1;
+  }
+  if (uniqueReplyIds.length > 0) {
+    const [replyMessages, replyAttachments] = replyPreviewStatements(
+      db,
+      uniqueReplyIds,
+    );
+    replyMessagesAt = statements.push(replyMessages) - 1;
+    statements.push(replyAttachments);
+  }
+  const batched = statements.length > 0 ? await db.batch(statements) : [];
+  const resultsAt = (index: number | undefined) =>
+    index === undefined
+      ? undefined
+      : (batched[index]?.results as Record<string, unknown>[] | undefined);
+
+  const reactionsByMessage = groupReactions(resultsAt(reactionsAt));
+  const attachmentsByMessage = groupAttachments(resultsAt(attachmentsAt));
+  const replyPreviews =
+    replyMessagesAt === undefined
+      ? {}
+      : buildReplyPreviews(
+          resultsAt(replyMessagesAt),
+          resultsAt(replyMessagesAt + 1),
+        );
 
   const messages = rows.map((row) =>
     formatMessageRow(

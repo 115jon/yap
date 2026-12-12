@@ -284,6 +284,13 @@ pub enum Method {
 /// The REST calls the store makes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApiRequest {
+    /// `GET /api/bootstrap`: the launch's reads in one answer
+    /// ([`super::bootstrap`]), opening `server` and `channel` when they
+    /// are the user's.
+    Bootstrap {
+        server: Option<String>,
+        channel: Option<String>,
+    },
     Me,
     Servers,
     Channels {
@@ -481,6 +488,8 @@ pub struct Page {
 /// A decoded REST response, one variant per kind of [`ApiRequest`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum ApiResponse {
+    /// The bundle's parts, each as its own endpoint's response.
+    Bootstrap(Box<super::bootstrap::Bundle>),
     Me(Box<User>),
     Servers(Vec<Server>),
     Channels(ChannelsResponse),
@@ -624,7 +633,8 @@ impl ApiRequest {
             Self::React { add: false, .. } => Method::Delete,
             Self::EditMessage { .. } | Self::MarkNotificationsRead { .. } => Method::Patch,
             Self::DeleteMessage { .. } => Method::Delete,
-            Self::Me
+            Self::Bootstrap { .. }
+            | Self::Me
             | Self::Servers
             | Self::Channels { .. }
             | Self::Messages { .. }
@@ -659,6 +669,18 @@ impl ApiRequest {
             Self::Connections(request) => request.path(),
             Self::RemoveEmbeds { channel_id, .. } => format!("/api/channels/{channel_id}/messages"),
             Self::VoiceMove(_) => "/api/voice/move".into(),
+            Self::Bootstrap { server, channel } => {
+                let mut path = String::from("/api/bootstrap");
+                let mut sep = '?';
+                for (name, value) in [("server", server), ("channel", channel)] {
+                    if let Some(value) = value.as_deref().filter(|v| !v.is_empty()) {
+                        path.push(sep);
+                        path.push_str(&format!("{name}={}", query_value(value)));
+                        sep = '&';
+                    }
+                }
+                path
+            }
             Self::Me => "/api/users/me".into(),
             Self::Servers => "/api/servers".into(),
             Self::Channels { server_id } => format!("/api/servers/{server_id}/channels"),
@@ -871,7 +893,8 @@ impl ApiRequest {
             | Self::KovaAccounts
             | Self::BillingStatus
             | Self::SiteConfig => Value::Null,
-            Self::Me
+            Self::Bootstrap { .. }
+            | Self::Me
             | Self::Servers
             | Self::Channels { .. }
             | Self::Messages { .. }
@@ -906,6 +929,9 @@ impl ApiRequest {
             Self::Deletion(request) => ApiResponse::Deletion(request.decode(body)?),
             Self::Connections(request) => ApiResponse::Connections(request.decode(body)?),
             Self::RemoveEmbeds { .. } | Self::VoiceMove(_) => ApiResponse::Done,
+            Self::Bootstrap { .. } => {
+                ApiResponse::Bootstrap(Box::new(super::bootstrap::Bundle::decode(body)?))
+            }
             Self::Me => ApiResponse::Me(Box::new(
                 serde_json::from_value(body).map_err(|e| ApiError::Decode(format!("me: {e}")))?,
             )),

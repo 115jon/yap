@@ -1,7 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 
 import { apiError, apiSuccess, getDB, requireAuth } from "@/lib/api-helpers";
-import { cacheFetch, CacheKey, CacheTTL } from "@/lib/cache";
 import { checkRateLimitDO, RATE_LIMITS } from "@/lib/rate-limit";
 import { ServiceError } from "@/lib/service-error";
 import { safeParse } from "@/lib/schema";
@@ -11,28 +10,17 @@ import {
   executeBroadcast,
   executeInvalidation,
 } from "@/services/service-helpers";
-import {
-  createServer,
-  listUserServers,
-  normalizeServerRecord,
-} from "@/services/server.service";
+import { fetchUserServers } from "@/services/boot-reads.service";
+import { createServer } from "@/services/server.service";
 
 // GET /api/servers — list servers the current user is a member of
-const GET = async ({ request, params: _params }: any) => {
+export const GET = async ({ request, params: _params }: any) => {
   const authResult = await requireAuth(request);
   if (authResult instanceof Response) return authResult;
   const { userId } = authResult;
 
-  const db = getDB();
-
   // Cache-aside: check KV first, then D1
-  const results = await cacheFetch(
-    CacheKey.userServers(userId),
-    CacheTTL.USER_SERVERS,
-    () => listUserServers(db, userId),
-  );
-
-  return apiSuccess(results.map(normalizeServerRecord));
+  return apiSuccess(await fetchUserServers(getDB(), userId));
 };
 
 // POST /api/servers — create a new server

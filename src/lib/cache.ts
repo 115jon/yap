@@ -26,6 +26,7 @@
 
 import { env } from "cloudflare:workers";
 import { clog } from "@/lib/console-logger";
+import { timedKv } from "@/server/timed-bindings";
 import { singleFlight } from "@/lib/single-flight";
 
 const log = clog("cache");
@@ -68,11 +69,36 @@ export const CacheKey = {
   invite: (code: string) => `${CACHE_VERSION}:invite:${code}`,
 } as const;
 
+// ── KV edge cache ───────────────────────────────────────────────────────
+
+/**
+ * KV `cacheTtl` (seconds; 60 is the minimum KV accepts): a value a read
+ * returned is reused for this long instead of asking the store again. The
+ * cost is staleness: a write or delete (invalidation below) reaches such a
+ * reader up to this much later.
+ */
+export const KV_EDGE_CACHE_SECONDS = 60;
+
+interface CacheReadOptions {
+  /** Let this read be reused for KV_EDGE_CACHE_SECONDS. */
+  edgeCache?: boolean;
+}
+
+/** The KV read options for a JSON get. */
+export function kvJsonReadOptions(options?: CacheReadOptions): {
+  type: "json";
+  cacheTtl?: number;
+} {
+  return options?.edgeCache
+    ? { type: "json", cacheTtl: KV_EDGE_CACHE_SECONDS }
+    : { type: "json" };
+}
+
 // ── KV accessor ─────────────────────────────────────────────────────────
 
 function getKV(): any {
   try {
-    return env.CACHE;
+    return timedKv(env.CACHE);
   } catch {
     // KV not available (e.g. local dev without --kv flag)
     return null;
@@ -85,12 +111,15 @@ function getKV(): any {
  * Read from KV cache. Returns parsed JSON or null on miss/error.
  * Designed to be non-blocking — cache failures never break the app.
  */
-export async function cacheGet<T>(key: string): Promise<T | null> {
+export async function cacheGet<T>(
+  key: string,
+  options?: CacheReadOptions,
+): Promise<T | null> {
   try {
     const kv = getKV();
     if (!kv) return null;
 
-    const value = await kv.get(key, { type: "json" });
+    const value = await kv.get(key, kvJsonReadOptions(options));
     return value as T | null;
   } catch (e) {
     log.warn(`GET error for key="${key}":`, e);
@@ -99,17 +128,33 @@ export async function cacheGet<T>(key: string): Promise<T | null> {
 }
 
 /**
+ * Read from KV cache, but let a failed read throw. For a value whose absence
+ * means "allowed" (a revocation marker): the caller must tell "not there"
+ * from "could not look". No KV binding at all is "not there": nothing could
+ * have been written either.
+ */
+export async function cacheGetStrict<T>(key: string): Promise<T | null> {
+  const kv = getKV();
+  if (!kv) return null;
+  const value = await kv.get(key, kvJsonReadOptions());
+  return value as T | null;
+}
+
+/**
  * Read up to 100 JSON values in one KV operation.
  * Missing keys are omitted from the returned map.
  */
-export async function cacheGetMany<T>(keys: string[]): Promise<Map<string, T>> {
+export async function cacheGetMany<T>(
+  keys: string[],
+  options?: CacheReadOptions,
+): Promise<Map<string, T>> {
   if (keys.length === 0) return new Map();
 
   try {
     const kv = getKV();
     if (!kv) return new Map();
 
-    const values = await kv.get(keys, { type: "json" });
+    const values = await kv.get(keys, kvJsonReadOptions(options));
     const result = new Map<string, T>();
     for (const key of keys) {
       const value = values.get(key);
@@ -180,6 +225,10 @@ export async function cacheDelMany(keys: string[]): Promise<void> {
  * @param key     - KV cache key
  * @param ttl     - TTL in seconds
  * @param fetcher - async function that fetches from D1
+ * @param options - `edgeCache: true` (default off) lets a read be reused for
+ *                  KV_EDGE_CACHE_SECONDS, so an invalidation can take up to
+ *                  that much longer to reach readers. Only
+ *                  for read-mostly entries nobody edits and re-reads.
  * @returns The cached or freshly-fetched data
  *
  * This is the primary interface — routes call this instead of raw KV ops.
@@ -199,13 +248,17 @@ export async function cacheFetch<T>(
   key: string,
   ttl: number,
   fetcher: () => Promise<T>,
+  options?: CacheReadOptions,
 ): Promise<T> {
-  const cached = await cacheGet<T>(key);
+  // Off unless the caller asks: entries users edit and re-read at once
+  // (servers, channels, members, soundboard) must see their own writes.
+  const cached = await cacheGet<T>(key, { edgeCache: options?.edgeCache });
   if (cached !== null) {
     return cached;
   }
 
   return singleFlight(cacheFetchFlights, key, async () => {
+    // Not from a reused read: this confirms the miss against the store.
     const cachedAgain = await cacheGet<T>(key);
     if (cachedAgain !== null) {
       return cachedAgain;

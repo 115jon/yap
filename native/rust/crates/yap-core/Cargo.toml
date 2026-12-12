@@ -8,6 +8,9 @@ description = "Yap client core: typed state store (pure reducer), effect runner,
 
 [dependencies]
 futures-util = { version = "0.3.34", optional = true }
+# Shrinks big photos before an attachment uploads (src/shrink.rs): decode
+# and JPEG/PNG encode only, the codecs the app already ships.
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"], optional = true }
 keyring = { workspace = true, optional = true }
 # Reads the Tauri app's localStorage (Chromium's LevelDB) once, to import
 # its theme and sound settings (src/tauri.rs). In memory only: no "fs"
@@ -40,6 +43,7 @@ rustls = ["runtime", "reqwest/rustls-no-provider"]
 # wasm32-unknown-unknown; CI's rust-shared job keeps it that way.
 runtime = [
     "dep:futures-util",
+    "dep:image",
     "dep:keyring",
     "dep:reqwest",
     "dep:tokio",
@@ -49,6 +53,10 @@ runtime = [
 # (src/install.rs), the in-app updater (src/update.rs) and the Tauri app's
 # replacement (src/tauri.rs). A phone app has none of these.
 desktop = ["runtime", "dep:rusty-leveldb", "dep:semver"]
+
+[[test]]
+name = "http2"
+required-features = ["runtime"]
 
 [[test]]
 name = "chunked"

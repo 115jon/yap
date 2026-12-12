@@ -9,6 +9,10 @@ import {
 } from "@/lib/api-helpers";
 import { cacheDel, CacheKey } from "@/lib/cache";
 import { logger } from "@/lib/logger";
+import {
+  revokeSessionId,
+  revokeUserSessions,
+} from "@/server/kova-session-cache";
 import { applyProfileThemeDefaults } from "@/lib/profile-customization";
 import { normalizeUsernameForStorage } from "@/lib/validations";
 import { checkRateLimitDO, RATE_LIMITS } from "@/lib/rate-limit";
@@ -23,6 +27,8 @@ type RalphAuthWebhook = {
   data?: {
     id?: string;
     userId?: string;
+    /** `session.revoked` / `session.deleted`: the session that ended. */
+    sessionId?: string;
     username?: string | null;
     name?: string | null;
     displayName?: string | null;
@@ -236,7 +242,18 @@ const POST = async ({ request }: any) => {
         .bind(userId)
         .run();
       await cacheDel(CacheKey.userProfile(userId));
+      // Their cached sessions (server/kova-session-cache) must not outlive
+      // the account.
+      await revokeUserSessions(userId);
       logger.info("User deleted from Ralph Auth webhook", { userId });
+      break;
+    }
+    // Not sent by Kova yet; ready for when it is. A session ended on Kova's
+    // side stops being served from the session cache.
+    case "session.revoked":
+    case "session.deleted": {
+      if (user.sessionId) await revokeSessionId(user.sessionId);
+      logger.info("Session revoked from Ralph Auth webhook", { userId });
       break;
     }
   }

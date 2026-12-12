@@ -1,16 +1,16 @@
 import { createFileRoute } from "@tanstack/react-router";
 
 import { apiError, apiSuccess, getDB, requireAuth } from "@/lib/api-helpers";
-import { cacheFetch, CacheKey, CacheTTL } from "@/lib/cache";
 import { PERMISSIONS } from "@/lib/permissions";
 import {
-  getVisibleChannels,
+  loadServerVisibility,
   requirePermission,
 } from "@/lib/require-permission";
 import { safeParse } from "@/lib/schema";
 import { ServiceError } from "@/lib/service-error";
 import { CreateChannelSchema } from "@/lib/validations";
-import { createChannel, listServerChannels } from "@/services/channel.service";
+import { fetchVisibleChannels } from "@/services/boot-reads.service";
+import { createChannel } from "@/services/channel.service";
 import {
   executeAuditLog,
   executeBroadcast,
@@ -18,7 +18,7 @@ import {
 } from "@/services/service-helpers";
 
 // GET /api/servers/:id/channels — list channels in a server
-const GET = async ({ request, params }: any) => {
+export const GET = async ({ request, params }: any) => {
   const authResult = await requireAuth(request);
   if (authResult instanceof Response) return authResult;
   const { userId } = authResult;
@@ -26,33 +26,17 @@ const GET = async ({ request, params }: any) => {
 
   const db = getDB();
 
-  // Verify membership
-  const member = await db
-    .prepare(`SELECT 1 FROM server_members WHERE server_id = ? AND user_id = ?`)
-    .bind(serverId, userId)
-    .first();
+  // Membership, roles and overrides in one D1 round trip.
+  const visibility = await loadServerVisibility(db, serverId, userId);
 
-  if (!member) {
+  if (!visibility.isMember) {
     return apiError("Not a member", 403);
   }
 
   // Cache-aside
-  const data = await cacheFetch(
-    CacheKey.serverChannels(serverId),
-    CacheTTL.SERVER_CHANNELS,
-    () => listServerChannels(db, serverId),
+  return apiSuccess(
+    await fetchVisibleChannels(db, serverId, userId, visibility),
   );
-
-  const visibleChannels = await getVisibleChannels(
-    serverId,
-    userId,
-    data.channels,
-  );
-
-  return apiSuccess({
-    categories: data.categories,
-    channels: visibleChannels,
-  });
 };
 
 // POST /api/servers/:id/channels — create a channel
