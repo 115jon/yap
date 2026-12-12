@@ -225,6 +225,28 @@ describe("realtime socket path", () => {
     gateway.disconnect();
   });
 
+  it("tries the gateway again after the backoff when the main path fails too", async () => {
+    const gateway = new RoomGateway();
+    connectGlobal(gateway);
+    await vi.advanceTimersByTimeAsync(0);
+    TestWebSocket.instances[0]!.failUpgrade();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(urls()).toEqual([
+      "ws://meet.test/api/rt/gateway",
+      "ws://meet.test/api/gateway",
+    ]);
+
+    // The main path fails before open as well (offline): no second
+    // immediate retry, and the window is closed.
+    TestWebSocket.instances[1]!.failUpgrade();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(TestWebSocket.instances).toHaveLength(2);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(urls()[2]).toBe("ws://meet.test/api/rt/gateway");
+    gateway.disconnect();
+  });
+
   it("stays on the main path for 5 minutes, then tries the gateway again", async () => {
     const gateway = new RoomGateway();
     connectGlobal(gateway);

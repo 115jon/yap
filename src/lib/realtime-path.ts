@@ -47,11 +47,18 @@ function isGatewayUrl(url: string): boolean {
  * A socket closed before it opened. True when it was a gateway socket that
  * failed in transport (see ABNORMAL_CLOSE): the fallback window opens, and
  * the caller connects again at once on a fresh ticket, which then takes the
- * main path. Anything else (an application close code, a main-path socket)
- * is false and keeps the ordinary backoff.
+ * main path. That is the one immediate retry; anything else keeps the
+ * ordinary backoff. A main-path socket failing the same way means the
+ * network is down, not the gateway, so the window closes again and the next
+ * attempt (after the backoff) tries the gateway. An application close code
+ * changes nothing.
  */
 export function realtimeFailedBeforeOpen(url: string, code: number): boolean {
-  if (code !== ABNORMAL_CLOSE || !isGatewayUrl(url)) return false;
+  if (code !== ABNORMAL_CLOSE) return false;
+  if (!isGatewayUrl(url)) {
+    mainPathUntil = 0;
+    return false;
+  }
   mainPathUntil = Date.now() + GATEWAY_FALLBACK_MS;
   log.warn("Realtime gateway unreachable, using the main path for a while");
   return true;
