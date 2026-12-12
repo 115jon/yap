@@ -73,6 +73,13 @@ nothing is carried, and a failure of the script only logs a warning, so neither
 fails the deploy. A rollback does not build and is not affected: each Worker
 version keeps the static files it was uploaded with.
 
+A rollback serves only the files the older version was uploaded with, so tabs
+opened on a newer build lose their lazy chunks; the client reloads once on a
+failed chunk load (`src/lib/chunk-reload.ts`) to pick up the rolled-back build.
+Every successful run registers its build, including runs that only update the
+Preview because production deploys are switched off, so such runs also use
+one of the 5 build slots.
+
 ## Kill switch
 
 Production steps run only when the repository variable `WEB_DEPLOY_ENABLED` is
