@@ -9,8 +9,17 @@ import {
   requireAuth,
 } from "@/lib/api-helpers";
 import { parseSearchParams } from "@/lib/message-search";
-import { getVisibleChannels } from "@/lib/require-permission";
+import {
+  getVisibleChannels,
+  parseServerVisibility,
+  serverVisibilityStatements,
+} from "@/lib/require-permission";
+import { postgresEnabled } from "@/server/postgres";
 import { searchMessages } from "@/services/message-search.service";
+import {
+  parseSearchGeneration,
+  searchGenerationStatement,
+} from "@/services/message-search-index.service";
 import { pgTextSearch } from "@/services/message-search-pg";
 
 // GET /api/servers/:id/search?q=&from=&mentions=&in=&has=&before=&after=&pinned=&sort=&limit=&offset=
@@ -24,11 +33,20 @@ export const GET = async ({ request, params }: any) => {
 
   const db = getDB();
 
-  const member = await db
-    .prepare(`SELECT 1 FROM server_members WHERE server_id = ? AND user_id = ?`)
-    .bind(serverId, userId)
-    .first();
-  if (!member) {
+  // One D1 round trip: membership, roles and overrides, the channel ids and,
+  // when Postgres search is on, the index generation.
+  const env = getEnv();
+  const readGeneration = postgresEnabled(env);
+  const visibilityReads = serverVisibilityStatements(db, serverId, userId);
+  const results = await db.batch([
+    ...visibilityReads,
+    db.prepare(`SELECT id FROM channels WHERE server_id = ?`).bind(serverId),
+    ...(readGeneration ? [searchGenerationStatement(db)] : []),
+  ]);
+  const visibility = parseServerVisibility(
+    results.slice(0, visibilityReads.length),
+  );
+  if (!visibility.isMember) {
     return apiError("Not a member", 403);
   }
 
@@ -37,20 +55,33 @@ export const GET = async ({ request, params }: any) => {
     return apiError(parsed.error, 400);
   }
 
-  const { results } = await db
-    .prepare(`SELECT id FROM channels WHERE server_id = ?`)
-    .bind(serverId)
-    .all();
-  const channels = ((results ?? []) as Array<{ id: unknown }>).map((row) => ({
-    id: String(row.id),
-  }));
-  const visible = await getVisibleChannels(serverId, userId, channels);
+  const channels = (
+    (results[visibilityReads.length]?.results ?? []) as Array<{ id: unknown }>
+  ).map((row) => ({ id: String(row.id) }));
+  const visible = await getVisibleChannels(
+    serverId,
+    userId,
+    channels,
+    visibility,
+    db,
+  );
+
+  // No generation row: the search reads (and fails on) it itself, then D1 answers.
+  let generation: string | undefined;
+  const generationResult = results[visibilityReads.length + 1];
+  if (readGeneration && generationResult) {
+    try {
+      generation = parseSearchGeneration(generationResult);
+    } catch {
+      generation = undefined;
+    }
+  }
 
   const result = await searchMessages(
     db,
     { serverId, channelIds: visible.map((channel) => channel.id) },
     parsed.query,
-    { textSearch: pgTextSearch(getEnv(), getDB(), waitUntil) },
+    { textSearch: pgTextSearch(env, db, waitUntil, generation) },
   );
 
   return apiSuccess(result);

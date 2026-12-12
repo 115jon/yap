@@ -192,12 +192,23 @@ export async function markSearchIndexDirtySafely(
   }
 }
 
+/** The generation read, for a caller that adds it to a batch of its own. */
+export function searchGenerationStatement(db: D1Database): D1PreparedStatement {
+  return db
+    .prepare("SELECT value FROM search_index_state WHERE key = ?")
+    .bind(GENERATION_KEY);
+}
+
+/** The generation from the batch result of `searchGenerationStatement`. */
+export function parseSearchGeneration(result: D1Result<unknown>): string {
+  const row = result.results?.[0] as { value: string } | undefined;
+  if (!row) throw new Error("search_index_state has no generation row");
+  return String(row.value);
+}
+
 /** The current generation in D1, uncached. Throws when there is none. */
 export async function readSearchGeneration(db: D1Database): Promise<string> {
-  const row = await db
-    .prepare("SELECT value FROM search_index_state WHERE key = ?")
-    .bind(GENERATION_KEY)
-    .first<{ value: string }>();
+  const row = await searchGenerationStatement(db).first<{ value: string }>();
   if (!row) throw new Error("search_index_state has no generation row");
   return String(row.value);
 }

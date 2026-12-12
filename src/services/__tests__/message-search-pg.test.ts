@@ -190,6 +190,18 @@ describe("pgTextSearch", () => {
     expect(pg.factory).not.toHaveBeenCalled();
   });
 
+  it("uses the generation it is given and never reads D1", async () => {
+    const pg = installFakePostgres(() => [
+      { ready: true, id: null, revision: null, total: null },
+    ]);
+    const d1 = fakeSearchD1({ state: { generation: "2" } });
+
+    await pgTextSearch(on(pg), d1.db, undefined, "5")(request());
+
+    expect(pg.statements[0]?.values[0]).toBe("5");
+    expect(d1.calls).toHaveLength(0);
+  });
+
   it("reads the D1 generation once per 15 s", async () => {
     vi.useFakeTimers();
     const pg = installFakePostgres(() => [

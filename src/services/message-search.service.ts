@@ -11,8 +11,8 @@
  * Optionally a text search source (the Postgres index,
  * services/message-search-pg.ts) answers plain text queries instead: text,
  * channels, authors, a date window and a sort, nothing else. The source
- * matches, ranks and pages; D1 only hydrates that page (the rows, the channel
- * scope and server join, attachments), and drops a row whose revision differs
+ * matches, ranks and pages; D1 only hydrates that page (the rows with their attachments, the
+ * channel scope and server join), and drops a row whose revision differs
  * from the one the source matched, because the message was edited since and
  * the source matched its old text. Any other query, or a source that has no
  * answer or fails, runs the substring match above unchanged.
@@ -122,50 +122,38 @@ const MESSAGE_SELECT = `SELECT m.id, m.channel_id, m.author_id, m.content, m.cre
               u.username AS author_username, u.display_name AS author_display_name,
               u.avatar_url AS author_avatar_url, u.avatar_display AS author_avatar_display,
               u.display_name_style AS author_display_name_style,
-              c.name AS channel_name`;
+              c.name AS channel_name,
+              (SELECT json_group_array(json_object(
+                        'id', a.id, 'filename', a.filename,
+                        'content_type', a.content_type, 'size_bytes', a.size_bytes))
+                 FROM (SELECT id, filename, content_type, size_bytes
+                         FROM attachments
+                        WHERE message_id = m.id
+                        ORDER BY created_at ASC) a) AS attachments_json`;
 
-async function loadAttachments(
-  db: D1Database,
-  ids: string[],
-): Promise<Map<string, SearchResultAttachment[]>> {
-  const attachmentsByMessage = new Map<string, SearchResultAttachment[]>();
-  if (ids.length === 0) return attachmentsByMessage;
-  const { results: attachmentRows } = await db
-    .prepare(
-      `SELECT id, message_id, filename, content_type, size_bytes
-       FROM attachments
-       WHERE message_id IN (SELECT value FROM json_each(?))
-       ORDER BY created_at ASC`,
-    )
-    .bind(JSON.stringify(ids))
-    .all();
-  for (const row of (attachmentRows ?? []) as Record<string, unknown>[]) {
-    const messageId = String(row.message_id);
-    const list = attachmentsByMessage.get(messageId) ?? [];
-    list.push({
-      id: String(row.id),
-      filename: String(row.filename ?? "file"),
-      content_type: str(row.content_type),
-      size_bytes: Number(row.size_bytes ?? 0),
-    });
-    attachmentsByMessage.set(messageId, list);
+/** The attachments column of a message row: a JSON array, oldest first. */
+function parseAttachments(raw: unknown): SearchResultAttachment[] {
+  if (typeof raw !== "string" || raw === "" || raw === "[]") return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return [];
   }
-  return attachmentsByMessage;
+  if (!Array.isArray(parsed)) return [];
+  return parsed.map((entry: Record<string, unknown>) => ({
+    id: String(entry.id),
+    filename: String(entry.filename ?? "file"),
+    content_type: str(entry.content_type),
+    size_bytes: Number(entry.size_bytes ?? 0),
+  }));
 }
 
-async function buildMessages(
-  db: D1Database,
-  rows: Record<string, unknown>[],
-): Promise<SearchResultMessage[]> {
-  const attachmentsByMessage = await loadAttachments(
-    db,
-    rows.map((r) => String(r.id)),
-  );
+function buildMessages(rows: Record<string, unknown>[]): SearchResultMessage[] {
   return rows.map((row) => {
-    const id = String(row.id);
     const authorId = String(row.author_id);
     return {
-      id,
+      id: String(row.id),
       channel_id: String(row.channel_id),
       channel_name: str(row.channel_name),
       author_id: authorId,
@@ -181,7 +169,7 @@ async function buildMessages(
       is_pinned: !!row.is_pinned,
       created_at: String(row.created_at),
       updated_at: str(row.updated_at),
-      attachments: attachmentsByMessage.get(id) ?? [],
+      attachments: parseAttachments(row.attachments_json),
       embed_count: countEmbeds(row.embeds),
     };
   });
@@ -233,7 +221,7 @@ async function hydrateTextSearchPage(
         (a, b) =>
           (position.get(String(a.id)) ?? 0) - (position.get(String(b.id)) ?? 0),
       );
-    messages = await buildMessages(db, rows);
+    messages = buildMessages(rows);
   }
   return {
     messages,
@@ -329,33 +317,32 @@ export async function searchMessages(
     orderBinds.push(query.text, terms[0]);
   }
 
-  const { results } = await db
-    .prepare(
-      `${MESSAGE_SELECT}
+  // The page and the total of all matches, in one round trip.
+  const [pageResult, countResult] = await db.batch([
+    db
+      .prepare(
+        `${MESSAGE_SELECT}
        FROM messages m
        ${join}
        LEFT JOIN users u ON u.id = m.author_id
        WHERE ${whereSql}
        ORDER BY ${orderSql}
        LIMIT ? OFFSET ?`,
-    )
-    .bind(...joinBinds, ...binds, ...orderBinds, query.limit, query.offset)
-    .all();
-
-  const countRow = (await db
-    .prepare(
-      `SELECT COUNT(*) AS total
+      )
+      .bind(...joinBinds, ...binds, ...orderBinds, query.limit, query.offset),
+    db
+      .prepare(
+        `SELECT COUNT(*) AS total
        FROM messages m
        ${join}
        WHERE ${whereSql}`,
-    )
-    .bind(...joinBinds, ...binds)
-    .first()) as { total: number } | null;
-
-  const messages = await buildMessages(
-    db,
-    (results ?? []) as Record<string, unknown>[],
+      )
+      .bind(...joinBinds, ...binds),
+  ]);
+  const messages = buildMessages(
+    (pageResult?.results ?? []) as Record<string, unknown>[],
   );
+  const countRow = countResult?.results?.[0] as { total: number } | undefined;
 
   const total = Number(countRow?.total ?? 0);
   return {

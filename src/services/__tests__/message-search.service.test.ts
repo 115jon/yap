@@ -55,21 +55,20 @@ describe("searchMessages", () => {
           author_avatar_display: null,
           author_display_name_style: null,
           channel_name: "general",
+          attachments_json: JSON.stringify([
+            {
+              id: "a1",
+              filename: "shot.png",
+              content_type: "image/png",
+              size_bytes: 1200,
+            },
+            { id: "a2", filename: null, content_type: null, size_bytes: null },
+          ]),
         },
+        { ...hydrationRow("m2", 0), attachments_json: "[]" },
       ],
     });
-    db.mockQuery(/SELECT COUNT/, { total: 30 });
-    db.mockQuery("FROM attachments", {
-      results: [
-        {
-          id: "a1",
-          message_id: "m1",
-          filename: "shot.png",
-          content_type: "image/png",
-          size_bytes: 1200,
-        },
-      ],
-    });
+    db.mockQuery(/SELECT COUNT/, { results: [{ total: 30 }] });
 
     const result = await searchMessages(
       db as never,
@@ -85,8 +84,31 @@ describe("searchMessages", () => {
       is_pinned: true,
       embed_count: 1,
       author: { username: "ada", display_name: "Ada" },
-      attachments: [{ id: "a1", content_type: "image/png" }],
     });
+    // Oldest first; a missing filename reads "file", a missing size 0.
+    expect(result.messages[0]?.attachments).toEqual([
+      {
+        id: "a1",
+        filename: "shot.png",
+        content_type: "image/png",
+        size_bytes: 1200,
+      },
+      { id: "a2", filename: "file", content_type: null, size_bytes: 0 },
+    ]);
+    expect(result.messages[1]?.attachments).toEqual([]);
+  });
+
+  it("reads the page, the total and the attachments in one round trip", async () => {
+    await searchMessages(db as never, scope, query({ text: "hello" }));
+    expect(db.batches).toEqual([2]);
+    // No query outside the batch, and none for attachments of its own.
+    expect(db.calls).toHaveLength(2);
+    expect(db.calls.every((call) => call.method === "run")).toBe(true);
+    expect(db.getCalls("FROM attachments")).toHaveLength(1);
+    expect(db.getCalls("json_group_array")[0]!.sql).toContain(
+      "ORDER BY created_at ASC",
+    );
+    expect(db.getCalls("SELECT COUNT")[0]!.sql).not.toContain("attachments");
   });
 
   it("returns nothing without touching D1 when no channel is visible", async () => {
@@ -279,7 +301,7 @@ describe("searchMessages with a text search source", () => {
     expect(read?.sql).toContain(
       "m.channel_id IN (SELECT value FROM json_each(?))",
     );
-    expect(read?.sql).not.toContain("ORDER BY");
+    expect(read?.sql).not.toMatch(/ORDER BY m\./);
     expect(read?.sql).not.toContain("LIMIT");
     expect(read?.sql).not.toContain("instr(lower(m.content)");
     expect(read?.bindings).toEqual([
@@ -288,6 +310,9 @@ describe("searchMessages with a text search source", () => {
       JSON.stringify(["m9", "m2"]),
     ]);
     expect(db.calls.some((call) => call.sql.includes("COUNT"))).toBe(false);
+    // The hydration is the only D1 query: no batch, no attachments query.
+    expect(db.calls).toHaveLength(1);
+    expect(db.batches).toEqual([]);
   });
 
   it("drops a hit whose revision differs: an edited message is not found by its old text", async () => {
@@ -386,17 +411,19 @@ describe("searchMessages with a text search source", () => {
     expect(db.calls).toHaveLength(0);
   });
 
-  it("loads attachments for the hydrated page only", async () => {
-    db.mockQuery(HYDRATE, { results: [hydrationRow("m1", 1)] });
-    db.mockQuery("FROM attachments", {
+  it("reads the attachments of the hydrated page in the same query", async () => {
+    db.mockQuery(HYDRATE, {
       results: [
-        {
-          id: "a1",
-          message_id: "m1",
-          filename: "x.png",
-          content_type: "image/png",
-          size_bytes: 3,
-        },
+        hydrationRow("m1", 1, {
+          attachments_json: JSON.stringify([
+            {
+              id: "a1",
+              filename: "x.png",
+              content_type: "image/png",
+              size_bytes: 3,
+            },
+          ]),
+        }),
       ],
     });
     const result = await searchMessages(
@@ -405,7 +432,11 @@ describe("searchMessages with a text search source", () => {
       query({ text: "token" }),
       { textSearch: source({ hits: [{ id: "m1", revision: 1 }], total: 1 }) },
     );
-    expect(result.messages[0]?.attachments).toHaveLength(1);
+    expect(result.messages[0]?.attachments).toEqual([
+      { id: "a1", filename: "x.png", content_type: "image/png", size_bytes: 3 },
+    ]);
+    expect(db.calls).toHaveLength(1);
+    expect(db.getCalls("json_group_array")).toHaveLength(1);
   });
 
   describe("queries the source cannot answer", () => {
@@ -509,7 +540,7 @@ describe("searchMessages with a text search source", () => {
     const real = failing.prepare.bind(failing);
     let first = true;
     failing.prepare = ((sql: string) => {
-      if (first && sql.includes(HYDRATE) && !sql.includes("ORDER BY")) {
+      if (first && sql.includes(HYDRATE)) {
         first = false;
         throw new Error("d1 down");
       }
