@@ -112,6 +112,14 @@ const postgresEnabledFlag = Config.String("POSTGRES_ENABLED").pipe(
   Config.withDefault("true"),
 );
 
+/**
+ * Prod verifies app tokens that are Kova JWTs in the Worker instead of with
+ * a get-session call. Only "1" turns it on; other stages leave it unset.
+ */
+const kovaJwtVerifyFlag = Config.String("KOVA_JWT_VERIFY").pipe(
+  Config.withDefault("1"),
+);
+
 /** Stages that bind the shared Postgres Hyperdrive config. */
 const POSTGRES_STAGES: readonly string[] = [PROD_STAGE, MOBILE_DEV_STAGE];
 
@@ -127,6 +135,7 @@ export const YapWorker = (data: Data) =>
     const secrets = yield* presentSecrets.pipe(Effect.orDie);
     const region = yield* placementRegion.pipe(Effect.orDie);
     const postgresEnabled = yield* postgresEnabledFlag.pipe(Effect.orDie);
+    const kovaJwtVerify = yield* kovaJwtVerifyFlag.pipe(Effect.orDie);
     const pg = POSTGRES_STAGES.includes(stage)
       ? yield* Cloudflare.Hyperdrive.Connection.ref("PostgresFresh", {
           stack: POSTGRES_STACK,
@@ -144,6 +153,7 @@ export const YapWorker = (data: Data) =>
         BUCKET: data.bucket,
         BACKGROUND_TASKS: data.backgroundTasks,
         POSTGRES_ENABLED: postgresEnabled,
+        ...(stage === PROD_STAGE ? { KOVA_JWT_VERIFY: kovaJwtVerify } : {}),
         ...(pg ? { PG: pg } : {}),
         // Binding names and classes match wrangler.toml, which is what lets
         // adoption reuse the live namespaces.
