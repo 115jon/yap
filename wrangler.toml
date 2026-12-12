@@ -49,6 +49,9 @@ REALTIME_ALLOWED_ORIGINS = "https://yap.115jon.com,http://localhost:5173"
 # it in .dev.vars) and a real database behind the placeholder binding below;
 # without it local dev never connects.
 POSTGRES_ENABLED = "true"
+# App tokens that are Kova JWTs are verified in the Worker instead of with a
+# get-session call. Only "1" turns it on; anything else keeps get-session.
+KOVA_JWT_VERIFY = "1"
 
 # ── Durable Objects ──────────────────────────────────────────────────────
 
