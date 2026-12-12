@@ -54,6 +54,16 @@ fetched a second time when the import runs.
 What it costs: a lobby visitor downloads about 365 KB gzip beyond the lobby after load; a sign-in
 visitor about 520 KB (the chat shell). Both after the page is interactive, at idle priority.
 
+### Preload headers
+
+TanStack Start already renders each matched route's chunks as `<link rel="modulepreload">` in the
+HTML, from the build manifest. The `/chat` route also sends the same list as a `Link` response
+header (`src/server/route-preloads.ts`, set with the route's `headers` option), plus the stylesheet,
+so the edge can use it as an early hint and the downloads start before the HTML head is parsed. The
+list is the manifest's: the route chunks and their static imports, never `import()`ed chunks. It is
+capped at 4 KB (`src/server/preload-link.ts`). Only `/chat` and the routes under it set it, and a
+signed-out visit is redirected before any header is built, so public pages never carry it.
+
 ### Trade-offs
 
 - A lobby visitor who joins before the prefetch finished (or on Data Saver) waits for the call stack

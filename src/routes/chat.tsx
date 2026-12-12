@@ -2,6 +2,7 @@ import { ChatLayout } from "@/components/chat/ChatLayout";
 import { SplashScreen } from "@/components/SplashScreen";
 import { getStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
 import { primeMediaGrant } from "@/lib/media-grant";
+import { routePreloadHeaders } from "@/server/route-preloads";
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { createServerFn } from "@tanstack/react-start";
 
@@ -61,6 +62,10 @@ export const Route = createFileRoute("/chat")({
     }
     return { userId: result.userId };
   },
+  // The chunks the HTML preloads for this route, also as a `Link` header so
+  // the edge can send them as an early hint. Set here, on the parent, it
+  // covers /chat and every route under it, and never a redirected sign-in.
+  headers: ({ matches }) => routePreloadHeaders(matches.map((m) => m.routeId)),
   head: () => ({
     meta: [
       { title: "Chat — Yap" },
