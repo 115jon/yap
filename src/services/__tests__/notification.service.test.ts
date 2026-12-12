@@ -1,9 +1,14 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { createMockD1 } from "../../lib/__tests__/mock-d1";
 import {
+  buildNotificationList,
   clearNotifications,
   listNotifications,
   markNotificationsRead,
+  notificationChannels,
+  notificationsPageStatement,
+  parseUnreadByChannel,
+  unreadByChannelStatement,
 } from "../notification.service";
 
 // ─── Fixtures ────────────────────────────────────────────────────────────────
@@ -323,5 +328,90 @@ describe("clearNotifications", () => {
       USER_ID,
       clearedAt,
     ]);
+  });
+});
+
+// --- The statements and the parse behind listNotifications ------------------
+
+describe("the notification statements and parse (for a caller's own batch)", () => {
+  const byChannel = [
+    { channel_id: "chan_1", unread: 2 },
+    { channel_id: "chan_private", unread: 3 },
+    { channel_id: "", unread: 1 },
+    { channel_id: null, unread: 4 },
+  ];
+
+  it("names each channel with a notification, leaving out a missing or empty one", () => {
+    expect(notificationChannels(byChannel)).toEqual(["chan_1", "chan_private"]);
+    expect(notificationChannels([])).toEqual([]);
+  });
+
+  it("reads the per-channel counts from a result, none from a missing one", () => {
+    expect(parseUnreadByChannel({ results: byChannel } as never)).toEqual(
+      byChannel,
+    );
+    expect(parseUnreadByChannel(undefined)).toEqual([]);
+  });
+
+  it("counts a notification in no channel, and only the channels in `visible`", () => {
+    const list = buildNotificationList(byChannel, new Set(["chan_1"]), {
+      results: [notifRow()],
+    } as never);
+
+    // chan_1 (2), the empty-string channel (1) and the null one (4) count;
+    // chan_private (3) does not.
+    expect(list.unread_count).toBe(2 + 1 + 4);
+    expect(list.notifications).toHaveLength(1);
+    expect(list.notifications[0]).toMatchObject({
+      id: "notif_1",
+      is_read: false,
+      from_user: { username: "alice" },
+    });
+  });
+
+  it("answers an empty list from a missing page", () => {
+    expect(buildNotificationList([], new Set(), undefined)).toEqual({
+      notifications: [],
+      unread_count: 0,
+    });
+  });
+
+  it("binds the page to the visible channels and the capped limit", async () => {
+    const db = createMockD1();
+    const PAGE = /FROM notifications n\s+LEFT JOIN users/;
+    db.mockQuery(PAGE, { results: [] });
+
+    await notificationsPageStatement(
+      db as never,
+      USER_ID,
+      { limit: 500, unreadOnly: true },
+      new Set(["chan_1", "dm_1"]),
+    ).all();
+
+    const [call] = db.getCalls(PAGE);
+    expect(call.sql).toContain("n.is_read = 0");
+    expect(call.bindings).toEqual([
+      USER_ID,
+      USER_ID,
+      USER_ID,
+      JSON.stringify(["chan_1", "dm_1"]),
+      100,
+    ]);
+  });
+
+  it("counts only unread notifications per channel for the unread list", async () => {
+    const db = createMockD1();
+
+    await unreadByChannelStatement(db as never, USER_ID, {
+      unreadOnly: true,
+    }).all();
+    await unreadByChannelStatement(db as never, USER_ID, {
+      unreadOnly: false,
+    }).all();
+
+    const [unread, all] = db.getCalls(/GROUP BY n\.channel_id/);
+    expect(unread.sql).toContain("AND n.is_read = 0");
+    expect(all.sql).not.toContain("AND n.is_read = 0");
+    expect(unread.bindings).toEqual([USER_ID, USER_ID, USER_ID]);
   });
 });
