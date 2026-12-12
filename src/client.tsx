@@ -1,3 +1,4 @@
+import { markBooted } from "@/lib/boot-watchdog";
 import { afterLoadIdle } from "@/lib/idle";
 
 async function bootstrap() {
@@ -18,6 +19,8 @@ async function bootstrap() {
     import("react-dom/client"),
   ]);
 
+  // The entry and the chunks hydration needs loaded: tell the boot watchdog.
+  markBooted();
   hydrateRoot(document, <StartClient />);
 
   // Once the page has loaded and the browser is idle, download (not run) the
