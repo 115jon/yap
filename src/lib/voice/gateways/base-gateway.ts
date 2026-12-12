@@ -6,6 +6,10 @@ import {
   RealtimeSocket,
   type SocketTicket,
 } from "@/lib/realtime-socket";
+import {
+  noteRealtimeOpened,
+  realtimeFailedBeforeOpen,
+} from "@/lib/realtime-path";
 import type { ClientMessage, ServerMessage } from "@/lib/types";
 import { markVoice } from "../latency-marks";
 
@@ -55,11 +59,14 @@ export abstract class BaseGateway<
         ticketReady: (ticket) => this.onTicket(ticket),
         ticketFailed: (error) => this.onTicketFailed(error),
         authFailed: () => this.emit("auth-failed", undefined as never),
-        opened: () => {
+        opened: (ticket) => {
+          noteRealtimeOpened(ticket.url);
           this.log.info("WebSocket connected, waiting for Hello");
           markVoice(`${this.label}:ws-open`);
           this.emit("connected", undefined as never);
         },
+        failedBeforeOpen: (ticket, { code }) =>
+          realtimeFailedBeforeOpen(ticket.url, code),
         frame: (frame) => this.onFrame(frame),
         message: (msg) => {
           this.emit("message", msg as unknown as EventMap["message"]);

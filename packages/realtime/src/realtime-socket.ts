@@ -145,7 +145,18 @@ export interface RealtimeSocketHooks<
   ticketFailed?(error: unknown): void;
   /** Ticket refused too often: the session is gone. Retries stop or slow. */
   authFailed?(): void;
-  opened?(): void;
+  /** The socket opened (the upgrade succeeded), with the ticket it used. */
+  opened?(ticket: T): void;
+  /**
+   * A socket closed before it opened, with a close the lifecycle did not
+   * classify (not a give-up). Return true to try again at once on a fresh
+   * ticket, skipping the backoff (the gateway picks another path then).
+   * Never called for a socket that opened.
+   */
+  failedBeforeOpen?(
+    ticket: T,
+    close: { readonly code: number; readonly reason: string },
+  ): boolean;
   /** Every well-formed frame, before payload decoding (replay cursors). */
   frame?(frame: GatewayFrame): void;
   /** Every frame that decoded. Hello has already started the heartbeat. */
@@ -259,6 +270,10 @@ export class RealtimeSocket<
   private cancelDeadline: (() => void) | null = null;
   /** Hello arrived on the current socket and markReady() has not followed. */
   private awaitingIdentify = false;
+  /** The current socket's upgrade succeeded (onopen fired). */
+  private socketOpened = false;
+  /** The ticket the current socket was opened with. */
+  private socketTicket: T | null = null;
 
   private readonly log: ScopedLogger;
   private readonly heartbeat: HeartbeatManager;
@@ -561,13 +576,16 @@ export class RealtimeSocket<
       return;
     }
     this.phase = { kind: "socket", attempt, socket };
+    this.socketTicket = ticket;
+    this.socketOpened = false;
     this.socketDeadline(socket, "open");
 
     socket.onopen = () => {
       if (!this.owns(socket)) return;
+      this.socketOpened = true;
       this.socketDeadline(socket, "hello");
       this.log.info("Connected");
-      this.hooks.opened?.();
+      this.hooks.opened?.(ticket);
       this.reachability.reachable();
     };
     socket.onmessage = (event) => {
@@ -753,6 +771,7 @@ export class RealtimeSocket<
     this.heartbeat.stop();
     this.clearProbe();
     this.ready = false;
+    const failedTicket = this.socketOpened ? null : this.socketTicket;
 
     const giveUp = giveUpReason(code, reason);
     if (giveUp) {
@@ -767,9 +786,14 @@ export class RealtimeSocket<
     }
 
     this.log.warn(`Connection lost (code=${code}, reason=${reason})`);
+    const retryNow =
+      failedTicket !== null &&
+      this.hooks.failedBeforeOpen?.(failedTicket, { code, reason }) === true;
     const closed: Phase = { kind: "idle" };
     this.phase = closed;
     this.hooks.closed?.({ code, reason, next: "retry" });
-    if (this.phase === closed) this.scheduleRetry();
+    if (this.phase !== closed) return;
+    if (retryNow) this.beginAttempt();
+    else this.scheduleRetry();
   }
 }

@@ -19,6 +19,7 @@ import {
   takeRoomSocketTicket,
   type MediaBootstrap,
 } from "@/lib/voice/voice-admission-client";
+import { realtimePath } from "@/lib/realtime-path";
 import { markVoice } from "@/lib/voice/latency-marks";
 import type { SharedSpatialAudioState } from "@/lib/voice/spatial-audio";
 import { BaseGateway, type BaseGatewayEvents } from "./base-gateway";
@@ -137,7 +138,7 @@ export class RoomGateway extends BaseGateway<
         ? "/api/gateway"
         : `/api/channels/${options.roomSlug}/ws?v=1`;
     return {
-      url: options.wsUrlGenerator(path),
+      url: options.wsUrlGenerator(realtimePath(path)),
       protocols: bundle.protocols,
       ...("mediaBootstrap" in bundle && bundle.mediaBootstrap
         ? { mediaBootstrap: bundle.mediaBootstrap }

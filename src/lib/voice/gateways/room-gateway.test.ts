@@ -188,7 +188,7 @@ describe("RoomGateway", () => {
     expect(mocks.takeRoomSocketTicket).toHaveBeenCalledTimes(2);
     expect(TestWebSocket.instances).toHaveLength(1);
     expect(TestWebSocket.instances[0]?.url).toBe(
-      "ws://meet.test/api/channels/voice-second/ws?v=1",
+      "ws://meet.test/api/rt/channels/voice-second/ws?v=1",
     );
     gateway.disconnect();
   });
