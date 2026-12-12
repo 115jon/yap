@@ -104,3 +104,19 @@ describe("ticket audiences", () => {
     expect(response.status).toBe(401);
   });
 });
+
+describe("room socket upgrade timing", () => {
+  it("stamps the 101 with the object's boot: cold once, warm after", async () => {
+    const roomSlug = crypto.randomUUID();
+    const first = await upgrade("room", await admission("room", roomSlug));
+    const second = await upgrade("room", await admission("room", roomSlug));
+
+    expect(first.status).toBe(101);
+    expect(first.headers.get("Server-Timing")).toMatch(
+      /^boot;dur=\d+(\.\d+)?;desc="cold"$/,
+    );
+    expect(second.status).toBe(101);
+    expect(second.headers.get("Server-Timing")).toBe('boot;dur=0;desc="warm"');
+    closeSockets([first, second]);
+  });
+});

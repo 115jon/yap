@@ -42,6 +42,13 @@ const handlePartyTracksProxyRequest = vi.hoisted(() =>
   vi.fn(async () => Response.json({ proxied: true })),
 );
 
+const noteIsolateRequest = vi.hoisted(() => vi.fn());
+
+vi.mock("@/server/isolate", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/isolate")>()),
+  noteIsolateRequest,
+}));
+
 vi.mock("@tanstack/react-start/server", () => ({
   createStartHandler: vi.fn(() => tanStackHandler),
   defaultStreamHandler: vi.fn(),
@@ -173,6 +180,26 @@ describe("custom server soundboard media rate limiting", () => {
       BUCKET: env.BUCKET,
       MEETING_ROOM: env.MEETING_ROOM,
     });
+  });
+
+  it("counts Queue and scheduled invocations toward the isolate's warmth", async () => {
+    noteIsolateRequest.mockClear();
+    const env = { DB: {} } as Parameters<typeof server.scheduled>[1];
+    const ctx = { waitUntil: vi.fn() } as unknown as ExecutionContext;
+
+    await server.queue(
+      { queue: "q", messages: [] } as unknown as MessageBatch<unknown>,
+      env,
+      ctx,
+    );
+    expect(noteIsolateRequest).toHaveBeenCalledTimes(1);
+
+    await server.scheduled(
+      { cron: "0 */6 * * *" } as ScheduledController,
+      env,
+      ctx,
+    );
+    expect(noteIsolateRequest).toHaveBeenCalledTimes(2);
   });
 
   it("runs maintenance jobs, not the catalog, on the 6-hour cron", async () => {

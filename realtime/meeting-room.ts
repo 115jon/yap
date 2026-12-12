@@ -105,6 +105,7 @@ import {
   isAccessChangingEvent,
   ServerAccessCache,
 } from "./access-cache";
+import { bootTimingEntry, type BootTimingState } from "./boot-timing";
 import { initRealtimeTicketNonces } from "./realtime-admission";
 import { MAX_SESSION_SECONDS, sessionSeconds } from "../src/lib/user-stats";
 import { isTimeZone, TIME_ZONE_HEADER } from "../src/lib/request-time-zone";
@@ -624,6 +625,13 @@ export class MeetingRoom extends DurableObject<Env> {
   /** Global: when each channel's roster was last pulled (success or not). */
   private voiceRosterPullAttempts = new Map<string, number>();
 
+  /** The constructor's restore, reported on the first socket since the wake. */
+  private boot: BootTimingState = {
+    bootMs: 0,
+    restoredFromHibernation: false,
+    reported: false,
+  };
+
   constructor(
     public ctx: DurableObjectState<{}>,
     public env: Env,
@@ -714,7 +722,10 @@ export class MeetingRoom extends DurableObject<Env> {
       }
     }
 
+    this.boot.restoredFromHibernation = this.sessions.size > 0;
+
     // Restore voice channel members from storage (async, blockConcurrencyWhile)
+    const bootStartedAt = performance.now();
     this.ctx.blockConcurrencyWhile(async () => {
       // Restore roomSlug (survives hibernation)
       const storedSlug = (await this.ctx.storage.get("roomSlug")) as
@@ -957,12 +968,18 @@ export class MeetingRoom extends DurableObject<Env> {
       ) {
         this.ctx.waitUntil(this.scheduleAlarm());
       }
+      this.boot.bootMs = performance.now() - bootStartedAt;
     });
 
     // Schedule prune alarm if there are live sessions
     if (this.sessions.size > 0 || this.pendingCalls.size > 0) {
       this.ctx.waitUntil(this.scheduleAlarm());
     }
+  }
+
+  /** `Server-Timing` entry for an upgrade (see `bootTimingEntry`). */
+  private bootTiming(): string {
+    return bootTimingEntry(this.boot);
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -1020,7 +1037,7 @@ export class MeetingRoom extends DurableObject<Env> {
       const stampedTimeZone = request.headers.get(TIME_ZONE_HEADER);
       const timeZone = isTimeZone(stampedTimeZone) ? stampedTimeZone : null;
       log.info(`New connection, gateway_version=${gatewayVersion}`);
-      return acceptSocket(
+      const { response } = acceptSocket(
         this.ctx,
         {
           admission: {
@@ -1035,7 +1052,9 @@ export class MeetingRoom extends DurableObject<Env> {
           },
         },
         gatewayVersion,
-      ).response;
+      );
+      response.headers.set("Server-Timing", this.bootTiming());
+      return response;
     }
 
     // Internal broadcast endpoint — called by REST API routes after persisting to D1

@@ -238,18 +238,28 @@ export function timed<A, E, R>(
 }
 
 /** The header to send: the route's own entries first, then ours. */
-function mergedHeader(response: Response, timing: TimingCollector): string {
-  const own = response.headers.get("Server-Timing");
-  // Nothing of the route's, or only what an earlier stamp wrote: replace it.
-  if (!own || stamped.get(response) === own) return timing.header();
+function mergedHeader(
+  response: Response,
+  timing: TimingCollector,
+): { value: string; own: string | null } {
+  const current = response.headers.get("Server-Timing");
+  const prior = stamped.get(response);
+  // What an earlier stamp wrote is ours, not the route's: go back to the
+  // entries the route wrote under it (the route is stamped by `runRoute`,
+  // then again by the Worker entry with the whole request's numbers).
+  const own = prior && prior.value === current ? prior.own : current;
+  if (!own) return { value: timing.header(), own: null };
   // A route that timed itself (admission, media) keeps its entries, its
   // `total` and its place at the front; ours add kova, d1 and so on.
   const ours = timing.header({ total: !/(^|,\s*)total;/.test(own) });
-  return ours ? `${own}, ${ours}` : own;
+  return { value: ours ? `${own}, ${ours}` : own, own };
 }
 
-/** What each stamped response was given, to tell it from a route's own. */
-const stamped = new WeakMap<Response, string>();
+/**
+ * What each stamped response was given, with the route's own entries under
+ * it, to tell a stamp from a route's header and to stamp again.
+ */
+const stamped = new WeakMap<Response, { value: string; own: string | null }>();
 
 /**
  * `response` with the request's `Server-Timing` header, after any entries
@@ -260,15 +270,15 @@ export function withServerTiming(
   response: Response,
   timing: TimingCollector,
 ): Response {
-  const value = mergedHeader(response, timing);
+  const merged = mergedHeader(response, timing);
   try {
-    response.headers.set("Server-Timing", value);
-    stamped.set(response, value);
+    response.headers.set("Server-Timing", merged.value);
+    stamped.set(response, merged);
     return response;
   } catch {
     const copy = new Response(response.body, response);
-    copy.headers.set("Server-Timing", value);
-    stamped.set(copy, value);
+    copy.headers.set("Server-Timing", merged.value);
+    stamped.set(copy, merged);
     return copy;
   }
 }
