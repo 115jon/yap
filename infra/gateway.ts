@@ -8,10 +8,17 @@ import {
   COMPATIBILITY,
   OBSERVABILITY,
   REALTIME_ALLOWED_ORIGINS,
-  type YapWorker,
 } from "./worker.ts";
 
-type Web = Effect.Success<ReturnType<typeof YapWorker>>["web"];
+/** The gateway has a stack of its own (gateway.run.ts), with one stage. */
+export const GATEWAY_STACK = "YapGateway";
+export const GATEWAY_STAGE = "prod";
+
+/**
+ * The production app Worker, whose Durable Objects the gateway binds by
+ * script name. It is deployed outside this stack, so it is named here.
+ */
+export const PROD_APP_WORKER = "ralph-meet";
 
 /**
  * The realtime gateway: a small Worker (gateway/worker.ts) that takes the
@@ -27,11 +34,14 @@ type Web = Effect.Success<ReturnType<typeof YapWorker>>["web"];
  * stage without a custom domain has no origin for the route, so it gets no
  * gateway.
  *
+ * It is its own stack so that one state owns it: the app stack never
+ * creates a second gateway.
+ *
  * `REALTIME_TICKET_SECRET` must be set in the deploy environment for every
  * stage that gets a gateway, and be the same value as the Yap Worker's, since
  * the gateway checks the tickets the Yap Worker issues.
  */
-export const YapGateway = (web: Web) =>
+export const YapGateway = (appWorkerName: string) =>
   Effect.gen(function* () {
     const { stage } = yield* Alchemy.Stack;
     const domain = stageDomain(stage);
@@ -51,11 +61,11 @@ export const YapGateway = (web: Web) =>
         REALTIME_TICKET_SECRET: ticketSecret,
         MEETING_ROOM: Cloudflare.DurableObject("MeetingRoom", {
           className: "RootMeetingRoom",
-          scriptName: web.workerName,
+          scriptName: appWorkerName,
         }),
         VOICE_ROOM: Cloudflare.DurableObject("VoiceRoom", {
           className: "RootVoiceRoom",
-          scriptName: web.workerName,
+          scriptName: appWorkerName,
         }),
       },
       routes: [{ pattern: `${domain}/api/rt/*`, zoneName: ZONE }],
