@@ -358,6 +358,64 @@ describe("message send round trips", () => {
     expect(mocks.scheduleMessageSent).not.toHaveBeenCalled();
   });
 
+  it("fans a repeated nonce out again while the stored message is under a minute old, still without a job or count", async () => {
+    const { createMessage } = await import("@/services/message.service");
+    const fresh = {
+      ...sentMessage,
+      created_at: new Date(Date.now() - 5_000).toISOString(),
+    };
+    vi.mocked(createMessage).mockResolvedValue({
+      message: fresh,
+      serverId: "server-1",
+      duplicate: true,
+    });
+    mocks.scheduleMessageSent.mockReset();
+
+    const response = await sendMessage();
+    await settleWaitUntil();
+
+    expect(response.status).toBe(201);
+    expect(await response.json()).toMatchObject({ id: "message-1" });
+    expect(mocks.broadcastToServerMembers).toHaveBeenCalledOnce();
+    expect(mocks.broadcastToServerMembers).toHaveBeenCalledWith(
+      "server-1",
+      "MESSAGE_CREATE",
+      fresh,
+    );
+    expect(mocks.scheduleMessagePostprocessing).not.toHaveBeenCalled();
+    expect(mocks.scheduleMessageSent).not.toHaveBeenCalled();
+  });
+
+  it("answers a repeated nonce from a sender the guard now refuses with the refusal, not the old message", async () => {
+    const { createMessage } = await import("@/services/message.service");
+    vi.mocked(createMessage).mockResolvedValue(null);
+    mocks.hasPermission.mockReturnValue(false);
+
+    const response = await sendMessage();
+
+    expect(response.status).toBe(403);
+    expect(createMessage).toHaveBeenCalledOnce();
+    expect(mocks.broadcastToServerMembers).not.toHaveBeenCalled();
+  });
+
+  it("honours a repeated nonce on the unguarded retry only after the JS checks passed", async () => {
+    const { createMessage } = await import("@/services/message.service");
+    vi.mocked(createMessage).mockResolvedValueOnce(null).mockResolvedValueOnce({
+      message: sentMessage,
+      serverId: "server-1",
+      duplicate: true,
+    });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const response = await sendMessage();
+
+    expect(response.status).toBe(201);
+    // The refusal check ran before the unguarded call.
+    expect(mocks.requireChannelAccess).toHaveBeenCalledOnce();
+    expect(createMessage).toHaveBeenCalledTimes(2);
+    expect(mocks.broadcastToServerMembers).not.toHaveBeenCalled();
+  });
+
   it("answers before the gateway has taken the broadcast, then schedules postprocessing after it", async () => {
     let release: () => void = () => {};
     mocks.broadcastToServerMembers.mockImplementation(

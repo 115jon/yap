@@ -440,7 +440,7 @@ async function createSendSchema() {
     .run()
     .catch(() => undefined);
   await env.DB.prepare(
-    "CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_author_nonce ON messages(author_id, nonce) WHERE nonce IS NOT NULL",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_author_channel_nonce ON messages(author_id, channel_id, nonce) WHERE nonce IS NOT NULL",
   ).run();
 }
 
@@ -2090,7 +2090,8 @@ describe("MeetingRoom lifecycle", () => {
     friend.close();
   });
 
-  it("answers a repeated send nonce to the sender only, with no second row or job", async () => {
+  // A DM between two connected users, both collecting every MESSAGE_CREATE.
+  async function openRepeatDm() {
     await createSendSchema();
     const channelId = `repeat-dm-${crypto.randomUUID()}`;
     const authorId = `repeat-author-${crypto.randomUUID()}`;
@@ -2129,56 +2130,129 @@ describe("MeetingRoom lifecycle", () => {
       });
       return seen;
     };
-    const authorSaw = collect(author);
-    const friendSaw = collect(friend);
-    const send = (nonce: string) =>
-      author.send(
-        JSON.stringify({
-          op: 20,
-          d: { channel_id: channelId, content: "hello", nonce },
-        }),
-      );
     const until = async (done: () => boolean) => {
       for (let i = 0; i < 200 && !done(); i += 1) {
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
       expect(done()).toBe(true);
     };
+    return {
+      author,
+      friend,
+      authorId,
+      friendId,
+      authorSaw: collect(author),
+      friendSaw: collect(friend),
+      until,
+      send: (nonce: string) =>
+        author.send(
+          JSON.stringify({
+            op: 20,
+            d: { channel_id: channelId, content: "hello", nonce },
+          }),
+        ),
+      counts: async (messageId: string) => ({
+        rows: (
+          await env.DB.prepare(
+            "SELECT COUNT(*) AS n FROM messages WHERE author_id = ?",
+          )
+            .bind(authorId)
+            .first<{ n: number }>()
+        )?.n,
+        jobs: (
+          await env.DB.prepare(
+            "SELECT COUNT(*) AS n FROM message_postprocessing_jobs WHERE message_id = ?",
+          )
+            .bind(messageId)
+            .first<{ n: number }>()
+        )?.n,
+      }),
+    };
+  }
 
-    send("n-1");
-    await until(() => friendSaw.some((m) => m.nonce === "n-1"));
-    const first = friendSaw.find((m) => m.nonce === "n-1") as Created;
-    const authorBefore = authorSaw.length;
+  it("answers a repeated send nonce of an older message to the sender only, with no second row or job", async () => {
+    const dm = await openRepeatDm();
+    dm.send("n-1");
+    await dm.until(() => dm.friendSaw.some((m) => m.nonce === "n-1"));
+    const first = dm.friendSaw.find((m) => m.nonce === "n-1")!;
+    const agedAt = new Date(Date.now() - 120_000).toISOString();
+    await env.DB.prepare("UPDATE messages SET created_at = ? WHERE id = ?")
+      .bind(agedAt, first.id)
+      .run();
+    const authorBefore = dm.authorSaw.length;
 
     // The retry reaches the sender alone, as the stored message; a different
     // nonce afterwards shows nothing else went out to the friend meanwhile.
-    send("n-1");
-    await until(() => authorSaw.length > authorBefore);
-    send("n-2");
-    await until(() => friendSaw.some((m) => m.nonce === "n-2"));
+    dm.send("n-1");
+    await dm.until(() => dm.authorSaw.length > authorBefore);
+    dm.send("n-2");
+    await dm.until(() => dm.friendSaw.some((m) => m.nonce === "n-2"));
 
-    expect(authorSaw[authorBefore]).toMatchObject({
+    expect(dm.authorSaw[authorBefore]).toMatchObject({
       id: first.id,
       nonce: "n-1",
       content: "hello",
+      created_at: agedAt,
+    });
+    expect(dm.friendSaw.map((m) => m.nonce)).toEqual(["n-1", "n-2"]);
+    expect(await dm.counts(first.id)).toEqual({ rows: 2, jobs: 1 });
+
+    dm.author.close();
+    dm.friend.close();
+  });
+
+  it("fans a repeated send nonce out again while the message is under a minute old, still with no second row or job", async () => {
+    const dm = await openRepeatDm();
+    dm.send("n-1");
+    await dm.until(() => dm.friendSaw.some((m) => m.nonce === "n-1"));
+    const first = dm.friendSaw.find((m) => m.nonce === "n-1")!;
+
+    // The first request may have died before its fan-out: the retry goes to
+    // everyone again, as the same message (clients dedupe by id).
+    dm.send("n-1");
+    await dm.until(() => dm.friendSaw.length === 2);
+
+    expect(dm.friendSaw[1]).toMatchObject({
+      id: first.id,
+      nonce: "n-1",
       created_at: first.created_at,
     });
-    expect(friendSaw.map((m) => m.nonce)).toEqual(["n-1", "n-2"]);
-    const rows = await env.DB.prepare(
-      "SELECT COUNT(*) AS n FROM messages WHERE author_id = ?",
-    )
-      .bind(authorId)
-      .first<{ n: number }>();
-    expect(rows?.n).toBe(2);
-    const jobs = await env.DB.prepare(
-      "SELECT COUNT(*) AS n FROM message_postprocessing_jobs WHERE message_id = ?",
-    )
-      .bind(first.id)
-      .first<{ n: number }>();
-    expect(jobs?.n).toBe(1);
+    expect(dm.friendSaw.map((m) => m.id)).toEqual([first.id, first.id]);
+    expect(await dm.counts(first.id)).toEqual({ rows: 1, jobs: 1 });
 
-    author.close();
-    friend.close();
+    dm.author.close();
+    dm.friend.close();
+  });
+
+  it("stores the same send nonce once per channel", async () => {
+    const dm = await openRepeatDm();
+    const other = `repeat-dm-${crypto.randomUUID()}`;
+    await env.DB.prepare(
+      "INSERT INTO channels (id, server_id, channel_type) VALUES (?, NULL, 'dm')",
+    )
+      .bind(other)
+      .run();
+    await env.DB.prepare(
+      "INSERT INTO dm_recipients (channel_id, user_id) VALUES (?, ?), (?, ?)",
+    )
+      .bind(other, dm.authorId, other, dm.friendId)
+      .run();
+
+    dm.send("shared");
+    await dm.until(() => dm.friendSaw.length === 1);
+    dm.author.send(
+      JSON.stringify({
+        op: 20,
+        d: { channel_id: other, content: "hello", nonce: "shared" },
+      }),
+    );
+    await dm.until(() => dm.friendSaw.length === 2);
+
+    expect(new Set(dm.friendSaw.map((m) => m.id)).size).toBe(2);
+    expect((await dm.counts("none")).rows).toBe(2);
+
+    dm.author.close();
+    dm.friend.close();
   });
 
   it("keeps a throttled background tab (one heartbeat a minute) and prunes a dead one", async () => {

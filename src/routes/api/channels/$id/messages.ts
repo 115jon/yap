@@ -31,6 +31,7 @@ import {
   deleteMessage,
   editMessage,
   getDMRecipients,
+  isFreshSend,
   listMessages,
   normalizeMessageLimit,
   readHistoryPage,
@@ -228,17 +229,24 @@ export const POST = async ({ request, params }: any) => {
   }
   const { message, serverId } = created;
   // The same nonce already stored this message: answer as the first send did,
-  // and do not fan it out, notify or count it a second time.
-  if (created.duplicate) return apiSuccess(message, 201);
-  const sentAt = new Date(String(message.created_at));
-  scheduleMessageSent(
-    waitUntil,
-    db,
-    userId,
-    Number.isNaN(sentAt.getTime()) ? new Date() : sentAt,
-    // Night owl reads Cloudflare's time zone for the request, not the client.
-    cfTimeZone(request),
-  );
+  // and do not notify or count it a second time. While it is fresh it is fanned
+  // out again (the first request may have died before its fan-out; clients
+  // dedupe by id), and an older one is not.
+  if (created.duplicate && !isFreshSend(String(message.created_at))) {
+    return apiSuccess(message, 201);
+  }
+  const repeated = created.duplicate === true;
+  if (!repeated) {
+    const sentAt = new Date(String(message.created_at));
+    scheduleMessageSent(
+      waitUntil,
+      db,
+      userId,
+      Number.isNaN(sentAt.getTime()) ? new Date() : sentAt,
+      // Night owl reads Cloudflare's time zone for the request, not the client.
+      cfTimeZone(request),
+    );
+  }
   const revision = Number(message.content_revision ?? 1);
   const postprocessingTask = {
     messageId,
@@ -295,11 +303,16 @@ export const POST = async ({ request, params }: any) => {
       }
     });
   waitUntil(
-    fanOut.then(() =>
-      scheduleMessagePostprocessing(getEnv(), postprocessingTask, waitUntil, {
-        outboxRecorded: true,
-      }),
-    ),
+    fanOut.then(() => {
+      // A repeat has its job already.
+      if (repeated) return;
+      return scheduleMessagePostprocessing(
+        getEnv(),
+        postprocessingTask,
+        waitUntil,
+        { outboxRecorded: true },
+      );
+    }),
   );
 
   return apiSuccess(message, 201);

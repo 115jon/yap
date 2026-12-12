@@ -591,6 +591,86 @@ describe("createMessage", () => {
       expect(jobCount()).toBe(6);
     });
 
+    it("keeps a nonce per channel: the same one in another channel stores a second message", async () => {
+      const { user, server } = seedServerSend();
+      const second = uid("channel");
+      run(
+        "INSERT INTO channels (id, server_id, name, channel_type, created_at) VALUES (?, ?, 'other', 'text', '2026-01-01')",
+        second,
+        server.id,
+      );
+      const send = (channel: string, id: string) =>
+        createMessage(
+          d1(),
+          channel,
+          user,
+          id,
+          { content: "same", nonce: "shared" },
+          { guarded: true },
+        );
+
+      const a = await send(server.channel, "in-a");
+      const b = await send(second, "in-b");
+      const again = await send(second, "in-b-again");
+
+      expect(a?.duplicate).toBeUndefined();
+      expect(b?.duplicate).toBeUndefined();
+      expect(b?.message.id).toBe("in-b");
+      expect(again?.duplicate).toBe(true);
+      expect(again?.message.id).toBe("in-b");
+      expect(messageCount(server.channel)).toBe(1);
+      expect(messageCount(second)).toBe(1);
+      expect(jobCount()).toBe(2);
+    });
+
+    it("refuses a repeat from a sender the guard no longer allows, instead of answering with the old message", async () => {
+      const { user, server } = seedServerSend();
+      await createMessage(
+        d1(),
+        server.channel,
+        user,
+        "first",
+        { content: "hello", nonce: "n-1" },
+        { guarded: true },
+      );
+      run("UPDATE users SET suspended_at = '2026-02-01' WHERE id = ?", user);
+
+      const again = await createMessage(
+        d1(),
+        server.channel,
+        user,
+        "second",
+        { content: "hello", nonce: "n-1" },
+        { guarded: true },
+      );
+
+      expect(again).toBeNull();
+      expect(messageCount(server.channel)).toBe(1);
+      expect(jobCount()).toBe(1);
+    });
+
+    it("answers an unguarded repeat with the stored message: the caller has checked", async () => {
+      const { user, server } = seedServerSend();
+      await createMessage(
+        d1(),
+        server.channel,
+        user,
+        "first",
+        { content: "hello", nonce: "n-1" },
+        { guarded: true },
+      );
+
+      const again = await createMessage(d1(), server.channel, user, "second", {
+        content: "hello",
+        nonce: "n-1",
+      });
+
+      expect(again?.duplicate).toBe(true);
+      expect(again?.message.id).toBe("first");
+      expect(messageCount(server.channel)).toBe(1);
+      expect(jobCount()).toBe(1);
+    });
+
     it("does not answer from a refused send's nonce lookup", async () => {
       const { server } = seedServerSend();
       const stranger = addUser();
@@ -695,6 +775,35 @@ describe("createMessage", () => {
       filename: "att-b.png",
       is_nsfw: true,
     });
+  });
+
+  it("previews a reply only from the send's own channel", async () => {
+    const { user, server } = seedServerSend();
+    const hidden = uid("channel");
+    run(
+      "INSERT INTO channels (id, server_id, name, channel_type, created_at) VALUES (?, ?, 'hidden', 'text', '2026-01-01')",
+      hidden,
+      server.id,
+    );
+    run(
+      "INSERT INTO messages (id, channel_id, author_id, content, created_at, content_revision) VALUES ('secret', ?, ?, 'not for this channel', '2026-01-01', 1)",
+      hidden,
+      user,
+    );
+
+    for (const guarded of [true, false]) {
+      const sent = await createMessage(
+        d1(),
+        server.channel,
+        user,
+        `reply-${guarded}`,
+        { content: "hi", reply_to_id: "secret" },
+        guarded ? { guarded } : {},
+      );
+
+      expect(sent?.message.reply_to).toBeUndefined();
+      expect(JSON.stringify(sent)).not.toContain("not for this channel");
+    }
   });
 
   it("does not claim an attachment that belongs to someone else or is linked", async () => {

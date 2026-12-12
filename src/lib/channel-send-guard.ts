@@ -14,7 +14,8 @@
 //    (block.service dmBlockState and dm-permission.service
 //    dmPermissionRefusedBy);
 //  - either: the account is not suspended and not waiting for deletion.
-// channel-send-guard.parity.test.ts runs this against those functions.
+// services/__tests__/message.send-guard.test.ts runs this against those
+// functions.
 //
 // The bits are tracked per permission (SQLite has no bitwise-OR aggregate):
 // `MAX(col & bit)` is that bit across rows, and OR-ing the three gives the

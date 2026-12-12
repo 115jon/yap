@@ -173,6 +173,7 @@ import {
 import { fcmSenderFor } from "../src/server/fcm";
 import {
   fetchMessageAttachmentKeys,
+  isFreshSend,
   type MessagePostprocessingTask,
 } from "../src/services/message.service";
 import {
@@ -5944,9 +5945,11 @@ export class MeetingRoom extends DurableObject<Env> {
       op: Op.Dispatch,
       d: { event: "MESSAGE_CREATE", data: message },
     };
-    // The earlier message went out when it was first sent: this sender gets
-    // it again (it may have missed it), nobody else, and no job is recorded.
-    if (earlier) {
+    // A repeat records no job and is not counted. A fresh one is fanned out
+    // again, as the first request may have died before its fan-out (clients
+    // dedupe by id); an older one went out long ago, so only this sender,
+    // who may have missed it, gets it.
+    if (earlier && !isFreshSend(earlier.created_at)) {
       this.sendTo(ws, messageDispatch);
       return;
     }
@@ -5971,6 +5974,7 @@ export class MeetingRoom extends DurableObject<Env> {
         }
       }
     }
+    if (earlier) return;
     scheduleMessagePostprocessing(
       this.env,
       postprocessingTask,

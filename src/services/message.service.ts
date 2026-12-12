@@ -538,6 +538,8 @@ export async function fetchChannelThreads(
 function replyPreviewStatements(
   db: D1Database,
   uniqueIds: readonly string[],
+  // When given, only a message in this channel can be previewed.
+  channelId?: string,
 ): [D1PreparedStatement, D1PreparedStatement] {
   const placeholders = uniqueIds.map(() => "?").join(",");
   return [
@@ -545,9 +547,9 @@ function replyPreviewStatements(
       .prepare(
         `SELECT m.id, m.content, m.author_id, u.username as author_username, u.display_name as author_display_name, u.avatar_url as author_avatar_url, u.avatar_display as author_avatar_display
      FROM messages m LEFT JOIN users u ON u.id = m.author_id
-     WHERE m.id IN (${placeholders})`,
+     WHERE m.id IN (${placeholders})${channelId === undefined ? "" : " AND m.channel_id = ?"}`,
       )
-      .bind(...uniqueIds),
+      .bind(...uniqueIds, ...(channelId === undefined ? [] : [channelId])),
     db
       .prepare(
         `SELECT message_id, COUNT(*) as attachment_count
@@ -1478,12 +1480,27 @@ export interface CreateMessageInput {
   nsfw_attachment_ids?: string[];
 }
 
+/**
+ * How long after it was stored a message that a repeated nonce found is
+ * fanned out again: the first request may have died before its fan-out.
+ */
+const REPEAT_FANOUT_WINDOW_MS = 60_000;
+
+/**
+ * True when a message stored at `createdAt` is young enough that the send
+ * which stored it may not have reached its fan-out. Clients dedupe by id.
+ */
+export function isFreshSend(createdAt: string, now = Date.now()): boolean {
+  const storedAt = new Date(createdAt).getTime();
+  return !Number.isNaN(storedAt) && now - storedAt < REPEAT_FANOUT_WINDOW_MS;
+}
+
 export interface CreatedMessage {
   message: FormattedMessage;
   /**
    * True when the nonce had already stored this author's message: `message`
-   * is that earlier row, nothing new was written, and the caller must not
-   * fan it out, notify or count it again.
+   * is that earlier row and nothing new was written. The caller must not
+   * notify or count it again; it fans it out again only while `isFreshSend`.
    */
   duplicate?: boolean;
   /** The channel's server; null for a DM. Picks the fan-out. */
@@ -1607,18 +1624,31 @@ export async function createMessage(
 
   // The message this nonce stored before, if any (never the row just
   // inserted: its id is excluded).
+  // A guarded send may only be answered with it while the guard still holds:
+  // a sender who can no longer send here gets the refusal, not the old message.
   let duplicateAt = -1;
   if (nonce) {
     duplicateAt = statements.length;
     statements.push(
-      db
-        .prepare(
-          `SELECT id, channel_id, author_id, content, reply_to_id, created_at,
-                  content_revision, embeds
-             FROM messages
-            WHERE author_id = ? AND nonce = ? AND channel_id = ? AND id != ?`,
-        )
-        .bind(userId, nonce, channelId, messageId),
+      options.guarded
+        ? db
+            .prepare(
+              `${SEND_GUARD_WITH}
+             SELECT id, channel_id, author_id, content, reply_to_id, created_at,
+                    content_revision, embeds
+               FROM messages
+              WHERE author_id = ?2 AND nonce = ?3 AND channel_id = ?1 AND id != ?4
+                AND EXISTS (SELECT 1 FROM guard)`,
+            )
+            .bind(channelId, userId, nonce, messageId)
+        : db
+            .prepare(
+              `SELECT id, channel_id, author_id, content, reply_to_id, created_at,
+                      content_revision, embeds
+                 FROM messages
+                WHERE author_id = ? AND nonce = ? AND channel_id = ? AND id != ?`,
+            )
+            .bind(userId, nonce, channelId, messageId),
     );
   }
 
@@ -1683,7 +1713,11 @@ export async function createMessage(
   let replyAt = -1;
   if (input.reply_to_id) {
     replyAt = statements.length;
-    statements.push(...replyPreviewStatements(db, [input.reply_to_id]));
+    // Only a message of this channel is previewed: an id from a channel the
+    // sender cannot see yields none.
+    statements.push(
+      ...replyPreviewStatements(db, [input.reply_to_id], channelId),
+    );
   }
 
   const results = await measureCurrent("insert", () => db.batch(statements));
