@@ -1480,6 +1480,12 @@ export interface CreateMessageInput {
 
 export interface CreatedMessage {
   message: FormattedMessage;
+  /**
+   * True when the nonce had already stored this author's message: `message`
+   * is that earlier row, nothing new was written, and the caller must not
+   * fan it out, notify or count it again.
+   */
+  duplicate?: boolean;
   /** The channel's server; null for a DM. Picks the fan-out. */
   serverId: string | null;
 }
@@ -1492,6 +1498,10 @@ interface InsertedRow {
   reply_to_id: string | null;
   created_at: string;
   content_revision: number;
+}
+
+interface DuplicateRow extends InsertedRow {
+  embeds: string | null;
 }
 
 interface ContextRow {
@@ -1513,6 +1523,10 @@ interface ContextRow {
  * other statement of the batch finds no message and does nothing, and this
  * returns null. The caller works out which refusal it was, off the hot path.
  * Without `guarded` the caller has already checked and the INSERT is plain.
+ *
+ * A send with a `nonce` is stored at most once per author: the INSERT does
+ * nothing on a repeat, and the same batch reads the earlier row, so a retried
+ * send gets that message back (`duplicate`) without a second round trip.
  */
 export async function createMessage(
   db: D1Database,
@@ -1528,14 +1542,16 @@ export async function createMessage(
   // store and broadcast their embeds with the message itself.
   const cachedEmbeds = await lookupCachedEmbeds(content);
   const embedsJson = JSON.stringify(cachedEmbeds);
+  const nonce = input.nonce ? input.nonce : null;
 
   const insert = options.guarded
     ? db
         .prepare(
           `${SEND_GUARD_WITH}
          INSERT INTO messages
-           (id, channel_id, author_id, content, reply_to_id, created_at, content_revision, embeds)
-         SELECT ?3, ?1, ?2, ?4, ?5, ?6, 1, ?7 FROM guard
+           (id, channel_id, author_id, content, reply_to_id, created_at, content_revision, embeds, nonce)
+         SELECT ?3, ?1, ?2, ?4, ?5, ?6, 1, ?7, ?8 FROM guard WHERE 1
+         ON CONFLICT DO NOTHING
          RETURNING id, channel_id, author_id, content, reply_to_id, created_at, content_revision`,
         )
         .bind(
@@ -1546,12 +1562,14 @@ export async function createMessage(
           input.reply_to_id ?? null,
           now,
           embedsJson,
+          nonce,
         )
     : db
         .prepare(
           `INSERT INTO messages
-           (id, channel_id, author_id, content, reply_to_id, created_at, content_revision, embeds)
-         VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+           (id, channel_id, author_id, content, reply_to_id, created_at, content_revision, embeds, nonce)
+         VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+         ON CONFLICT DO NOTHING
          RETURNING id, channel_id, author_id, content, reply_to_id, created_at, content_revision`,
         )
         .bind(
@@ -1562,6 +1580,7 @@ export async function createMessage(
           input.reply_to_id ?? null,
           now,
           embedsJson,
+          nonce,
         );
 
   // Everything after the INSERT is conditional on the message existing, so a
@@ -1585,6 +1604,23 @@ export async function createMessage(
       )
       .bind(channelId, userId),
   ];
+
+  // The message this nonce stored before, if any (never the row just
+  // inserted: its id is excluded).
+  let duplicateAt = -1;
+  if (nonce) {
+    duplicateAt = statements.length;
+    statements.push(
+      db
+        .prepare(
+          `SELECT id, channel_id, author_id, content, reply_to_id, created_at,
+                  content_revision, embeds
+             FROM messages
+            WHERE author_id = ? AND nonce = ? AND channel_id = ? AND id != ?`,
+        )
+        .bind(userId, nonce, channelId, messageId),
+    );
+  }
 
   let attachmentsAt = -1;
   const attIds = [...new Set(input.attachment_ids ?? [])];
@@ -1620,16 +1656,27 @@ export async function createMessage(
       );
     }
     attachmentsAt = statements.length;
+    // On a repeat the attachments belong to the earlier message.
     statements.push(
       db
         .prepare(
           `SELECT id, filename, file_key, content_type, size_bytes, is_nsfw
          FROM attachments
-         WHERE id IN (${placeholders}) AND message_id = ? AND user_id = ?
+         WHERE id IN (${placeholders})
+           AND message_id IN (?, (SELECT id FROM messages WHERE author_id = ? AND nonce = ? AND channel_id = ?))
+           AND user_id = ?
            AND soundboard_server_id IS NULL
            AND channel_id = ?`,
         )
-        .bind(...attIds, messageId, userId, channelId),
+        .bind(
+          ...attIds,
+          messageId,
+          userId,
+          nonce,
+          channelId,
+          userId,
+          channelId,
+        ),
     );
   }
 
@@ -1641,7 +1688,12 @@ export async function createMessage(
 
   const results = await measureCurrent("insert", () => db.batch(statements));
 
-  const row = (results[0]?.results?.[0] ?? null) as InsertedRow | null;
+  const inserted = (results[0]?.results?.[0] ?? null) as InsertedRow | null;
+  const earlier =
+    inserted || duplicateAt < 0
+      ? null
+      : ((results[duplicateAt]?.results?.[0] ?? null) as DuplicateRow | null);
+  const row = inserted ?? earlier;
   if (!row) return null;
 
   const context = (results[2]?.results?.[0] ?? null) as ContextRow | null;
@@ -1664,15 +1716,20 @@ export async function createMessage(
   const replyTo: ReplyPreview | undefined =
     replyAt < 0 || !input.reply_to_id
       ? undefined
-      : buildReplyPreviews(
-          results[replyAt]?.results as Record<string, unknown>[] | undefined,
-          results[replyAt + 1]?.results as
-            | Record<string, unknown>[]
-            | undefined,
-        )[input.reply_to_id];
+      : earlier && earlier.reply_to_id !== input.reply_to_id
+        ? undefined
+        : buildReplyPreviews(
+            results[replyAt]?.results as Record<string, unknown>[] | undefined,
+            results[replyAt + 1]?.results as
+              | Record<string, unknown>[]
+              | undefined,
+          )[input.reply_to_id];
+
+  const embeds = earlier ? parseStoredEmbeds(earlier.embeds) : cachedEmbeds;
 
   return {
     serverId: context?.server_id ?? null,
+    ...(earlier ? { duplicate: true } : {}),
     message: {
       id: row.id,
       channel_id: row.channel_id,
@@ -1696,7 +1753,7 @@ export async function createMessage(
       reactions: [],
       reply_count: 0,
       content_revision: Number(row.content_revision),
-      embeds: proxyEmbedsForDelivery(cachedEmbeds),
+      embeds: proxyEmbedsForDelivery(embeds),
     },
   };
 }

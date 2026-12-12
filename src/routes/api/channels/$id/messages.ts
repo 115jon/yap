@@ -124,7 +124,8 @@ export const GET = async ({ request, params }: any) => {
 const messageCreateSchema = Schema.Struct({
   content: withDefault(Schema.String.check(Schema.isMaxLength(4000)), ""),
   reply_to_id: Schema.optional(Schema.String),
-  nonce: Schema.optional(Schema.String),
+  // A retried send with the same nonce gets its first message back.
+  nonce: Schema.optional(Schema.String.check(Schema.isMaxLength(100))),
   attachment_ids: Schema.optional(Schema.mutable(Schema.Array(Schema.String))),
   nsfw_attachment_ids: Schema.optional(
     Schema.mutable(Schema.Array(Schema.String)),
@@ -226,6 +227,9 @@ export const POST = async ({ request, params }: any) => {
     if (!created) return apiError("Message could not be sent", 409);
   }
   const { message, serverId } = created;
+  // The same nonce already stored this message: answer as the first send did,
+  // and do not fan it out, notify or count it a second time.
+  if (created.duplicate) return apiSuccess(message, 201);
   const sentAt = new Date(String(message.created_at));
   scheduleMessageSent(
     waitUntil,

@@ -5834,10 +5834,14 @@ export class MeetingRoom extends DurableObject<Env> {
 
     // Persist to D1
     try {
-      await this.env.DB.batch([
+      // A repeat of a nonce this author already stored inserts nothing (and
+      // so records no job): the earlier message was dispatched the first time.
+      const [inserted] = await this.env.DB.batch([
         this.env.DB.prepare(
-          `INSERT INTO messages (id, channel_id, author_id, content, reply_to_id, created_at, content_revision, embeds)
-             VALUES (?, ?, ?, ?, ?, ?, 1, ?)`,
+          `INSERT INTO messages (id, channel_id, author_id, content, reply_to_id, created_at, content_revision, embeds, nonce)
+             VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+             ON CONFLICT DO NOTHING
+             RETURNING id`,
         ).bind(
           messageId,
           d.channel_id,
@@ -5846,13 +5850,15 @@ export class MeetingRoom extends DurableObject<Env> {
           d.reply_to_id ?? null,
           now,
           JSON.stringify(cachedEmbeds),
+          d.nonce ? d.nonce : null,
         ),
         this.env.DB.prepare(
           `INSERT INTO message_postprocessing_jobs
                (message_id, revision, channel_id, notify)
-             VALUES (?, 1, ?, 1)`,
-        ).bind(messageId, d.channel_id),
+             SELECT id, 1, channel_id, 1 FROM messages WHERE id = ?`,
+        ).bind(messageId),
       ]);
+      if (!inserted?.results?.length) return;
     } catch (err) {
       log.error("Failed to insert message:", err);
       this.sendTo(ws, {

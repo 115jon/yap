@@ -319,6 +319,45 @@ describe("message send round trips", () => {
     expect(createMessage).not.toHaveBeenCalled();
   });
 
+  it("rejects a nonce over 100 characters with 400, before storing", async () => {
+    const { createMessage } = await import("@/services/message.service");
+    const post = (nonce: string) =>
+      POST({
+        request: new Request(
+          "https://meet.test/api/channels/channel-1/messages",
+          { method: "POST", body: JSON.stringify({ content: "hi", nonce }) },
+        ),
+        params: { id: "channel-1" },
+      });
+
+    expect((await post("n".repeat(101))).status).toBe(400);
+    expect(createMessage).not.toHaveBeenCalled();
+    expect((await post("n".repeat(100))).status).toBe(201);
+    expect(createMessage).toHaveBeenCalledOnce();
+  });
+
+  it("answers a repeated nonce with the stored message and no second fan-out, job or count", async () => {
+    const { createMessage } = await import("@/services/message.service");
+    vi.mocked(createMessage).mockResolvedValue({
+      message: sentMessage,
+      serverId: "server-1",
+      duplicate: true,
+    });
+
+    mocks.scheduleMessageSent.mockReset();
+
+    const response = await sendMessage();
+    await settleWaitUntil();
+
+    expect(response.status).toBe(201);
+    expect(await response.json()).toMatchObject({ id: "message-1" });
+    expect(mocks.broadcastToServerMembers).not.toHaveBeenCalled();
+    expect(mocks.broadcastToChannel).not.toHaveBeenCalled();
+    expect(mocks.broadcastToUser).not.toHaveBeenCalled();
+    expect(mocks.scheduleMessagePostprocessing).not.toHaveBeenCalled();
+    expect(mocks.scheduleMessageSent).not.toHaveBeenCalled();
+  });
+
   it("answers before the gateway has taken the broadcast, then schedules postprocessing after it", async () => {
     let release: () => void = () => {};
     mocks.broadcastToServerMembers.mockImplementation(

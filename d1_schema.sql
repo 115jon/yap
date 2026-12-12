@@ -131,7 +131,9 @@ CREATE TABLE IF NOT EXISTS messages (
     content_revision INTEGER NOT NULL DEFAULT 0,
     -- NULL = written by a person; 'call' = a DM call record (see migration 037)
     type TEXT,
-    metadata TEXT
+    metadata TEXT,
+    -- The client's send nonce: a retried send with the same one finds this row (see migration 053)
+    nonce TEXT
 );
 
 CREATE TABLE IF NOT EXISTS message_postprocessing_jobs (
@@ -425,6 +427,7 @@ CREATE INDEX IF NOT EXISTS idx_messages_channel_author ON messages(channel_id, a
 CREATE INDEX IF NOT EXISTS idx_messages_reply_to_id ON messages(reply_to_id);
 CREATE INDEX IF NOT EXISTS idx_messages_created_at ON messages(channel_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_messages_history_cursor ON messages(channel_id, created_at DESC, id DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_author_nonce ON messages(author_id, nonce) WHERE nonce IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_message_postprocessing_jobs_created
     ON message_postprocessing_jobs(created_at ASC);
 CREATE INDEX IF NOT EXISTS idx_channels_server_id ON channels(server_id);

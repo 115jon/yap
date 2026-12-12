@@ -486,6 +486,129 @@ describe("createMessage", () => {
     ).toEqual([{ revision: 1, notify: 1, channel_id: server.channel }]);
   });
 
+  describe("a send nonce", () => {
+    const jobCount = () =>
+      (
+        sqlite
+          .prepare("SELECT COUNT(*) AS n FROM message_postprocessing_jobs")
+          .get() as { n: number }
+      ).n;
+
+    it("returns the first message for a repeated nonce: same id, one row, one job, one round trip", async () => {
+      const { user, server } = seedServerSend();
+      const first = await createMessage(
+        d1(),
+        server.channel,
+        user,
+        "first",
+        { content: "hello", nonce: "n-1" },
+        { guarded: true },
+      );
+      expect(first?.duplicate).toBeUndefined();
+      roundTrips = 0;
+
+      const again = await createMessage(
+        d1(),
+        server.channel,
+        user,
+        "second",
+        { content: "hello", nonce: "n-1" },
+        { guarded: true },
+      );
+
+      expect(roundTrips).toBe(1);
+      expect(again?.duplicate).toBe(true);
+      expect(again?.message.id).toBe("first");
+      expect(again?.message.created_at).toBe(first?.message.created_at);
+      expect(again?.serverId).toBe(server.id);
+      expect(messageCount(server.channel)).toBe(1);
+      expect(jobCount()).toBe(1);
+      expect(
+        sqlite.prepare("SELECT id FROM messages WHERE id = 'second'").get(),
+      ).toBeUndefined();
+    });
+
+    it("gives a repeated send its attachments back and does not link them twice", async () => {
+      const { user, server } = seedServerSend();
+      run(
+        "INSERT INTO attachments (id, channel_id, filename, file_key, content_type, size_bytes, user_id) VALUES ('att-n', ?, 'a.png', 'uploads/a', 'image/png', 5, ?)",
+        server.channel,
+        user,
+      );
+      const input = {
+        content: "files",
+        nonce: "n-att",
+        attachment_ids: ["att-n"],
+      };
+      await createMessage(d1(), server.channel, user, "first", input, {
+        guarded: true,
+      });
+
+      const again = await createMessage(
+        d1(),
+        server.channel,
+        user,
+        "second",
+        input,
+        { guarded: true },
+      );
+
+      expect(again?.duplicate).toBe(true);
+      expect(again?.message.id).toBe("first");
+      expect(again?.message.attachments.map((a) => a.id)).toEqual(["att-n"]);
+      expect(
+        sqlite
+          .prepare("SELECT message_id FROM attachments WHERE id = 'att-n'")
+          .get(),
+      ).toEqual({ message_id: "first" });
+    });
+
+    it("keeps one nonce per author: another author, or no nonce, never collides", async () => {
+      const { user, server } = seedServerSend();
+      const other = addUser();
+      addMember(server.id, other, [server.everyone]);
+      const send = (author: string, id: string, nonce?: string) =>
+        createMessage(
+          d1(),
+          server.channel,
+          author,
+          id,
+          { content: "x", nonce },
+          { guarded: true },
+        );
+
+      const a = await send(user, "a", "same");
+      const b = await send(other, "b", "same");
+      const n1 = await send(user, "n1");
+      const n2 = await send(user, "n2");
+      const n3 = await send(user, "n3", "");
+      const n4 = await send(user, "n4", "");
+
+      for (const sent of [a, b, n1, n2, n3, n4]) {
+        expect(sent?.duplicate).toBeUndefined();
+      }
+      expect(messageCount(server.channel)).toBe(6);
+      expect(jobCount()).toBe(6);
+    });
+
+    it("does not answer from a refused send's nonce lookup", async () => {
+      const { server } = seedServerSend();
+      const stranger = addUser();
+
+      const sent = await createMessage(
+        d1(),
+        server.channel,
+        stranger,
+        "nope",
+        { content: "hi", nonce: "n-x" },
+        { guarded: true },
+      );
+
+      expect(sent).toBeNull();
+      expect(messageCount(server.channel)).toBe(0);
+    });
+  });
+
   it("stores nothing for a refused send: no message, job or attachment link", async () => {
     const { server } = seedServerSend();
     const stranger = addUser();
