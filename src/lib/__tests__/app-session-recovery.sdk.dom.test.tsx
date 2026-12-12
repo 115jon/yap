@@ -12,7 +12,13 @@
  * (src/routes/__root.tsx); only the network is faked.
  */
 
-import { act, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { useEffect, useRef, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -163,5 +169,38 @@ describe("a stored app token Kova no longer knows", () => {
     expect(localStorage.getItem(PK_KEY)).toBeNull();
     expect(screen.getByTestId("who")).toHaveTextContent("none");
     expect(mintCalls()).toHaveLength(1);
+  });
+
+  it("ends on /sign-in: a cold /chat load that opened on the dead token offers Sign in, back to /chat", async () => {
+    // /chat now opens straight from the stored token (no sign-in round trip
+    // first), so a dead token is only found out by the first refused call.
+    mint = () => Response.json({ error: "Not authenticated" }, { status: 401 });
+    const assign = vi.fn();
+    vi.stubGlobal("location", {
+      ...window.location,
+      pathname: "/chat",
+      search: "?c=1",
+      hash: "",
+      assign,
+    });
+    act(() => {
+      useChatStore.setState({
+        connected: false,
+        reconnectAttempt: 0,
+        gatewayFailure: null,
+      });
+    });
+    render(
+      <RootShell>
+        <GatewayConnectionBanner initialHasConnected />
+      </RootShell>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+
+    expect(assign).toHaveBeenCalledWith(
+      "/sign-in?redirect_url=%2Fchat%3Fc%3D1",
+    );
+    expect(localStorage.getItem(PK_KEY)).toBeNull();
   });
 });
