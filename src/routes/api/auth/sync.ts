@@ -59,9 +59,11 @@ type WebhookSession = NonNullable<
 
 /**
  * Events Kova emits that Yap keeps nothing from: the email and password live
- * on Kova, and the profile wallpaper is Yap's own.
+ * on Kova, and the profile wallpaper is Yap's own. `test.ping` is the
+ * dashboard's test delivery; answering it 2xx shows the secret matches.
  */
 const ACKNOWLEDGED_ONLY_EVENTS = new Set([
+  "test.ping",
   "user.emailVerified",
   "user.passwordChanged",
   "user.wallpaperUpdated",
