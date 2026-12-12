@@ -33,7 +33,7 @@ import {
   fetchServerMembers,
   fetchUserServers,
   fetchVisibleChannels,
-  isServerMember,
+  type ServerChannels,
 } from "@/services/boot-reads.service";
 import {
   listMessages,
@@ -50,10 +50,11 @@ const PAGE_LIMIT = 50;
 /** The inbox a client loads at boot (`?limit=100&unread=true`). */
 const NOTIFICATION_LIMIT = 100;
 
-type Channels = Awaited<ReturnType<typeof fetchVisibleChannels>>;
+/** A server's tree, as `GET /api/servers/:id/channels` answers with it. */
+type Channels = Omit<ServerChannels, "isMember">;
 
 /** Each server's tree, already started, by server id. */
-type Trees = ReadonlyMap<string, Promise<Channels>>;
+type Trees = ReadonlyMap<string, Promise<ServerChannels>>;
 
 /**
  * The first text channel in the order clients show the tree: by category
@@ -95,15 +96,17 @@ export function firstTextChannel(channels: Channels): string | undefined {
 
 /**
  * The trees by server id. A tree with no visible channel is left out: it is
- * what a server the caller has left (the server list is cached) reads as,
- * and it must not hand out that server's categories.
+ * what a server the caller has just left reads as, and it must not hand out
+ * that server's categories.
  */
 async function visibleTrees(trees: Trees): Promise<Record<string, Channels>> {
   const entries = await Promise.all(
     [...trees].map(async ([id, tree]) => [id, await tree] as const),
   );
   return Object.fromEntries(
-    entries.filter(([, tree]) => tree.channels.length > 0),
+    entries
+      .filter(([, tree]) => tree.channels.length > 0)
+      .map(([id, { categories, channels }]) => [id, { categories, channels }]),
   );
 }
 
@@ -122,15 +125,12 @@ async function loadActive(
   if (!server || typeof server.id !== "string") return undefined;
   const serverId = server.id;
 
-  // The server list is cached; membership is read for real before anything
-  // only members may see (the members list) goes out.
+  // The tree's batch reads membership too: nothing only members may see
+  // (the members list) goes out before it says so.
   const tree = trees.get(serverId);
   if (tree === undefined) return undefined;
-  const [member, channels] = await Promise.all([
-    isServerMember(db, serverId, userId),
-    tree,
-  ]);
-  if (!member) return undefined;
+  const { isMember, ...channels } = await tree;
+  if (!isMember) return undefined;
 
   const textIds = new Set(
     channels.channels
@@ -182,7 +182,7 @@ const bootstrap = Effect.fn("bootstrap.get")(function* (request: Request) {
     // the rest.
     const servers = fetchUserServers(db, userId);
     const trees = servers.then((list): Trees => {
-      const started = new Map<string, Promise<Channels>>();
+      const started = new Map<string, Promise<ServerChannels>>();
       for (const server of list) {
         if (typeof server.id === "string") {
           started.set(server.id, fetchVisibleChannels(db, server.id, userId));

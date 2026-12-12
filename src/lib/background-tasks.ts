@@ -1,4 +1,3 @@
-import { CacheKey } from "@/lib/cache";
 import {
   processMessagePostprocessingTask,
   type MessagePostprocessingOutcome,
@@ -19,11 +18,14 @@ import {
 } from "@/services/r2-cleanup.service";
 
 const BACKGROUND_TASK_VERSION = 1 as const;
-const PRESENCE_CACHE_INVALIDATE_TASK = "presence.cache.invalidate" as const;
+/**
+ * Queued by earlier versions to drop cached member lists; those lists are no
+ * longer cached, so a message still in the queue is acknowledged and ignored.
+ */
+const RETIRED_PRESENCE_CACHE_TASK = "presence.cache.invalidate" as const;
 const MESSAGE_POSTPROCESS_TASK = "message.postprocess" as const;
 const R2_CLEANUP_TASK = "r2.cleanup" as const;
 const MAX_QUEUE_MESSAGE_BYTES = 120 * 1024;
-const MAX_SERVER_IDS_PER_TASK = 100;
 const MESSAGE_POSTPROCESSING_MAX_ATTEMPTS = 10;
 const MESSAGE_POSTPROCESSING_BASE_DELAY_MS = 60_000;
 const MESSAGE_POSTPROCESSING_MAX_DELAY_MS = 6 * 60 * 60 * 1000;
@@ -52,11 +54,6 @@ const MAX_QUEUE_DELAY_SECONDS = 12 * 60 * 60;
  */
 const CRON_RETRY_SLACK_MS = 15 * 60 * 1000;
 
-interface PresenceCacheInvalidationTask {
-  type: typeof PRESENCE_CACHE_INVALIDATE_TASK;
-  serverIds: string[];
-}
-
 interface MessagePostprocessingEnvelopeTask extends MessagePostprocessingTask {
   type: typeof MESSAGE_POSTPROCESS_TASK;
 }
@@ -66,7 +63,6 @@ interface R2CleanupEnvelopeTask extends R2CleanupTask {
 }
 
 type BackgroundTask =
-  | PresenceCacheInvalidationTask
   | MessagePostprocessingEnvelopeTask
   | R2CleanupEnvelopeTask
   | DeadlockRefreshTask;
@@ -77,7 +73,6 @@ export interface BackgroundTaskEnvelope {
 }
 
 export interface BackgroundTaskRuntimeEnv {
-  CACHE: KVNamespace;
   DB?: D1Database;
   BUCKET?: R2Bucket;
   MEETING_ROOM?: DurableObjectNamespace;
@@ -87,7 +82,6 @@ export interface BackgroundTaskRuntimeEnv {
 }
 
 export interface BackgroundTaskConsumerEnv {
-  CACHE: KVNamespace;
   DB: D1Database;
   BUCKET: R2Bucket;
   MEETING_ROOM: DurableObjectNamespace;
@@ -101,11 +95,6 @@ function messagePushes(db: D1Database, fcmServiceAccount: string | undefined) {
   return (pushes: Parameters<typeof sendMessagePushes>[2]) =>
     sendMessagePushes(db, fcmSenderFor(fcmServiceAccount), pushes);
 }
-
-type PresenceCacheInvalidationEnvelope = {
-  version: typeof BACKGROUND_TASK_VERSION;
-  task: PresenceCacheInvalidationTask;
-};
 
 export type BackgroundTaskParseResult =
   | { ok: true; value: BackgroundTaskEnvelope }
@@ -159,59 +148,6 @@ export function createR2CleanupTask(fileKey: string): BackgroundTaskEnvelope {
   return envelope;
 }
 
-function makePresenceCacheInvalidationTask(
-  serverIds: string[],
-): PresenceCacheInvalidationEnvelope {
-  return {
-    version: BACKGROUND_TASK_VERSION,
-    task: {
-      type: PRESENCE_CACHE_INVALIDATE_TASK,
-      serverIds,
-    },
-  };
-}
-
-export function createPresenceCacheInvalidationTasks(
-  serverIds: readonly string[],
-): PresenceCacheInvalidationEnvelope[] {
-  const uniqueServerIds = [...new Set(serverIds)].filter(
-    (serverId) => serverId.length > 0,
-  );
-  const tasks: PresenceCacheInvalidationEnvelope[] = [];
-  let currentServerIds: string[] = [];
-
-  for (const serverId of uniqueServerIds) {
-    const candidate = makePresenceCacheInvalidationTask([
-      ...currentServerIds,
-      serverId,
-    ]);
-
-    if (
-      currentServerIds.length > 0 &&
-      (currentServerIds.length >= MAX_SERVER_IDS_PER_TASK ||
-        taskSizeBytes(candidate) > MAX_QUEUE_MESSAGE_BYTES)
-    ) {
-      tasks.push(makePresenceCacheInvalidationTask(currentServerIds));
-      currentServerIds = [serverId];
-      continue;
-    }
-
-    if (taskSizeBytes(candidate) > MAX_QUEUE_MESSAGE_BYTES) {
-      throw new Error(
-        "Presence cache invalidation task exceeds Queue size limit",
-      );
-    }
-
-    currentServerIds.push(serverId);
-  }
-
-  if (currentServerIds.length > 0) {
-    tasks.push(makePresenceCacheInvalidationTask(currentServerIds));
-  }
-
-  return tasks;
-}
-
 export function parseBackgroundTask(value: unknown): BackgroundTaskParseResult {
   if (!isRecord(value)) {
     return { ok: false, reason: "malformed-task" };
@@ -232,36 +168,8 @@ export function parseBackgroundTask(value: unknown): BackgroundTaskParseResult {
     return { ok: false, reason: "malformed-task" };
   }
 
-  if (task.type === PRESENCE_CACHE_INVALIDATE_TASK) {
-    if (
-      !Array.isArray(task.serverIds) ||
-      task.serverIds.length === 0 ||
-      !task.serverIds.every(
-        (serverId): serverId is string =>
-          typeof serverId === "string" && serverId.trim().length > 0,
-      )
-    ) {
-      return { ok: false, reason: "malformed-task" };
-    }
-    if (task.serverIds.length > MAX_SERVER_IDS_PER_TASK) {
-      return { ok: false, reason: "oversized-task" };
-    }
-
-    const normalizedServerIds = [...new Set(task.serverIds)];
-    const normalizedTask = {
-      version: BACKGROUND_TASK_VERSION,
-      task: {
-        type: PRESENCE_CACHE_INVALIDATE_TASK,
-        serverIds: normalizedServerIds,
-      },
-    } satisfies PresenceCacheInvalidationEnvelope;
-    if (taskSizeBytes(normalizedTask) > MAX_QUEUE_MESSAGE_BYTES) {
-      return { ok: false, reason: "oversized-task" };
-    }
-    return {
-      ok: true,
-      value: normalizedTask,
-    };
+  if (task.type === RETIRED_PRESENCE_CACHE_TASK) {
+    return { ok: false, reason: "retired-task" };
   }
 
   if (task.type === MESSAGE_POSTPROCESS_TASK) {
@@ -306,38 +214,6 @@ export function parseBackgroundTask(value: unknown): BackgroundTaskParseResult {
   }
 
   return { ok: false, reason: "unknown-task" };
-}
-
-async function deleteServerMemberCacheKeys(
-  cache: KVNamespace,
-  serverIds: readonly string[],
-): Promise<void> {
-  const results = await Promise.allSettled(
-    [...new Set(serverIds)].map((serverId) =>
-      cache.delete(CacheKey.serverMembers(serverId)),
-    ),
-  );
-  const failures = results.filter(
-    (result): result is PromiseRejectedResult => result.status === "rejected",
-  );
-  if (failures.length > 0) {
-    throw new Error(
-      `Failed to delete ${failures.length} server member cache key(s)`,
-    );
-  }
-}
-
-async function publishPresenceCacheInvalidation(
-  env: BackgroundTaskRuntimeEnv,
-  serverIds: readonly string[],
-): Promise<boolean> {
-  if (!env.BACKGROUND_TASKS) return false;
-
-  for (const task of createPresenceCacheInvalidationTasks(serverIds)) {
-    await env.BACKGROUND_TASKS.send(task, { contentType: "json" });
-  }
-
-  return true;
 }
 
 async function broadcastTaskEvent(
@@ -705,31 +581,6 @@ export function scheduleR2Cleanup(
   return settledWork;
 }
 
-export function scheduleServerMemberCacheInvalidation(
-  env: BackgroundTaskRuntimeEnv,
-  serverIds: readonly string[],
-  waitUntil?: (promise: Promise<unknown>) => void,
-): Promise<void> {
-  if (serverIds.length === 0) return Promise.resolve();
-
-  const work = publishPresenceCacheInvalidation(env, serverIds)
-    .then((published) => {
-      if (!published) {
-        return deleteServerMemberCacheKeys(env.CACHE, serverIds);
-      }
-    })
-    .catch(async (error: unknown) => {
-      console.error("Background task publish failed; using KV fallback", error);
-      await deleteServerMemberCacheKeys(env.CACHE, serverIds);
-    });
-
-  const settledWork = work.catch((error: unknown) => {
-    console.error("Presence cache fallback failed", error);
-  });
-  if (waitUntil) waitUntil(settledWork);
-  return settledWork;
-}
-
 export async function consumeBackgroundTaskBatch(
   batch: MessageBatch<unknown>,
   env: BackgroundTaskConsumerEnv,
@@ -761,9 +612,7 @@ async function consumeBackgroundTask(
 
   const task = parsed.value.task;
   try {
-    if (task.type === PRESENCE_CACHE_INVALIDATE_TASK) {
-      await deleteServerMemberCacheKeys(env.CACHE, task.serverIds);
-    } else if (task.type === MESSAGE_POSTPROCESS_TASK) {
+    if (task.type === MESSAGE_POSTPROCESS_TASK) {
       const outcome = await processMessagePostprocessingTask(
         env.DB,
         task,

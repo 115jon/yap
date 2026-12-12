@@ -110,7 +110,6 @@ describe("banUser", () => {
     ]);
     db.assertCalledWith(/DELETE FROM server_members/, [SERVER_ID, TARGET_ID]);
     db.assertCalledWith(/DELETE FROM member_roles/, [SERVER_ID, TARGET_ID]);
-    expect(result.cacheKeysToInvalidate.length).toBeGreaterThan(0);
     const removed = { server_id: SERVER_ID, user_id: TARGET_ID, banned: true };
     expect(result.broadcasts).toEqual([
       {

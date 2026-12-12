@@ -3,10 +3,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { apiError, apiSuccess, getDB, requireAuth } from "@/lib/api-helpers";
 import { lookupUser } from "@/lib/ensure-user";
 import { ServiceError } from "@/lib/service-error";
-import {
-  executeBroadcast,
-  executeInvalidation,
-} from "@/services/service-helpers";
+import { executeBroadcast } from "@/services/service-helpers";
 import { joinServer } from "@/services/social.service";
 
 // POST /api/invites/:code/join — accept an invite and join a server
@@ -41,7 +38,6 @@ const POST = async ({ request: _request, params }: any) => {
       return apiSuccess({ already_member: true, server: result.server });
     }
 
-    await executeInvalidation(result.cacheKeysToInvalidate);
     if (result.broadcasts) {
       for (const b of result.broadcasts) {
         await executeBroadcast(b);

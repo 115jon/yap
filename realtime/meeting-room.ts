@@ -156,7 +156,6 @@ import {
 import {
   scheduleMessagePostprocessing,
   scheduleR2Cleanup,
-  scheduleServerMemberCacheInvalidation,
   type BackgroundTaskEnvelope,
 } from "../src/lib/background-tasks";
 import { recordR2CleanupFailure } from "../src/services/r2-cleanup.service";
@@ -4889,26 +4888,11 @@ export class MeetingRoom extends DurableObject<Env> {
   /** Persist presence immediately without blocking the WebSocket response. */
   private async persistPresence(userId: string, status: string) {
     try {
-      const { results } = await this.env.DB.prepare(
-        "SELECT server_id FROM server_members WHERE user_id = ?",
-      )
-        .bind(userId)
-        .all();
-
-      const presenceUpdate = await this.env.DB.prepare(
+      await this.env.DB.prepare(
         "UPDATE users SET status = ?, updated_at = ? WHERE id = ? AND status IS NOT ?",
       )
         .bind(status, new Date().toISOString(), userId, status)
         .run();
-
-      if (presenceUpdate.meta.changes === 0) return;
-
-      const serverIds = (results ?? [])
-        .map((row) => row.server_id)
-        .filter((serverId): serverId is string => typeof serverId === "string");
-      scheduleServerMemberCacheInvalidation(this.env, serverIds, (promise) =>
-        this.ctx.waitUntil(promise),
-      );
     } catch (e) {
       presenceLog.error("D1 update failed:", e);
     }

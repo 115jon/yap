@@ -9,7 +9,11 @@ import {
   hasPermission,
   PERMISSIONS,
 } from "@/lib/permissions";
-import type { D1Database } from "@cloudflare/workers-types";
+import type {
+  D1Database,
+  D1PreparedStatement,
+  D1Result,
+} from "@cloudflare/workers-types";
 
 async function fetchServerMemberRoles(
   db: D1Database,
@@ -220,12 +224,16 @@ export interface ServerVisibility {
   overrides: ChannelVisibilityOverride[];
 }
 
-export async function loadServerVisibility(
+/**
+ * The three statements `loadServerVisibility` runs, for a caller that adds
+ * them to a batch of its own; `parseServerVisibility` reads their results.
+ */
+export function serverVisibilityStatements(
   db: D1Database,
   serverId: string,
   userId: string,
-): Promise<ServerVisibility> {
-  const [member, roles, overrides] = await db.batch([
+): D1PreparedStatement[] {
+  return [
     db
       .prepare(
         "SELECT 1 AS present FROM server_members WHERE server_id = ? AND user_id = ? LIMIT 1",
@@ -258,8 +266,14 @@ export async function loadServerVisibility(
            )`,
       )
       .bind(serverId, userId, serverId, userId),
-  ]);
+  ];
+}
 
+/** What `serverVisibilityStatements` found, from their batch results. */
+export function parseServerVisibility(
+  results: ReadonlyArray<D1Result<unknown>>,
+): ServerVisibility {
+  const [member, roles, overrides] = results;
   return {
     isMember: (member?.results?.length ?? 0) > 0,
     roles: (roles?.results ?? []) as unknown as ChannelVisibilityRole[],
@@ -269,6 +283,16 @@ export async function loadServerVisibility(
         (override): override is ChannelVisibilityOverride => override !== null,
       ),
   };
+}
+
+export async function loadServerVisibility(
+  db: D1Database,
+  serverId: string,
+  userId: string,
+): Promise<ServerVisibility> {
+  return parseServerVisibility(
+    await db.batch(serverVisibilityStatements(db, serverId, userId)),
+  );
 }
 
 /**

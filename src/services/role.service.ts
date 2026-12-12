@@ -6,7 +6,6 @@
  */
 
 import { AuditLogAction } from "@/lib/audit-logger";
-import { CacheKey } from "@/lib/cache";
 import {
   calculatePermissions,
   hasPermission,
@@ -300,7 +299,6 @@ export async function createRole(
       id: roleId,
       is_default: false,
     },
-    cacheKeysToInvalidate: [CacheKey.serverMembers(serverId)],
     auditLog: {
       serverId,
       actorId,
@@ -333,7 +331,6 @@ export async function updateRole(
 ): Promise<
   Omit<ServiceResult<null>, "data"> & {
     auditLog?: AuditLogDescriptor | undefined;
-    cacheKeysToInvalidate: string[];
   }
 > {
   const existingRole = await getRoleRecord(db, serverId, roleId);
@@ -386,7 +383,6 @@ export async function updateRole(
   };
 
   return {
-    cacheKeysToInvalidate: [CacheKey.serverMembers(serverId)],
     auditLog,
   };
 }
@@ -399,7 +395,6 @@ export async function deleteRole(
   roleId: string,
   actorId: string,
 ): Promise<{
-  cacheKeysToInvalidate: string[];
   auditLog: AuditLogDescriptor;
 }> {
   const existingRole = await getRoleRecord(db, serverId, roleId);
@@ -422,7 +417,6 @@ export async function deleteRole(
     .run();
 
   return {
-    cacheKeysToInvalidate: [CacheKey.serverMembers(serverId)],
     auditLog: {
       serverId,
       actorId,
@@ -443,7 +437,6 @@ export async function updateMemberRoles(
   roleIds: string[],
 ): Promise<{
   roles: Array<Record<string, unknown>>;
-  cacheKeysToInvalidate: string[];
   broadcast: BroadcastDescriptor;
   auditLog: AuditLogDescriptor;
 }> {
@@ -516,7 +509,6 @@ export async function updateMemberRoles(
 
   return {
     roles,
-    cacheKeysToInvalidate: [CacheKey.serverMembers(serverId)],
     broadcast: {
       type: "server",
       target: serverId,

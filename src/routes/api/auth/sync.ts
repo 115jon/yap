@@ -7,7 +7,6 @@ import {
   broadcastToUserServers,
   getDB,
 } from "@/lib/api-helpers";
-import { cacheDel, CacheKey } from "@/lib/cache";
 import { logger } from "@/lib/logger";
 import {
   revokeSessionId,
@@ -44,29 +43,12 @@ type RalphAuthWebhook = {
   };
 };
 
-async function syncCachesAndBroadcast(
+async function syncAndBroadcast(
   db: D1Database,
   userId: string,
   username: string,
   event: string,
 ): Promise<void> {
-  await Promise.all([
-    cacheDel(CacheKey.userProfile(userId)),
-    cacheDel(CacheKey.userServers(userId)),
-  ]);
-
-  const { results: memberships } = await db
-    .prepare(`SELECT server_id FROM server_members WHERE user_id = ?`)
-    .bind(userId)
-    .all();
-  if (memberships?.length) {
-    await Promise.all(
-      memberships.map((m: Record<string, unknown>) =>
-        cacheDel(CacheKey.serverMembers(m.server_id as string)),
-      ),
-    );
-  }
-
   const userRow = (await db
     .prepare(
       `SELECT avatar_url, avatar_display, theme_preference, theme_sync_enabled, updated_at FROM users WHERE id = ?`,
@@ -207,7 +189,7 @@ const POST = async ({ request }: any) => {
         )
         .run();
 
-      await syncCachesAndBroadcast(db, userId, username, event);
+      await syncAndBroadcast(db, userId, username, event);
       break;
     }
     case "user.updated":
@@ -232,7 +214,7 @@ const POST = async ({ request }: any) => {
         .bind(username, displayName, avatarUrl, bio, userId)
         .run();
 
-      await syncCachesAndBroadcast(db, userId, username, event);
+      await syncAndBroadcast(db, userId, username, event);
       break;
     }
     case "user.deleted":
@@ -241,7 +223,6 @@ const POST = async ({ request }: any) => {
         .prepare(`UPDATE users SET status = 'offline' WHERE id = ?`)
         .bind(userId)
         .run();
-      await cacheDel(CacheKey.userProfile(userId));
       // Their cached sessions (server/kova-session-cache) must not outlive
       // the account.
       await revokeUserSessions(userId);

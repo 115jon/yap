@@ -161,7 +161,6 @@ describe("custom server soundboard media rate limiting", () => {
       messages: [],
     } as unknown as MessageBatch<unknown>;
     const env = {
-      CACHE: {},
       DB: {},
       BUCKET: {},
       MEETING_ROOM: {},
@@ -172,7 +171,6 @@ describe("custom server soundboard media rate limiting", () => {
     expect(consumeBackgroundTaskBatch).toHaveBeenCalledWith(batch, {
       DB: env.DB,
       BUCKET: env.BUCKET,
-      CACHE: env.CACHE,
       MEETING_ROOM: env.MEETING_ROOM,
     });
   });

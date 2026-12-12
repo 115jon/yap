@@ -10,7 +10,6 @@ const mocks = vi.hoisted(() => ({
   getDB: vi.fn(),
   broadcastToUser: vi.fn(),
   broadcastToUserServers: vi.fn(),
-  cacheDel: vi.fn(),
   statements: [] as Array<{ sql: string; binds: unknown[] }>,
   shareActivity: 1 as number,
   storedStyle: null as string | null,
@@ -25,14 +24,6 @@ vi.mock("@/lib/api-helpers", () => ({
   broadcastToUserServers: mocks.broadcastToUserServers,
   getDB: mocks.getDB,
   requireAuth: mocks.requireAuth,
-}));
-vi.mock("@/lib/cache", () => ({
-  cacheDel: mocks.cacheDel,
-  CacheKey: {
-    userProfile: (id: string) => `profile:${id}`,
-    userServers: (id: string) => `servers:${id}`,
-    serverMembers: (id: string) => `members:${id}`,
-  },
 }));
 
 import { PATCH } from "../update-profile";

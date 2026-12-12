@@ -5,7 +5,6 @@
  * for error cases. Side effects are returned declaratively.
  */
 
-import { CacheKey } from "@/lib/cache";
 import { ServiceError } from "@/lib/service-error";
 import type { D1Database } from "@cloudflare/workers-types";
 import type { BroadcastDescriptor, ServiceResult } from "./server.service";
@@ -59,7 +58,6 @@ export async function createCategory(
       name,
       rank,
     },
-    cacheKeysToInvalidate: [CacheKey.serverChannels(serverId)],
     broadcast: {
       type: "server",
       target: serverId,
@@ -77,7 +75,6 @@ export async function deleteCategory(
   actorId: string,
   categoryId: string,
 ): Promise<{
-  cacheKeysToInvalidate: string[];
   broadcast: BroadcastDescriptor;
 }> {
   // Nullify channels referencing this category (safe even if FK cascade is in place)
@@ -92,7 +89,6 @@ export async function deleteCategory(
     .run();
 
   return {
-    cacheKeysToInvalidate: [CacheKey.serverChannels(serverId)],
     broadcast: {
       type: "server",
       target: serverId,

@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { anyId, anyTimestamp, createMockD1 } from "../../lib/__tests__/mock-d1";
-import { CacheKey } from "../../lib/cache";
 import {
   createRole,
   deleteRole,
@@ -133,9 +132,6 @@ describe("createRole", () => {
     db.assertCalledWith("SELECT MAX(position) as max_pos FROM roles", [
       SERVER_ID,
     ]);
-    expect(result.cacheKeysToInvalidate).toEqual([
-      CacheKey.serverMembers(SERVER_ID),
-    ]);
     expect(result.auditLog).toMatchObject({
       serverId: SERVER_ID,
       actorId: USER_ID,
@@ -212,7 +208,7 @@ describe("updateRole", () => {
   it("updates a role when actor has MANAGE_ROLES", async () => {
     db.mockQuery(/SELECT \* FROM roles WHERE id = \? AND server_id/, roleRow());
 
-    const result = await updateRole(db as any, SERVER_ID, ROLE_ID, USER_ID, {
+    await updateRole(db as any, SERVER_ID, ROLE_ID, USER_ID, {
       name: "Updated",
     });
 
@@ -224,9 +220,6 @@ describe("updateRole", () => {
       1,
       ROLE_ID,
       SERVER_ID,
-    ]);
-    expect(result.cacheKeysToInvalidate).toEqual([
-      CacheKey.serverMembers(SERVER_ID),
     ]);
   });
 
@@ -339,9 +332,6 @@ describe("deleteRole", () => {
     const result = await deleteRole(db as any, SERVER_ID, ROLE_ID, USER_ID);
 
     db.assertCalledWith("DELETE FROM roles", [ROLE_ID, SERVER_ID]);
-    expect(result.cacheKeysToInvalidate).toEqual([
-      CacheKey.serverMembers(SERVER_ID),
-    ]);
     expect(result.auditLog).toEqual({
       serverId: SERVER_ID,
       actorId: USER_ID,

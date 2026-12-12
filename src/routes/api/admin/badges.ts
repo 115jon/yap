@@ -9,7 +9,6 @@ import {
   getEnv,
   requireAuth,
 } from "@/lib/api-helpers";
-import { cacheDel, CacheKey } from "@/lib/cache";
 import { validateBody } from "@/lib/validate-body";
 import { setManualBadge } from "@/services/badge.service";
 
@@ -53,7 +52,6 @@ export const POST = async ({ request }: { request: Request }) => {
   if (!result.ok) {
     return apiError(result.message, result.status, result.code, request);
   }
-  await cacheDel(CacheKey.userProfile(body.user_id));
   return apiSuccess(
     {
       user_id: body.user_id,

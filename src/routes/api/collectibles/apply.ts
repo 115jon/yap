@@ -7,7 +7,6 @@ import {
   getDB,
   requireAuth,
 } from "@/lib/api-helpers";
-import { cacheDel, CacheKey } from "@/lib/cache";
 import {
   findCollectibleItem,
   getCollectiblesCatalog,
@@ -52,26 +51,6 @@ function isCollectibleKind(value: unknown): value is CollectibleKind {
     value === "nameplate" ||
     value === "profile_frame"
   );
-}
-
-async function invalidateProfileCaches(db: any, userId: string) {
-  await Promise.all([
-    cacheDel(CacheKey.userProfile(userId)),
-    cacheDel(CacheKey.userServers(userId)),
-  ]);
-
-  const { results: memberships } = await db
-    .prepare(`SELECT server_id FROM server_members WHERE user_id = ?`)
-    .bind(userId)
-    .all();
-
-  if (memberships?.length) {
-    await Promise.all(
-      memberships.map((membership: Record<string, unknown>) =>
-        cacheDel(CacheKey.serverMembers(membership.server_id as string)),
-      ),
-    );
-  }
 }
 
 function mergeCollectibleSelection(
@@ -210,8 +189,6 @@ export const PATCH = async ({ request }: any) => {
       request,
     );
   }
-
-  await invalidateProfileCaches(db, userId);
 
   const updatedUser = await db
     .prepare(

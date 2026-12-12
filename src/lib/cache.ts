@@ -1,30 +1,22 @@
 // ── KV Cache Layer ──────────────────────────────────────────────────────────
 //
-// Production-grade caching using Cloudflare Workers KV, designed for the
-// free tier (100K reads/day, 1K writes/day, 1GB storage).
+// A key-value cache for data that is costly to fetch and is not edited in
+// place: the soundboard catalog and answers from third-party services (link
+// previews, media lookups, gifs, listen-together searches).
 //
 // Strategy:
-//   - Cache-aside with TTL: read → check KV → miss → query D1 → populate KV
-//   - Write-through invalidation: mutations DELETE affected cache keys
-//   - Stale-while-revalidate: serve stale data while refreshing in background
-//   - Conservative writes: only invalidate (delete) on mutation, never eager-repopulate
+//   - Cache-aside with TTL: read → check KV → miss → fetch → populate KV
+//   - Writes run on the request's `waitUntil`: a put never delays a response,
+//     and is not dropped when the response ends
 //
-// What gets cached:
-//   ✅ Server list per user (user:servers:{userId})      — 5min TTL
-//   ✅ Channels per server  (server:channels:{serverId}) — 5min TTL
-//   ✅ Members per server   (server:members:{serverId})  — 2min TTL
-//   ✅ Server metadata      (server:{serverId})          — 10min TTL
-//   ✅ User profile         (user:{userId})              — 10min TTL
-//   ✅ Invite lookup        (invite:{code})              — 5min TTL
-//
-// What is NOT cached (too many writes for KV free tier):
-//   ❌ Messages — high write frequency, cursor-paginated (hard to cache-key)
-//   ❌ Reactions — frequent mutations
-//   ❌ Typing — ephemeral, broadcast-only
-//   ❌ Presence — real-time via WebSocket
+// What is NOT cached here:
+//   ❌ Server lists, channels and members: read from D1 on every request. A
+//      KV read from a location without the value costs about what a D1 read
+//      does, and another location can serve a stale copy after an edit.
+//   ❌ Messages, reactions, typing, presence: written too often to cache.
 // ────────────────────────────────────────────────────────────────────────────
 
-import { env } from "cloudflare:workers";
+import { env, waitUntil } from "cloudflare:workers";
 import { clog } from "@/lib/console-logger";
 import { timedKv } from "@/server/timed-bindings";
 import { singleFlight } from "@/lib/single-flight";
@@ -38,35 +30,15 @@ const CACHE_VERSION = "v1";
 // ── TTL constants (seconds) ─────────────────────────────────────────────
 
 export const CacheTTL = {
-  /** User's server list — moderate change frequency */
-  USER_SERVERS: 300, // 5 minutes
-  /** Server metadata — rarely changes */
-  SERVER: 600, // 10 minutes
   /** Server soundboard catalog — low write frequency */
   SERVER_SOUNDBOARD: 300, // 5 minutes
-  /** Channel list for a server — rarely changes */
-  SERVER_CHANNELS: 300, // 5 minutes
-  /** Member list for a server — moderately changes */
-  SERVER_MEMBERS: 120, // 2 minutes
-  /** User profile data — rarely changes */
-  USER_PROFILE: 600, // 10 minutes
-  /** Invite code lookup — rarely changes, expires naturally */
-  INVITE: 300, // 5 minutes
 } as const;
 
 // ── Cache key builders ──────────────────────────────────────────────────
 
 export const CacheKey = {
-  userServers: (userId: string) => `${CACHE_VERSION}:user:servers:${userId}`,
-  server: (serverId: string) => `${CACHE_VERSION}:server:${serverId}`,
   serverSoundboard: (serverId: string) =>
     `${CACHE_VERSION}:server:soundboard:${serverId}`,
-  serverChannels: (serverId: string) =>
-    `${CACHE_VERSION}:server:channels:${serverId}`,
-  serverMembers: (serverId: string) =>
-    `${CACHE_VERSION}:server:members:${serverId}`,
-  userProfile: (userId: string) => `${CACHE_VERSION}:user:${userId}`,
-  invite: (code: string) => `${CACHE_VERSION}:invite:${code}`,
 } as const;
 
 // ── KV edge cache ───────────────────────────────────────────────────────
@@ -170,25 +142,43 @@ export async function cacheGetMany<T>(
 }
 
 /**
- * Write to KV cache with a TTL.
- * Uses `expirationTtl` (seconds) for automatic expiry.
- * Non-blocking — cache write failures never break the app.
+ * Keep a write running after the response ends. Outside a request (tests,
+ * scripts) there is nothing to extend: the promise still runs.
  */
-export async function cacheSet(
+function keepAlive(work: Promise<unknown>): void {
+  if (typeof waitUntil !== "function") return;
+  try {
+    waitUntil(work);
+  } catch {
+    // No request in scope.
+  }
+}
+
+/**
+ * Write to KV cache with a TTL.
+ * Uses `expirationTtl` (seconds) for automatic expiry. The put is handed to
+ * `waitUntil`, so it outlives the response; the returned promise settles when
+ * the put does and never rejects. Don't await it on a response path.
+ */
+export function cacheSet(
   key: string,
   value: unknown,
   ttlSeconds: number,
 ): Promise<void> {
-  try {
-    const kv = getKV();
-    if (!kv) return;
+  const write = (async () => {
+    try {
+      const kv = getKV();
+      if (!kv) return;
 
-    await kv.put(key, JSON.stringify(value), {
-      expirationTtl: ttlSeconds,
-    });
-  } catch (e) {
-    log.warn(`SET error for key="${key}":`, e);
-  }
+      await kv.put(key, JSON.stringify(value), {
+        expirationTtl: ttlSeconds,
+      });
+    } catch (e) {
+      log.warn(`SET error for key="${key}":`, e);
+    }
+  })();
+  keepAlive(write);
+  return write;
 }
 
 /**
@@ -235,9 +225,9 @@ export async function cacheDelMany(keys: string[]): Promise<void> {
  *
  * Example:
  * ```ts
- * const servers = await cacheFetch(
- *   CacheKey.userServers(userId),
- *   CacheTTL.USER_SERVERS,
+ * const sounds = await cacheFetch(
+ *   CacheKey.serverSoundboard(serverId),
+ *   CacheTTL.SERVER_SOUNDBOARD,
  *   () => db.prepare("SELECT ...").bind(userId).all().then(r => r.results)
  * );
  * ```
@@ -251,7 +241,7 @@ export async function cacheFetch<T>(
   options?: CacheReadOptions,
 ): Promise<T> {
   // Off unless the caller asks: entries users edit and re-read at once
-  // (servers, channels, members, soundboard) must see their own writes.
+  // (the soundboard) must see their own writes.
   const cached = await cacheGet<T>(key, { edgeCache: options?.edgeCache });
   if (cached !== null) {
     return cached;
@@ -265,7 +255,7 @@ export async function cacheFetch<T>(
     }
 
     const fresh = await fetcher();
-    cacheSet(key, fresh, ttl).catch(() => {});
+    void cacheSet(key, fresh, ttl);
     return fresh;
   }) as Promise<T>;
 }

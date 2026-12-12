@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { anyId, anyTimestamp, createMockD1 } from "../../lib/__tests__/mock-d1";
-import { CacheKey } from "../../lib/cache";
 import {
   createChannel,
   deleteChannel,
@@ -50,7 +49,6 @@ describe("deleteChannel", () => {
     db.assertCalledWith("DELETE FROM channels WHERE id", [CHANNEL_ID]);
     expect(result).toEqual({
       serverId: SERVER_ID,
-      cacheKeysToInvalidate: [CacheKey.serverChannels(SERVER_ID)],
       broadcast: {
         type: "server",
         target: SERVER_ID,
@@ -117,9 +115,6 @@ describe("createChannel", () => {
       channel.created_at,
     ]);
     db.assertCalledWith("COALESCE(MAX(position)", [SERVER_ID]);
-    expect(result.cacheKeysToInvalidate).toEqual([
-      CacheKey.serverChannels(SERVER_ID),
-    ]);
     expect(result.broadcast).toEqual({
       type: "server",
       target: SERVER_ID,
@@ -245,9 +240,6 @@ describe("updateChannel", () => {
       null,
       null,
       CHANNEL_ID,
-    ]);
-    expect(result.cacheKeysToInvalidate).toEqual([
-      CacheKey.serverChannels(SERVER_ID),
     ]);
     expect(result.auditLog).toEqual({
       serverId: SERVER_ID,

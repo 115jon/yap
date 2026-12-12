@@ -202,9 +202,6 @@ describe("createServer", () => {
       name: "Sync Test",
     });
 
-    expect(result.cacheKeysToInvalidate).toEqual([
-      CacheKey.userServers(USER_ID),
-    ]);
     expect(result.broadcasts).toEqual([
       expect.objectContaining({
         type: "user",
@@ -285,17 +282,6 @@ describe("updateServer", () => {
     ).rejects.toHaveProperty("status", 400);
   });
 
-  it("returns cache invalidation keys", async () => {
-    const result = await updateServer(db as any, SERVER_ID, USER_ID, {
-      name: "Updated",
-    });
-
-    expect(result.cacheKeysToInvalidate).toEqual([
-      CacheKey.server(SERVER_ID),
-      CacheKey.userServers(USER_ID),
-    ]);
-  });
-
   it("returns broadcast payload", async () => {
     const result = await updateServer(db as any, SERVER_ID, USER_ID, {
       name: "Updated",
@@ -357,12 +343,7 @@ describe("deleteServer", () => {
       "attachments/channel-2/sound-2/boop.ogg",
     ]);
     expect(result.cacheKeysToInvalidate).toEqual([
-      CacheKey.server(SERVER_ID),
-      CacheKey.serverChannels(SERVER_ID),
-      CacheKey.serverMembers(SERVER_ID),
       CacheKey.serverSoundboard(SERVER_ID),
-      CacheKey.userServers(USER_ID),
-      CacheKey.userServers("u2"),
     ]);
     expect(result.broadcasts).toEqual([
       {
@@ -505,10 +486,6 @@ describe("kickMember", () => {
     );
 
     expect(result.kicked).toBe(true);
-    expect(result.cacheKeysToInvalidate).toEqual([
-      CacheKey.serverMembers(SERVER_ID),
-      CacheKey.userServers("target_user"),
-    ]);
     const removed = { server_id: SERVER_ID, user_id: "target_user" };
     expect(result.broadcasts).toEqual([
       {
@@ -631,10 +608,6 @@ describe("leaveServer", () => {
     const result = await leaveServer(db as any, SERVER_ID, USER_ID);
 
     expect(result.left).toBe(true);
-    expect(result.cacheKeysToInvalidate).toEqual([
-      CacheKey.serverMembers(SERVER_ID),
-      CacheKey.userServers(USER_ID),
-    ]);
     const removed = { server_id: SERVER_ID, user_id: USER_ID };
     expect(result.broadcasts).toEqual([
       {

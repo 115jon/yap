@@ -28,7 +28,6 @@
  * offers no way to force one.
  */
 
-import { CacheKey } from "@/lib/cache";
 import { DEFAULT_KOVA_AUTH_URL } from "@/lib/site-defaults";
 import { createAdminGateway } from "./admin-gateway.service";
 import { createAdminHandlers, type AdminHandlers } from "./admin.service";
@@ -44,7 +43,6 @@ import {
 } from "./gate";
 
 export interface AdminEnv extends GateEnv {
-  CACHE?: KVNamespace;
   BUCKET?: R2Bucket;
   MEETING_ROOM: DurableObjectNamespace;
   VOICE_ROOM: DurableObjectNamespace;
@@ -298,10 +296,6 @@ export async function handleAdminRequest(
         meetingRooms: env.MEETING_ROOM,
         voiceRooms: env.VOICE_ROOM,
       }),
-      // The main Worker caches profiles (plan, badges) in the shared KV.
-      afterUserChange: async (userId) => {
-        await env.CACHE?.delete(CacheKey.userProfile(userId)).catch(() => {});
-      },
       deploy: () => mainWorkerBuild(env),
     });
     const response = await handlers[route.action](request, adminId, {

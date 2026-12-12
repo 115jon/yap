@@ -15,7 +15,6 @@ import {
   getDB,
   requireAuth,
 } from "@/lib/api-helpers";
-import { cacheDel, CacheKey } from "@/lib/cache";
 import { logger } from "@/lib/logger";
 import { validateBody } from "@/lib/validate-body";
 import { Schema } from "effect";
@@ -49,16 +48,6 @@ async function listExistingAssetKeys(
 async function deleteAssetKeys(keys: string[]) {
   if (keys.length === 0) return;
   await getBucket().delete(keys);
-}
-
-async function invalidateProfileCaches(userId: string, serverIds: string[]) {
-  await cacheDel(CacheKey.userProfile(userId));
-  await cacheDel(CacheKey.userServers(userId));
-
-  if (serverIds.length === 0) return;
-  await Promise.all(
-    serverIds.map((serverId) => cacheDel(CacheKey.serverMembers(serverId))),
-  );
 }
 
 async function broadcastProfileUpdate(
@@ -188,7 +177,6 @@ const POST = async ({ request }: any) => {
     }
   }
 
-  await invalidateProfileCaches(userId, result.serverIds);
   await broadcastProfileUpdate(userId, result);
 
   logger.info("profile_asset_uploaded", {
@@ -250,7 +238,6 @@ export const DELETE = async ({ request }: any) => {
     }
   }
 
-  await invalidateProfileCaches(userId, result.serverIds);
   await broadcastProfileUpdate(userId, result);
 
   logger.info("profile_asset_deleted", {

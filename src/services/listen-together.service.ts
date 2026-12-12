@@ -851,7 +851,7 @@ async function getSpotifyDetails(rawUrl: string): Promise<SpotifyDetails> {
     ...details,
     tracks: details.tracks.slice(0, LISTEN_TOGETHER_IMPORT_LIMIT),
   };
-  await cacheSet(cacheKey, boundedDetails, LISTEN_TOGETHER_RESOLVE_TTL_SECONDS);
+  void cacheSet(cacheKey, boundedDetails, LISTEN_TOGETHER_RESOLVE_TTL_SECONDS);
   return boundedDetails;
 }
 

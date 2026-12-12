@@ -7,10 +7,7 @@ import { safeParse } from "@/lib/schema";
 import { ServiceError } from "@/lib/service-error";
 import { CreateCategorySchema } from "@/lib/validations";
 import { createCategory } from "@/services/category.service";
-import {
-  executeBroadcast,
-  executeInvalidation,
-} from "@/services/service-helpers";
+import { executeBroadcast } from "@/services/service-helpers";
 
 // POST /api/servers/:id/categories — create a category
 const POST = async ({ request, params }: any) => {
@@ -48,7 +45,6 @@ const POST = async ({ request, params }: any) => {
       name: body.name,
     });
 
-    await executeInvalidation(result.cacheKeysToInvalidate);
     if (result.broadcast) await executeBroadcast(result.broadcast);
 
     return apiSuccess(result.data, 201);

@@ -52,7 +52,6 @@ export const PATCH = async ({ request, params }: any) => {
     const result = await updateServer(db, serverId, userId, parsed.data);
 
     // Execute side effects
-    await executeInvalidation(result.cacheKeysToInvalidate);
     if (result.broadcast) await executeBroadcast(result.broadcast);
     if (result.auditLog) await executeAuditLog(db, result.auditLog);
 

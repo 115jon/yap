@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { CacheKey } from "../../lib/cache";
 import { anyTimestamp, createMockD1 } from "../../lib/__tests__/mock-d1";
 import {
   acceptFriendRequest,
@@ -593,11 +592,6 @@ describe("joinServer", () => {
       "role_everyone",
     ]);
     db.assertCalledWith("UPDATE invites SET uses", ["abc"]);
-    expect(result.cacheKeysToInvalidate).toEqual([
-      CacheKey.serverMembers(SERVER_ID),
-      CacheKey.userServers(USER_ID),
-      CacheKey.invite("abc"),
-    ]);
     expect(result.broadcasts).toEqual(
       expect.arrayContaining([
         expect.objectContaining({

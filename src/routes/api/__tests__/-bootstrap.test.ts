@@ -10,7 +10,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   readMe: vi.fn(),
   fetchUserServers: vi.fn(),
-  isServerMember: vi.fn(),
   fetchVisibleChannels: vi.fn(),
   fetchServerMembers: vi.fn(),
   listMessages: vi.fn(),
@@ -24,7 +23,6 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/routes/api/users/me", () => ({ readMe: mocks.readMe }));
 vi.mock("@/services/boot-reads.service", () => ({
   fetchUserServers: mocks.fetchUserServers,
-  isServerMember: mocks.isServerMember,
   fetchVisibleChannels: mocks.fetchVisibleChannels,
   fetchServerMembers: mocks.fetchServerMembers,
 }));
@@ -109,8 +107,7 @@ beforeEach(() => {
     { id: "srv-1", name: "One" },
     { id: "srv-2", name: "Two" },
   ]);
-  mocks.isServerMember.mockResolvedValue(true);
-  mocks.fetchVisibleChannels.mockResolvedValue(CHANNELS);
+  mocks.fetchVisibleChannels.mockResolvedValue({ ...CHANNELS, isMember: true });
   mocks.fetchServerMembers.mockResolvedValue([{ user: { id: "user-1" } }]);
   mocks.listMessages.mockResolvedValue({ ...PAGE, mode: "latest" });
   mocks.listNotifications.mockResolvedValue({
@@ -205,7 +202,10 @@ describe("GET /api/bootstrap", () => {
       "srv-2": { categories: [], channels: [CHANNELS.channels[2]] },
     };
     mocks.fetchVisibleChannels.mockImplementation(
-      async (_db: unknown, serverId: string) => trees[serverId],
+      async (_db: unknown, serverId: string) => ({
+        ...(trees[serverId] as object),
+        isMember: true,
+      }),
     );
 
     const res = await routes().GET({ request: request("?server=srv-2") });
@@ -222,8 +222,8 @@ describe("GET /api/bootstrap", () => {
     mocks.fetchVisibleChannels.mockImplementation(
       async (_db: unknown, serverId: string) =>
         serverId === "srv-2"
-          ? { categories: [{ id: "x" }], channels: [] }
-          : CHANNELS,
+          ? { categories: [{ id: "x" }], channels: [], isMember: true }
+          : { ...CHANNELS, isMember: true },
     );
 
     const res = await routes().GET({ request: request() });
@@ -264,8 +264,12 @@ describe("GET /api/bootstrap", () => {
     expect((await bodyOf(res)).active?.serverId).toBe("srv-1");
   });
 
-  it("leaves active out when the membership read says the caller left", async () => {
-    mocks.isServerMember.mockResolvedValue(false);
+  it("leaves active out when the tree read says the caller left", async () => {
+    mocks.fetchVisibleChannels.mockResolvedValue({
+      categories: [],
+      channels: [],
+      isMember: false,
+    });
 
     const res = await routes().GET({ request: request() });
 
@@ -291,6 +295,7 @@ describe("GET /api/bootstrap", () => {
     mocks.fetchVisibleChannels.mockResolvedValue({
       categories: [],
       channels: [CHANNELS.channels[0]],
+      isMember: true,
     });
 
     const res = await routes().GET({ request: request() });

@@ -2,20 +2,13 @@ import { createFileRoute } from "@tanstack/react-router";
 
 import { apiError, apiSuccess, getDB, requireAuth } from "@/lib/api-helpers";
 import { PERMISSIONS } from "@/lib/permissions";
-import {
-  loadServerVisibility,
-  requirePermission,
-} from "@/lib/require-permission";
+import { requirePermission } from "@/lib/require-permission";
 import { safeParse } from "@/lib/schema";
 import { ServiceError } from "@/lib/service-error";
 import { CreateChannelSchema } from "@/lib/validations";
 import { fetchVisibleChannels } from "@/services/boot-reads.service";
 import { createChannel } from "@/services/channel.service";
-import {
-  executeAuditLog,
-  executeBroadcast,
-  executeInvalidation,
-} from "@/services/service-helpers";
+import { executeAuditLog, executeBroadcast } from "@/services/service-helpers";
 
 // GET /api/servers/:id/channels — list channels in a server
 export const GET = async ({ request, params }: any) => {
@@ -26,17 +19,18 @@ export const GET = async ({ request, params }: any) => {
 
   const db = getDB();
 
-  // Membership, roles and overrides in one D1 round trip.
-  const visibility = await loadServerVisibility(db, serverId, userId);
+  // Membership, roles, overrides and the tree in one D1 round trip.
+  const { isMember, ...tree } = await fetchVisibleChannels(
+    db,
+    serverId,
+    userId,
+  );
 
-  if (!visibility.isMember) {
+  if (!isMember) {
     return apiError("Not a member", 403);
   }
 
-  // Cache-aside
-  return apiSuccess(
-    await fetchVisibleChannels(db, serverId, userId, visibility),
-  );
+  return apiSuccess(tree);
 };
 
 // POST /api/servers/:id/channels — create a channel
@@ -74,7 +68,6 @@ const POST = async ({ request, params }: any) => {
   try {
     const result = await createChannel(db, serverId, userId, body);
 
-    await executeInvalidation(result.cacheKeysToInvalidate);
     await executeBroadcast(result.broadcast);
     await executeAuditLog(db, result.auditLog);
 

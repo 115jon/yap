@@ -6,10 +6,7 @@ import { ServiceError } from "@/lib/service-error";
 import { safeParse } from "@/lib/schema";
 import { readJsonBody } from "@/lib/validate-body";
 import { CreateServerSchema } from "@/lib/validations";
-import {
-  executeBroadcast,
-  executeInvalidation,
-} from "@/services/service-helpers";
+import { executeBroadcast } from "@/services/service-helpers";
 import { fetchUserServers } from "@/services/boot-reads.service";
 import { createServer } from "@/services/server.service";
 
@@ -19,7 +16,6 @@ export const GET = async ({ request, params: _params }: any) => {
   if (authResult instanceof Response) return authResult;
   const { userId } = authResult;
 
-  // Cache-aside: check KV first, then D1
   return apiSuccess(await fetchUserServers(getDB(), userId));
 };
 
@@ -65,7 +61,6 @@ export const POST = async ({ request, params: _params }: any) => {
 
   try {
     const result = await createServer(db, userId, parsed.data);
-    await executeInvalidation(result.cacheKeysToInvalidate);
     for (const broadcast of result.broadcasts) {
       await executeBroadcast(broadcast);
     }

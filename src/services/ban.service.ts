@@ -6,7 +6,6 @@
  */
 
 import { AuditLogAction } from "@/lib/audit-logger";
-import { CacheKey } from "@/lib/cache";
 import {
   calculatePermissions,
   hasPermission,
@@ -110,7 +109,6 @@ export async function banUser(
   actorId: string,
   input: BanUserInput,
 ): Promise<{
-  cacheKeysToInvalidate: string[];
   broadcasts: BroadcastDescriptor[];
   auditLog: AuditLogDescriptor;
 }> {
@@ -174,10 +172,6 @@ export async function banUser(
   ]);
 
   return {
-    cacheKeysToInvalidate: [
-      CacheKey.serverMembers(serverId),
-      CacheKey.userServers(targetUserId),
-    ],
     broadcasts: [
       {
         type: "server",

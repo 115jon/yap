@@ -8,7 +8,6 @@ import {
   getDB,
   requireAuth,
 } from "@/lib/api-helpers";
-import { cacheDel, CacheKey } from "@/lib/cache";
 import { clog } from "@/lib/console-logger";
 import { withPronounsColumn } from "@/lib/ensure-user-profile-schema";
 import { FREE_ENTITLEMENT, hasPerk } from "@/lib/entitlements";
@@ -433,25 +432,6 @@ export const PATCH = async ({ request: req }: any) => {
       profile_background_color: updatedUser?.profile_background_color,
       profile_banner_color: updatedUser?.profile_banner_color,
     });
-
-    // Cache invalidation
-    await Promise.all([
-      cacheDel(CacheKey.userProfile(userId)),
-      cacheDel(CacheKey.userServers(userId)),
-    ]);
-
-    // Invalidate member lists for all servers this user belongs to
-    const { results: memberships } = await db
-      .prepare(`SELECT server_id FROM server_members WHERE user_id = ?`)
-      .bind(userId)
-      .all();
-    if (memberships?.length) {
-      await Promise.all(
-        memberships.map((m: Record<string, unknown>) =>
-          cacheDel(CacheKey.serverMembers(m.server_id as string)),
-        ),
-      );
-    }
 
     // Broadcast profile change only to members of the user's servers
     await broadcastToUserServers(userId, "USER_PROFILE_UPDATE", {

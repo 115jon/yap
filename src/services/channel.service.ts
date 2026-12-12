@@ -3,12 +3,15 @@
  */
 
 import { AuditLogAction } from "@/lib/audit-logger";
-import { CacheKey } from "@/lib/cache";
 import { sanitizeChannelName } from "@/lib/channel-name";
 import { ServiceError } from "@/lib/service-error";
 import type { VoiceChannelStatus } from "@/lib/types";
 import { sanitizeVoiceChannelStatus } from "@/lib/voice-channel-status";
-import type { D1Database } from "@cloudflare/workers-types";
+import type {
+  D1Database,
+  D1PreparedStatement,
+  D1Result,
+} from "@cloudflare/workers-types";
 import type { AuditLogDescriptor, BroadcastDescriptor } from "./server.service";
 
 type RawChannelRecord = {
@@ -73,7 +76,6 @@ export async function deleteChannel(
   channelId: string,
 ): Promise<{
   serverId: string;
-  cacheKeysToInvalidate: string[];
   broadcast: BroadcastDescriptor;
   auditLog: AuditLogDescriptor;
 }> {
@@ -94,7 +96,6 @@ export async function deleteChannel(
 
   return {
     serverId: channel.server_id,
-    cacheKeysToInvalidate: [CacheKey.serverChannels(channel.server_id)],
     broadcast: {
       type: "server",
       target: channel.server_id,
@@ -126,7 +127,6 @@ export async function updateChannel(
   input: UpdateChannelInput,
 ): Promise<{
   channel: Record<string, unknown>;
-  cacheKeysToInvalidate: string[];
   broadcast: BroadcastDescriptor;
   auditLog: AuditLogDescriptor;
 }> {
@@ -189,7 +189,6 @@ export async function updateChannel(
     const currentChannel = mapChannelRecord(existing);
     return {
       channel: currentChannel,
-      cacheKeysToInvalidate: [],
       broadcast: {
         type: "server",
         target: existing.server_id,
@@ -222,7 +221,6 @@ export async function updateChannel(
 
   return {
     channel: updated,
-    cacheKeysToInvalidate: [CacheKey.serverChannels(existing.server_id)],
     broadcast: {
       type: "server",
       target: existing.server_id,
@@ -246,7 +244,6 @@ export async function updateVoiceChannelStatus(
   status: { text?: string | null; media?: unknown } | null,
 ): Promise<{
   channel: Record<string, unknown>;
-  cacheKeysToInvalidate: string[];
   broadcast: BroadcastDescriptor;
   auditLog: AuditLogDescriptor;
 }> {
@@ -282,7 +279,6 @@ export async function updateVoiceChannelStatus(
     const currentChannel = mapChannelRecord(existing);
     return {
       channel: currentChannel,
-      cacheKeysToInvalidate: [],
       broadcast: {
         type: "server",
         target: existing.server_id,
@@ -314,7 +310,6 @@ export async function updateVoiceChannelStatus(
 
   return {
     channel: updated,
-    cacheKeysToInvalidate: [CacheKey.serverChannels(existing.server_id)],
     broadcast: {
       type: "server",
       target: existing.server_id,
@@ -352,7 +347,6 @@ export async function createChannel(
   input: CreateChannelInput,
 ): Promise<{
   channel: Record<string, unknown>;
-  cacheKeysToInvalidate: string[];
   broadcast: BroadcastDescriptor;
   auditLog: AuditLogDescriptor;
 }> {
@@ -410,7 +404,6 @@ export async function createChannel(
 
   return {
     channel,
-    cacheKeysToInvalidate: [CacheKey.serverChannels(serverId)],
     broadcast: {
       type: "server",
       target: serverId,
@@ -433,35 +426,51 @@ export async function createChannel(
 
 // ─── listServerChannels ──────────────────────────────────────────────────────
 
-export async function listServerChannels(
+/**
+ * The two statements `listServerChannels` runs, for a caller that adds them
+ * to a batch of its own; `parseChannelTree` reads their results.
+ */
+export function channelTreeStatements(
   db: D1Database,
   serverId: string,
-): Promise<{
-  categories: Array<{ id: string; [key: string]: unknown }>;
-  channels: Array<{ id: string; [key: string]: unknown }>;
-}> {
-  const [catResult, chanResult] = await Promise.all([
+): D1PreparedStatement[] {
+  return [
     db
       .prepare(`SELECT * FROM categories WHERE server_id = ? ORDER BY rank ASC`)
-      .bind(serverId)
-      .all(),
+      .bind(serverId),
     db
       .prepare(
         `SELECT * FROM channels WHERE server_id = ? ORDER BY position ASC`,
       )
-      .bind(serverId)
-      .all(),
-  ]);
+      .bind(serverId),
+  ];
+}
 
+export function parseChannelTree(results: ReadonlyArray<D1Result<unknown>>): {
+  categories: Array<{ id: string; [key: string]: unknown }>;
+  channels: Array<{ id: string; [key: string]: unknown }>;
+} {
+  const [catResult, chanResult] = results;
   return {
-    categories: (catResult.results ?? []) as Array<{
+    categories: (catResult?.results ?? []) as Array<{
       id: string;
       [key: string]: unknown;
     }>,
-    channels: ((chanResult.results ?? []) as RawChannelRecord[]).map((row) =>
+    channels: ((chanResult?.results ?? []) as RawChannelRecord[]).map((row) =>
       mapChannelRecord(row),
     ),
   };
+}
+
+export async function listServerChannels(
+  db: D1Database,
+  serverId: string,
+): Promise<ReturnType<typeof parseChannelTree>> {
+  return parseChannelTree(
+    await Promise.all(
+      channelTreeStatements(db, serverId).map((statement) => statement.all()),
+    ),
+  );
 }
 
 // ─── listPermissionOverrides ─────────────────────────────────────────────────
@@ -582,7 +591,6 @@ export async function reorderChannels(
   serverId: string,
   input: ReorderInput,
 ): Promise<{
-  cacheKeysToInvalidate: string[];
   broadcast: BroadcastDescriptor;
 }> {
   const statements = [];
@@ -616,7 +624,6 @@ export async function reorderChannels(
   }
 
   return {
-    cacheKeysToInvalidate: [CacheKey.serverChannels(serverId)],
     broadcast: {
       type: "server",
       target: serverId,

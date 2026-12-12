@@ -2,7 +2,6 @@
  * Social Service — friends, DMs, invites, and server joining.
  */
 
-import { CacheKey } from "@/lib/cache";
 import { ServiceError } from "@/lib/service-error";
 import type { D1Database } from "@cloudflare/workers-types";
 import type { BroadcastDescriptor } from "./server.service";
@@ -672,7 +671,6 @@ export async function joinServer(
   joined?: boolean;
   already_member?: boolean;
   server: Record<string, unknown> | null;
-  cacheKeysToInvalidate: string[];
   broadcasts?: BroadcastDescriptor[];
 }> {
   const invite = (await db
@@ -721,7 +719,6 @@ export async function joinServer(
     return {
       already_member: true,
       server,
-      cacheKeysToInvalidate: [],
     };
   }
 
@@ -768,11 +765,6 @@ export async function joinServer(
   return {
     joined: true,
     server,
-    cacheKeysToInvalidate: [
-      CacheKey.serverMembers(invite.server_id),
-      CacheKey.userServers(userId),
-      CacheKey.invite(code),
-    ],
     broadcasts: [
       {
         type: "user",

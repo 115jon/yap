@@ -51,7 +51,7 @@ describe("KV edge cache reads", () => {
   });
 
   it("cacheFetch never reads through the edge cache by default, whatever the TTL", async () => {
-    // Servers, channels, members and soundboard (TTL 120-300 s) are edited
+    // Entries like the soundboard (TTL 120-300 s) are edited
     // and re-read at once: they must see their own writes.
     get.mockResolvedValue({ hit: true });
     for (const ttl of [60, 120, 300, 600]) {

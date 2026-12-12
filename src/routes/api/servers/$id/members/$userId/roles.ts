@@ -6,11 +6,7 @@ import { looseStruct } from "@/lib/schema";
 import { ServiceError } from "@/lib/service-error";
 import { validateBody } from "@/lib/validate-body";
 import { updateMemberRoles } from "@/services/role.service";
-import {
-  executeAuditLog,
-  executeBroadcast,
-  executeInvalidation,
-} from "@/services/service-helpers";
+import { executeAuditLog, executeBroadcast } from "@/services/service-helpers";
 
 export const memberRolesBodySchema = looseStruct({
   roleIds: Schema.optional(Schema.mutable(Schema.Array(Schema.String))),
@@ -44,7 +40,6 @@ const PUT = async ({ request, params }: any) => {
       requesterId,
       body.roleIds,
     );
-    await executeInvalidation(result.cacheKeysToInvalidate);
     await executeBroadcast(result.broadcast);
     await executeAuditLog(db, result.auditLog);
     return apiSuccess(result.roles);

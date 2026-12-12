@@ -1,7 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 
 import { apiError, apiSuccess, getDB, requireAuth } from "@/lib/api-helpers";
-import { ServiceError } from "@/lib/service-error";
 import { fetchServerMembers } from "@/services/boot-reads.service";
 
 // GET /api/servers/:id/members — list server members
@@ -23,13 +22,7 @@ export const GET = async ({ request, params }: any) => {
     return apiError("Not a member", 403);
   }
 
-  // Cache-aside: member list for this server (2min TTL since it changes more)
-  try {
-    return apiSuccess(await fetchServerMembers(db, serverId));
-  } catch (e) {
-    if (e instanceof ServiceError) return apiError(e.message, e.status);
-    throw e;
-  }
+  return apiSuccess(await fetchServerMembers(db, serverId));
 };
 
 export const Route = createFileRoute("/api/servers/$id/members")({

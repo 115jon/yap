@@ -48,8 +48,6 @@ export async function updatePresence(
   status: string;
   custom_status: string | null;
   broadcasts: BroadcastDescriptor[];
-  cacheInvalidationServerIds: string[];
-  presenceChanged: boolean;
 }> {
   if (!VALID_STATUSES.has(input.status)) {
     throw ServiceError.badRequest("Invalid status");
@@ -84,8 +82,6 @@ export async function updatePresence(
         status: input.status,
         custom_status: customStatus,
         broadcasts: [],
-        cacheInvalidationServerIds: [],
-        presenceChanged: false,
       };
     }
 
@@ -104,14 +100,6 @@ export async function updatePresence(
           },
         }),
       ),
-      cacheInvalidationServerIds: presenceChanged
-        ? (memberships ?? [])
-            .map((membership: Record<string, unknown>) => membership.server_id)
-            .filter(
-              (serverId): serverId is string => typeof serverId === "string",
-            )
-        : [],
-      presenceChanged,
     };
   } catch (error) {
     log.error("Failed to update presence in DB:", error);
