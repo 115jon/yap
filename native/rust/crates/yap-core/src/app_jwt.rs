@@ -14,7 +14,10 @@
 //!   which a retry will not fix, for [`REFUSED_COOLDOWN`]);
 //! - the API answers 401 to the JWT: [`JwtCache::forget`] drops it and the
 //!   caller sends the request again with the session token, whose own 401 is
-//!   the usual "sign in again".
+//!   the usual "sign in again". When that resend is accepted, the API is not
+//!   taking JWTs at all (its check may be switched off), so
+//!   [`JwtCache::hold_off`] sends the session token alone for
+//!   [`REFUSED_COOLDOWN`], as for a refused exchange.
 //!
 //! The chat gateway's ticket (`/api/voice/socket-ticket`) is a request like
 //! any other here: it may carry the JWT. The socket itself is admitted by the
@@ -288,6 +291,16 @@ impl JwtCache {
     }
 }
 
+impl JwtCache {
+    /// Drops the held JWT and tries no exchange for [`REFUSED_COOLDOWN`]:
+    /// the API refused a JWT its session token's resend got through with.
+    pub fn hold_off(&self) {
+        self.forget();
+        let now = (self.inner.clock)();
+        self.inner.state.lock().unwrap().retry_after = now.saturating_add(ms(REFUSED_COOLDOWN));
+    }
+}
+
 static GLOBAL: OnceLock<JwtCache> = OnceLock::new();
 
 /// The process's cache, over `http`, when the configuration turns the
@@ -475,6 +488,23 @@ mod tests {
 
         cache.forget();
 
+        assert_eq!(cache.get("session-1").await.as_deref(), Some("jwt-2"));
+        assert_eq!(exchanger.calls().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn hold_off_sends_no_jwt_until_the_cooldown_ends() {
+        let (cache, exchanger, now) = world(vec![minted("jwt-1"), minted("jwt-2")]);
+        assert_eq!(cache.get("session-1").await.as_deref(), Some("jwt-1"));
+
+        cache.hold_off();
+
+        assert_eq!(cache.get("session-1").await, None);
+        advance(&now, FAILURE_COOLDOWN + Duration::from_millis(1));
+        assert_eq!(cache.get("session-1").await, None);
+        assert_eq!(exchanger.calls().len(), 1);
+
+        advance(&now, REFUSED_COOLDOWN);
         assert_eq!(cache.get("session-1").await.as_deref(), Some("jwt-2"));
         assert_eq!(exchanger.calls().len(), 2);
     }

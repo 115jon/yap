@@ -34,7 +34,7 @@ pub struct Config {
     pub device_name: Option<String>,
     /// Trade the session token for a short-lived app JWT that the server
     /// checks without calling Kova ([`crate::app_jwt`]). On by default;
-    /// `YAP_KOVA_JWT_EXCHANGE=0` (or `off`) turns it off.
+    /// `YAP_KOVA_JWT_EXCHANGE=0` (or `off`, `false`, `no`) turns it off.
     pub jwt_exchange: bool,
 }
 
@@ -45,11 +45,14 @@ fn env_or(name: &str, default: &str) -> String {
         .unwrap_or_else(|| default.to_owned())
 }
 
-/// The app-JWT exchange is on unless the switch says `0` or `off`.
+/// The app-JWT exchange is on unless the switch says `0`, `off`, `false` or `no`.
 fn jwt_exchange_from(switch: Option<&str>) -> bool {
     !switch.is_some_and(|v| {
         let v = v.trim();
-        v == "0" || v.eq_ignore_ascii_case("off")
+        v == "0"
+            || v.eq_ignore_ascii_case("off")
+            || v.eq_ignore_ascii_case("false")
+            || v.eq_ignore_ascii_case("no")
     })
 }
 
@@ -108,5 +111,10 @@ mod tests {
         assert!(!jwt_exchange_from(Some(" 0 ")));
         assert!(!jwt_exchange_from(Some("off")));
         assert!(!jwt_exchange_from(Some(" OFF ")));
+        assert!(!jwt_exchange_from(Some("false")));
+        assert!(!jwt_exchange_from(Some(" False ")));
+        assert!(!jwt_exchange_from(Some("no")));
+        assert!(!jwt_exchange_from(Some("NO")));
+        assert!(jwt_exchange_from(Some("yes")));
     }
 }
