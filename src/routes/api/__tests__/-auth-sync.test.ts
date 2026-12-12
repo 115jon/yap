@@ -507,4 +507,18 @@ describe("POST /api/auth/sync profile events", () => {
     expect(kv.size).toBe(0);
     expect(broadcastToUserServers).not.toHaveBeenCalled();
   });
+
+  it("answers the dashboard's test.ping, which carries no user, with 2xx", async () => {
+    const kv = world();
+    const response = await POST({
+      request: await signed({
+        event: "test.ping",
+        data: { message: "Test webhook", endpointId: "endpoint-1" },
+      }),
+    });
+    expect(response.status).toBe(200);
+    expect(hoisted.statements).toEqual([]);
+    expect(broadcastToUserServers).not.toHaveBeenCalled();
+    expect(kv.size).toBe(0);
+  });
 });
