@@ -6,12 +6,20 @@
 
 let requests = 0;
 
-/** Counts a request; the Worker entry calls this once per request. */
+/**
+ * Counts an invocation; the Worker entry calls this once per fetch, scheduled
+ * and queue invocation, so an isolate warmed by cron or a queue batch is not
+ * labelled cold by the first request it serves afterwards.
+ */
 export function noteIsolateRequest(): void {
   requests += 1;
 }
 
-/** `isolate;desc="cold"` for the isolate's first request, else `"warm"`. */
+/**
+ * `isolate;desc="cold"` for the isolate's first invocation, else `"warm"`.
+ * Read it when the request starts, not after awaiting: later invocations on
+ * the same isolate would turn the label warm.
+ */
 export function isolateTiming(): string {
   return `isolate;desc="${requests <= 1 ? "cold" : "warm"}"`;
 }

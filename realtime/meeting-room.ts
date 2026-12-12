@@ -105,6 +105,7 @@ import {
   isAccessChangingEvent,
   ServerAccessCache,
 } from "./access-cache";
+import { bootTimingEntry, type BootTimingState } from "./boot-timing";
 import { initRealtimeTicketNonces } from "./realtime-admission";
 import { MAX_SESSION_SECONDS, sessionSeconds } from "../src/lib/user-stats";
 import { isTimeZone, TIME_ZONE_HEADER } from "../src/lib/request-time-zone";
@@ -624,10 +625,12 @@ export class MeetingRoom extends DurableObject<Env> {
   /** Global: when each channel's roster was last pulled (success or not). */
   private voiceRosterPullAttempts = new Map<string, number>();
 
-  /** How long the restore in the constructor took (every wake pays it). */
-  private bootMs = 0;
-  /** Whether the first socket since the constructor ran has been stamped. */
-  private bootReported = false;
+  /** The constructor's restore, reported on the first socket since the wake. */
+  private boot: BootTimingState = {
+    bootMs: 0,
+    restoredFromHibernation: false,
+    reported: false,
+  };
 
   constructor(
     public ctx: DurableObjectState<{}>,
@@ -718,6 +721,8 @@ export class MeetingRoom extends DurableObject<Env> {
         // Corrupted attachment — skip
       }
     }
+
+    this.boot.restoredFromHibernation = this.sessions.size > 0;
 
     // Restore voice channel members from storage (async, blockConcurrencyWhile)
     const bootStartedAt = performance.now();
@@ -963,7 +968,7 @@ export class MeetingRoom extends DurableObject<Env> {
       ) {
         this.ctx.waitUntil(this.scheduleAlarm());
       }
-      this.bootMs = performance.now() - bootStartedAt;
+      this.boot.bootMs = performance.now() - bootStartedAt;
     });
 
     // Schedule prune alarm if there are live sessions
@@ -972,14 +977,9 @@ export class MeetingRoom extends DurableObject<Env> {
     }
   }
 
-  /**
-   * `Server-Timing` entry for an upgrade: the constructor's restore time on
-   * the first socket after a wake (cold), 0 once it has been paid (warm).
-   */
+  /** `Server-Timing` entry for an upgrade (see `bootTimingEntry`). */
   private bootTiming(): string {
-    const cold = !this.bootReported;
-    this.bootReported = true;
-    return `boot;dur=${cold ? this.bootMs.toFixed(1) : "0"};desc="${cold ? "cold" : "warm"}"`;
+    return bootTimingEntry(this.boot);
   }
 
   async fetch(request: Request): Promise<Response> {

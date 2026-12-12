@@ -296,12 +296,15 @@ async function forwardUpgrade(
   request: Request,
 ): Promise<Response> {
   const startedAt = performance.now();
+  // Read before the await: other requests count while the object answers, and
+  // the label is the isolate's state when this request started.
+  const isolate = isolateTiming();
   const response = await stub.fetch(request);
   if (response.status !== 101 || !response.webSocket) return response;
   const headers = new Headers(response.headers);
   headers.append(
     "Server-Timing",
-    `do;dur=${(performance.now() - startedAt).toFixed(1)}, ${isolateTiming()}`,
+    `do;dur=${(performance.now() - startedAt).toFixed(1)}, ${isolate}`,
   );
   return new Response(null, {
     status: 101,
@@ -490,6 +493,7 @@ const worker = {
     env: Env,
     ctx: ExecutionContext,
   ): Promise<void> {
+    noteIsolateRequest();
     const jobs = selectScheduledJobs(controller.cron, {
       maintenance: {
         crons: [MAINTENANCE_CRON],
@@ -659,6 +663,7 @@ const worker = {
     env: Env,
     _ctx: ExecutionContext,
   ): Promise<void> {
+    noteIsolateRequest();
     await consumeBackgroundTaskBatch(batch, {
       DB: env.DB,
       BUCKET: env.BUCKET,
