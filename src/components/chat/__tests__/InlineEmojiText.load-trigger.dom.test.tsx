@@ -59,6 +59,6 @@ describe("emoji set load trigger", () => {
     expect(container.querySelectorAll("[data-emoji-placeholder]")).toHaveLength(
       0,
     );
-    expect(container.querySelectorAll('img[alt^=":"]')).toHaveLength(2);
+    expect(container.querySelectorAll("img[alt]")).toHaveLength(2);
   });
 });

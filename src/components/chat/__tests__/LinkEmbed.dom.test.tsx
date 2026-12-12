@@ -8,7 +8,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { EmbedInfo } from "@/lib/types";
 
@@ -43,6 +43,12 @@ vi.mock("@/components/chat/VideoAttachment", async () => {
 
 import { LinkEmbed } from "../LinkEmbed";
 import { clearEmbedHydrationCache } from "@/lib/embed-hydration-cache";
+import { loadEmojiData } from "@/lib/emoji";
+
+// The emoji set loads on demand; the embed text renders with it.
+beforeAll(async () => {
+  await loadEmojiData();
+});
 
 function makeUnavailableEmbed(): EmbedInfo {
   return {
@@ -888,7 +894,7 @@ describe("LinkEmbed DOM rendering", () => {
       'a[href="https://www.tiktok.com/@dj.giggle"]',
     );
     expect(authorLink).not.toBeNull();
-    expect(authorLink?.querySelector('[aria-label^=":"]')).not.toBeNull();
+    expect(authorLink?.querySelector(".emoji-selectable")).not.toBeNull();
   });
 
   it("uses each TikTok slideshow slide's natural aspect ratio", async () => {
@@ -1055,7 +1061,7 @@ describe("LinkEmbed DOM rendering", () => {
     );
     expect(captionParagraph).toBeDefined();
     expect(container.textContent?.match(/Giggle ✓/g)?.length ?? 0).toBe(1);
-    expect(captionParagraph?.querySelector('[aria-label^=":"]')).not.toBeNull();
+    expect(captionParagraph?.querySelector(".emoji-selectable")).not.toBeNull();
   });
 
   it("renders TikTok audio metadata emoji through the embed text path", async () => {
@@ -1123,7 +1129,7 @@ describe("LinkEmbed DOM rendering", () => {
     const audioRow = container.querySelector("audio")?.closest("div");
     expect(audioRow).not.toBeNull();
     expect(
-      audioRow?.querySelectorAll('[aria-label^=":"]').length ?? 0,
+      audioRow?.querySelectorAll(".emoji-selectable").length ?? 0,
     ).toBeGreaterThanOrEqual(2);
   });
 

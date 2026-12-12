@@ -16,10 +16,10 @@ describe("EmojiToken DOM rendering", () => {
   it("falls back to the native glyph when a native emoji asset fails to load", () => {
     render(<EmojiToken value="😂" />);
 
-    fireEvent.error(screen.getByAltText(":joy:"));
+    fireEvent.error(screen.getByAltText("😂"));
 
     expect(screen.getByText("😂")).toBeInTheDocument();
-    expect(screen.queryByAltText(":joy:")).not.toBeInTheDocument();
+    expect(screen.queryByAltText("😂")).not.toBeInTheDocument();
   });
 
   it("falls back to shortcode text when a custom emoji asset fails to load", () => {

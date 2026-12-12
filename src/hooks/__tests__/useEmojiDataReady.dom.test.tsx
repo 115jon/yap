@@ -61,7 +61,7 @@ describe("useEmojiDataReady and inline emoji on lazily loaded data", () => {
     );
 
     expect(screen.getByTestId("probe")).toHaveTextContent("false");
-    expect(screen.queryByAltText(":joy:")).not.toBeInTheDocument();
+    expect(screen.queryByAltText("😂")).not.toBeInTheDocument();
     expect(screen.getByLabelText("😂")).toBeInTheDocument();
     expect(screen.getByText(":tada:")).toBeInTheDocument();
     expect(screen.getByText("nice :fire: work")).toBeInTheDocument();
@@ -73,8 +73,8 @@ describe("useEmojiDataReady and inline emoji on lazily loaded data", () => {
 
     expect(isEmojiDataReady()).toBe(true);
     expect(screen.getByTestId("probe")).toHaveTextContent("true");
-    expect(screen.getByAltText(":joy:")).toBeInTheDocument();
-    expect(screen.getByAltText(":tada:")).toBeInTheDocument();
-    expect(screen.getByLabelText(":fire:")).toBeInTheDocument();
+    expect(screen.getByAltText("😂")).toBeInTheDocument();
+    expect(screen.getByAltText("🎉")).toBeInTheDocument();
+    expect(screen.getByLabelText("🔥")).toBeInTheDocument();
   });
 });

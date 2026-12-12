@@ -103,7 +103,7 @@ export default function InlineEmoji({
           />
         ) : native ? (
           <span
-            className="pointer-events-none absolute inline-flex items-center justify-center"
+            className="pointer-events-none absolute inline-flex select-none items-center justify-center"
             style={{
               aspectRatio: "1 / 1",
               top: "0em",

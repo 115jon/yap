@@ -53,6 +53,50 @@ function box(element: Element) {
   };
 }
 
+/** What a screen reader announces for each emoji, in document order. */
+function accessibleNames(container: HTMLElement): (string | null)[] {
+  return Array.from(
+    container.querySelectorAll(
+      '[data-emoji-placeholder], .emoji-selectable, img[alt]:not([alt=""])',
+    ),
+  ).map(
+    (element) =>
+      element.getAttribute("aria-label") ?? element.getAttribute("alt"),
+  );
+}
+
+/**
+ * The text a drag-select and copy picks up: the text nodes that are not under
+ * a `user-select: none` element (the nearest setting wins).
+ */
+function copyText(container: HTMLElement): string {
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+  let text = "";
+  while (walker.nextNode()) {
+    let selectable = true;
+    for (
+      let element = walker.currentNode.parentElement;
+      element && element !== container;
+      element = element.parentElement
+    ) {
+      if (
+        element.style.userSelect === "text" ||
+        element.classList.contains("select-text")
+      )
+        break;
+      if (
+        element.style.userSelect === "none" ||
+        element.classList.contains("select-none")
+      ) {
+        selectable = false;
+        break;
+      }
+    }
+    if (selectable) text += walker.currentNode.textContent;
+  }
+  return text;
+}
+
 describe("InlineEmojiText before the emoji set has loaded", () => {
   it("reserves the loaded emoji's box, then swaps without changing it", async () => {
     expect(isEmojiDataReady()).toBe(false);
@@ -106,6 +150,13 @@ describe("InlineEmojiText before the emoji set has loaded", () => {
     expect(customBefore).toBeInTheDocument();
     expect(customBefore.getAttribute("src")).toContain("emoji-1");
 
+    const namesBefore = accessibleNames(container);
+    const copyBefore = copyText(container);
+    expect(namesBefore).toEqual(["😂", "👍🏽", "😂", ":party:"]);
+    // The selectable form copies its emoji once, not once per layer.
+    expect(copyBefore).toContain("pick 😂");
+    expect(copyBefore).not.toContain("😂😂");
+
     lazySet.released = true;
     await act(async () => {
       await loadEmojiData();
@@ -115,9 +166,9 @@ describe("InlineEmojiText before the emoji set has loaded", () => {
       0,
     );
     const images = Array.from(
-      container.querySelectorAll<HTMLImageElement>('img[alt^=":"]'),
+      container.querySelectorAll<HTMLImageElement>("img[alt]:not([alt=''])"),
     ).filter((image) => image.alt !== ":party:");
-    expect(images.map((image) => image.alt)).toEqual([":joy:", ":thumbsup:"]);
+    expect(images.map((image) => image.alt)).toEqual(["😂", "👍🏽"]);
     // The loaded image has the very box the placeholder reserved.
     expect(images.map(box)).toEqual(before);
 
@@ -129,6 +180,9 @@ describe("InlineEmojiText before the emoji set has loaded", () => {
       verticalAlign: element.style.verticalAlign,
     }));
     expect(selectableAfter).toEqual(selectableBefore);
+    // Screen readers and copy and paste read the same before and after.
+    expect(accessibleNames(container)).toEqual(namesBefore);
+    expect(copyText(container)).toBe(copyBefore);
     // The custom emoji is the same node it was.
     expect(container.querySelector('img[alt=":party:"]')).toBe(customBefore);
   });

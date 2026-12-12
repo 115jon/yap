@@ -63,7 +63,7 @@ export default function EmojiToken({
   if (nativeEmoji) {
     return (
       <InlineEmoji
-        alt={`:${nativeEmoji.preferredShortcode}:`}
+        alt={nativeEmoji.native}
         imageUrl={nativeEmoji.imageUrl}
         native={nativeEmoji.native}
         selectionText={nativeEmoji.native}
