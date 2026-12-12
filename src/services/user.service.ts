@@ -22,6 +22,10 @@ import { dmPermissionOf, type DmPermission } from "@/lib/dm-permission";
 import type { Entitlement } from "@/lib/entitlements";
 import type { PublicConnection } from "@/lib/connections";
 import {
+  parseReadableChannels,
+  readableChannelsStatements,
+} from "@/services/boot-reads.service";
+import {
   getShownConnections,
   parseShownConnections,
   shownConnectionsStatement,
@@ -507,26 +511,47 @@ export interface ReadStates {
   last_messages: Record<string, unknown>[];
 }
 
-/** What `readStateStatements` found, from their batch results. */
+/**
+ * What `readStateStatements` found, from their batch results, for the
+ * channels in `readable` only: a channel the user's roles or overrides hide
+ * has neither a read state nor a newest message time here.
+ */
 export function parseReadStates(
   results: ReadonlyArray<D1Result<unknown>>,
+  readable: ReadonlySet<string>,
 ): ReadStates {
   const [readResult, latestResult] = results;
+  const readableRow = (row: Record<string, unknown>) =>
+    typeof row.channel_id === "string" && readable.has(row.channel_id);
   return {
-    read_states: (readResult?.results ?? []) as Record<string, unknown>[],
+    read_states: (
+      (readResult?.results ?? []) as Record<string, unknown>[]
+    ).filter(readableRow),
     // Channels with no message come back with a null time; filtering them
     // here keeps the query from computing the latest time twice.
     last_messages: (
       (latestResult?.results ?? []) as Record<string, unknown>[]
-    ).filter((row) => row.last_message_at != null),
+    ).filter((row) => row.last_message_at != null && readableRow(row)),
   };
 }
 
+/**
+ * The read states and newest message times of the channels the user can
+ * read, in one batch: the statements of `readStateStatements` and those that
+ * say which channels the user can read.
+ */
 export async function fetchReadStates(
   db: D1Database,
   userId: string,
 ): Promise<ReadStates> {
-  return parseReadStates(await db.batch(readStateStatements(db, userId)));
+  const results = await db.batch([
+    ...readStateStatements(db, userId),
+    ...readableChannelsStatements(db, userId),
+  ]);
+  return parseReadStates(
+    results.slice(0, 2),
+    await parseReadableChannels(db, userId, results.slice(2)),
+  );
 }
 
 // ─── fetchAuditLogs ──────────────────────────────────────────────────────────

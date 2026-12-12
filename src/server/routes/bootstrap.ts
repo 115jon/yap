@@ -36,6 +36,7 @@ import {
   fetchUserServers,
   fetchVisibleChannels,
   parseServerTrees,
+  readableChannelIds,
   serverTreesStatements,
   type ServerChannels,
 } from "@/services/boot-reads.service";
@@ -236,27 +237,6 @@ export type Outcome = {
   active: Awaited<ReturnType<typeof loadActive>>;
 };
 
-/**
- * The channels the caller can read: those of their trees (which already hold
- * only what their roles and overrides let them see) and every DM they are in
- * (`dmChannelIdsStatement`'s result). The same set `visibleChannelIds` finds
- * among any channels, from what the first batch read.
- */
-export function readableChannelIds(
-  trees: ReadonlyMap<string, ServerChannels>,
-  dmChannelIds: D1Result<unknown> | undefined,
-): Set<string> {
-  const readable = new Set<string>();
-  for (const tree of trees.values()) {
-    for (const channel of tree.channels) readable.add(channel.id);
-  }
-  for (const row of dmChannelIds?.results ?? []) {
-    const id = (row as { channel_id?: unknown }).channel_id;
-    if (typeof id === "string") readable.add(id);
-  }
-  return readable;
-}
-
 /** The sizes of the statement groups of the first batch, in order. */
 const FIRST_BATCH = {
   me: 4,
@@ -372,7 +352,7 @@ export async function loadInTwoTrips(
     me: await readMe(request, db, userId, async () => parseMe(first.me)),
     rest: [
       servers,
-      parseReadStates(first.readStates),
+      parseReadStates(first.readStates, readable),
       buildNotificationList(unread, visible, second[0]),
       parseDMs(first.dms[0]),
       parseRelationships(first.friends[0]),

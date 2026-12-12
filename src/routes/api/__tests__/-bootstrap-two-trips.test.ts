@@ -41,13 +41,10 @@ vi.mock("@/lib/kova-auth-server", () => ({
 
 import { PERMISSIONS } from "@/lib/permissions";
 import { visibleChannelIds } from "@/lib/channel-access";
-import {
-  loadApart,
-  loadInTwoTrips,
-  readableChannelIds,
-} from "@/server/routes/bootstrap";
+import { loadApart, loadInTwoTrips } from "@/server/routes/bootstrap";
 import {
   parseServerTrees,
+  readableChannelIds,
   serverTreesStatements,
 } from "@/services/boot-reads.service";
 import { dmChannelIdsStatement } from "@/services/social.service";
@@ -265,6 +262,10 @@ async function seed(): Promise<Seeded> {
   );
   override("o2", "a-vip", everyoneOf(a), "role", 0, PERMISSIONS.VIEW_CHANNELS);
   override("o3", "a-vip", "viewer", "user", PERMISSIONS.VIEW_CHANNELS, 0);
+  // `locked` is open to @everyone, but hidden from the viewer by a user
+  // override.
+  channel("a-locked", a, "locked", "text", 4);
+  override("o7", "a-locked", "viewer", "user", 0, PERMISSIONS.VIEW_CHANNELS);
 
   // Bravo: the viewer holds "Mod". `mods` is hidden from @everyone and shown
   // to Mod; `secret` is visible to @everyone and hidden from Mod.
@@ -331,12 +332,15 @@ async function seed(): Promise<Seeded> {
   message("m10", "dm-others", "pal", "2026-02-04T12:00:00.000Z");
   message("m11", cGeneral, "stranger", "2026-02-05T10:00:00.000Z");
   message("m12", aVoice, "owner", "2026-02-05T11:00:00.000Z");
+  message("m13", "a-locked", "owner", "2026-02-05T12:00:00.000Z");
 
   for (const [channelId, at] of [
     [aGeneral, "2026-02-01T10:06:00.000Z"],
     ["a-staff", "2026-02-02T09:00:00.000Z"],
     ["dm-friend", "2026-02-04T09:00:00.000Z"],
     [cGeneral, "2026-02-05T09:00:00.000Z"],
+    ["a-locked", "2026-02-05T11:30:00.000Z"],
+    ["b-secret", "2026-02-03T09:00:00.000Z"],
   ] as const) {
     run(
       "INSERT INTO read_states (user_id, channel_id, last_read_at) VALUES ('viewer', ?, ?)",
@@ -382,6 +386,7 @@ async function seed(): Promise<Seeded> {
       aVoice,
       aStaff: "a-staff",
       aVip: "a-vip",
+      aLocked: "a-locked",
       bGeneral,
       cGeneral,
       bMods: "b-mods",
@@ -479,6 +484,34 @@ describe("bootstrap in two round trips against reading apart", () => {
     expect(shown).not.toContain(c.bSecret);
     expect(shown).not.toContain("dm-others");
     expect(shown).not.toContain(c.cGeneral);
+  });
+
+  it("returns read states and newest message times only for channels the caller can read", async () => {
+    const { twoTrips, apart } = await read("viewer");
+    const c = seeded.channel;
+
+    for (const outcome of [twoTrips, apart]) {
+      const states = outcome.rest[1];
+      const stateIds = states.read_states.map((row) => row.channel_id);
+      const latestIds = states.last_messages.map((row) => row.channel_id);
+
+      // Visible channels and DMs are still there.
+      expect(stateIds).toContain(c.aGeneral);
+      expect(stateIds).toContain(c.dmFriend);
+      expect(latestIds).toContain(c.aGeneral);
+      expect(latestIds).toContain(c.aVip);
+      expect(latestIds).toContain(c.bMods);
+      expect(latestIds).toContain(c.dmFriend);
+      expect(latestIds).toContain("dm-pal");
+
+      // Hidden by an @everyone override, by an override on a held role, by
+      // a user override; and a server the caller is not in.
+      for (const hidden of [c.aStaff, c.bSecret, c.aLocked, c.cGeneral]) {
+        expect(stateIds, hidden).not.toContain(hidden);
+        expect(latestIds, hidden).not.toContain(hidden);
+      }
+      expect(latestIds).not.toContain("dm-others");
+    }
   });
 
   it("answers the same for the owner, who sees every channel", async () => {
