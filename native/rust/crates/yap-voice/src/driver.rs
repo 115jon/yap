@@ -742,6 +742,7 @@ impl<'a, E: MediaEngine, T: AdmissionApi, S: ShareCapturer> Io<'a, E, T, S> {
         let config = |label, spec: &SocketSpec, reconnect, ready_op| Config {
             label,
             url: yap_realtime::ws_url(&env.api_base, &spec.path),
+            routes: Some(yap_realtime::Routes::shared()),
             origin: env.origin.clone(),
             identify: spec.identify.clone(),
             reconnect,

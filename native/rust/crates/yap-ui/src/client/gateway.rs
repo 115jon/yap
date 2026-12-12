@@ -44,6 +44,7 @@ pub async fn run(
     let config = Config {
         label: "gateway",
         url: yap_realtime::ws_url(&cfg.api_base, "/api/gateway"),
+        routes: Some(yap_realtime::Routes::shared()),
         origin: cfg.gateway_origin.clone(),
         identify,
         reconnect: Reconnect::Resume,
