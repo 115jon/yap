@@ -7,6 +7,7 @@
 //   /api/channels/:channelId/ws     → MeetingRoom DO  (Channel-scoped presence)
 //   /api/channels/:channelId/voice  → VoiceRoom DO    (Voice Gateway — media)
 //   /.well-known/assetlinks.json    → Android App Links statement
+//   Replayable early-data requests → 425 (src/server/early-data.ts)
 //   Page loads on the legacy host   → 301 to the Yap host (src/server/legacy-host.ts)
 //   Everything else                 → TanStack Start handler
 // ============================================================================
@@ -19,6 +20,7 @@ import {
 import { logger } from "./src/lib/logger";
 import { buildHealthzPayload } from "./src/lib/healthz";
 import { handleAssetLinksRequest } from "./src/server/assetlinks";
+import { earlyDataRejection } from "./src/server/early-data";
 import { legacyHostRedirect } from "./src/server/legacy-host";
 import { withRequestOrigin } from "./src/server/media-proxy/origin";
 import { isolateTiming, noteIsolateRequest } from "./src/server/isolate";
@@ -331,6 +333,10 @@ const worker = {
     env: Env,
     _ctx: ExecutionContext,
   ): Promise<Response> {
+    // TLS early data can be replayed: refuse what writes, before any routing.
+    const tooEarly = earlyDataRejection(request);
+    if (tooEarly) return tooEarly;
+
     const url = new URL(request.url);
 
     // The pre-rename host: everything there moves to Yap.
