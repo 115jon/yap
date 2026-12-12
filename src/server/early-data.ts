@@ -12,7 +12,8 @@ const EARLY_DATA_HEADERS = ["Early-Data", "Cf-0rtt-Unique"] as const;
 // These match the normalized path (see `normalizePath`): lowercase, no
 // repeated or trailing slashes, percent-decoded.
 const PROVIDER_CALLBACK = /^\/api\/connections\/[^/]+\/callback$/u;
-const CHANNEL_SOCKET = /^\/api\/channels\/[^/]+\/(?:ws|voice)$/u;
+// The realtime gateway Worker serves the same sockets under /api/rt.
+const CHANNEL_SOCKET = /^\/api\/(?:rt\/)?channels\/[^/]+\/(?:ws|voice)$/u;
 const PARTYTRACKS = /^\/api\/channels\/[^/]+\/partytracks(?:\/|$)/u;
 // Only the bare token bumps the view count; /media and /preview-image don't.
 const SHARED_MESSAGE = /^\/api\/shared-messages\/[^/]+$/u;
@@ -51,7 +52,7 @@ function isReplaySensitive(request: Request, url: URL): boolean {
 
   const path = normalizePath(url.pathname);
   if (path === null) return true;
-  if (path === "/api/gateway") return true;
+  if (path === "/api/gateway" || path === "/api/rt/gateway") return true;
   if (CHANNEL_SOCKET.test(path) || PARTYTRACKS.test(path)) return true;
   if (PROVIDER_CALLBACK.test(path) || SHARED_MESSAGE.test(path)) return true;
   return (
