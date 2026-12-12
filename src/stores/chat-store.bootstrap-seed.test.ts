@@ -33,6 +33,7 @@ vi.mock("./useSoundSettingsStore", () => ({
 }));
 
 import { createChatActions } from "./chat-actions";
+import { isChatSeedOpen } from "./chat-seed";
 import { makeBody } from "./bootstrap-fixture";
 
 const json = (body: unknown, status = 200) =>
@@ -47,6 +48,8 @@ beforeEach(() => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL) => {
+      // The seed holds the store back, so it must not wait on the network.
+      if (isChatSeedOpen()) throw new Error("network request inside a seed");
       const { pathname } = new URL(String(input));
       if (pathname === "/api/bootstrap") return json(makeBody());
       return json({ notifications: [], unread_count: 0 });
@@ -150,5 +153,58 @@ describe("bootstrap seed", () => {
       "BOOTSTRAP_SEED",
     ]);
     expect(store.state().dmChannels).toHaveLength(10);
+  });
+});
+
+describe("bootstrap seed and the network", () => {
+  it("makes no request while the seed is open", async () => {
+    const store = setup();
+    await store.actions.bootstrapChat({
+      expectedUserId: "user-1",
+      startup,
+    });
+    // The bootstrap and the inbox both went out, outside the seed.
+    expect(
+      vi.mocked(fetch).mock.calls.map(([url]) => new URL(String(url)).pathname),
+    ).toEqual(["/api/bootstrap", "/api/notifications"]);
+    expect(isChatSeedOpen()).toBe(false);
+  });
+});
+
+describe("bootstrap seed for a different expected user", () => {
+  it("commits what the sequential load committed, and no profile", async () => {
+    const store = setup();
+    await store.actions.bootstrapChat({
+      expectedUserId: "someone-else",
+      includeNotifications: false,
+      startup,
+    });
+    expect(isChatSeedOpen()).toBe(false);
+
+    // The sequential load skipped the profile on a mismatch and applied the
+    // rest of the payload: the trees, the page, then the lists.
+    const [seed] = store.dispatched;
+    if (seed?.type !== "BOOTSTRAP_SEED") throw new Error("no seed");
+    const types = seed.actions.map((action) => action.type);
+    expect(types).not.toContain("SET_USER");
+    expect(types).not.toContain("UPDATE_MEMBER_PROFILE");
+    expect(types).toEqual([
+      ...Array<string>(5).fill("SET_CHANNELS_AND_CATEGORIES"),
+      "SET_MEMBERS",
+      "SET_MESSAGES",
+      "SET_SERVERS",
+      "SET_READ_STATES",
+      "SET_NOTIFICATION_SETTINGS",
+      "SET_STATUS",
+      "SET_DM_CHANNELS",
+      "SET_RELATIONSHIPS",
+    ]);
+
+    let sequential: ChatState = { ...initialState };
+    for (const action of seed.actions) {
+      sequential = chatReducer(sequential, action);
+    }
+    expect(store.state()).toEqual(sequential);
+    expect(store.state().user).toBeNull();
   });
 });

@@ -4,11 +4,7 @@ import { parseMediaContentFilter } from "@/lib/media-content-filter";
 import { parseUserBadges } from "@/lib/badges";
 import { parsePublicConnections } from "@/lib/connections";
 import { parseEntitlement } from "@/lib/entitlements";
-import {
-  chatReducer,
-  type ChatAction,
-  type ChatState,
-} from "@/lib/chat-reducer";
+import type { ChatAction, ChatState } from "@/lib/chat-reducer";
 import type {
   Notification as AppNotification,
   Attachment,
@@ -31,6 +27,7 @@ import {
   createNotificationSettingsActions,
   type NotificationSettingsActions,
 } from "./notification-settings-actions";
+import { createChatSeed } from "./chat-seed";
 import { useSoundSettingsStore } from "./useSoundSettingsStore";
 import {
   readBootstrapPayload,
@@ -364,37 +361,10 @@ export function createChatActions(
   getStore: () => ChatState,
   dispatchStore: (action: ChatAction) => void,
 ): ChatRestActions {
-  // While a seed is open, updates are applied to a private copy of the state
-  // (so the loaders still read what the earlier ones wrote) and recorded;
-  // closing it hands them to the store as one BOOTSTRAP_SEED.
-  let seed: { state: ChatState; actions: ChatAction[] } | null = null;
-  const get = () => seed?.state ?? getStore();
-  const dispatch = (action: ChatAction) => {
-    if (!seed) {
-      dispatchStore(action);
-      return;
-    }
-    seed.state = chatReducer(seed.state, action);
-    seed.actions.push(action);
-  };
-  /**
-   * Runs `load`, whose updates reach the store as one update when it settles
-   * (React renders the result once, not once per part). Nothing in `load`
-   * may wait on the network: the store is not updated until it is done.
-   */
-  const seedInOneUpdate = async <T>(load: () => Promise<T>): Promise<T> => {
-    if (seed) return load();
-    const open = { state: getStore(), actions: [] as ChatAction[] };
-    seed = open;
-    try {
-      return await load();
-    } finally {
-      seed = null;
-      if (open.actions.length > 0) {
-        dispatchStore({ type: "BOOTSTRAP_SEED", actions: open.actions });
-      }
-    }
-  };
+  const { get, dispatch, seedInOneUpdate } = createChatSeed(
+    getStore,
+    dispatchStore,
+  );
   let inFlightBootstrap: {
     userId: string | null;
     promise: Promise<void>;
