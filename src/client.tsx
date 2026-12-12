@@ -1,13 +1,22 @@
-// First: React Scan has to install its devtools hook before react-dom runs.
-import { startReactScan } from "virtual:dev-react-scan";
-import { hydrateRoot } from "react-dom/client";
-
 import { afterLoadIdle } from "@/lib/idle";
 
 async function bootstrap() {
-  startReactScan();
+  // React Scan's toolbar is a dev aid for a desk browser. On a phone (dev
+  // previews through a door) it collapses to a ">" tab on the left edge
+  // that reads as part of the composer, so touch screens skip it.
+  if (
+    import.meta.env.DEV &&
+    !window.location.pathname.startsWith("/ui-fixtures") &&
+    window.matchMedia("(pointer: fine)").matches
+  ) {
+    const { scan } = await import("react-scan");
+    scan({ enabled: true });
+  }
 
-  const { StartClient } = await import("@tanstack/react-start/client");
+  const [{ StartClient }, { hydrateRoot }] = await Promise.all([
+    import("@tanstack/react-start/client"),
+    import("react-dom/client"),
+  ]);
 
   hydrateRoot(document, <StartClient />);
 

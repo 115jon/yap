@@ -87,25 +87,6 @@ function clientEnvironmentShims(): Plugin {
 }
 
 /**
- * `virtual:dev-react-scan` is React Scan under `vite dev` and an empty module
- * in every build, so the dev tool is never bundled. A static import is needed
- * because React Scan has to evaluate before react-dom.
- */
-function devReactScan(command: "build" | "serve"): Plugin {
-  const entry = path.resolve(
-    import.meta.dirname,
-    command === "serve" ? "src/dev/react-scan.ts" : "src/dev/react-scan-off.ts",
-  );
-  return {
-    name: "dev-react-scan",
-    enforce: "pre",
-    resolveId(id) {
-      if (id === "virtual:dev-react-scan") return entry;
-    },
-  };
-}
-
-/**
  * Local dev sign-in (`vite dev` only): RALPH_AUTH=dev (default) or prod
  * picks the Kova app, and its key reaches the client and the worker as one
  * compile-time constant, `import.meta.env.RALPH_DEV_KOVA_KEY`, read first on
@@ -221,7 +202,6 @@ export default defineConfig(({ command, isPreview }) => {
         viteEnvironment: { name: "ssr" },
       }),
       clientEnvironmentShims(),
-      devReactScan(command),
       // Chunks to fetch at idle after load, by what the visitor does next
       // (read by src/lib/prefetch.ts; see docs/performance.md).
       prefetchManifest({
