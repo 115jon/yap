@@ -1,5 +1,53 @@
 # Changelog
 
+## [4.10.0](https://github.com/115jon/yap/compare/v4.9.0...v4.10.0) (2026-12-12)
+
+
+### Features
+
+* **auth:** ✨ send app jwts from the web client ([#443](https://github.com/115jon/yap/issues/443)) ([029f29e](https://github.com/115jon/yap/commit/029f29e8e826b52ee72d07791ffe5d2be47e6200))
+* **auth:** ✨ verify kova app tokens locally in prod ([#438](https://github.com/115jon/yap/issues/438)) ([30b3715](https://github.com/115jon/yap/commit/30b3715dfdfbe07ea3b54a4f58fb793c4d5fb5fd))
+* **auth:** verify Kova app tokens locally behind a flag ([#428](https://github.com/115jon/yap/issues/428)) ([0097897](https://github.com/115jon/yap/commit/0097897917df0d9b4c7883d3293e804d70917444))
+* **native:** navigate the channel tree and call menus from the keyboard ([#414](https://github.com/115jon/yap/issues/414)) ([6ce46d7](https://github.com/115jon/yap/commit/6ce46d7fbf899dc57eda8ad94a300b51bac1bf0b))
+* **native:** send app jwts by default ([#447](https://github.com/115jon/yap/issues/447)) ([2cd6b57](https://github.com/115jon/yap/commit/2cd6b578be0cca23c4da9cb2c9167a9c6156ade1))
+* **realtime:** time the socket connect inside the room ([#434](https://github.com/115jon/yap/issues/434)) ([6eba5c4](https://github.com/115jon/yap/commit/6eba5c4dd7e60db377bef58956478bf7f34a7ed6))
+* **search:** ✨ log which d1 instance answers sampled searches ([#449](https://github.com/115jon/yap/issues/449)) ([fdeb3fd](https://github.com/115jon/yap/commit/fdeb3fd15fc4e73c21f335c120902bae31fd6998))
+* **search:** search message text through a Postgres index behind a flag ([#431](https://github.com/115jon/yap/issues/431)) ([3dcb706](https://github.com/115jon/yap/commit/3dcb706fe473778af6d8b2c112ce0568a0c954b4))
+
+
+### Bug Fixes
+
+* **auth:** 🐛 answer kova's test webhook delivery with 2xx ([#436](https://github.com/115jon/yap/issues/436)) ([c9091ac](https://github.com/115jon/yap/commit/c9091ac95e4c3fec77e7c44b0b5a31c44fa660b8))
+* **realtime:** 🐛 name the upgrade isolate and object boot timings apart ([#450](https://github.com/115jon/yap/issues/450)) ([5b53765](https://github.com/115jon/yap/commit/5b537657953cec641c202740010df612adfef5c8))
+* **server:** 🐛 only return read states for channels the user can see ([#435](https://github.com/115jon/yap/issues/435)) ([902daa0](https://github.com/115jon/yap/commit/902daa08fef2fe7e144f8969f0b90ea6e3ca6541))
+* **server:** answer replayable early-data requests with 425 ([#432](https://github.com/115jon/yap/issues/432)) ([7342939](https://github.com/115jon/yap/commit/73429396133c75214f9a229d6ed8a2cb7e06df5c))
+* **server:** keep route Server-Timing and time the socket upgrade ([#429](https://github.com/115jon/yap/issues/429)) ([9ba5023](https://github.com/115jon/yap/commit/9ba50235e09d673738075e9f31ab48f6bf7977d0))
+* **web:** 🐛 never leave a deferred /chat load on the splash ([#457](https://github.com/115jon/yap/issues/457)) ([2c6e72a](https://github.com/115jon/yap/commit/2c6e72a6a8dceabf2d9526d84d4c9f6c296115f6))
+
+
+### Performance Improvements
+
+* cache kova sessions, batch d1 reads and boot natives from one request ([#418](https://github.com/115jon/yap/issues/418)) ([78358ba](https://github.com/115jon/yap/commit/78358ba0f489ed1643a5d1e02587ecb95183b5d5))
+* **native:** ask for the gateway ticket alongside me on a cold launch ([#440](https://github.com/115jon/yap/issues/440)) ([8c4283f](https://github.com/115jon/yap/commit/8c4283f74e93350bf61fed334c47a68b9d54ad7e))
+* **native:** connect realtime sockets through the gateway worker ([#445](https://github.com/115jon/yap/issues/445)) ([74413f5](https://github.com/115jon/yap/commit/74413f576518da5467abf2bcea6f51671fce42ca))
+* **realtime:** connect web sockets through the gateway worker ([#444](https://github.com/115jon/yap/issues/444)) ([0b3ec2e](https://github.com/115jon/yap/commit/0b3ec2e78dc71f41d065e7d1e40075729a9bc09b))
+* **realtime:** take websocket upgrades in a small gateway worker ([#439](https://github.com/115jon/yap/issues/439)) ([f9f3a1c](https://github.com/115jon/yap/commit/f9f3a1cd2f73bbaecc5a4bc8146799b03f2135ea))
+* **search:** ⚡️ read server search from d1 replicas when they exist ([#446](https://github.com/115jon/yap/issues/446)) ([d3c7efc](https://github.com/115jon/yap/commit/d3c7efce28f020c24e322710825c332bec26a45c))
+* **search:** answer server search in two D1 round trips ([#441](https://github.com/115jon/yap/issues/441)) ([e50877c](https://github.com/115jon/yap/commit/e50877c9bc62ac3c17ae112ae364493ed2b55086))
+* **server:** keep client-only UI out of the Worker bundle ([#430](https://github.com/115jon/yap/issues/430)) ([bfbb376](https://github.com/115jon/yap/commit/bfbb376c2a7d51b1726c5bb4c6e6536ba8cc9afd))
+* **server:** read bootstrap in two round trips and history in one ([#427](https://github.com/115jon/yap/issues/427)) ([3a2468d](https://github.com/115jon/yap/commit/3a2468db406c0174a2169a3a577f2b68506e9c21))
+* **server:** read server lists, channels and members from D1 instead of KV ([#424](https://github.com/115jon/yap/issues/424)) ([cb48491](https://github.com/115jon/yap/commit/cb48491cb008440822b25ffcd2a157fe5568a1fe))
+* **server:** send a message in one database round trip ([#426](https://github.com/115jon/yap/issues/426)) ([f71b164](https://github.com/115jon/yap/commit/f71b1642452aac95783bf5828523fc1bebcf3574))
+* **web:** ⚡️ preload the chat route's chunks from the first response ([#451](https://github.com/115jon/yap/issues/451)) ([c2cf536](https://github.com/115jon/yap/commit/c2cf536376b84537f9e31bcead63458c42467981))
+* **web:** load react-dom with the client entry ([#453](https://github.com/115jon/yap/issues/453)) ([efd8b00](https://github.com/115jon/yap/commit/efd8b00e83e8a5af977399bef3a4a129b28a3ec0))
+* **web:** load the chat app from one bootstrap request ([#448](https://github.com/115jon/yap/issues/448)) ([c0234c2](https://github.com/115jon/yap/commit/c0234c2ca9df5b837ce0179d983e4c29248c69fd))
+* **web:** open /chat without a sign-in round trip for token sessions ([#452](https://github.com/115jon/yap/issues/452)) ([10b9e3f](https://github.com/115jon/yap/commit/10b9e3f71244dde8b5b112adf35e897fd292ad75))
+
+
+### Reverts
+
+* **dev:** ⏪ load react-dom after the client entry again ([#455](https://github.com/115jon/yap/issues/455)) ([efe7a3d](https://github.com/115jon/yap/commit/efe7a3d94f6c0c0448ca06bfd2b87c8f11fd0364))
+
 ## [4.9.0](https://github.com/115jon/yap/compare/v4.8.2...v4.9.0) (2026-12-03)
 
 
