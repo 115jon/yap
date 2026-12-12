@@ -399,44 +399,71 @@ export async function clearProfileAsset(
 
 // ─── fetchReadStates ─────────────────────────────────────────────────────────
 
-export async function fetchReadStates(
+/**
+ * The two statements `fetchReadStates` runs, for a caller that adds them to a
+ * batch of its own; `parseReadStates` reads their results.
+ *
+ * The channels the user reads are those of the servers they are in and their
+ * DMs. The newest message of each comes from the channel's own index entry
+ * (one seek per channel), not from a pass over every message there is.
+ */
+export function readStateStatements(
   db: D1Database,
   userId: string,
-): Promise<{
-  read_states: Record<string, unknown>[];
-  last_messages: Record<string, unknown>[];
-}> {
-  const [readResult, latestResult] = await Promise.all([
+): D1PreparedStatement[] {
+  return [
     db
       .prepare(
         `SELECT rs.channel_id, rs.last_read_at
        FROM read_states rs
-       INNER JOIN channels c ON c.id = rs.channel_id
-       LEFT JOIN server_members sm ON sm.server_id = c.server_id AND sm.user_id = ?
-       LEFT JOIN dm_recipients dm ON dm.channel_id = c.id AND dm.user_id = ?
-       WHERE rs.user_id = ? AND (sm.user_id IS NOT NULL OR dm.user_id IS NOT NULL)`,
+       WHERE rs.user_id = ?
+         AND (rs.channel_id IN (
+                SELECT c.id FROM server_members sm
+                JOIN channels c ON c.server_id = sm.server_id
+                WHERE sm.user_id = ?)
+              OR rs.channel_id IN (
+                SELECT dm.channel_id FROM dm_recipients dm WHERE dm.user_id = ?))`,
       )
-      .bind(userId, userId, userId)
-      .all(),
-
+      .bind(userId, userId, userId),
     db
       .prepare(
-        `SELECT m.channel_id, MAX(m.created_at) as last_message_at
-       FROM messages m
-       INNER JOIN channels c ON c.id = m.channel_id
-       LEFT JOIN server_members sm ON sm.server_id = c.server_id AND sm.user_id = ?
-       LEFT JOIN dm_recipients dm ON dm.channel_id = c.id AND dm.user_id = ?
-       WHERE (sm.user_id IS NOT NULL OR dm.user_id IS NOT NULL)
-       GROUP BY m.channel_id`,
+        `SELECT channel_id, last_message_at FROM (
+         SELECT ch.channel_id AS channel_id,
+                (SELECT MAX(m.created_at) FROM messages m WHERE m.channel_id = ch.channel_id) AS last_message_at
+           FROM (
+             SELECT c.id AS channel_id FROM server_members sm
+             JOIN channels c ON c.server_id = sm.server_id
+             WHERE sm.user_id = ?
+             UNION
+             SELECT dm.channel_id AS channel_id FROM dm_recipients dm WHERE dm.user_id = ?
+           ) ch
+       ) WHERE last_message_at IS NOT NULL`,
       )
-      .bind(userId, userId)
-      .all(),
-  ]);
+      .bind(userId, userId),
+  ];
+}
 
+export interface ReadStates {
+  read_states: Record<string, unknown>[];
+  last_messages: Record<string, unknown>[];
+}
+
+/** What `readStateStatements` found, from their batch results. */
+export function parseReadStates(
+  results: ReadonlyArray<D1Result<unknown>>,
+): ReadStates {
+  const [readResult, latestResult] = results;
   return {
-    read_states: readResult.results ?? [],
-    last_messages: latestResult.results ?? [],
+    read_states: (readResult?.results ?? []) as Record<string, unknown>[],
+    last_messages: (latestResult?.results ?? []) as Record<string, unknown>[],
   };
+}
+
+export async function fetchReadStates(
+  db: D1Database,
+  userId: string,
+): Promise<ReadStates> {
+  return parseReadStates(await db.batch(readStateStatements(db, userId)));
 }
 
 // ─── fetchAuditLogs ──────────────────────────────────────────────────────────
