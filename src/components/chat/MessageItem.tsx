@@ -502,7 +502,7 @@ const MessageItem = memo(
     );
 
     // Reaction labels and the fallback quick reactions resolve emoji during
-    // render; re-run both once lazily loaded emoji data lands (desktop).
+    // render; re-run both once lazily loaded emoji data lands.
     const emojiDataReady = useEmojiDataReady();
     useEffect(() => {
       // Load persisted reaction preferences only after the server snapshot exists.

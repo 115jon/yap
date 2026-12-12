@@ -1,8 +1,13 @@
-import { extractCustomEmojiIds, splitTextByNativeEmoji } from "@/lib/emoji";
+import {
+  extractCustomEmojiIds,
+  splitTextByEmojiCandidates,
+  splitTextByNativeEmoji,
+} from "@/lib/emoji";
 import { useCustomEmojiLookup } from "@/hooks/useCustomEmojiLookup";
 import { useEmojiDataReady } from "@/hooks/useEmojiDataReady";
 
 import EmojiToken from "./EmojiToken";
+import InlineEmoji from "./InlineEmoji";
 
 const CUSTOM_EMOJI_REGEX = /<:[a-z0-9_]+:[a-z0-9-]+>/gi;
 
@@ -18,7 +23,28 @@ function renderPlainText(
   keyPrefix: string,
   emojiClassName: string | undefined,
   selectable: boolean,
+  emojiDataReady: boolean,
 ) {
+  // The emoji set is still loading: keep each emoji in the box its image will
+  // fill, so the swap shifts nothing.
+  if (!emojiDataReady) {
+    return splitTextByEmojiCandidates(text).map((part, index) =>
+      part.type === "emoji" ? (
+        <InlineEmoji
+          key={`${keyPrefix}-emoji-${index}`}
+          alt={part.value}
+          native={part.value}
+          selectionText={part.value}
+          selectable={selectable}
+          className={emojiClassName}
+          placeholder
+        />
+      ) : (
+        part.value
+      ),
+    );
+  }
+
   return splitTextByNativeEmoji(text).map((part, index) =>
     part.type === "emoji" ? (
       <EmojiToken
@@ -39,8 +65,8 @@ export default function InlineEmojiText({
   emojiClassName,
   selectable = false,
 }: InlineEmojiTextProps) {
-  // Re-render once the lazily loaded emoji set lands (desktop).
-  useEmojiDataReady();
+  // Re-render once the lazily loaded emoji set lands.
+  const emojiDataReady = useEmojiDataReady();
   const customEmojiIds = extractCustomEmojiIds(text);
   const customEmojiMap = useCustomEmojiLookup(customEmojiIds);
   const nodes: React.ReactNode[] = [];
@@ -57,6 +83,7 @@ export default function InlineEmojiText({
           `text-${index}`,
           emojiClassName,
           selectable,
+          emojiDataReady,
         ),
       );
     }
@@ -81,6 +108,7 @@ export default function InlineEmojiText({
         `tail-${lastIndex}`,
         emojiClassName,
         selectable,
+        emojiDataReady,
       ),
     );
   }

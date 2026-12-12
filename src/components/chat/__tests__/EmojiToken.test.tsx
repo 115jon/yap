@@ -1,9 +1,14 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
 import EmojiToken from "../EmojiToken";
-import { NATIVE_EMOJI_STYLE_VERSION } from "@/lib/emoji";
+import { NATIVE_EMOJI_STYLE_VERSION, loadEmojiData } from "@/lib/emoji";
+
+// The emoji set loads on demand; these tests render with it.
+beforeAll(async () => {
+  await loadEmojiData();
+});
 
 describe("EmojiToken selection rendering", () => {
   it("renders native emoji with selectable text backing when requested", () => {
