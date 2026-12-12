@@ -134,6 +134,9 @@ struct State {
     /// Epoch ms before which no exchange is tried.
     retry_after: u64,
     refreshing: bool,
+    /// Bumped by [`JwtCache::forget`]: an exchange that began before it is
+    /// not kept, so it cannot bring back a JWT that was dropped.
+    generation: u64,
 }
 
 struct Inner {
@@ -247,9 +250,15 @@ impl JwtCache {
     }
 
     async fn run_exchange(&self, session: &str) -> Option<Arc<str>> {
+        let started_in = self.inner.state.lock().unwrap().generation;
         let result = self.inner.exchanger.exchange(session).await;
         let now = (self.inner.clock)();
         let mut state = self.inner.state.lock().unwrap();
+        if state.generation != started_in {
+            // Forgotten while it was out: the caller falls back to the
+            // session token.
+            return None;
+        }
         match result {
             Ok(minted) => {
                 let jwt: Arc<str> = minted.jwt.into();
@@ -273,7 +282,9 @@ impl JwtCache {
 
     /// Drops the held JWT, e.g. after the API refused it.
     pub fn forget(&self) {
-        self.inner.state.lock().unwrap().held = None;
+        let mut state = self.inner.state.lock().unwrap();
+        state.held = None;
+        state.generation = state.generation.wrapping_add(1);
     }
 }
 
@@ -466,6 +477,45 @@ mod tests {
 
         assert_eq!(cache.get("session-1").await.as_deref(), Some("jwt-2"));
         assert_eq!(exchanger.calls().len(), 2);
+    }
+
+    /// An exchanger that holds its answer until the test lets it go.
+    struct Held {
+        release: tokio::sync::Notify,
+        started: tokio::sync::Notify,
+    }
+
+    impl Exchanger for Held {
+        fn exchange<'a>(
+            &'a self,
+            _session: &'a str,
+        ) -> BoxFuture<'a, Result<Minted, ExchangeError>> {
+            Box::pin(async move {
+                self.started.notify_one();
+                self.release.notified().await;
+                minted("jwt-stale")
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn an_exchange_that_finishes_after_forget_is_not_kept() {
+        let held = Arc::new(Held {
+            release: tokio::sync::Notify::new(),
+            started: tokio::sync::Notify::new(),
+        });
+        let cache = JwtCache::with_clock(held.clone(), Arc::new(|| 1_000_000));
+
+        let pending = {
+            let cache = cache.clone();
+            tokio::spawn(async move { cache.get("session-1").await })
+        };
+        held.started.notified().await;
+        cache.forget(); // signed out while the exchange was out
+        held.release.notify_one();
+
+        assert_eq!(pending.await.unwrap(), None);
+        assert!(cache.inner.state.lock().unwrap().held.is_none());
     }
 
     #[test]

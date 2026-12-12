@@ -8,7 +8,7 @@ const workers = vi.hoisted(() => ({
 
 vi.mock("cloudflare:workers", () => workers);
 
-import { cacheFetch, cacheSet } from "../cache";
+import { cacheFetch, cacheGetStrict, cacheSet, cacheSetStrict } from "../cache";
 
 describe("cache writes outlive the response", () => {
   const get = vi.fn();
@@ -68,5 +68,40 @@ describe("cache writes outlive the response", () => {
     expect(value).toEqual({ fresh: true });
     expect(put).toHaveBeenCalledTimes(1);
     expect(workers.waitUntil).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("strict KV access for revocation markers", () => {
+  const get = vi.fn();
+  const put = vi.fn();
+
+  beforeEach(() => {
+    get.mockReset();
+    put.mockReset();
+    workers.waitUntil.mockReset();
+    (env as unknown as Record<string, unknown>).CACHE = { get, put };
+  });
+
+  it("reads through, and lets a failed read throw", async () => {
+    get.mockResolvedValueOnce({ at: 1 });
+    await expect(cacheGetStrict("k")).resolves.toEqual({ at: 1 });
+    get.mockRejectedValueOnce(new Error("KV unavailable"));
+    await expect(cacheGetStrict("k")).rejects.toThrow("KV unavailable");
+  });
+
+  it("fails closed when the KV binding is not there", async () => {
+    (env as unknown as Record<string, unknown>).CACHE = undefined;
+    await expect(cacheGetStrict("k")).rejects.toThrow();
+    await expect(cacheSetStrict("k", 1, 60)).rejects.toThrow();
+  });
+
+  it("writes and waits, and lets a failed write throw", async () => {
+    put.mockResolvedValueOnce(undefined);
+    await expect(cacheSetStrict("k", { a: 1 }, 120)).resolves.toBeUndefined();
+    expect(put).toHaveBeenCalledWith("k", JSON.stringify({ a: 1 }), {
+      expirationTtl: 120,
+    });
+    put.mockRejectedValueOnce(new Error("KV unavailable"));
+    await expect(cacheSetStrict("k", 1, 60)).rejects.toThrow("KV unavailable");
   });
 });

@@ -50,6 +50,8 @@ let cached: CachedJwt | null = null;
 let inFlight: Promise<CachedJwt | null> | null = null;
 let inFlightFor: string | null = null;
 let retryAfter = 0;
+/** Bumped by `forgetAppJwt`: an exchange that began before it is not kept. */
+let generation = 0;
 
 export function isJwtExchangeEnabled(): boolean {
   if (import.meta.env.VITE_KOVA_JWT_EXCHANGE === "1") return true;
@@ -130,9 +132,12 @@ async function exchange(sessionToken: string): Promise<CachedJwt | null> {
 function refresh(sessionToken: string): Promise<CachedJwt | null> {
   if (inFlight && inFlightFor === sessionToken) return inFlight;
   inFlightFor = sessionToken;
+  const startedIn = generation;
   const attempt = exchange(sessionToken)
     .then((result) => {
-      // Only if the session token did not change while this was out.
+      // Not if the JWT was forgotten (sign-out, a refusal) or the session
+      // token changed while this was out: it would bring back what was dropped.
+      if (startedIn !== generation) return null;
       if (result && inFlight === attempt) cached = result;
       return result;
     })
@@ -166,7 +171,10 @@ export async function getAppJwt(sessionToken: string): Promise<string | null> {
 
 /** Drops the held JWT, e.g. after the API refused it. */
 export function forgetAppJwt(): void {
+  generation += 1;
   cached = null;
+  inFlight = null;
+  inFlightFor = null;
 }
 
 /**
@@ -196,4 +204,5 @@ export function resetAppJwtForTests(): void {
   inFlight = null;
   inFlightFor = null;
   retryAfter = 0;
+  generation += 1;
 }

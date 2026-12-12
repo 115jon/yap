@@ -104,7 +104,11 @@ export const POST = async ({ request }: any) => {
 
   if (
     !signature ||
-    !(await verifyWebhookSignature(rawBody, signature, webhookSecret))
+    !(await verifyWebhookSignature(
+      signedMessage(request, rawBody),
+      signature,
+      webhookSecret,
+    ))
   ) {
     logger.security("webhook_signature_invalid", {
       path: "/api/auth/sync",
@@ -113,6 +117,9 @@ export const POST = async ({ request }: any) => {
     return apiError("Invalid webhook signature", 400);
   }
 
+  // Replay protection (a timestamp window and a delivery-id check) belongs
+  // here, between the signature and the handling below, once Kova sends the
+  // headers for it: see `signedMessage`.
   let body: RalphAuthWebhook;
   try {
     body = JSON.parse(rawBody) as RalphAuthWebhook;
@@ -266,12 +273,22 @@ export const POST = async ({ request }: any) => {
   return apiSuccess({ success: true });
 };
 
+/**
+ * What the signature covers. Today the raw body. A signature over
+ * `<timestamp>.<body>`, with the timestamp held to a window of 5 minutes and
+ * the delivery id remembered, would change this one function (and add the
+ * checks at the marked place in `POST`), not the handlers.
+ */
+function signedMessage(_request: Request, rawBody: string): string {
+  return rawBody;
+}
+
 async function verifyWebhookSignature(
-  rawBody: string,
+  message: string,
   signature: string,
   secret: string,
 ): Promise<boolean> {
-  const expected = await hmacSha256(rawBody, secret);
+  const expected = await hmacSha256(message, secret);
   const cleaned = signature.replace(/^sha256=/, "");
   return (
     timingSafeEqual(cleaned, expected.hex) ||

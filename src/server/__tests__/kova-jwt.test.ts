@@ -6,8 +6,12 @@ import { authenticate, KovaAuth, type KovaOptions } from "@/server/kova-auth";
 import {
   bearerJwt,
   createJwtVerifier,
+  JWKS_FAILURE_COOLDOWN_MS,
+  JWKS_FETCH_TIMEOUT_MS,
   JWKS_REFETCH_COOLDOWN_MS,
+  JWKS_STALE_MAX_S,
   JWKS_TTL_S,
+  JWT_CLOCK_SKEW_S,
   looksLikeJwt,
 } from "@/server/kova-jwt";
 import { createSessionCache } from "@/server/kova-session-cache";
@@ -208,6 +212,29 @@ describe("createJwtVerifier", () => {
     });
   });
 
+  it("rejects a token issued in the future, past the skew", async () => {
+    const key = await makeKey("k1");
+    const w = world([key]);
+    expect(
+      await w.verifier.verify(
+        await sign(
+          key,
+          claims({ iat: NOW_S + JWT_CLOCK_SKEW_S + 5, nbf: NOW_S }),
+        ),
+      ),
+    ).toEqual({ kind: "invalid", why: "issued in the future" });
+    expect(
+      (
+        await w.verifier.verify(
+          await sign(
+            key,
+            claims({ iat: NOW_S + JWT_CLOCK_SKEW_S - 5, nbf: NOW_S }),
+          ),
+        )
+      ).kind,
+    ).toBe("valid");
+  });
+
   it("rejects the wrong audience, issuer or token use", async () => {
     const key = await makeKey("k1");
     const w = world([key]);
@@ -275,6 +302,100 @@ describe("createJwtVerifier", () => {
     await w.verifier.verify(await sign(ghost, claims()));
     await w.verifier.verify(await sign(ghost, claims()));
     expect(w.fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("is unavailable, not invalid, for an unknown kid while the refetch cools down", async () => {
+    const old = await makeKey("k1");
+    const rotated = await makeKey("k2");
+    const w = world([old]);
+
+    // The first unknown kid spends the refetch; Kova has not rotated yet.
+    expect((await w.verifier.verify(await sign(rotated, claims()))).kind).toBe(
+      "invalid",
+    );
+    // Kova rotates. Inside the cooldown a token of the new key cannot be told
+    // from a forged one: the client is asked to retry, not to sign out.
+    w.served.keys = [old.jwk, rotated.jwk];
+    expect(await w.verifier.verify(await sign(rotated, claims()))).toEqual({
+      kind: "unavailable",
+      why: "jwks unreachable",
+    });
+    expect(w.fetchMock).toHaveBeenCalledTimes(2);
+
+    w.clock.ms += JWKS_REFETCH_COOLDOWN_MS + 1;
+    expect(
+      (
+        await w.verifier.verify(
+          await sign(
+            rotated,
+            claims({ iat: NOW_S + 30, nbf: NOW_S + 30, exp: NOW_S + 330 }),
+          ),
+        )
+      ).kind,
+    ).toBe("valid");
+  });
+
+  it("gives each JWKS fetch a short timeout, under the caller's own", async () => {
+    const key = await makeKey("k1");
+    const w = world([key]);
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    try {
+      await w.verifier.verify(await sign(key, claims()));
+      expect(timeout).toHaveBeenCalledWith(JWKS_FETCH_TIMEOUT_MS);
+      expect(JWKS_FETCH_TIMEOUT_MS).toBeLessThan(5000);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it("serves stale keys at once after a failed fetch, without asking again", async () => {
+    const key = await makeKey("k1");
+    const w = world([key]);
+    const token = () =>
+      sign(
+        key,
+        claims({ iat: NOW_S + 3700, nbf: NOW_S + 3700, exp: NOW_S + 4000 }),
+      );
+    await w.verifier.verify(await sign(key, claims()));
+    expect(w.fetchMock).toHaveBeenCalledTimes(1);
+
+    // The keys are stale and Kova is down: the old keys still verify.
+    w.served.failing = true;
+    w.clock.ms += (JWKS_TTL_S + 100) * 1000;
+    expect((await w.verifier.verify(await token())).kind).toBe("valid");
+    expect(w.fetchMock).toHaveBeenCalledTimes(2);
+
+    // Within the cooldown no further fetch is made.
+    await w.verifier.verify(await token());
+    await w.verifier.verify(await token());
+    expect(w.fetchMock).toHaveBeenCalledTimes(2);
+
+    // After it, Kova is tried again; when it is back the keys are fresh.
+    w.served.failing = false;
+    w.clock.ms += JWKS_FAILURE_COOLDOWN_MS + 1;
+    expect((await w.verifier.verify(await token())).kind).toBe("valid");
+    expect(w.fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not use keys older than the stale limit", async () => {
+    const key = await makeKey("k1");
+    const w = world([key]);
+    await w.verifier.verify(await sign(key, claims()));
+
+    w.served.failing = true;
+    w.clock.ms += (JWKS_STALE_MAX_S + 1) * 1000;
+    const late = await sign(
+      key,
+      claims({
+        iat: NOW_S + JWKS_STALE_MAX_S,
+        nbf: NOW_S + JWKS_STALE_MAX_S,
+        exp: NOW_S + JWKS_STALE_MAX_S + 300,
+      }),
+    );
+    expect(await w.verifier.verify(late)).toEqual({
+      kind: "unavailable",
+      why: "jwks unreachable",
+    });
   });
 
   it("keeps the JWKS for its TTL, then asks Kova again", async () => {
@@ -384,6 +505,34 @@ describe("createJwtVerifier", () => {
     expect(
       await w.verifier.verify(await sign(key, claims({ sid: "session-9" }))),
     ).toEqual({ kind: "invalid", why: "revoked" });
+  });
+
+  it("counts a token issued within the skew after a user marker as issued before it", async () => {
+    const key = await makeKey("k1");
+    const w = world([key]);
+    await w.cache.revokeUser("user-1"); // at NOW_MS, this Worker's clock
+
+    // Kova's clock runs a little ahead: issued 20 s "after" the marker, which
+    // is inside the skew, so it is refused. 45 s after is a new sign-in.
+    w.clock.ms += 60_000;
+    expect(
+      await w.verifier.verify(
+        await sign(
+          key,
+          claims({ iat: NOW_S + 20, nbf: NOW_S + 20, exp: NOW_S + 320 }),
+        ),
+      ),
+    ).toEqual({ kind: "invalid", why: "revoked" });
+    expect(
+      (
+        await w.verifier.verify(
+          await sign(
+            key,
+            claims({ iat: NOW_S + 45, nbf: NOW_S + 45, exp: NOW_S + 345 }),
+          ),
+        )
+      ).kind,
+    ).toBe("valid");
   });
 
   it("fails closed when the revocation markers cannot be read", async () => {

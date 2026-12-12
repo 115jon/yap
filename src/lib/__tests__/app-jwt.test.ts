@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   FAILURE_COOLDOWN_MS,
+  forgetAppJwt,
   getAppJwt,
   JWT_REFRESH_LEAD_MS,
   JWT_USE_MARGIN_MS,
@@ -107,6 +108,31 @@ describe("getAppJwt", () => {
     ]);
     expect([a, b]).toEqual(["jwt-1", "jwt-1"]);
     expect(kova.calls).toHaveLength(1);
+  });
+
+  it("does not keep an exchange that finished after forgetAppJwt", async () => {
+    let finish!: (response: Response) => void;
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async (_input, init) => {
+        calls.push(new Headers(init?.headers).get("authorization") ?? "");
+        if (calls.length > 1) return minted("jwt-2");
+        return new Promise<Response>((resolve) => {
+          finish = resolve;
+        });
+      }),
+    );
+
+    const pending = getAppJwt("session-1");
+    await vi.advanceTimersByTimeAsync(0);
+    forgetAppJwt(); // signed out while the exchange was out
+    finish(minted("jwt-stale"));
+    expect(await pending).toBeNull();
+
+    // Nothing was brought back: the next call exchanges afresh.
+    expect(await getAppJwt("session-1")).toBe("jwt-2");
+    expect(calls).toHaveLength(2);
   });
 
   it("returns null on a 401 and holds off before asking again", async () => {

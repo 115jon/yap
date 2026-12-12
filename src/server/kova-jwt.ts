@@ -8,9 +8,15 @@
 //   key      the kid's key in Kova's JWKS, cached in isolate memory and in
 //            `caches.default` for `JWKS_TTL_S`; an unknown kid refetches once
 //            (at most one forced refetch per `JWKS_REFETCH_COOLDOWN_MS`, so a
-//            forged kid cannot turn every request into a JWKS fetch)
+//            forged kid cannot turn every request into a JWKS fetch). A fetch
+//            that fails is not retried for `JWKS_FAILURE_COOLDOWN_MS`; keys up
+//            to `JWKS_STALE_MAX_S` old serve meanwhile, older ones are none.
+//            Without a usable key, or for a kid that cannot be looked up
+//            right now, the answer is "unavailable", never "invalid": the
+//            client retries instead of signing out.
 //   claims   iss is `<kova>/api/auth`, aud holds the app id or the publishable
-//            key, token_use is `app_access`, exp and nbf hold (small skew)
+//            key, token_use is `app_access`, exp and nbf hold (small skew), and
+//            iat is not in the future (same skew)
 //   revoked  a sign-out of the token's session, or of its user, that Yap heard
 //            of (server/kova-session-cache markers). A marker that cannot be
 //            read rejects the token: a signed-out session must not pass
@@ -27,9 +33,14 @@ import type {
 
 export const JWKS_TTL_S = 3600;
 export const JWKS_REFETCH_COOLDOWN_MS = 30_000;
+/** After a failed JWKS fetch, how long cached keys serve without another try. */
+export const JWKS_FAILURE_COOLDOWN_MS = 30_000;
+/** Keys older than this (since they were fetched) are not used, even stale. */
+export const JWKS_STALE_MAX_S = 24 * 3600;
 /** Allowed clock difference between Kova and this Worker. */
 export const JWT_CLOCK_SKEW_S = 30;
-const JWKS_FETCH_TIMEOUT_MS = 5000;
+/** Shorter than the caller's own timeout, so a stale fallback is reachable. */
+export const JWKS_FETCH_TIMEOUT_MS = 2000;
 const EDGE_CACHE_ORIGIN = "https://kova-jwks.internal/v1";
 const THREE_SEGMENTS = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 
@@ -179,6 +190,7 @@ export function createJwtVerifier(config: JwtVerifierConfig): KovaJwtVerifier {
 
   let memory: JwksSnapshot | null = null;
   let lastForcedFetchAt = Number.NEGATIVE_INFINITY;
+  let lastFailedFetchAt = Number.NEGATIVE_INFINITY;
   let inFlight: Promise<JwksSnapshot | null> | null = null;
   const imported = new Map<string, Promise<CryptoKey | null>>();
 
@@ -248,6 +260,25 @@ export function createJwtVerifier(config: JwtVerifierConfig): KovaJwtVerifier {
     );
   }
 
+  function newerOf(
+    a: JwksSnapshot | null,
+    b: JwksSnapshot | null,
+  ): JwksSnapshot | null {
+    return a && b ? (b.fetchedAt > a.fetchedAt ? b : a) : (a ?? b);
+  }
+
+  /** Whether keys fetched at that time may still serve, stale as they are. */
+  function usable(snapshot: JwksSnapshot | null): snapshot is JwksSnapshot {
+    return (
+      snapshot !== null &&
+      config.now() - snapshot.fetchedAt < JWKS_STALE_MAX_S * 1000
+    );
+  }
+
+  function failingRecently(): boolean {
+    return config.now() - lastFailedFetchAt < JWKS_FAILURE_COOLDOWN_MS;
+  }
+
   /** One fetch at a time per isolate, however many requests wait on it. */
   function refetch(): Promise<JwksSnapshot | null> {
     inFlight ??= fetchJwks()
@@ -255,6 +286,8 @@ export function createJwtVerifier(config: JwtVerifierConfig): KovaJwtVerifier {
         if (snapshot) {
           memory = snapshot;
           imported.clear();
+        } else {
+          lastFailedFetchAt = config.now();
         }
         return snapshot;
       })
@@ -274,8 +307,13 @@ export function createJwtVerifier(config: JwtVerifierConfig): KovaJwtVerifier {
       return warm;
     }
     // Stale keys beat none when Kova cannot be reached: a rotated key only
-    // matters once a token names it, and that triggers its own refetch.
-    return (await refetch()) ?? memory ?? warm;
+    // matters once a token names it, and that triggers its own refetch. Not
+    // for ever (`JWKS_STALE_MAX_S`), and after a failed fetch they serve at
+    // once instead of every request waiting out another failing one.
+    const newest = newerOf(memory, warm);
+    const stale = usable(newest) ? newest : null;
+    if (failingRecently()) return stale;
+    return (await refetch()) ?? stale;
   }
 
   function importKey(jwk: Jwk): Promise<CryptoKey | null> {
@@ -318,17 +356,23 @@ export function createJwtVerifier(config: JwtVerifierConfig): KovaJwtVerifier {
     const known = findKey(snapshot, kid);
     if (known) return { key: await importKey(known), reachable: true };
 
-    // An unknown kid: Kova may have rotated. One refetch, spaced out.
+    // An unknown kid: Kova may have rotated. One refetch, spaced out. While
+    // that is cooling down (or Kova is failing) the kid cannot be told apart
+    // from a rotated one, so the answer is "unavailable", not "invalid": a
+    // client holding a token of a new key retries rather than signs out.
     const now = config.now();
-    if (now - lastForcedFetchAt < JWKS_REFETCH_COOLDOWN_MS) {
-      return { key: null, reachable: snapshot !== null };
+    if (
+      now - lastForcedFetchAt < JWKS_REFETCH_COOLDOWN_MS ||
+      failingRecently()
+    ) {
+      return { key: null, reachable: false };
     }
     lastForcedFetchAt = now;
     const refreshed = await refetch();
     const found = findKey(refreshed, kid);
     return {
       key: found ? await importKey(found) : null,
-      reachable: refreshed !== null || snapshot !== null,
+      reachable: refreshed !== null,
     };
   }
 
@@ -384,6 +428,10 @@ export function createJwtVerifier(config: JwtVerifierConfig): KovaJwtVerifier {
     const sid = asString(payload.sid);
     if (!sub || !sid || iat === undefined) {
       return { kind: "invalid", why: "claims" };
+    }
+    // Issued in the future: a clock this far off, or a token not Kova's.
+    if (iat > nowS + JWT_CLOCK_SKEW_S) {
+      return { kind: "invalid", why: "issued in the future" };
     }
 
     const claims: AppJwtClaims = {

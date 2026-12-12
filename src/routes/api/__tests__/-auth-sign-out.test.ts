@@ -4,11 +4,15 @@
 import { Effect } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const hoisted = vi.hoisted(() => ({ kv: new Map<string, unknown>() }));
+const hoisted = vi.hoisted(() => ({
+  kv: new Map<string, unknown>(),
+  failWrites: false,
+}));
 
 vi.mock("@/lib/cache", () => ({
   cacheGetStrict: vi.fn(async (key: string) => hoisted.kv.get(key) ?? null),
-  cacheSet: vi.fn(async (key: string, value: unknown) => {
+  cacheSetStrict: vi.fn(async (key: string, value: unknown) => {
+    if (hoisted.failWrites) throw new Error("kv down");
     hoisted.kv.set(key, value);
   }),
 }));
@@ -42,11 +46,12 @@ function fakeKova() {
 function signOut(
   kova: ReturnType<typeof fakeKova>,
   authorization: string | null = BEARER,
+  extra: Record<string, string> = {},
 ) {
   return signOutRoutes(testServices({ auth: kova.auth })).POST({
     request: new Request("https://meet.test/api/auth/sign-out", {
       method: "POST",
-      headers: authorization ? { authorization } : {},
+      headers: authorization ? { authorization, ...extra } : extra,
     }),
   });
 }
@@ -61,6 +66,7 @@ function whoIs(kova: ReturnType<typeof fakeKova>) {
 
 beforeEach(() => {
   hoisted.kv.clear();
+  hoisted.failWrites = false;
 });
 
 describe("POST /api/auth/sign-out", () => {
@@ -103,5 +109,23 @@ describe("POST /api/auth/sign-out", () => {
     const kova = fakeKova();
     expect((await signOut(kova, null)).status).toBe(401);
     expect(kova.fetch).not.toHaveBeenCalled();
+  });
+
+  it("needs a bearer: a cookie alone is a 401 and signs nobody out", async () => {
+    const kova = fakeKova();
+    const response = await signOut(kova, null, { cookie: "session=abc" });
+    expect(response.status).toBe(401);
+    expect(kova.fetch).not.toHaveBeenCalled();
+    expect(hoisted.kv.size).toBe(0);
+  });
+
+  it("is a 503 when the revocation marker cannot be written", async () => {
+    const kova = fakeKova();
+    hoisted.failWrites = true;
+
+    const response = await signOut(kova);
+
+    expect(response.status).toBe(503);
+    expect(hoisted.kv.size).toBe(0);
   });
 });
