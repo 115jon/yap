@@ -1,6 +1,6 @@
 // The global gateway's /sessions/signed-out: when Kova sessions are signed
-// out from another device, the chat sockets they opened close (4004, which
-// clients retry into a ticket request that finds the session gone).
+// out, the chat sockets they opened close (4004 "Signed out", final for web
+// clients), and tickets for those sessions are refused for a while.
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 
@@ -125,6 +125,37 @@ describe("/sessions/signed-out", () => {
     expect(kept.webSocket).not.toBeNull();
     kept.webSocket?.accept();
     kept.webSocket?.close(1000);
+  });
+
+  it("refuses a ticket for the signed-out session issued after the sign-out", async () => {
+    // A Worker that has not seen the revocation yet can still issue one.
+    const name = `gateway-${crypto.randomUUID()}`;
+    await signedOut(name, { user_id: USER, auth_session_id: "sess-phone" });
+    const late = await chatTicket(USER, "sess-phone");
+    const refused = await upgrade(name, late);
+    expect(refused.status).toBe(401);
+    expect(refused.webSocket).toBeNull();
+
+    // Another session of the same user still gets in.
+    const other = await upgrade(name, await chatTicket(USER, "sess-laptop"));
+    expect(other.webSocket).not.toBeNull();
+    other.webSocket?.accept();
+    other.webSocket?.close(1000);
+  });
+
+  it("lets a new sign-in in after signing out every other session", async () => {
+    const name = `gateway-${crypto.randomUUID()}`;
+    await signedOut(name, {
+      user_id: USER,
+      except_auth_session_id: "sess-here",
+    });
+    // A session created after the sign-out (a later ticket) is not one of
+    // the signed-out ones.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const fresh = await upgrade(name, await chatTicket(USER, "sess-new"));
+    expect(fresh.webSocket).not.toBeNull();
+    fresh.webSocket?.accept();
+    fresh.webSocket?.close(1000);
   });
 
   it("refuses a body without a user or with both filters", async () => {

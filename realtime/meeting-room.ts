@@ -27,6 +27,7 @@ import {
   GatewayCloseCode as CloseCode,
   GatewayOp as Op,
   RESUMED_ELSEWHERE_REASON,
+  SIGNED_OUT_CLOSE_REASON,
   VOICE_MOVED_CLOSE_REASON,
   type CallRecord,
   type MainClientPayload,
@@ -1509,15 +1510,13 @@ export class MeetingRoom extends DurableObject<Env> {
   }
 
   /**
-   * Closes `userId`'s sockets whose Kova session was signed out, and drops
-   * the ones held for a resume. A socket from a ticket without a session
-   * (issued before tickets carried one) is closed only by `except`: it may be
-   * the signed-out device. The close is AuthenticationFailed, which clients
-   * retry: the retry's ticket request finds the session gone (401) and the
-   * client signs out, while a socket of a session still signed in (one
-   * `except` could not tell apart) just reconnects.
+   * True when `admission`'s session was signed out within the window. A
+   * session named alone (`only`) is refused whenever its ticket was issued:
+   * that session never comes back, and a ticket issued just after the
+   * sign-out can still come from a Worker that has not seen the revocation
+   * yet. For `except`, only tickets issued before the sign-out are refused:
+   * a sign-in after it is a new session the filter cannot tell apart.
    */
-  /** True when `admission`'s ticket predates its session's sign-out elsewhere. */
   private ticketSignedOut(admission: {
     subject: string;
     expiresAt: number;
@@ -1531,13 +1530,19 @@ export class MeetingRoom extends DurableObject<Env> {
     return this.signedOutTickets.some(
       ({ userId, filter, at }) =>
         userId === admission.subject &&
-        issuedAt <= at &&
         ("only" in filter
           ? admission.authSession === filter.only
-          : admission.authSession !== filter.except),
+          : issuedAt <= at && admission.authSession !== filter.except),
     );
   }
 
+  /**
+   * Closes `userId`'s sockets whose Kova session was signed out, and drops
+   * the ones held for a resume. A socket from a ticket without a session
+   * (issued before tickets carried one) is closed only by `except`: it may be
+   * the signed-out device. The close is AuthenticationFailed with
+   * SIGNED_OUT_CLOSE_REASON, which web clients take as final.
+   */
   private async closeSignedOutSessions(
     userId: string,
     filter: { only: string } | { except: string },
@@ -1568,7 +1573,7 @@ export class MeetingRoom extends DurableObject<Env> {
     });
     for (const ws of sockets) {
       try {
-        ws.close(CloseCode.AuthenticationFailed, "Signed out");
+        ws.close(CloseCode.AuthenticationFailed, SIGNED_OUT_CLOSE_REASON);
       } catch {
         /* already closed */
       }

@@ -43,12 +43,35 @@ function fakeKova() {
   };
 }
 
+/** The global gateway's stub: records what it was asked to close. */
+function gatewayNamespace(options: { fail?: boolean } = {}) {
+  const posts: Array<{ name: string; url: string; body: unknown }> = [];
+  const namespace = {
+    idFromName: (name: string) => name,
+    get: (name: string) => ({
+      fetch: async (url: string, init: RequestInit) => {
+        if (options.fail) throw new Error("gateway down");
+        posts.push({ name, url, body: JSON.parse(String(init.body)) });
+        return Response.json({ closed: 1 });
+      },
+    }),
+  };
+  return { namespace, posts };
+}
+
+let gateway = gatewayNamespace();
+
 function signOut(
   kova: ReturnType<typeof fakeKova>,
   authorization: string | null = BEARER,
   extra: Record<string, string> = {},
 ) {
-  return signOutRoutes(testServices({ auth: kova.auth })).POST({
+  return signOutRoutes(
+    testServices({
+      auth: kova.auth,
+      env: { MEETING_ROOM: gateway.namespace as never },
+    }),
+  ).POST({
     request: new Request("https://meet.test/api/auth/sign-out", {
       method: "POST",
       headers: authorization ? { authorization, ...extra } : extra,
@@ -67,6 +90,7 @@ function whoIs(kova: ReturnType<typeof fakeKova>) {
 beforeEach(() => {
   hoisted.kv.clear();
   hoisted.failWrites = false;
+  gateway = gatewayNamespace();
 });
 
 describe("POST /api/auth/sign-out", () => {
@@ -96,6 +120,32 @@ describe("POST /api/auth/sign-out", () => {
     expect(kova.fetch.mock.calls.length).toBeGreaterThan(before);
   });
 
+  it("closes the session's chat sockets for the caller", async () => {
+    const kova = fakeKova();
+
+    const response = await signOut(kova);
+
+    expect(response.status).toBe(200);
+    expect(gateway.posts).toEqual([
+      {
+        name: "global-gateway",
+        url: "https://internal/sessions/signed-out",
+        body: { user_id: "user-1", auth_session_id: "session-1" },
+      },
+    ]);
+  });
+
+  it("still answers 200 when the gateway cannot be asked", async () => {
+    const kova = fakeKova();
+    gateway = gatewayNamespace({ fail: true });
+
+    const response = await signOut(kova);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ signedOut: true });
+    expect(hoisted.kv.has("kova-revoked:session:session-1")).toBe(true);
+  });
+
   it("is a 401 for a session Kova does not know, and writes nothing", async () => {
     const kova = fakeKova();
 
@@ -103,12 +153,14 @@ describe("POST /api/auth/sign-out", () => {
 
     expect(response.status).toBe(401);
     expect(hoisted.kv.size).toBe(0);
+    expect(gateway.posts).toEqual([]);
   });
 
   it("is a 401 without credentials", async () => {
     const kova = fakeKova();
     expect((await signOut(kova, null)).status).toBe(401);
     expect(kova.fetch).not.toHaveBeenCalled();
+    expect(gateway.posts).toEqual([]);
   });
 
   it("needs a bearer: a cookie alone is a 401 and signs nobody out", async () => {
@@ -127,5 +179,6 @@ describe("POST /api/auth/sign-out", () => {
 
     expect(response.status).toBe(503);
     expect(hoisted.kv.size).toBe(0);
+    expect(gateway.posts).toEqual([]);
   });
 });

@@ -62,11 +62,18 @@ vi.mock("@/lib/rate-limit", async (importOriginal) => {
   return { ...actual, checkRateLimitDO: vi.fn(async () => null) };
 });
 
+vi.mock("@/services/user-sockets.service", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/services/user-sockets.service")>();
+  return { ...actual, closeSignedOutSockets: vi.fn(async () => 1) };
+});
+
 vi.mock("@/services/site-flags.service", () => ({
   isFeatureEnabled: vi.fn(async () => true),
 }));
 
 import { broadcastToUserServers } from "@/lib/api-helpers";
+import { closeSignedOutSockets } from "@/services/user-sockets.service";
 import { POST } from "../auth/sync";
 
 const SECRET = "webhook-secret";
@@ -128,11 +135,14 @@ function world() {
 beforeEach(() => {
   (env as unknown as Record<string, unknown>).KOVA_AUTH_WEBHOOK_SECRET = SECRET;
   delete (env as unknown as Record<string, unknown>).KOVA_AUTH_APP_ID;
+  delete (env as unknown as Record<string, unknown>).MEETING_ROOM;
   hoisted.statements.length = 0;
   hoisted.binds.length = 0;
   hoisted.deliveries.clear();
   hoisted.deliveryKvDown = false;
   vi.mocked(broadcastToUserServers).mockClear();
+  vi.mocked(closeSignedOutSockets).mockReset();
+  vi.mocked(closeSignedOutSockets).mockResolvedValue(1);
 });
 
 describe("POST /api/auth/sync revocations", () => {
@@ -411,6 +421,145 @@ describe("POST /api/auth/sync session.revoked across users and apps", () => {
     });
     expect(response.status).toBe(400);
   });
+});
+
+describe("POST /api/auth/sync closes the sockets of revoked sessions", () => {
+  it("closes each session's sockets under its own user, across users", async () => {
+    world();
+    const gateway = {};
+    (env as unknown as Record<string, unknown>).MEETING_ROOM = gateway;
+    const response = await POST({
+      request: await signed({
+        event: "session.revoked",
+        data: {
+          reason: "password-changed",
+          sessions: [
+            { sid: "sid-a", userId: "user-1" },
+            { sid: "sid-b", userId: "user-2" },
+            { sid: "sid-c", userId: "user-1" },
+          ],
+        },
+      }),
+    });
+
+    expect(response.status).toBe(200);
+    const calls = vi.mocked(closeSignedOutSockets).mock.calls;
+    expect(calls.map(([, user, which]) => [user, which])).toEqual([
+      ["user-1", { sessionId: "sid-a" }],
+      ["user-2", { sessionId: "sid-b" }],
+      ["user-1", { sessionId: "sid-c" }],
+    ]);
+    // The gateway namespace is the worker's MEETING_ROOM binding.
+    expect(
+      calls.every(([namespace]) => (namespace as unknown) === gateway),
+    ).toBe(true);
+  });
+
+  it("uses the event's user for entries that name none, and for a session.deleted sessionId", async () => {
+    world();
+    const revoked = await POST({
+      request: await signed({
+        event: "session.revoked",
+        data: { userId: "user-1", sessions: [{ sid: "sid-a" }] },
+      }),
+    });
+    const deleted = await POST({
+      request: await signed({
+        event: "session.deleted",
+        data: { userId: "user-9", sessionId: "sid-old" },
+      }),
+    });
+
+    expect(revoked.status).toBe(200);
+    expect(deleted.status).toBe(200);
+    expect(
+      vi.mocked(closeSignedOutSockets).mock.calls.map(([, u, w]) => [u, w]),
+    ).toEqual([
+      ["user-1", { sessionId: "sid-a" }],
+      ["user-9", { sessionId: "sid-old" }],
+    ]);
+  });
+
+  it("does not close sockets of entries for another app", async () => {
+    (env as unknown as Record<string, unknown>).KOVA_AUTH_APP_ID = "yap-app";
+    world();
+    const response = await POST({
+      request: await signed({
+        event: "session.revoked",
+        data: {
+          sessions: [
+            { sid: "mine", userId: "user-1", appId: "yap-app" },
+            { sid: "theirs", userId: "user-2", appId: "other-app" },
+          ],
+        },
+      }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(
+      vi.mocked(closeSignedOutSockets).mock.calls.map(([, u, w]) => [u, w]),
+    ).toEqual([["user-1", { sessionId: "mine" }]]);
+  });
+
+  it("still answers 200 when closing a session's sockets rejects, and closes the rest", async () => {
+    const kv = world();
+    vi.mocked(closeSignedOutSockets).mockRejectedValueOnce(
+      new Error("gateway down"),
+    );
+    const response = await POST({
+      request: await signed({
+        event: "session.revoked",
+        data: {
+          sessions: [
+            { sid: "sid-a", userId: "user-1" },
+            { sid: "sid-b", userId: "user-2" },
+          ],
+        },
+      }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(closeSignedOutSockets).toHaveBeenCalledTimes(2);
+    expect([...kv.keys()].sort()).toEqual([
+      "kova-revoked:session:sid-a",
+      "kova-revoked:session:sid-b",
+    ]);
+  });
+
+  it("closes nothing when the marker cannot be written (503, Kova retries)", async () => {
+    hoisted.cache = createSessionCache({
+      edge: () => null,
+      kvGet: async () => null,
+      kvSet: async () => {
+        throw new Error("kv down");
+      },
+    });
+    const response = await POST({
+      request: await signed({
+        event: "session.revoked",
+        data: { userId: "user-1", sessions: [{ sid: "sid-a" }] },
+      }),
+    });
+
+    expect(response.status).toBe(503);
+    expect(closeSignedOutSockets).not.toHaveBeenCalled();
+  });
+
+  it.each(["user.deleted", "user.updated", "user.signUp", "test.ping"])(
+    "%s does not close any sockets",
+    async (event) => {
+      world();
+      const response = await POST({
+        request: await signed({
+          event,
+          data: { userId: "user-1", username: "someone" },
+        }),
+      });
+
+      expect(response.status).toBe(200);
+      expect(closeSignedOutSockets).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("POST /api/auth/sync profile events", () => {

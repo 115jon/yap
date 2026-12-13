@@ -29,6 +29,7 @@ import {
   GatewayOp,
   HEARTBEAT_FRAME,
   parseGatewayFrame,
+  SIGNED_OUT_CLOSE_REASON,
   type GatewayFrame,
   type PayloadDecodeResult,
 } from "@ralph/protocol";
@@ -116,7 +117,7 @@ export interface InboundMessage {
 }
 
 /** Why a socket that closed will not be retried. */
-type SocketGiveUp = "admission-rejected" | "replaced";
+type SocketGiveUp = "admission-rejected" | "replaced" | "signed-out";
 
 interface SocketClosed {
   readonly code: number;
@@ -242,6 +243,14 @@ function giveUpReason(code: number, reason: string): SocketGiveUp | null {
   if (code === 1000 && reason === REPLACED_REASON) return "replaced";
   if (code === GatewayCloseCode.SessionReplaced) return "replaced";
   if (code === GatewayCloseCode.AdmissionRejected) return "admission-rejected";
+  // The session was signed out: a reconnect would only be refused (or, from
+  // a still-live auth-domain session, sign a signed-out device back in).
+  if (
+    code === GatewayCloseCode.AuthenticationFailed &&
+    reason === SIGNED_OUT_CLOSE_REASON
+  ) {
+    return "signed-out";
+  }
   return null;
 }
 
@@ -786,7 +795,9 @@ export class RealtimeSocket<
       this.log.warn(
         giveUp === "replaced"
           ? "Replaced by a newer connection. Not reconnecting."
-          : "Realtime admission was rejected. Not reconnecting.",
+          : giveUp === "signed-out"
+            ? "The session was signed out. Not reconnecting."
+            : "Realtime admission was rejected. Not reconnecting.",
       );
       this.phase = { kind: "given-up", reason: giveUp };
       this.hooks.closed?.({ code, reason, next: giveUp });

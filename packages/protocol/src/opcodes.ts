@@ -160,6 +160,13 @@ export const VOICE_MOVED_CLOSE_REASON = "Moved to another voice channel";
 export const RESUMED_ELSEWHERE_REASON = "Session resumed on another connection";
 
 /**
+ * Close reason (with AuthenticationFailed) for a socket whose Kova session
+ * was signed out: on this device, from another device, or by Kova. Final: the
+ * client must not reconnect or mint a new session for it.
+ */
+export const SIGNED_OUT_CLOSE_REASON = "Signed out";
+
+/**
  * Codes carried in `Error` frames (`d.code`) and, for some, as WebSocket close
  * codes. Clients compare against these, never against message text.
  */
