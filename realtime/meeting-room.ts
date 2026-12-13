@@ -153,6 +153,7 @@ import {
   unknownOpcodeError,
   type SocketRole,
 } from "./socket-core";
+import { closeReplyCode } from "./close-reply";
 import { resolveMeetingProfile } from "./meeting-room/profile-resolver";
 import { GameActivityRegistry } from "./meeting-room/game-activity";
 import { ProfileRequestCoordinator } from "./meeting-room/profile-request-coordinator";
@@ -1840,13 +1841,15 @@ export class MeetingRoom extends DurableObject<Env> {
 
   async webSocketClose(ws: WebSocket, code: number, reason: string) {
     this.closedSockets.add(ws);
-    await this.handleLeave(ws, false, false);
-    this.flushDirtyStorage();
+    // Answer the close first: the client is waiting on it, and handleLeave
+    // reads the session from memory, not from the closing socket.
     try {
-      ws.close(code, reason);
+      ws.close(closeReplyCode(code), reason);
     } catch {
       /* already closed */
     }
+    await this.handleLeave(ws, false, false);
+    this.flushDirtyStorage();
   }
 
   async webSocketError(ws: WebSocket) {
