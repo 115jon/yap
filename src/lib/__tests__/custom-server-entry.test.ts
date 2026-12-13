@@ -251,7 +251,8 @@ describe("custom server soundboard media rate limiting", () => {
     expect(retryR2Cleanup).toHaveBeenCalledWith(env.DB, undefined);
     expect(retryMessagePostprocessing).toHaveBeenCalledWith(env);
     expect(cleanupStalePendingUploads).toHaveBeenCalledWith(env.DB, undefined);
-    expect(waitUntil).toHaveBeenCalledTimes(5);
+    // The five above, plus the purge token check (off here: no config).
+    expect(waitUntil).toHaveBeenCalledTimes(6);
   });
 
   it("prunes settled postprocessing jobs on the 6-hour cron only", async () => {
@@ -314,7 +315,8 @@ describe("custom server soundboard media rate limiting", () => {
     // And accounts past their deletion grace period, hourly.
     expect(purgeDueAccountDeletions).toHaveBeenCalledWith(env.DB, undefined);
     expect(runDeadlockCron).not.toHaveBeenCalled();
-    expect(waitUntil).toHaveBeenCalledTimes(5);
+    // And the purge token check, hourly.
+    expect(waitUntil).toHaveBeenCalledTimes(6);
     const results = await Promise.all(
       waitUntil.mock.calls.map((call) => call[0]),
     );

@@ -33,7 +33,8 @@
 // is checked against the registry too: Yap can end a session Kova never heard
 // of. A registry that cannot answer sends each read back to the paths above.
 // Without a live entry, the registry and the KV markers are read together and
-// either one refuses: a revocation the registry failed to record is in KV.
+// either one refuses (KV for at most 25 ms past a registry that did not):
+// a revocation the registry failed to record is in KV.
 
 import { cacheGetStrict, cacheSetStrict } from "@/lib/cache";
 import type {
@@ -57,6 +58,21 @@ import { currentTiming, type TimingCollector } from "@/server/timing";
 
 export const KOVA_SESSION_CACHE_TTL_S = 60;
 export const KOVA_SESSION_CACHE_MAX_ENTRIES = 5000;
+/**
+ * How much longer than a registry that did not refuse the KV markers are
+ * waited for, when a request has no live entry (session-liveness).
+ */
+export const KV_BACKSTOP_WAIT_MS = 25;
+
+type Settled<T> = { ok: true; value: T } | { ok: false };
+
+/** Never rejects: what the work gave, or that it failed. */
+function settle<T>(work: Promise<T>): Promise<Settled<T>> {
+  return work.then(
+    (value) => ({ ok: true, value }),
+    () => ({ ok: false }),
+  );
+}
 export { KOVA_REVOCATION_TTL_S };
 
 // The path carries the shape of what is stored: a change to it starts a new
@@ -142,6 +158,8 @@ export interface SessionCacheDeps {
   readonly kvSet: (key: string, value: Marker, ttlS: number) => Promise<void>;
   /** The liveness layer, or null while it is not configured. */
   readonly liveness: () => Liveness | null;
+  /** Resolves (with nothing) after `ms`. */
+  readonly wait: (ms: number) => Promise<void>;
 }
 
 export interface SessionCache {
@@ -212,6 +230,7 @@ const liveDeps: SessionCacheDeps = {
   kvGet: (key) => cacheGetStrict<Marker>(key),
   kvSet: (key, value, ttlS) => cacheSetStrict(key, value, ttlS),
   liveness: liveLiveness,
+  wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 };
 
 function markerKey(kind: "session" | "user", id: string): string {
@@ -308,11 +327,17 @@ export function createSessionCache(
 
   /**
    * What the liveness layer says of these ids: "live" when their entry is
-   * there. Otherwise the registry and the KV markers are read together and
+   * there. Otherwise the registry and the KV markers are read together, and
    * either one refusing is "refused": a revocation the registry failed to
-   * record is only in KV, so the registry alone is not enough. Both clear
-   * marks the entry again; one clear and one unreadable is "live" for this
-   * request only; neither readable is "unknown".
+   * record is only in KV, so the registry alone is not enough.
+   *
+   * The registry is the authority and KV only its backstop, so once the
+   * registry has not refused, KV gets `KV_BACKSTOP_WAIT_MS` more and no
+   * longer (a cold KV read can take ~100 ms). Both clear marks the entry
+   * again; a clear registry with KV late or unreadable serves this request
+   * without marking, so the next one reads KV again (by then warm). With the
+   * registry unreadable KV decides, however long it takes; neither readable
+   * is "unknown".
    */
   async function decide(
     liveness: Liveness,
@@ -322,23 +347,18 @@ export function createSessionCache(
   ): Promise<"live" | "refused" | "unknown"> {
     if (await liveness.isLive(ids, timing)) return "live";
     const checkedAt = deps.now();
-    const [registry, kv] = await Promise.allSettled([
-      liveness.check(ids),
-      readKvMarkers(ids, timing),
-    ]);
-    if (
-      (registry.status === "fulfilled" && refuses(registry.value)) ||
-      (kv.status === "fulfilled" && refuses(kv.value))
-    ) {
-      return "refused";
-    }
-    if (registry.status === "fulfilled" && kv.status === "fulfilled") {
+    const kv = settle(readKvMarkers(ids, timing));
+    const registry = await settle(liveness.check(ids));
+    if (registry.ok && refuses(registry.value)) return "refused";
+    const backstop = registry.ok
+      ? await Promise.race([kv, deps.wait(KV_BACKSTOP_WAIT_MS)])
+      : await kv;
+    if (backstop?.ok && refuses(backstop.value)) return "refused";
+    if (registry.ok && backstop?.ok) {
       await liveness.markLive(ids, checkedAt);
       return "live";
     }
-    return registry.status === "fulfilled" || kv.status === "fulfilled"
-      ? "live"
-      : "unknown";
+    return registry.ok || backstop?.ok ? "live" : "unknown";
   }
 
   /**
