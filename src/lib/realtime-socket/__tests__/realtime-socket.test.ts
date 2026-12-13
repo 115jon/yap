@@ -700,6 +700,7 @@ describe("server give-ups", () => {
 
     expect(h.events).toContain("closed:admission-rejected");
     expect(h.clock.pending()).toEqual([]);
+    expect(h.socket.isStopped).toBe(true);
     h.socket.wake();
     expect(h.acquireTicket).toHaveBeenCalledTimes(1);
   });
@@ -933,6 +934,20 @@ describe("frames", () => {
 });
 
 describe("a socket that was stopped", () => {
+  it("reports isStopped until connect() starts it again", async () => {
+    const h = harness();
+    expect(h.socket.isStopped).toBe(false);
+    await h.connected();
+    expect(h.socket.isStopped).toBe(false);
+
+    h.socket.stop();
+    expect(h.socket.isStopped).toBe(true);
+
+    h.socket.connect();
+    expect(h.socket.isStopped).toBe(false);
+    h.socket.stop();
+  });
+
   it("is ignored from then on: open, message, close and error change nothing", async () => {
     const h = harness();
     h.socket.connect();

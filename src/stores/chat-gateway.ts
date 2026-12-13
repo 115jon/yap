@@ -1,4 +1,7 @@
-import { recheckAppSession } from "@/lib/app-session-recovery";
+import {
+  getAppSessionState,
+  recheckAppSession,
+} from "@/lib/app-session-recovery";
 import { emitProfileBoardUpdate } from "@/lib/profile-board-events";
 import type { ChatAction, ChatState } from "@/lib/chat-reducer";
 import { clog } from "@/lib/console-logger";
@@ -1045,7 +1048,7 @@ export function createChatGateway(
     if (!appUserId) return;
     // A stopped socket ignores wake(): the user asking again is reason enough
     // to start it, so a stuck banner can always be recovered.
-    if (socket.debugState().phase === "stopped") {
+    if (socket.isStopped) {
       socket.connect();
       return;
     }
@@ -1106,6 +1109,14 @@ export function createChatGateway(
   };
 
   const setGatewayUserId = (userId: string | null | undefined) => {
+    // The id going missing while the session is not known to be signed out
+    // (the SDK still loading or refetching, or the route answering "web" on a
+    // client rerun) is not a sign-out: keep the socket and the user it is
+    // for. A real sign-out ends at "signed-out", or leaves the page.
+    if (!userId && appUserId && getAppSessionState() !== "signed-out") {
+      chatLog.info("Keeping the gateway user through a missing user id");
+      return;
+    }
     if (appUserId !== userId) {
       if (socket.isActive) {
         disconnectGateway();
