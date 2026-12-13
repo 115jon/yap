@@ -252,7 +252,7 @@ function renderTextBlock(
 
 /** Render markdown-lite content */
 export const MarkdownRenderer = React.memo(({ content }: Props) => {
-  // Re-render once the lazily loaded emoji set lands (desktop).
+  // Re-render once the lazily loaded emoji set lands.
   useEmojiDataReady();
   const customEmojiIds = React.useMemo(
     () => extractCustomEmojiIds(content),

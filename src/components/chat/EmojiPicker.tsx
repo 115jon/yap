@@ -86,7 +86,7 @@ const SKIN_TONE_STORAGE_KEY = "chat:emoji:skin-tone:v1";
 const EMOJI_RECENTS_EVENT = "emoji-recents-updated";
 /** 420 wide x 560 tall (audit §4): the same width as the GIF and sound pickers. */
 const PICKER_HEIGHT = 560;
-/** Placeholder rail slots and grid cells while the emoji set loads (desktop). */
+/** Placeholder rail slots and grid cells while the emoji set loads. */
 const LOADING_RAIL_SLOTS = 8;
 const LOADING_GRID_CELLS = 90;
 
@@ -432,8 +432,8 @@ export default function EmojiPicker({
     loadEmojiRecents,
     () => EMPTY_EMOJI_RECENTS,
   );
-  // Bundled (always ready) on the web; on desktop the set loads in its own
-  // chunk, so the picker shows a static skeleton until it lands.
+  // The set loads in its own chunk, so the picker shows a static skeleton
+  // until it lands.
   const emojiDataReady = useEmojiDataReady();
   const [emojiDataFailed, setEmojiDataFailed] = useState(false);
   const [emojiDataAttempt, setEmojiDataAttempt] = useState(0);

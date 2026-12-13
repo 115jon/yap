@@ -1,10 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
 import {
   formatReactionUserNames,
   getReactionEmojiLabel,
 } from "@/lib/reaction-tooltip";
 import { getNextReactionEmoji } from "@/lib/reaction-details";
+
+import { loadEmojiData } from "../emoji";
+
+// The emoji set loads on demand; these tests render with it.
+beforeAll(async () => {
+  await loadEmojiData();
+});
 
 describe("reaction tooltip", () => {
   it("shows up to three names and the remaining participant count", () => {
