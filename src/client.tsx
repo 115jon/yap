@@ -21,9 +21,13 @@ async function bootstrap() {
 
   // A signed-in /chat load needs the media grant before its first render:
   // ask for it now, alongside hydration, instead of after it.
-  void import("@/lib/chat-entry").then((mod) =>
-    mod.primeChatEntryEarly(window.location),
-  );
+  // The path is checked here so other pages never fetch the chunk.
+  const { pathname } = window.location;
+  if (pathname === "/chat" || pathname.startsWith("/chat/")) {
+    void import("@/lib/chat-entry").then((mod) =>
+      mod.primeChatEntryEarly(window.location),
+    );
+  }
 
   const [{ StartClient }, { hydrateRoot }] = await Promise.all([
     import("@tanstack/react-start/client"),
