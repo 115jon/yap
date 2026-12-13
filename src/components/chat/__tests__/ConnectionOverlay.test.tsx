@@ -169,9 +169,9 @@ describe("ConnectionOverlay (cold load)", () => {
   it("a refused session says so and offers Sign in instead of spinning", () => {
     chatState.gatewayFailure = "auth";
     render(<ConnectionOverlay />);
-    expect(screen.getByRole("status")).toHaveTextContent(
-      "Your session expired",
-    );
+    // No verdict on why yet: it never claims an expiry.
+    expect(screen.getByRole("status")).toHaveTextContent("You're signed out");
+    expect(screen.getByRole("status")).not.toHaveTextContent("expired");
     expect(markStep()).toBe("0");
     expect(screen.getByRole("button", { name: "Sign in" })).toBeInTheDocument();
   });
@@ -305,10 +305,20 @@ describe("connection strip (after the first connection)", () => {
       expect(strip()).not.toHaveTextContent("another device");
     });
 
-    it("keeps the expiry copy when there is no cause", () => {
+    it("stays neutral when there is no cause yet", () => {
       dropSignedOut();
       expect(strip()).toHaveTextContent(
-        "Your session expired, so chat can't connect. Everything on screen is kept.",
+        "You've been signed out. Sign in again to keep chatting. Everything on screen is kept.",
+      );
+      expect(strip()).not.toHaveTextContent("expired");
+    });
+
+    it("the cold-load screen words the cause too", () => {
+      act(() => noteSessionSignedOut(true));
+      chatState.gatewayFailure = "auth";
+      render(<ConnectionOverlay />);
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Signed out on another device",
       );
     });
   });

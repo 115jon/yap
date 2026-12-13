@@ -5,7 +5,10 @@ import {
   type ColdStep,
 } from "@/components/chat/ColdLoad";
 import { LOADER_SETTLE_MS, useElapsed } from "@/components/ui/LoadingScreen";
-import { useAppSessionState } from "@/lib/app-session-recovery";
+import {
+  useAppSessionState,
+  useSignedOutCause,
+} from "@/lib/app-session-recovery";
 import { signInFromHere } from "@/lib/sign-in-here";
 import { cn } from "@/lib/utils";
 import { useChatStore } from "@/stores/chat-store";
@@ -42,6 +45,7 @@ export function ConnectionOverlay({
   const connectStep = useChatStore((s) => s.connectStep);
   const failure = useChatStore((s) => s.gatewayFailure);
   const sessionSignedOut = useAppSessionState() === "signed-out";
+  const signedOutCause = useSignedOutCause();
   const online = useOnline();
   const slow = useElapsed(LOADER_SETTLE_MS);
 
@@ -117,6 +121,7 @@ export function ConnectionOverlay({
         <ColdLoadScreen
           step={step}
           error={error}
+          authCause={signedOutCause}
           onSignIn={signInFromHere}
           onReload={() => window.location.reload()}
           focusAction
