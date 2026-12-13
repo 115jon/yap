@@ -96,6 +96,11 @@ class FakeWebSocket {
   message(message: { op: number; d?: unknown }) {
     this.onmessage?.({ data: JSON.stringify(message) } as MessageEvent<string>);
   }
+
+  disconnect(code = 1006, reason = "") {
+    this.readyState = 3;
+    this.onclose?.({ code, reason } as CloseEvent);
+  }
 }
 
 /** Bearer tokens Ralph accepts for a ticket. */
@@ -216,6 +221,54 @@ describe("chat gateway with a revoked app token", () => {
       type: "SET_GATEWAY_FAILURE",
       failure: null,
     });
+    gateway.disconnectGateway();
+  });
+
+  it('a server sign-out (4004 "Signed out") ends the session: no mint, no reconnect, signed out shown', async () => {
+    // The auth-domain cookie session is still alive: minting from it would
+    // sign this device straight back in.
+    validTokens.add("tok_revoked");
+    const { gateway, dispatch } = await createFixture();
+    gateway.initGateway("user-1");
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = FakeWebSocket.instances[0]!;
+    socket.open();
+    socket.message({ op: 8, d: { heartbeat_interval: 45_000 } });
+    socket.message({ op: 2, d: { participant_id: "session-1" } });
+    await vi.advanceTimersByTimeAsync(0);
+
+    socket.disconnect(4004, "Signed out");
+    await vi.advanceTimersByTimeAsync(60_000);
+    gateway.wake();
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(mintCalls()).toHaveLength(0);
+    expect(
+      fetchMock.mock.calls.filter(([input]) => String(input) === TICKET_URL),
+    ).toHaveLength(1);
+    expect(dispatch).toHaveBeenCalledWith(authFailure);
+    expect(localStorage.getItem(PK_KEY)).toBeNull();
+    const recovery = await import("@/lib/app-session-recovery");
+    expect(recovery.getAppSessionState()).toBe("signed-out");
+    expect(recovery.getSignedOutElsewhere()).toBe(true);
+    gateway.disconnectGateway();
+  });
+
+  it("a 4004 close with another reason is not a sign-out and reconnects", async () => {
+    validTokens.add("tok_revoked");
+    const { gateway, dispatch } = await createFixture();
+    gateway.initGateway("user-1");
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = FakeWebSocket.instances[0]!;
+    socket.open();
+
+    socket.disconnect(4004, "Invalid or expired ticket");
+    await vi.advanceTimersByTimeAsync(1600);
+
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    expect(dispatch).not.toHaveBeenCalledWith(authFailure);
+    expect(localStorage.getItem(PK_KEY)).toBe("tok_revoked");
     gateway.disconnectGateway();
   });
 

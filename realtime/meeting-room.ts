@@ -27,6 +27,7 @@ import {
   GatewayCloseCode as CloseCode,
   GatewayOp as Op,
   RESUMED_ELSEWHERE_REASON,
+  SIGNED_OUT_CLOSE_REASON,
   VOICE_MOVED_CLOSE_REASON,
   type CallRecord,
   type MainClientPayload,
@@ -1568,7 +1569,7 @@ export class MeetingRoom extends DurableObject<Env> {
     });
     for (const ws of sockets) {
       try {
-        ws.close(CloseCode.AuthenticationFailed, "Signed out");
+        ws.close(CloseCode.AuthenticationFailed, SIGNED_OUT_CLOSE_REASON);
       } catch {
         /* already closed */
       }

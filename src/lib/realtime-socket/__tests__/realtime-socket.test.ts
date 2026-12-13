@@ -725,6 +725,31 @@ describe("server give-ups", () => {
     expect(h.acquireTicket).toHaveBeenCalledTimes(1);
   });
 
+  it('gives up on a signed-out close (4004 "Signed out")', async () => {
+    const h = harness();
+    const fake = await h.connected();
+    fake.serverClose(4004, "Signed out");
+
+    expect(h.events).toContain("closed:signed-out");
+    expect(h.clock.pending()).toEqual([]);
+    expect(h.socket.debugState().leaving).toBe(true);
+    h.socket.wake();
+    await settle();
+    expect(h.acquireTicket).toHaveBeenCalledTimes(1);
+    expect(h.sockets).toHaveLength(1);
+  });
+
+  it("retries a 4004 close that is not a sign-out", async () => {
+    const h = harness();
+    const fake = await h.connected();
+    fake.serverClose(4004, "Invalid or expired ticket");
+
+    expect(h.events).toContain("closed:retry");
+    expect(h.events).not.toContain("closed:signed-out");
+    expect(h.clock.pending()).toHaveLength(1);
+    expect(h.socket.debugState().leaving).toBe(false);
+  });
+
   it("does not schedule a retry when the closed hook leaves", async () => {
     const clock = new FakeClock();
     const fake = new FakeSocket("wss://x");

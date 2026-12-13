@@ -1,0 +1,129 @@
+// @vitest-environment jsdom
+
+/**
+ * The server closed this device's socket as signed out (this browser's
+ * sign-out reaching another tab, Settings > Devices elsewhere, or Kova). The
+ * auth-domain cookie session can still be alive, so a mint would sign the
+ * device straight back in: none happens until a new token is stored. The real
+ * desktop-auth and app-session-recovery; only the network is faked.
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const PK = "pk_live_server_signed_out";
+const PK_KEY = `kova-auth:${PK}:session-token`;
+const MINT_URL = `https://auth.test/api/pub/apps/${PK}/session-token`;
+
+vi.mock("@/lib/kova-auth-config", () => ({
+  KOVA_AUTH_PUBLISHABLE_KEY: "pk_live_server_signed_out",
+  getKovaAuthUrl: () => "https://auth.test",
+}));
+vi.mock("@/lib/platform", () => ({
+  apiUrl: (path: string) => `https://meet.test${path}`,
+}));
+vi.mock("@/lib/console-logger", () => ({
+  clog: () => ({
+    debug: vi.fn(),
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+  }),
+}));
+
+/** A mint that would succeed: the cookie session is still alive. */
+const fetchMock = vi.fn(async (input: RequestInfo | URL) =>
+  String(input) === MINT_URL
+    ? Response.json({ sessionToken: "tok_minted" })
+    : Response.json({ error: "not found" }, { status: 404 }),
+);
+
+function mintCalls() {
+  return fetchMock.mock.calls.filter(([input]) => String(input) === MINT_URL);
+}
+
+async function freshModules() {
+  // Module state (in-flight mint, cooldown, rejected tokens) per test.
+  vi.resetModules();
+  const recovery = await import("@/lib/app-session-recovery");
+  const auth = await import("@/lib/desktop-auth");
+  return { recovery, auth };
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  sessionStorage.clear();
+  fetchMock.mockClear();
+  vi.stubGlobal("fetch", fetchMock);
+  localStorage.setItem(PK_KEY, "tok_live");
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("app session recovery after a server sign-out", () => {
+  it("goes signed out (elsewhere) and clears the token", async () => {
+    const { recovery, auth } = await freshModules();
+    expect(recovery.getAppSessionState()).toBe("active");
+
+    recovery.noteSessionSignedOut();
+
+    expect(recovery.getAppSessionState()).toBe("signed-out");
+    expect(recovery.getSignedOutElsewhere()).toBe(true);
+    expect(localStorage.getItem(PK_KEY)).toBeNull();
+    expect(auth.getDesktopAuthHandoffToken()).toBeNull();
+  });
+
+  it("mints nothing for a refused call or a recheck, even if a mint would succeed", async () => {
+    const { recovery } = await freshModules();
+    recovery.noteSessionSignedOut();
+
+    await expect(recovery.recoverAppSession(null)).resolves.toBeNull();
+    await expect(recovery.recoverAppSession("tok_live")).resolves.toBeNull();
+    recovery.recheckAppSession();
+    await Promise.resolve();
+
+    expect(mintCalls()).toHaveLength(0);
+    expect(recovery.getAppSessionState()).toBe("signed-out");
+    expect(localStorage.getItem(PK_KEY)).toBeNull();
+  });
+
+  it("does not mint from a signed-out state that was already showing", async () => {
+    // Kova had already refused the mint: the state exists, then the socket
+    // close confirms it.
+    fetchMock.mockImplementationOnce(async () =>
+      Response.json({ error: "Not authenticated" }, { status: 401 }),
+    );
+    const { recovery } = await freshModules();
+    await recovery.recoverAppSession("tok_live");
+    expect(mintCalls()).toHaveLength(1);
+    expect(recovery.getSignedOutElsewhere()).toBe(false);
+
+    recovery.noteSessionSignedOut();
+
+    expect(recovery.getSignedOutElsewhere()).toBe(true);
+    await expect(recovery.recoverAppSession(null)).resolves.toBeNull();
+    expect(mintCalls()).toHaveLength(1);
+  });
+
+  it("is active again once a new token is stored, and can mint again after that token is refused", async () => {
+    const { recovery, auth } = await freshModules();
+    recovery.noteSessionSignedOut();
+
+    auth.setDesktopAuthSession("tok_new");
+
+    expect(recovery.getAppSessionState()).toBe("active");
+    expect(recovery.getSignedOutElsewhere()).toBe(false);
+    // The stored new token is the answer: nothing to mint.
+    await expect(recovery.recoverAppSession(null)).resolves.toBe("tok_new");
+    expect(mintCalls()).toHaveLength(0);
+
+    // Refused later (revoked server-side): recovery works as before.
+    await expect(recovery.recoverAppSession("tok_new")).resolves.toBe(
+      "tok_minted",
+    );
+    expect(mintCalls()).toHaveLength(1);
+    expect(localStorage.getItem(PK_KEY)).toBe("tok_minted");
+    expect(recovery.getAppSessionState()).toBe("active");
+  });
+});

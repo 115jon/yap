@@ -59,6 +59,12 @@ export type AppSessionState = "active" | "unverified" | "signed-out";
 export const SESSION_RECOVERY_COOLDOWN_MS = 15_000;
 
 let state: AppSessionState = "active";
+/**
+ * The server closed this session's socket as signed out. No mint until a new
+ * token arrives (a sign-in): the auth-domain session may still be alive, and
+ * minting from it would sign a signed-out device back in.
+ */
+let endedByServer = false;
 /** Kova's reason for the last "signed-out": another device signed this one out. */
 let signedOutElsewhere = false;
 const listeners = new Set<() => void>();
@@ -72,6 +78,7 @@ function setState(next: AppSessionState, elsewhere = false): void {
   state = next;
   signedOutElsewhere = nextElsewhere;
   if (next === "active") {
+    endedByServer = false;
     stopWatchingTokens?.();
     stopWatchingTokens = null;
   } else {
@@ -125,6 +132,7 @@ export function recoverAppSession(
   if (current && !isSessionTokenRejected(current)) {
     return Promise.resolve(current);
   }
+  if (endedByServer) return Promise.resolve(null);
   if (inFlight) return inFlight;
   // A sign-in code is still being exchanged for a token: nothing is refused
   // yet. Wait for it; its token is the answer.
@@ -151,6 +159,21 @@ export function recoverAppSession(
   });
   inFlight = attempt;
   return attempt;
+}
+
+/**
+ * The server closed this session's socket because the session was signed
+ * out (this device's sign-out reaching another tab, Settings > Devices
+ * elsewhere, or Kova). Final: the token is dropped and nothing is minted
+ * until a sign-in stores a new one.
+ */
+export function noteSessionSignedOut(): void {
+  const token = getDesktopAuthHandoffToken();
+  if (token) markSessionTokenRejected(token);
+  endedByServer = true;
+  clearDesktopAuthSession();
+  log.warn("The server ended this session: signed out");
+  setState("signed-out", true);
 }
 
 /** The page came back: check again if the session was in trouble. */
@@ -246,6 +269,7 @@ async function mintAppSessionToken(): Promise<string | null> {
 
 export function resetAppSessionRecoveryForTests(): void {
   state = "active";
+  endedByServer = false;
   signedOutElsewhere = false;
   inFlight = null;
   lastAttemptAt = Number.NEGATIVE_INFINITY;
