@@ -107,9 +107,9 @@ class FakeWebSocket {
     this.onmessage?.({ data: JSON.stringify(message) } as MessageEvent<string>);
   }
 
-  disconnect(code = 1006) {
+  disconnect(code = 1006, reason = "") {
     this.readyState = FakeWebSocket.CLOSED;
-    this.onclose?.({ code } as CloseEvent);
+    this.onclose?.({ code, reason } as CloseEvent);
   }
 }
 
@@ -288,8 +288,11 @@ describe("chat gateway wake", () => {
     vi.useFakeTimers();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.useRealTimers();
+    // A signed-out close leaves the session recovery in "signed-out".
+    const recovery = await import("@/lib/app-session-recovery");
+    recovery.resetAppSessionRecoveryForTests();
   });
 
   async function connected() {
@@ -377,6 +380,48 @@ describe("chat gateway wake", () => {
     gateway.retry();
     await vi.advanceTimersByTimeAsync(10_000);
     expect(FakeWebSocket.instances).toHaveLength(0);
+  });
+
+  it("stays down when the server closes the socket as signed out (4004)", async () => {
+    const { gateway, socket, dispatch } = await connected();
+    mocks.fetchSocketProtocols.mockClear();
+
+    socket.disconnect(4004, "Signed out");
+    await vi.advanceTimersByTimeAsync(60_000);
+    gateway.wake();
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(mocks.fetchSocketProtocols).not.toHaveBeenCalled();
+    expect(dispatch).toHaveBeenCalledWith({
+      type: "SET_GATEWAY_FAILURE",
+      failure: "auth",
+    });
+    expect(dispatch).toHaveBeenCalledWith({
+      type: "SET_CONNECTED",
+      connected: false,
+    });
+    // getAppSessionState is mocked in this file; read the real state.
+    const { getAppSessionState, getSignedOutElsewhere } = await vi.importActual<
+      typeof import("@/lib/app-session-recovery")
+    >("@/lib/app-session-recovery");
+    expect(getAppSessionState()).toBe("signed-out");
+    expect(getSignedOutElsewhere()).toBe(true);
+    gateway.disconnectGateway();
+  });
+
+  it("still reconnects after a 4004 close that is not a sign-out", async () => {
+    const { gateway, socket, dispatch } = await connected();
+
+    socket.disconnect(4004, "Invalid ticket");
+    await vi.advanceTimersByTimeAsync(1600);
+
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    expect(dispatch).not.toHaveBeenCalledWith({
+      type: "SET_GATEWAY_FAILURE",
+      failure: "auth",
+    });
+    gateway.disconnectGateway();
   });
 
   it("retry wakes a live socket like wake does", async () => {

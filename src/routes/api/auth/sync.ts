@@ -10,6 +10,7 @@ import {
 import { cacheGetStrict, cacheSetStrict } from "@/lib/cache";
 import { logger } from "@/lib/logger";
 import { liveSessionCache } from "@/server/kova-session-cache";
+import { closeSignedOutSockets } from "@/services/user-sockets.service";
 import { applyProfileThemeDefaults } from "@/lib/profile-customization";
 import { normalizeUsernameForStorage } from "@/lib/validations";
 import { checkRateLimitDO, RATE_LIMITS } from "@/lib/rate-limit";
@@ -389,12 +390,20 @@ async function handleEvent(
     case "session.revoked":
     case "session.deleted": {
       const sessionIds = new Set<string>();
-      if (user.sessionId) sessionIds.add(user.sessionId);
+      /** Each session's user, for closing its sockets. */
+      const owners = new Map<string, string>();
+      if (user.sessionId) {
+        sessionIds.add(user.sessionId);
+        owners.set(user.sessionId, userId);
+      }
       const userIds = new Set<string>([userId]);
       for (const entry of sessionEntries) {
         if (typeof entry.sid === "string" && entry.sid) {
           sessionIds.add(entry.sid);
-          if (typeof entry.userId === "string") userIds.add(entry.userId);
+          const owner =
+            typeof entry.userId === "string" ? entry.userId : userId;
+          owners.set(entry.sid, owner);
+          userIds.add(owner);
         }
       }
       try {
@@ -404,6 +413,18 @@ async function handleEvent(
         logger.error("Revocation marker not written", { userId, error });
         return apiError("Could not record the revocation", 503);
       }
+      // Their open chat sockets close now, so those devices sign out at once
+      // instead of at their next API call. Best effort: the markers above
+      // already refuse the sessions.
+      await Promise.allSettled(
+        [...owners].map(([sid, owner]) =>
+          closeSignedOutSockets(
+            (env as unknown as CloudflareEnv).MEETING_ROOM,
+            owner,
+            { sessionId: sid },
+          ),
+        ),
+      );
       logger.info("Session revoked from Ralph Auth webhook", {
         userId,
         users: userIds.size,

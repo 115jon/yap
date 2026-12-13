@@ -20,6 +20,7 @@ import { Effect, type Layer } from "effect";
 
 import { apiError, apiSuccess } from "@/lib/api-helpers";
 import { logger } from "@/lib/logger";
+import { WorkerEnv } from "@/server/bindings";
 import { runRoute, type RouteServices } from "@/server/edge";
 import { Unauthenticated } from "@/server/errors";
 import {
@@ -31,6 +32,7 @@ import {
   evictCredentials,
   liveSessionCache,
 } from "@/server/kova-session-cache";
+import { closeSignedOutSockets } from "@/services/user-sockets.service";
 
 const signOut = Effect.fn("auth.signOut")(function* (request: Request) {
   const credentials: Credentials = {
@@ -58,6 +60,19 @@ const signOut = Effect.fn("auth.signOut")(function* (request: Request) {
   });
   if (!recorded) {
     return apiError("Could not record the sign-out", 503, undefined, request);
+  }
+
+  // The session's chat sockets close now: this browser's other tabs (they
+  // share the token) and any socket the client left open go signed out at
+  // once instead of at their next refused call. Best effort.
+  const sessionId = identity.session.id;
+  if (sessionId) {
+    const env = yield* WorkerEnv;
+    yield* Effect.promise(() =>
+      closeSignedOutSockets(env.MEETING_ROOM, identity.user.id, {
+        sessionId,
+      }).catch(() => null),
+    );
   }
 
   return apiSuccess({ signedOut: true }, 200, request);

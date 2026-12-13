@@ -1,5 +1,6 @@
 import {
   getAppSessionState,
+  noteSessionSignedOut,
   recheckAppSession,
 } from "@/lib/app-session-recovery";
 import { emitProfileBoardUpdate } from "@/lib/profile-board-events";
@@ -219,8 +220,15 @@ export function createChatGateway(
         if (seq !== undefined) lastReceivedSeq = Math.max(lastReceivedSeq, seq);
       },
       message: (msg) => handleGatewayMessage(msg),
-      closed: ({ code }) => {
+      closed: ({ code, next }) => {
         chatLog.info("Disconnected", { code });
+        if (next === "signed-out") {
+          // The server ended this session: signed out now, with no mint and
+          // no reconnect.
+          noteSessionSignedOut();
+          authFailureShown = true;
+          dispatch({ type: "SET_GATEWAY_FAILURE", failure: "auth" });
+        }
         dispatch({ type: "SET_CONNECTED", connected: false });
         identified = false;
         resumeInFlight = false;
