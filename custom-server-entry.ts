@@ -79,6 +79,7 @@ export {
   RateLimiterDO as RootRateLimiterDO,
 } from "./realtime/rate-limiter-do";
 export { VoiceRoom, VoiceRoom as RootVoiceRoom } from "./realtime/voice-room";
+export { RevocationRegistry as RootRevocationRegistry } from "./realtime/revocation-registry-do";
 
 // Module-level rate limiter — persists across requests in the same isolate
 const rateLimiter = new RateLimiter();

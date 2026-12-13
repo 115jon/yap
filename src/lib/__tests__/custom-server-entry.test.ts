@@ -70,6 +70,10 @@ vi.mock("../../../realtime/rate-limiter-do", () => ({
   RateLimiterDO: class {},
 }));
 
+vi.mock("../../../realtime/revocation-registry-do", () => ({
+  RevocationRegistry: class {},
+}));
+
 vi.mock("../../../realtime/voice-room", () => ({
   VoiceRoom: class {},
 }));

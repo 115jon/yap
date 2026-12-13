@@ -32,6 +32,8 @@ assets = { binding = "ASSETS" }
 #   wrangler secret put EGRESS_PROXY_SECRET  # signs TikTok lookups sent via egress.115jon.com; unset = direct only
 #   wrangler secret put MEDIA_PROXY_SECRET  # optional: signs /api/proxy-media URLs; unset = derived from REALTIME_TICKET_SECRET
 #   wrangler secret put SEARCH_ADMIN_USER_IDS  # Kova user ids (comma separated) that may use /api/admin/search/backfill; unset = nobody
+#   wrangler secret put CACHE_PURGE_TOKEN  # with CACHE_PURGE_ZONE: sign-outs reach every colo in ~2 s; either unset = revocations use KV markers only
+#   wrangler secret put CACHE_PURGE_ZONE
 
 [vars]
 CALLS_APP_ID = "19e070aa92dd233340bfb829a1ffd742"
@@ -52,6 +54,10 @@ POSTGRES_ENABLED = "true"
 # App tokens that are Kova JWTs are verified in the Worker instead of with a
 # get-session call. Only "1" turns it on; anything else keeps get-session.
 KOVA_JWT_VERIFY = "1"
+# An origin on this Worker's own zone: keys of the "live" session cache entries
+# (src/server/session-liveness.ts). With CACHE_PURGE_TOKEN and CACHE_PURGE_ZONE
+# set, a sign-out is refused everywhere within about two seconds.
+REVOCATION_CACHE_ORIGIN = "https://yap.115jon.com"
 
 # ── Durable Objects ──────────────────────────────────────────────────────
 
@@ -69,6 +75,11 @@ class_name = "RootVoiceRoom"
 [[durable_objects.bindings]]
 name = "RATE_LIMITER"
 class_name = "RootRateLimiterDO"
+
+# Revocation registry — signed-out sessions, read the same in every colo
+[[durable_objects.bindings]]
+name = "REVOCATIONS"
+class_name = "RootRevocationRegistry"
 
 # ── Migrations ───────────────────────────────────────────────────────────
 
@@ -102,6 +113,10 @@ to = "RootVoiceRoom"
 from = "RateLimiterDO"
 from_script = "ralph-meet-do"
 to = "RootRateLimiterDO"
+
+[[migrations]]
+tag = "v5-revocation-registry"
+new_sqlite_classes = ["RootRevocationRegistry"]
 
 # ── D1 Database ──────────────────────────────────────────────────────────
 
@@ -192,6 +207,10 @@ class_name = "RootVoiceRoom"
 name = "RATE_LIMITER"
 class_name = "RootRateLimiterDO"
 
+[[previews.durable_objects.bindings]]
+name = "REVOCATIONS"
+class_name = "RootRevocationRegistry"
+
 # Keep in step with wrangler.preview-migrations.toml, which applies migrations
 # to this database before each Preview deploy.
 [[previews.d1_databases]]
@@ -235,6 +254,10 @@ class_name = "RootVoiceRoom"
 [[env.mobile-dev.durable_objects.bindings]]
 name = "RATE_LIMITER"
 class_name = "RootRateLimiterDO"
+
+[[env.mobile-dev.durable_objects.bindings]]
+name = "REVOCATIONS"
+class_name = "RootRevocationRegistry"
 
 [[env.mobile-dev.d1_databases]]
 binding = "DB"

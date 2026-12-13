@@ -15,7 +15,8 @@
 //    first use, and the legacy response helpers stamp it.
 //
 // Segments: kova (with desc hit|miss), d1 (desc "N queries", plus ", M
-// statements" when a route counted the statements of its batches), kv, do,
+// statements" when a route counted the statements of its batches), kv, live
+// (the session liveness entry, desc memo|hit|miss: server/session-liveness), do,
 // r2, pg (Postgres via Hyperdrive), then the message send's own phases (perm: naming a refusal, insert: the
 // one batch that checks and stores, fanout; each contains the d1/kv/do time
 // spent inside it), then total. A segment shows only when something recorded
@@ -40,6 +41,7 @@ export const TIMING_SEGMENTS = [
   "kova",
   "d1",
   "kv",
+  "live",
   "do",
   "r2",
   "pg",

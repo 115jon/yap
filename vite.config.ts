@@ -196,6 +196,10 @@ export default defineConfig(({ command, isPreview }) => {
                       "RootRateLimiterDO",
                     ],
                   },
+                  {
+                    tag: "v2-local",
+                    new_sqlite_classes: ["RootRevocationRegistry"],
+                  },
                 ],
               }
             : undefined,

@@ -15,9 +15,17 @@ class_name = "RootVoiceRoom"
 name = "RATE_LIMITER"
 class_name = "RootRateLimiterDO"
 
+[[durable_objects.bindings]]
+name = "REVOCATIONS"
+class_name = "RootRevocationRegistry"
+
 [[migrations]]
 tag = "v1-test"
 new_sqlite_classes = ["RootMeetingRoom", "RootVoiceRoom", "RootRateLimiterDO"]
+
+[[migrations]]
+tag = "v2-test"
+new_sqlite_classes = ["RootRevocationRegistry"]
 
 [[d1_databases]]
 binding = "DB"
