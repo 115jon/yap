@@ -1,4 +1,5 @@
 import { sanitizeRedirectUrl } from "@/lib/auth-route-urls";
+import { clog } from "@/lib/console-logger";
 import { getStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
 import { primeMediaGrant } from "@/lib/media-grant";
 
@@ -48,6 +49,18 @@ export function hasSessionCredentials(
 ): boolean {
   return Boolean(headers.authorization) || hasSessionCookie(headers.cookie);
 }
+
+const log = clog("ChatEntry");
+
+/**
+
+ * How long the splash may wait for the browser's sign-in check before the
+
+ * visitor is sent to sign in instead of being left on it.
+
+ */
+
+export const DEFERRED_CHAT_AUTH_TIMEOUT_MS = 8000;
 
 /**
  * A browser's web session is a token in local storage, which it never sends
@@ -101,10 +114,26 @@ export function chatSignInRedirect(location: {
  * The browser's half of the check a credential-less /chat request deferred:
  * the user id when a stored session token is there, else null (sign in).
  * Private media URLs are signed with the media grant, so it is primed before
- * the first render, or the first images would load unsigned.
+ * the first render, or the first images would load unsigned. A grant that
+ * cannot be had never blocks entry (the media repair signs URLs once one
+ * arrives), and storage that cannot be read counts as no token.
  */
 export async function resolveDeferredChatAuth(): Promise<string | null> {
-  if (!getStoredKovaAuthSessionToken()) return null;
-  await primeMediaGrant();
+  let token: string | null = null;
+  try {
+    token = getStoredKovaAuthSessionToken();
+  } catch (error) {
+    log.warn("Could not read the stored session token", {
+      message: error instanceof Error ? error.message : String(error),
+    });
+  }
+  if (!token) return null;
+  try {
+    await primeMediaGrant();
+  } catch (error) {
+    log.warn("Could not prime the media grant", {
+      message: error instanceof Error ? error.message : String(error),
+    });
+  }
   return "web";
 }
