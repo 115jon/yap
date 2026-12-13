@@ -137,3 +137,43 @@ export async function resolveDeferredChatAuth(): Promise<string | null> {
   }
   return "web";
 }
+
+/**
+ * True when a page load at this location will run the chat route's signed-in
+ * entry: a /chat page, not an OAuth return (that one signs in with the code in
+ * the URL, not with a stored token).
+ */
+export function isSignedInChatEntry(location: {
+  pathname: string;
+  search: string;
+}): boolean {
+  if (location.pathname !== "/chat" && !location.pathname.startsWith("/chat/"))
+    return false;
+  return !/[?&](kova_auth_code|ralph_auth_code)=/.test(location.search);
+}
+
+/**
+ * Starts the media grant (and the API token exchange it rides on) as the
+ * client boots, when a /chat page with a stored session is loading.
+ *
+ * The chat shell waits for this grant before its first render (see
+ * resolveDeferredChatAuth and the route's beforeLoad), and the gate that asks
+ * for it only mounts once hydration has settled, often most of a second after
+ * the entry ran. Started here, the two requests overlap hydration instead of
+ * following it, and the gate finds the grant ready or on its way
+ * (ensureMediaGrant shares one request).
+ */
+export function primeChatEntryEarly(location: {
+  pathname: string;
+  search: string;
+}): void {
+  if (!isSignedInChatEntry(location)) return;
+  let token: string | null = null;
+  try {
+    token = getStoredKovaAuthSessionToken();
+  } catch {
+    return;
+  }
+  if (!token) return;
+  void primeMediaGrant().catch(() => {});
+}
