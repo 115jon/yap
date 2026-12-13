@@ -17,9 +17,11 @@
 // token is cleared and the state turns "signed-out", which the connection UI
 // shows as a sign-in prompt instead of an endless "Reconnecting". The page
 // coming back (wake) checks again, so signing in in another tab heals this
-// one too. When Kova says this browser was signed out from another device
-// (401 `app_session_revoked`, Settings > Devices elsewhere), it is the same
-// "signed-out", and useSignedOutElsewhere() lets the UI say so. Desktop uses
+// one too. The same "signed-out" carries a cause for the UI to word: only
+// when Kova (401 `app_session_revoked`) or the server (a close that names
+// another device) confirms another device did it is it "elsewhere"; a plain
+// server sign-out or one from another tab is "signed-out" (origin unknown or
+// this browser); no Kova session at all is "expired". Desktop uses
 // the same path; its webview usually has no cookie
 // session, so a refused desktop token ends at the device-code sign-in.
 
@@ -58,6 +60,15 @@ const log = clog("SessionRecovery");
  */
 export type AppSessionState = "active" | "unverified" | "signed-out";
 
+/**
+ * Why the state is "signed-out" (null otherwise):
+ * - `elsewhere`: confirmed, another device signed this one out.
+ * - `signed-out`: signed out, origin not known to be another device (this
+ *   device, another tab of this browser, or Kova's webhook).
+ * - `expired`: Kova has no session behind this browser.
+ */
+export type SignedOutCause = "elsewhere" | "signed-out" | "expired";
+
 /** At most one mint per this window, however many calls are refused. */
 export const SESSION_RECOVERY_COOLDOWN_MS = 15_000;
 
@@ -68,18 +79,21 @@ let state: AppSessionState = "active";
  * minting from it would sign a signed-out device back in.
  */
 let endedByServer = false;
-/** Kova's reason for the last "signed-out": another device signed this one out. */
-let signedOutElsewhere = false;
+/** Why the state is "signed-out"; null in any other state. */
+let signedOutCause: SignedOutCause | null = null;
 const listeners = new Set<() => void>();
 let inFlight: Promise<string | null> | null = null;
 let lastAttemptAt = Number.NEGATIVE_INFINITY;
 let stopWatchingTokens: (() => void) | null = null;
 
-function setState(next: AppSessionState, elsewhere = false): void {
-  const nextElsewhere = next === "signed-out" && elsewhere;
-  if (state === next && signedOutElsewhere === nextElsewhere) return;
+function setState(
+  next: AppSessionState,
+  cause: SignedOutCause = "expired",
+): void {
+  const nextCause = next === "signed-out" ? cause : null;
+  if (state === next && signedOutCause === nextCause) return;
   state = next;
-  signedOutElsewhere = nextElsewhere;
+  signedOutCause = nextCause;
   if (next === "active") {
     endedByServer = false;
     stopWatchingTokens?.();
@@ -107,9 +121,18 @@ export function useAppSessionState(): AppSessionState {
   return useSyncExternalStore(subscribe, getAppSessionState, () => "active");
 }
 
+/** Why this session is signed out; null while it is not. */
+export function getSignedOutCause(): SignedOutCause | null {
+  return signedOutCause;
+}
+
+export function useSignedOutCause(): SignedOutCause | null {
+  return useSyncExternalStore(subscribe, getSignedOutCause, () => null);
+}
+
 /** True while signed out because another device signed this one out. */
 export function getSignedOutElsewhere(): boolean {
-  return signedOutElsewhere;
+  return signedOutCause === "elsewhere";
 }
 
 export function useSignedOutElsewhere(): boolean {
@@ -136,7 +159,7 @@ export function handleOtherTabStorageChange(event: {
     // while it is still being ended: this tab would sign straight back in.
     log.info("Signed out in another tab");
     markAuthLogoutIntentInThisTab();
-    if (event.oldValue !== event.newValue) setState("signed-out");
+    if (event.oldValue !== event.newValue) setState("signed-out", "signed-out");
     return;
   }
   // localStorage.clear() reports a null key: the token went with it.
@@ -220,15 +243,16 @@ export function recoverAppSession(
  * The server closed this session's socket because the session was signed
  * out (this device's sign-out reaching another tab, Settings > Devices
  * elsewhere, or Kova). Final: the token is dropped and nothing is minted
- * until a sign-in stores a new one.
+ * until a sign-in stores a new one. `elsewhere` is true only when the close
+ * said another device did it.
  */
-export function noteSessionSignedOut(): void {
+export function noteSessionSignedOut(elsewhere = false): void {
   const token = getDesktopAuthHandoffToken();
   if (token) markSessionTokenRejected(token);
   endedByServer = true;
   clearDesktopAuthSession();
   log.warn("The server ended this session: signed out");
-  setState("signed-out", true);
+  setState("signed-out", elsewhere ? "elsewhere" : "signed-out");
 }
 
 /** The page came back: check again if the session was in trouble. */
@@ -284,7 +308,7 @@ async function mintAppSessionToken(): Promise<string | null> {
         : "Kova has no session to mint from: signed out",
     );
     clearDesktopAuthSession();
-    setState("signed-out", elsewhere);
+    setState("signed-out", elsewhere ? "elsewhere" : "expired");
     return null;
   }
   if (!response.ok) {
@@ -325,7 +349,7 @@ async function mintAppSessionToken(): Promise<string | null> {
 export function resetAppSessionRecoveryForTests(): void {
   state = "active";
   endedByServer = false;
-  signedOutElsewhere = false;
+  signedOutCause = null;
   inFlight = null;
   lastAttemptAt = Number.NEGATIVE_INFINITY;
   stopWatchingTokens?.();

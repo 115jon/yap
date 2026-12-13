@@ -30,6 +30,7 @@ import {
   HEARTBEAT_FRAME,
   parseGatewayFrame,
   SIGNED_OUT_CLOSE_REASON,
+  SIGNED_OUT_ELSEWHERE_CLOSE_REASON,
   type GatewayFrame,
   type PayloadDecodeResult,
 } from "@ralph/protocol";
@@ -247,7 +248,8 @@ function giveUpReason(code: number, reason: string): SocketGiveUp | null {
   // a still-live auth-domain session, sign a signed-out device back in).
   if (
     code === GatewayCloseCode.AuthenticationFailed &&
-    reason === SIGNED_OUT_CLOSE_REASON
+    (reason === SIGNED_OUT_CLOSE_REASON ||
+      reason === SIGNED_OUT_ELSEWHERE_CLOSE_REASON)
   ) {
     return "signed-out";
   }

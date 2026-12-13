@@ -143,6 +143,7 @@ describe("api-client 401 recovery (web)", () => {
     const recovery = await import("@/lib/app-session-recovery");
     expect(recovery.getAppSessionState()).toBe("signed-out");
     expect(recovery.getSignedOutElsewhere()).toBe(true);
+    expect(recovery.getSignedOutCause()).toBe("elsewhere");
     // No retry loop: later refusals inside the cooldown do not ask again.
     await expect(apiGet("/api/servers")).rejects.toMatchObject({ status: 401 });
     expect(mintCalls()).toHaveLength(1);
@@ -157,6 +158,7 @@ describe("api-client 401 recovery (web)", () => {
     });
     const recovery = await import("@/lib/app-session-recovery");
     expect(recovery.getSignedOutElsewhere()).toBe(false);
+    expect(recovery.getSignedOutCause()).toBe("expired");
   });
 
   it("does not loop when a freshly minted token is refused too", async () => {

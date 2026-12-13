@@ -266,6 +266,9 @@ const revokeSessions = Effect.fn("sessions.revoke")(function* (
         env.MEETING_ROOM,
         identity.user.id,
         signedOut,
+        // Another device did this: the caller's own session never closes
+        // here, and a sessionId naming it was refused above.
+        { elsewhere: true },
       ).catch(() => null),
     );
   }

@@ -167,6 +167,13 @@ export const RESUMED_ELSEWHERE_REASON = "Session resumed on another connection";
 export const SIGNED_OUT_CLOSE_REASON = "Signed out";
 
 /**
+ * The same close as SIGNED_OUT_CLOSE_REASON, for a session another device
+ * signed out (Settings > Devices). Final in the same way; the reason lets the
+ * client say where the sign-out came from.
+ */
+export const SIGNED_OUT_ELSEWHERE_CLOSE_REASON = "Signed out elsewhere";
+
+/**
  * Codes carried in `Error` frames (`d.code`) and, for some, as WebSocket close
  * codes. Clients compare against these, never against message text.
  */

@@ -62,16 +62,43 @@ afterEach(() => {
 });
 
 describe("app session recovery after a server sign-out", () => {
-  it("goes signed out (elsewhere) and clears the token", async () => {
+  it("goes signed out, origin unknown, and clears the token", async () => {
     const { recovery, auth } = await freshModules();
     expect(recovery.getAppSessionState()).toBe("active");
 
     recovery.noteSessionSignedOut();
 
     expect(recovery.getAppSessionState()).toBe("signed-out");
+    expect(recovery.getSignedOutCause()).toBe("signed-out");
+    expect(recovery.getSignedOutElsewhere()).toBe(false);
+    expect(localStorage.getItem(PK_KEY)).toBeNull();
+    expect(auth.getDesktopAuthHandoffToken()).toBeNull();
+  });
+
+  it("says another device did it only when the close named one", async () => {
+    const { recovery, auth } = await freshModules();
+
+    recovery.noteSessionSignedOut(true);
+
+    expect(recovery.getAppSessionState()).toBe("signed-out");
+    expect(recovery.getSignedOutCause()).toBe("elsewhere");
     expect(recovery.getSignedOutElsewhere()).toBe(true);
     expect(localStorage.getItem(PK_KEY)).toBeNull();
     expect(auth.getDesktopAuthHandoffToken()).toBeNull();
+  });
+
+  it("an other-tab sign-out is neutral, not another device", async () => {
+    const { recovery, auth } = await freshModules();
+
+    recovery.handleOtherTabStorageChange({
+      key: auth.LOGOUT_BROADCAST_KEY,
+      oldValue: null,
+      newValue: "1",
+    });
+
+    expect(recovery.getAppSessionState()).toBe("signed-out");
+    expect(recovery.getSignedOutCause()).toBe("signed-out");
+    expect(recovery.getSignedOutElsewhere()).toBe(false);
   });
 
   it("mints nothing for a refused call or a recheck, even if a mint would succeed", async () => {
@@ -97,9 +124,9 @@ describe("app session recovery after a server sign-out", () => {
     const { recovery } = await freshModules();
     await recovery.recoverAppSession("tok_live");
     expect(mintCalls()).toHaveLength(1);
-    expect(recovery.getSignedOutElsewhere()).toBe(false);
+    expect(recovery.getSignedOutCause()).toBe("expired");
 
-    recovery.noteSessionSignedOut();
+    recovery.noteSessionSignedOut(true);
 
     expect(recovery.getSignedOutElsewhere()).toBe(true);
     await expect(recovery.recoverAppSession(null)).resolves.toBeNull();

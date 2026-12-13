@@ -28,6 +28,7 @@ import {
   GatewayOp as Op,
   RESUMED_ELSEWHERE_REASON,
   SIGNED_OUT_CLOSE_REASON,
+  SIGNED_OUT_ELSEWHERE_CLOSE_REASON,
   VOICE_MOVED_CLOSE_REASON,
   type CallRecord,
   type MainClientPayload,
@@ -492,7 +493,8 @@ export const ADMIN_DISCONNECT_PATH = "/admin/disconnect-user";
  * Kova sessions of one user were signed out from another device: close the
  * chat sockets they opened (src/server/routes/sessions.ts). Body
  * `{ user_id, auth_session_id }` for one session, or
- * `{ user_id, except_auth_session_id }` for all but the caller's.
+ * `{ user_id, except_auth_session_id }` for all but the caller's. With
+ * `elsewhere: true` the close says another device did it.
  */
 export const SESSIONS_SIGNED_OUT_PATH = "/sessions/signed-out";
 /** A socket ticket's lifetime (SOCKET_TICKET_TTL_MS in socket-admission.ts). */
@@ -1502,6 +1504,7 @@ export class MeetingRoom extends DurableObject<Env> {
       const closed = await this.closeSignedOutSessions(
         userId,
         only ? { only } : { except: except! },
+        record.elsewhere === true,
       );
       this.flushDirtyStorage();
       return Response.json({ closed });
@@ -1542,11 +1545,14 @@ export class MeetingRoom extends DurableObject<Env> {
    * the ones held for a resume. A socket from a ticket without a session
    * (issued before tickets carried one) is closed only by `except`: it may be
    * the signed-out device. The close is AuthenticationFailed with
-   * SIGNED_OUT_CLOSE_REASON, which web clients take as final.
+   * SIGNED_OUT_CLOSE_REASON, which web clients take as final; when another
+   * device did it (`elsewhere`), SIGNED_OUT_ELSEWHERE_CLOSE_REASON, final the
+   * same way.
    */
   private async closeSignedOutSessions(
     userId: string,
     filter: { only: string } | { except: string },
+    elsewhere = false,
   ): Promise<number> {
     this.signedOutTickets.push({ userId, filter, at: Date.now() });
     const signedOut = (
@@ -1574,7 +1580,12 @@ export class MeetingRoom extends DurableObject<Env> {
     });
     for (const ws of sockets) {
       try {
-        ws.close(CloseCode.AuthenticationFailed, SIGNED_OUT_CLOSE_REASON);
+        ws.close(
+          CloseCode.AuthenticationFailed,
+          elsewhere
+            ? SIGNED_OUT_ELSEWHERE_CLOSE_REASON
+            : SIGNED_OUT_CLOSE_REASON,
+        );
       } catch {
         /* already closed */
       }

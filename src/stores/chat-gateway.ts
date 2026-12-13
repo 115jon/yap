@@ -3,6 +3,7 @@ import {
   noteSessionSignedOut,
   recheckAppSession,
 } from "@/lib/app-session-recovery";
+import { SIGNED_OUT_ELSEWHERE_CLOSE_REASON } from "@ralph/protocol";
 import { emitProfileBoardUpdate } from "@/lib/profile-board-events";
 import type { ChatAction, ChatState } from "@/lib/chat-reducer";
 import { clog } from "@/lib/console-logger";
@@ -220,12 +221,12 @@ export function createChatGateway(
         if (seq !== undefined) lastReceivedSeq = Math.max(lastReceivedSeq, seq);
       },
       message: (msg) => handleGatewayMessage(msg),
-      closed: ({ code, next }) => {
+      closed: ({ code, reason, next }) => {
         chatLog.info("Disconnected", { code });
         if (next === "signed-out") {
           // The server ended this session: signed out now, with no mint and
           // no reconnect.
-          noteSessionSignedOut();
+          noteSessionSignedOut(reason === SIGNED_OUT_ELSEWHERE_CLOSE_REASON);
           authFailureShown = true;
           dispatch({ type: "SET_GATEWAY_FAILURE", failure: "auth" });
         }
