@@ -1,10 +1,8 @@
 // @vitest-environment jsdom
 
 /**
- * Desktop loads the emoji set in its own chunk (desktop/vite.config.ts maps
- * the bare "@emoji-mart/data" import to an empty payload). Reproduces that:
- * the static import is empty and the lazy set reads as empty until the test
- * releases it. The picker must show its loading state, never an empty grid,
+ * The emoji set loads in its own chunk after the first render. Reproduces a
+ * slow load: the lazy set reads as empty until the test releases it. The picker must show its loading state, never an empty grid,
  * offer a retry if the load comes back empty, and fill in once data lands.
  */
 
@@ -13,9 +11,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const lazySet = vi.hoisted(() => ({ released: false }));
 
-vi.mock("@emoji-mart/data", () => ({
-  default: { categories: [], emojis: {}, aliases: {} },
-}));
 vi.mock("@emoji-mart/data/sets/15/native.json", async () => {
   const full = (
     (await vi.importActual("@emoji-mart/data/sets/15/native.json")) as {

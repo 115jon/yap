@@ -1,23 +1,28 @@
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 
-import { isEmojiDataReady, subscribeEmojiData } from "@/lib/emoji";
+import {
+  isEmojiDataReady,
+  scheduleEmojiDataLoad,
+  subscribeEmojiData,
+} from "@/lib/emoji";
 
 /**
  * True once the native emoji set is indexed.
  *
- * Always true on the web (the data is bundled, SSR included). On desktop the
- * set loads in its own chunk, so anything that resolves emoji during render
- * (inline text, tokens, labels) calls this to re-render once the index lands.
- * The return value doubles as a memo dependency for derived emoji data.
+ * The set loads in its own chunk, after the first render, so anything that
+ * resolves emoji during render (inline text, tokens, labels) calls this to
+ * re-render once the index lands. The first component to mount with it also
+ * starts that load (at idle). The return value doubles as a memo dependency
+ * for derived emoji data.
  */
 export function useEmojiDataReady(): boolean {
-  return useSyncExternalStore(
+  const ready = useSyncExternalStore(
     subscribeEmojiData,
     isEmojiDataReady,
-    serverSnapshot,
+    isEmojiDataReady,
   );
-}
-
-function serverSnapshot(): boolean {
-  return true;
+  useEffect(() => {
+    if (!ready) scheduleEmojiDataLoad();
+  }, [ready]);
+  return ready;
 }

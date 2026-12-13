@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -62,11 +62,16 @@ vi.mock("@/components/chat/VideoAttachment", () => ({
 }));
 
 import { LinkEmbed } from "@/components/chat/LinkEmbed";
-import { NATIVE_EMOJI_STYLE_VERSION } from "@/lib/emoji";
+import { NATIVE_EMOJI_STYLE_VERSION, loadEmojiData } from "@/lib/emoji";
 
 function render(embed: EmbedInfo): string {
   return renderToStaticMarkup(React.createElement(LinkEmbed, { embed }));
 }
+
+// The emoji set loads on demand; these tests render with it.
+beforeAll(async () => {
+  await loadEmojiData();
+});
 
 describe("LinkEmbed - X mixed media", () => {
   it("uses portrait sizing for vertical YouTube embeds", () => {

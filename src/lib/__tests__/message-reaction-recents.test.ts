@@ -1,14 +1,28 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 import {
   type EmojiRecentItem,
   resolveNativeEmojiShortcode,
   toNativeEmojiRecentItem,
+  loadEmojiData,
 } from "../emoji";
 import {
   getQuickReactionItems,
   rememberRecentReaction,
 } from "../message-reaction-recents";
+
+// The emoji set loads on demand; these tests render with it.
+beforeAll(async () => {
+  await loadEmojiData();
+});
 
 describe("message reaction recents", () => {
   beforeEach(() => {
