@@ -451,6 +451,12 @@ export type ChatAction =
   | { type: "ADD_CATEGORY"; category: Category }
   | { type: "SWITCH_SERVER"; serverId: string; channelId: string | null }
   | { type: "SET_RELATIONSHIPS"; relationships: Relationship[] }
+  /**
+   * Several actions applied in order as one update, so subscribers are told
+   * once and never see the states between them (the startup data lands this
+   * way).
+   */
+  | { type: "BOOTSTRAP_SEED"; actions: ChatAction[] }
   | { type: "ADD_RELATIONSHIP"; relationship: Relationship }
   | { type: "REMOVE_RELATIONSHIP"; userId: string }
   | { type: "SET_PROFILE_USER"; user: User | null }
@@ -2380,6 +2386,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           : state.voiceChannelSpatialAudioStates,
       };
     }
+    case "BOOTSTRAP_SEED":
+      return action.actions.reduce(chatReducer, state);
     case "SET_RELATIONSHIPS":
       return {
         ...state,
