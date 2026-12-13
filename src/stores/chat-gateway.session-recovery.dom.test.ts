@@ -301,8 +301,16 @@ describe("chat gateway with a revoked app token", () => {
     first.message({ op: 8, d: { heartbeat_interval: 45_000 } });
     first.message({ op: 2, d: { participant_id: "session-1" } });
 
-    // ChatGateway's order: the user id effect, then initGateway.
+    // The session is gone (so the missing id is not ignored), then a sign-in
+    // brings the same user back. ChatGateway's order: the user id effect,
+    // then initGateway.
+    mint = signedOutMint;
+    const recovery = await import("@/lib/app-session-recovery");
+    await recovery.recoverAppSession("tok_revoked");
+    expect(recovery.getAppSessionState()).toBe("signed-out");
     gateway.setGatewayUserId(null);
+    // Signing in again stores a token Ralph accepts.
+    localStorage.setItem(PK_KEY, "tok_fresh");
     dispatch.mockClear();
     gateway.initGateway("user-1");
     gateway.setGatewayUserId("user-1");
@@ -319,6 +327,31 @@ describe("chat gateway with a revoked app token", () => {
     });
     expect(mocks.bootstrapChat).toHaveBeenCalled();
     expect(mocks.loadMessages).toHaveBeenCalledWith("channel-1");
+    gateway.disconnectGateway();
+  });
+
+  it("the user id going away while the session is active keeps the socket", async () => {
+    validTokens.add("tok_revoked");
+    const { gateway, dispatch } = await createFixture();
+    gateway.initGateway("user-1");
+    await vi.advanceTimersByTimeAsync(0);
+    const first = FakeWebSocket.instances[0]!;
+    first.open();
+    first.message({ op: 8, d: { heartbeat_interval: 45_000 } });
+    first.message({ op: 2, d: { participant_id: "session-1" } });
+    dispatch.mockClear();
+
+    gateway.setGatewayUserId(null);
+    gateway.setGatewayUserId("user-1");
+    gateway.initGateway("user-1");
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(first.readyState).toBe(1);
+    expect(dispatch).not.toHaveBeenCalledWith({
+      type: "SET_CONNECTED",
+      connected: false,
+    });
     gateway.disconnectGateway();
   });
 });

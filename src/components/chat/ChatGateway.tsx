@@ -1,8 +1,9 @@
+import { useAppSessionState } from "@/lib/app-session-recovery";
 import { getDesktopAuthHandoffToken } from "@/lib/desktop-auth";
 import { onPageWake } from "@/lib/realtime-socket/page-wake";
 import { useChatStore } from "@/stores/chat-store";
 import { useAuth } from "@kova/react";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 
 /**
  * Headless component that initializes and manages the
@@ -31,20 +32,28 @@ type ChatGatewayProps = {
 export function ChatGateway({ authenticatedUserId }: ChatGatewayProps) {
   const { userId, isLoaded } = useAuth();
   const initGateway = useChatStore((s) => s.gateway.initGateway);
-  const _setGatewayUserId = useChatStore((s) => s.gateway.setGatewayUserId);
   const disconnectGateway = useChatStore((s) => s.gateway.disconnectGateway);
 
+  const sessionState = useAppSessionState();
   const tokenReady = isLoaded || !!getDesktopAuthHandoffToken();
   const routeUserId =
     authenticatedUserId === "web" || authenticatedUserId === "oauth-callback"
       ? null
       : authenticatedUserId;
-  const gatewayUserId = userId ?? routeUserId;
+  // Wait for auth to settle before the first connect: the DO needs a real
+  // Kova user id for Identify.
+  const knownUserId = tokenReady ? (userId ?? routeUserId ?? null) : null;
+  // Once connected, the id going missing (the SDK loading or refetching, the
+  // route rerunning on the client as "web") keeps the socket. Only a session
+  // that is really gone lets it go.
+  const [keptUserId, setKeptUserId] = useState<string | null>(null);
+  // A signed-out session ends the socket even while the SDK still reports
+  // the user it had (it does not hear of a sign-out in another tab).
+  const gatewayUserId =
+    sessionState === "signed-out" ? null : (knownUserId ?? keptUserId);
+  if (gatewayUserId !== keptUserId) setKeptUserId(gatewayUserId);
 
   useEffect(() => {
-    // Wait for auth to settle before initialising the gateway: the DO needs
-    // a real Kova user id for Identify.
-    if (!tokenReady) return;
     if (!gatewayUserId) return;
 
     // If a previous instance's unmount left a disconnect pending, cancel it.
@@ -66,7 +75,7 @@ export function ChatGateway({ authenticatedUserId }: ChatGatewayProps) {
         disconnectGateway();
       }, DISCONNECT_GRACE_MS);
     };
-  }, [initGateway, disconnectGateway, gatewayUserId, tokenReady]);
+  }, [initGateway, disconnectGateway, gatewayUserId]);
 
   useEffect(() => {
     useChatStore.getState().gateway.setGatewayUserId(gatewayUserId);

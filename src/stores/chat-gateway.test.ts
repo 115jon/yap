@@ -17,6 +17,13 @@ vi.mock("@/lib/voice/socket-ticket-client", () => ({
     }
   },
 }));
+const session = vi.hoisted(() => ({
+  state: "active" as "active" | "unverified" | "signed-out",
+}));
+vi.mock("@/lib/app-session-recovery", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/app-session-recovery")>()),
+  getAppSessionState: () => session.state,
+}));
 vi.mock("@/lib/platform", () => ({
   getCurrentPresencePlatform: () => "web",
   wsUrl: (path: string) => `wss://meet.test${path}`,
@@ -1376,6 +1383,85 @@ describe("chat gateway notification settings", () => {
     expect(playNotification).toHaveBeenCalledTimes(1);
 
     vi.mocked(areReconnectSoundsSuppressed).mockReturnValue(true);
+    gateway.disconnectGateway();
+  });
+});
+
+describe("chat gateway user id going missing", () => {
+  beforeEach(() => {
+    FakeWebSocket.instances = [];
+    mocks.fetchSocketProtocols.mockResolvedValue([]);
+    vi.stubGlobal("WebSocket", FakeWebSocket);
+    vi.useFakeTimers();
+    session.state = "active";
+  });
+
+  afterEach(() => {
+    session.state = "active";
+    vi.useRealTimers();
+  });
+
+  async function connected() {
+    const fixture = createFixture();
+    fixture.gateway.initGateway("user-1");
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = FakeWebSocket.instances.at(-1)!;
+    socket.open();
+    socket.message({ op: 8, d: { heartbeat_interval: 45_000 } });
+    socket.message({ op: 2, d: { participant_id: "session-1" } });
+    return { ...fixture, socket };
+  }
+
+  it.each([null, undefined])(
+    "keeps the socket when the id becomes %s while the session is active",
+    async (missing) => {
+      const { gateway, socket } = await connected();
+
+      gateway.setGatewayUserId(missing);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(socket.readyState).toBe(FakeWebSocket.OPEN);
+      expect(FakeWebSocket.instances).toHaveLength(1);
+      // The same id coming back is not a new user: no reconnect.
+      gateway.setGatewayUserId("user-1");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(socket.readyState).toBe(FakeWebSocket.OPEN);
+      expect(FakeWebSocket.instances).toHaveLength(1);
+      gateway.disconnectGateway();
+    },
+  );
+
+  it("keeps the socket while the session is only unverified", async () => {
+    session.state = "unverified";
+    const { gateway, socket } = await connected();
+    gateway.setGatewayUserId(null);
+    expect(socket.readyState).toBe(FakeWebSocket.OPEN);
+    gateway.disconnectGateway();
+  });
+
+  it("disconnects when the id goes missing because the session is signed out", async () => {
+    const { gateway, socket, dispatch } = await connected();
+    session.state = "signed-out";
+
+    gateway.setGatewayUserId(null);
+
+    expect(socket.readyState).toBe(FakeWebSocket.CLOSED);
+    expect(dispatch).toHaveBeenCalledWith({
+      type: "SET_CONNECTED",
+      connected: false,
+    });
+    // Nothing retries for a user who is gone.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+  });
+
+  it("still switches to a different user at once", async () => {
+    const { gateway, socket } = await connected();
+    gateway.setGatewayUserId("user-2");
+    expect(socket.readyState).toBe(FakeWebSocket.CLOSED);
+    gateway.initGateway("user-2");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(FakeWebSocket.instances).toHaveLength(2);
     gateway.disconnectGateway();
   });
 });

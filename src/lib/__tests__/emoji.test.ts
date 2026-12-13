@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 import {
   buildCustomEmojiToken,
@@ -13,7 +21,13 @@ import {
   searchNativeEmojis,
   splitTextByNativeEmoji,
   toNativeEmojiRecentItem,
+  loadEmojiData,
 } from "../emoji";
+
+// The emoji set loads on demand; these tests render with it.
+beforeAll(async () => {
+  await loadEmojiData();
+});
 
 describe("emoji helpers", () => {
   beforeEach(() => {

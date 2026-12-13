@@ -27,7 +27,7 @@ export function InputMentionOverlay({
   text,
   composerCustomEmojiMap = EMPTY_COMPOSER_CUSTOM_EMOJI_MAP,
 }: Props) {
-  // Re-render once the lazily loaded emoji set lands (desktop).
+  // Re-render once the lazily loaded emoji set lands.
   useEmojiDataReady();
   const placeholderPattern = React.useMemo(() => {
     const placeholders = Object.keys(composerCustomEmojiMap);
