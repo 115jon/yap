@@ -23,6 +23,17 @@ declare global {
     MEETING_ROOM: DurableObjectNamespace;
     VOICE_ROOM: DurableObjectNamespace;
     RATE_LIMITER: DurableObjectNamespace;
+    /**
+     * Where revocations are recorded for every colo to read
+     * (realtime/revocation-registry-do). Used only with the three settings
+     * below; any of them unset, sessions behave as without it.
+     */
+    REVOCATIONS?: DurableObjectNamespace;
+    /** A token allowed to purge the Worker's zone cache (server/session-liveness). */
+    CACHE_PURGE_TOKEN?: string;
+    CACHE_PURGE_ZONE?: string;
+    /** An https origin on the Worker's own zone, keys of the "live" cache entries. */
+    REVOCATION_CACHE_ORIGIN?: string;
     BACKGROUND_TASKS?: Queue<BackgroundTaskEnvelope>;
     /**
      * Hyperdrive to Postgres, which holds the message search index (derived

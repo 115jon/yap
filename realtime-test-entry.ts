@@ -1,5 +1,6 @@
 export { MeetingRoom as RootMeetingRoom } from "./realtime/meeting-room";
 export { RateLimiterDO as RootRateLimiterDO } from "./realtime/rate-limiter-do";
+export { RevocationRegistry as RootRevocationRegistry } from "./realtime/revocation-registry-do";
 export { VoiceRoom as RootVoiceRoom } from "./realtime/voice-room";
 
 export default {

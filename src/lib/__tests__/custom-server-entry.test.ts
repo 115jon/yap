@@ -70,6 +70,10 @@ vi.mock("../../../realtime/rate-limiter-do", () => ({
   RateLimiterDO: class {},
 }));
 
+vi.mock("../../../realtime/revocation-registry-do", () => ({
+  RevocationRegistry: class {},
+}));
+
 vi.mock("../../../realtime/voice-room", () => ({
   VoiceRoom: class {},
 }));
@@ -129,6 +133,28 @@ describe("custom server PartyTracks routing", () => {
 
     await expect(response.json()).resolves.toEqual({ proxied: true });
     expect(handlePartyTracksProxyRequest).toHaveBeenCalledWith(request, env);
+    expect(tanStackHandler).not.toHaveBeenCalled();
+  });
+});
+
+describe("custom server session liveness entries", () => {
+  it("answers 404 for the entry path and never reaches the application", async () => {
+    tanStackHandler.mockClear();
+    const env = {} as Parameters<typeof server.fetch>[1];
+    const ctx = { waitUntil: vi.fn() } as unknown as ExecutionContext;
+
+    for (const path of [
+      "/__session-live/v2/session/session-1",
+      "/__session-live/",
+    ]) {
+      const response = await server.fetch(
+        new Request(`https://meet.test${path}`),
+        env,
+        ctx,
+      );
+      expect(response.status).toBe(404);
+      await expect(response.text()).resolves.toBe("Not found");
+    }
     expect(tanStackHandler).not.toHaveBeenCalled();
   });
 });

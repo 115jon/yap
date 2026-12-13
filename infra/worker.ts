@@ -7,7 +7,12 @@ import type * as Redacted from "effect/Redacted";
 
 import type { YapData } from "./data.ts";
 import { POSTGRES_STACK, POSTGRES_STAGE } from "./postgres.ts";
-import { MOBILE_DEV_STAGE, PROD_STAGE, stageDomain } from "./stages.ts";
+import {
+  MOBILE_DEV_STAGE,
+  PROD_DOMAIN,
+  PROD_STAGE,
+  stageDomain,
+} from "./stages.ts";
 
 type Data = Effect.Success<typeof YapData>;
 
@@ -49,6 +54,8 @@ export const OBSERVABILITY = {
  * Once a deploy has uploaded a secret, every later deploy must set it too.
  */
 export const SECRET_NAMES = [
+  "CACHE_PURGE_TOKEN",
+  "CACHE_PURGE_ZONE",
   "CALLS_APP_SECRET",
   "COLLECTIBLES_INGEST_TOKEN",
   "EGRESS_PROXY_SECRET",
@@ -160,6 +167,11 @@ export const YapWorker = (data: Data) =>
         BACKGROUND_TASKS: data.backgroundTasks,
         POSTGRES_ENABLED: postgresEnabled,
         ...(stage === PROD_STAGE ? { KOVA_JWT_VERIFY: kovaJwtVerify } : {}),
+        // Keys of the session "live" cache entries, on prod's own zone. Other
+        // stages leave it unset, which keeps revocations on KV markers alone.
+        ...(stage === PROD_STAGE
+          ? { REVOCATION_CACHE_ORIGIN: `https://${PROD_DOMAIN}` }
+          : {}),
         ...(pg ? { PG: pg } : {}),
         // Binding names and classes match wrangler.toml, which is what lets
         // adoption reuse the live namespaces.
@@ -171,6 +183,9 @@ export const YapWorker = (data: Data) =>
         }),
         RATE_LIMITER: Cloudflare.DurableObject("RateLimiter", {
           className: "RootRateLimiterDO",
+        }),
+        REVOCATIONS: Cloudflare.DurableObject("RevocationRegistry", {
+          className: "RootRevocationRegistry",
         }),
       },
       crons: CRONS,

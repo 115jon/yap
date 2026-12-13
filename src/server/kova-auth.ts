@@ -302,7 +302,20 @@ function cachedLookup(
     }
 
     return yield* lookupSession(options, headers).pipe(
-      Effect.tap((identity) => Effect.promise(() => cache.set(hash, identity))),
+      // Kova can say "valid" for a session Yap signed out (sign-out here does
+      // not reach Kova): where the liveness layer is on, Yap's own records
+      // decide before the identity is served or cached.
+      Effect.flatMap((identity) =>
+        Effect.promise(() => cache.admit(identity)).pipe(
+          Effect.flatMap((admitted) =>
+            admitted
+              ? Effect.promise(() => cache.set(hash, identity)).pipe(
+                  Effect.as(identity),
+                )
+              : Effect.fail(new Unauthenticated()),
+          ),
+        ),
+      ),
       Effect.ensuring(record("miss")),
     );
   });
