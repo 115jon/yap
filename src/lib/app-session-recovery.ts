@@ -86,11 +86,29 @@ let inFlight: Promise<string | null> | null = null;
 let lastAttemptAt = Number.NEGATIVE_INFINITY;
 let stopWatchingTokens: (() => void) | null = null;
 
+/**
+ * How much each cause says: a confirmed sign-out from another device, then a
+ * sign-out (this browser, another tab, the server), then no session at all.
+ * Once signed out, a later, vaguer verdict (the mint that a sign-out's own
+ * token removal set off, answered 401) never rewords what was confirmed.
+ */
+const CAUSE_RANK: Record<SignedOutCause, number> = {
+  expired: 0,
+  "signed-out": 1,
+  elsewhere: 2,
+};
+
 function setState(
   next: AppSessionState,
   cause: SignedOutCause = "expired",
 ): void {
-  const nextCause = next === "signed-out" ? cause : null;
+  const keptCause =
+    state === "signed-out" &&
+    signedOutCause !== null &&
+    CAUSE_RANK[signedOutCause] > CAUSE_RANK[cause]
+      ? signedOutCause
+      : cause;
+  const nextCause = next === "signed-out" ? keptCause : null;
   if (state === next && signedOutCause === nextCause) return;
   state = next;
   signedOutCause = nextCause;
@@ -308,7 +326,16 @@ async function mintAppSessionToken(): Promise<string | null> {
         : "Kova has no session to mint from: signed out",
     );
     clearDesktopAuthSession();
-    setState("signed-out", elsewhere ? "elsewhere" : "expired");
+    // A sign-out started in this browser (this tab or another) ended the
+    // Kova session while the mint was out: that, not an expiry, is why.
+    setState(
+      "signed-out",
+      elsewhere
+        ? "elsewhere"
+        : hasRecentAuthLogoutIntent()
+          ? "signed-out"
+          : "expired",
+    );
     return null;
   }
   if (!response.ok) {

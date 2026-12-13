@@ -20,11 +20,20 @@ import { ThemeAwareSplashLogo } from "@/components/ThemeAwareSplashLogo";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { YapBark } from "@/components/ui/yap-bark";
+import type { SignedOutCause } from "@/lib/app-session-recovery";
 import { cn } from "@/lib/utils";
 import { useEffect, useRef } from "react";
 
 export type ColdStep = 0 | 1 | 2 | 3;
 export type ColdError = "auth" | "offline" | "slow" | null;
+
+/** The auth failure's line per cause; unknown says only that it happened. */
+const AUTH_LINES: Record<SignedOutCause | "unknown", string> = {
+  elsewhere: "Signed out on another device",
+  "signed-out": "You've been signed out",
+  expired: "Your session expired",
+  unknown: "You're signed out",
+};
 
 // ── The barking mark ──────────────────────────────────────────────────
 
@@ -91,6 +100,7 @@ const pad = (n: number) => String(n).padStart(2, "0");
 function ColdStatus({
   step,
   error,
+  authCause = null,
   onSignIn,
   onReload,
   focusAction = false,
@@ -98,6 +108,8 @@ function ColdStatus({
 }: {
   step: ColdStep;
   error: ColdError;
+  /** Why an "auth" error happened, when known (see SignedOutCause). */
+  authCause?: SignedOutCause | null;
   onSignIn?: () => void;
   onReload?: () => void;
   /** Move focus to Sign in when it appears (the live overlay, not specimens). */
@@ -116,7 +128,7 @@ function ColdStatus({
     error === "auth"
       ? {
           kicker: "01 / 03 · Session",
-          line: "Your session expired",
+          line: AUTH_LINES[authCause ?? "unknown"],
           detail: "Sign in again to open chat. Nothing is lost.",
         }
       : error === "offline"
@@ -270,6 +282,7 @@ function ShellOutline() {
 export function ColdLoadScreen({
   step,
   error = null,
+  authCause = null,
   onSignIn,
   onReload,
   focusAction,
@@ -277,6 +290,7 @@ export function ColdLoadScreen({
 }: {
   step: ColdStep;
   error?: ColdError;
+  authCause?: SignedOutCause | null;
   onSignIn?: () => void;
   onReload?: () => void;
   /** Move focus to Sign in when it appears (see ColdStatus). */
@@ -311,6 +325,7 @@ export function ColdLoadScreen({
         <ColdStatus
           step={step}
           error={error}
+          authCause={authCause}
           onSignIn={onSignIn}
           onReload={onReload}
           focusAction={focusAction}

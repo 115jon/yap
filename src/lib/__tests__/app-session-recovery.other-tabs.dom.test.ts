@@ -190,3 +190,48 @@ describe("storage changes that are not about the session", () => {
     );
   });
 });
+
+describe("the signed-out cause", () => {
+  it("is a sign-out, not an expiry, when the removal beats the broadcast", async () => {
+    // The token removal reaches this tab first and starts a mint; the
+    // broadcast lands while it is out, then Kova answers 401.
+    let answer: (response: Response) => void = () => {};
+    mint = () =>
+      new Promise<Response>((resolve) => {
+        answer = resolve;
+      }) as unknown as Response;
+    const { recovery } = await freshModules();
+
+    localStorage.removeItem(PK_KEY);
+    otherTabWrites(PK_KEY, "tok_a", null);
+    await vi.waitFor(() => expect(mintCalls()).toHaveLength(1));
+
+    otherTabWrites("yap:logout-broadcast", null, "1700000000000");
+    expect(recovery.getSignedOutCause()).toBe("signed-out");
+
+    answer(signedOutMint());
+    await vi.waitFor(() =>
+      expect(recovery.getAppSessionState()).toBe("signed-out"),
+    );
+    await Promise.resolve();
+    expect(recovery.getSignedOutCause()).toBe("signed-out");
+  });
+
+  it("is an expiry when Kova has no session and nobody signed out", async () => {
+    mint = signedOutMint;
+    const { recovery } = await freshModules();
+    localStorage.removeItem(PK_KEY);
+    otherTabWrites(PK_KEY, "tok_a", null);
+    await vi.waitFor(() =>
+      expect(recovery.getSignedOutCause()).toBe("expired"),
+    );
+  });
+
+  it("never rewords a confirmed sign-out from another device", async () => {
+    mint = signedOutMint;
+    const { recovery } = await freshModules();
+    recovery.noteSessionSignedOut(true);
+    otherTabWrites("yap:logout-broadcast", null, "1700000000000");
+    expect(recovery.getSignedOutCause()).toBe("elsewhere");
+  });
+});

@@ -500,7 +500,9 @@ function useChatLinkIssue(
         source: "chat",
         state: "signed-out",
         message: "Signed out",
-        detail: SIGNED_OUT_DETAIL[signedOutCause ?? "expired"],
+        // A refused ticket with no verdict yet says nothing about why:
+        // never claim an expiry that was not confirmed.
+        detail: SIGNED_OUT_DETAIL[signedOutCause ?? "signed-out"],
         signIn: signInFromHere,
       };
     }

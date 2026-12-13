@@ -1,5 +1,6 @@
 import { useAppSessionState } from "@/lib/app-session-recovery";
 import { getDesktopAuthHandoffToken } from "@/lib/desktop-auth";
+import { noteSignedInUser } from "@/lib/identity-switch";
 import { onPageWake } from "@/lib/realtime-socket/page-wake";
 import { useChatStore } from "@/stores/chat-store";
 import { useAuth } from "@kova/react";
@@ -78,6 +79,9 @@ export function ChatGateway({ authenticatedUserId }: ChatGatewayProps) {
   }, [initGateway, disconnectGateway, gatewayUserId]);
 
   useEffect(() => {
+    // Another user replacing the one on screen: start clean as them (the
+    // gateway still switches, in case the reload does not happen).
+    noteSignedInUser(gatewayUserId);
     useChatStore.getState().gateway.setGatewayUserId(gatewayUserId);
   }, [gatewayUserId]);
 
