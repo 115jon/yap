@@ -30,6 +30,7 @@ import {
   startUpgrade,
   type UpgradeStart,
 } from "./src/server/socket-upgrade";
+import { SESSION_LIVE_PATH_PREFIX } from "./src/server/session-liveness";
 import { serveWithTiming } from "./src/server/timing";
 import { handleYtDlpRequest } from "./src/lib/ytdlp/http";
 import { syncYtDlpUpstream } from "./src/lib/ytdlp/upstream";
@@ -202,6 +203,12 @@ const worker = {
     if (tooEarly) return tooEarly;
 
     const url = new URL(request.url);
+
+    // Session liveness entries are keyed under this path on our own origin
+    // and read only through the Cache API: never served to anyone.
+    if (url.pathname.startsWith(SESSION_LIVE_PATH_PREFIX)) {
+      return new Response("Not found", { status: 404 });
+    }
 
     // The pre-rename host: everything there moves to Yap.
     const legacyRedirect = legacyHostRedirect(request);

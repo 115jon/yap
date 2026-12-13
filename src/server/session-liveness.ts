@@ -34,8 +34,14 @@
 //
 // Fail-safe: with the configuration absent this module does nothing
 // (`liveLiveness()` is null) and sessions behave as before. A registry that
-// cannot be reached is the caller's cue to use the KV markers, as before. A
-// revocation never throws: the callers still have an answer to give.
+// cannot be reached is the caller's cue to use the KV markers, as before; and
+// since a revocation the registry failed to record lives only in KV, a caller
+// without a live entry reads both and refuses if either does. A revocation
+// never throws: the callers still have an answer to give.
+//
+// The entries sit under `SESSION_LIVE_PATH_PREFIX` on the Worker's own origin,
+// which the Worker answers 404 for (custom-server-entry): only the Cache API
+// reads them, never a client.
 //
 // No token ever appears in a key, a URL or a log line.
 
@@ -65,8 +71,15 @@ export const PURGE_AGAIN_DELAY_MS = 5000;
 export const PURGE_RETRIES = 3;
 const PURGE_BACKOFF_MS = 200;
 const PURGE_TIMEOUT_MS = 5000;
-const REGISTRY_CHECK_TIMEOUT_MS = 2000;
+/**
+ * A registry that does not answer this fast is "unknown", and the KV markers
+ * decide: an outage costs every miss this much, not more.
+ */
+export const REGISTRY_CHECK_TIMEOUT_MS = 400;
 const REGISTRY_REVOKE_TIMEOUT_MS = 5000;
+/** A registry write that fails is tried again this many more times. */
+export const REGISTRY_REVOKE_RETRIES = 2;
+const REGISTRY_REVOKE_BACKOFF_MS = 250;
 const MEMO_MAX_ENTRIES = 5000;
 
 /** The identity a liveness entry stands for. */
@@ -125,8 +138,11 @@ export interface Liveness {
   readonly revoke: (request: RevokeRequest) => Promise<void>;
 }
 
+/** Where the entries live on the Worker's origin; never served (404). */
+export const SESSION_LIVE_PATH_PREFIX = "/__session-live/";
+
 function entryUrl(origin: string, sid: string): string {
-  return `${origin}/__session-live/v2/session/${encodeURIComponent(sid)}`;
+  return `${origin}${SESSION_LIVE_PATH_PREFIX}v2/session/${encodeURIComponent(sid)}`;
 }
 
 /**
@@ -288,18 +304,26 @@ export function createLiveness(deps: LivenessDeps): Liveness {
     },
 
     async revoke(request) {
-      try {
-        // Order matters: a purge before the registry knows would let the next
-        // request read "not revoked" and mark the session live again.
-        await deps.authority.revoke(request);
-      } catch (error) {
-        log.error("Revocation not recorded in the registry", {
-          kind: request.kind,
-          error: error instanceof Error ? error.message : "unknown",
-        });
+      // Order matters: a purge before the registry knows would let the next
+      // request read "not revoked" and mark the session live again.
+      for (let attempt = 0; attempt <= REGISTRY_REVOKE_RETRIES; attempt += 1) {
+        try {
+          await deps.authority.revoke(request);
+          break;
+        } catch (error) {
+          if (attempt === REGISTRY_REVOKE_RETRIES) {
+            log.error("Revocation not recorded in the registry", {
+              kind: request.kind,
+              attempts: attempt + 1,
+              error: error instanceof Error ? error.message : "unknown",
+            });
+            break;
+          }
+          await deps.sleep(REGISTRY_REVOKE_BACKOFF_MS * 2 ** attempt);
+        }
       }
-      // Purged even then: a request that finds no entry asks the registry,
-      // and if that fails too it falls back to the KV markers. A user's
+      // Purged even then: a request that finds no entry reads the registry and
+      // the KV markers together, and the KV marker refuses. A user's
       // sessions go by tag (the excepted one marks itself again after the
       // registry has not refused it); one session goes by URL.
       try {
@@ -374,7 +398,11 @@ function asMarker(value: unknown): Marker | undefined {
   return typeof except === "string" ? { at, except } : { at };
 }
 
-/** The revocation registry Durable Object, one instance for everything. */
+/**
+ * The revocation registry Durable Object, one instance for everything. That is
+ * the scale limit: every revocation and every liveness miss, from every colo,
+ * goes to this one object. Plenty at our size; past it, shard by user id.
+ */
 export function registryAuthority(
   namespace: DurableObjectNamespace,
 ): RevocationAuthority {

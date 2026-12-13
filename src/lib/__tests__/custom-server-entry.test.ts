@@ -137,6 +137,28 @@ describe("custom server PartyTracks routing", () => {
   });
 });
 
+describe("custom server session liveness entries", () => {
+  it("answers 404 for the entry path and never reaches the application", async () => {
+    tanStackHandler.mockClear();
+    const env = {} as Parameters<typeof server.fetch>[1];
+    const ctx = { waitUntil: vi.fn() } as unknown as ExecutionContext;
+
+    for (const path of [
+      "/__session-live/v2/session/session-1",
+      "/__session-live/",
+    ]) {
+      const response = await server.fetch(
+        new Request(`https://meet.test${path}`),
+        env,
+        ctx,
+      );
+      expect(response.status).toBe(404);
+      await expect(response.text()).resolves.toBe("Not found");
+    }
+    expect(tanStackHandler).not.toHaveBeenCalled();
+  });
+});
+
 describe("custom server soundboard media rate limiting", () => {
   it("returns 429 after the aggregate requester and route threshold", async () => {
     const ctx = {

@@ -32,6 +32,8 @@
 // about two seconds instead of the 60 s above. An identity Kova just returned
 // is checked against the registry too: Yap can end a session Kova never heard
 // of. A registry that cannot answer sends each read back to the paths above.
+// Without a live entry, the registry and the KV markers are read together and
+// either one refuses: a revocation the registry failed to record is in KV.
 
 import { cacheGetStrict, cacheSetStrict } from "@/lib/cache";
 import type {
@@ -43,11 +45,14 @@ import type {
 import { JWT_CLOCK_SKEW_S } from "@/server/kova-jwt";
 import {
   KOVA_REVOCATION_TTL_S,
-  type CheckResult,
   type Marker,
   type RevokeRequest,
 } from "@/server/revocation-protocol";
-import { liveLiveness, type Liveness } from "@/server/session-liveness";
+import {
+  liveLiveness,
+  type Liveness,
+  type LivenessIds,
+} from "@/server/session-liveness";
 import { currentTiming, type TimingCollector } from "@/server/timing";
 
 export const KOVA_SESSION_CACHE_TTL_S = 60;
@@ -109,6 +114,12 @@ function timeMs(value: string | number | Date | null | undefined) {
           ? Number(value)
           : Date.parse(value);
   return Number.isFinite(ms) ? ms : undefined;
+}
+
+/** A session's and its user's revocation markers, from KV or the registry. */
+interface Markers {
+  readonly session?: Marker | null;
+  readonly user?: Marker | null;
 }
 
 interface Entry {
@@ -266,51 +277,88 @@ export function createSessionCache(
     );
   }
 
-  async function refusedInKv(
-    entry: Entry,
+  /** The KV markers of a session and its user. Throws when KV cannot answer. */
+  async function readKvMarkers(
+    ids: LivenessIds,
     timing?: TimingCollector,
-  ): Promise<boolean> {
-    const sessionId = entry.identity.session.id;
+  ): Promise<Markers> {
     const read = () =>
       Promise.all([
-        sessionId
-          ? deps.kvGet(markerKey("session", sessionId))
+        ids.sid
+          ? deps.kvGet(markerKey("session", ids.sid))
           : Promise.resolve(null),
-        deps.kvGet(markerKey("user", entry.identity.user.id)),
+        deps.kvGet(markerKey("user", ids.uid)),
       ]);
     const [session, user] = timing
       ? await timing.measure("kv", read)
       : await read();
-    return refusedBy(entry, session, user);
+    return { session, user };
+  }
+
+  async function refusedInKv(
+    entry: Entry,
+    timing?: TimingCollector,
+  ): Promise<boolean> {
+    const found = await readKvMarkers(
+      { sid: entry.identity.session.id, uid: entry.identity.user.id },
+      timing,
+    );
+    return refusedBy(entry, found.session, found.user);
+  }
+
+  /**
+   * What the liveness layer says of these ids: "live" when their entry is
+   * there. Otherwise the registry and the KV markers are read together and
+   * either one refusing is "refused": a revocation the registry failed to
+   * record is only in KV, so the registry alone is not enough. Both clear
+   * marks the entry again; one clear and one unreadable is "live" for this
+   * request only; neither readable is "unknown".
+   */
+  async function decide(
+    liveness: Liveness,
+    ids: LivenessIds,
+    refuses: (found: Markers) => boolean,
+    timing?: TimingCollector,
+  ): Promise<"live" | "refused" | "unknown"> {
+    if (await liveness.isLive(ids, timing)) return "live";
+    const checkedAt = deps.now();
+    const [registry, kv] = await Promise.allSettled([
+      liveness.check(ids),
+      readKvMarkers(ids, timing),
+    ]);
+    if (
+      (registry.status === "fulfilled" && refuses(registry.value)) ||
+      (kv.status === "fulfilled" && refuses(kv.value))
+    ) {
+      return "refused";
+    }
+    if (registry.status === "fulfilled" && kv.status === "fulfilled") {
+      await liveness.markLive(ids, checkedAt);
+      return "live";
+    }
+    return registry.status === "fulfilled" || kv.status === "fulfilled"
+      ? "live"
+      : "unknown";
   }
 
   /**
    * What the liveness layer says of a cached entry: "live" (serve it),
-   * "refused" (the registry has a marker for it) or "unchecked" (the layer is
-   * off, the identity has no session id to keep an entry under, or the
-   * registry could not answer: use the paths without it).
+   * "refused" (a marker refuses it), "unknown" (neither the registry nor KV
+   * could answer) or "unchecked" (the layer is off, or the identity has no
+   * session id to keep an entry under: use the paths without it).
    */
   async function liveVerdict(
     entry: Entry,
     timing?: TimingCollector,
-  ): Promise<"live" | "refused" | "unchecked"> {
+  ): Promise<"live" | "refused" | "unknown" | "unchecked"> {
     const liveness = deps.liveness();
     if (!liveness || !entry.identity.session.id) return "unchecked";
-    const ids = {
-      sid: entry.identity.session.id,
-      uid: entry.identity.user.id,
-    };
-    if (await liveness.isLive(ids, timing)) return "live";
-    const checkedAt = deps.now();
-    let found: CheckResult;
-    try {
-      found = await liveness.check(ids);
-    } catch {
-      return "unchecked";
-    }
-    if (refusedBy(entry, found.session, found.user)) return "refused";
-    await liveness.markLive(ids, checkedAt);
-    return "live";
+    return decide(
+      liveness,
+      { sid: entry.identity.session.id, uid: entry.identity.user.id },
+      (found) => refusedBy(entry, found.session, found.user),
+      timing,
+    );
   }
 
   function purgeMemory(matches: (identity: KovaIdentity) => boolean): void {
@@ -428,6 +476,8 @@ export function createSessionCache(
         await evictEdge(hash);
         return null;
       }
+      // No marker could be read: as below, a miss, and Kova is asked.
+      if (verdict === "unknown") return null;
       if (verdict === "unchecked") {
         let refused: boolean;
         try {
@@ -450,26 +500,23 @@ export function createSessionCache(
     async admit(identity) {
       const liveness = deps.liveness();
       if (!liveness) return true;
-      const ids = { sid: identity.session.id, uid: identity.user.id };
-      const checkedAt = deps.now();
-      let found: CheckResult;
-      try {
-        found = await liveness.check(ids);
-      } catch {
-        return true;
-      }
       // Kova's answer is new, so a marker's time says nothing about the entry;
       // the session's own start does. A session signed out here never comes back.
       const startedAt = timeMs(identity.session.createdAt);
-      const userRefuses =
-        found.user !== undefined &&
-        startedAt !== undefined &&
-        startedAt <= found.user.at &&
-        (found.user.except === undefined ||
-          identity.session.id !== found.user.except);
-      if (found.session || userRefuses) return false;
-      await liveness.markLive(ids, checkedAt);
-      return true;
+      const refuses = ({ session, user }: Markers) =>
+        !!session ||
+        (!!user &&
+          startedAt !== undefined &&
+          startedAt <= user.at &&
+          (user.except === undefined || identity.session.id !== user.except));
+      // Nothing readable is a yes, as without the layer.
+      const verdict = await decide(
+        liveness,
+        { sid: identity.session.id, uid: identity.user.id },
+        refuses,
+        currentTiming(),
+      );
+      return verdict !== "refused";
     },
 
     async set(hash, given) {
@@ -517,17 +564,15 @@ export function createSessionCache(
       }
       const liveness = deps.liveness();
       if (liveness) {
-        const ids = { sid, uid: sub };
-        if (await liveness.isLive(ids, currentTiming())) return false;
-        const checkedAt = deps.now();
-        try {
-          const found = await liveness.check(ids);
-          if (refused(found.session, found.user)) return true;
-          await liveness.markLive(ids, checkedAt);
-          return false;
-        } catch {
-          // The registry could not answer: the KV markers decide, as without it.
-        }
+        const verdict = await decide(
+          liveness,
+          { sid, uid: sub },
+          (found) => refused(found.session, found.user),
+          currentTiming(),
+        );
+        if (verdict !== "unknown") return verdict === "refused";
+        // Neither could answer: KV is read once more below, and its error is
+        // the caller's.
       }
       const [session, user] = await Promise.all([
         deps.kvGet(markerKey("session", sid)),

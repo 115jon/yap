@@ -28,6 +28,8 @@ import {
   MARK_LIVE_MAX_AGE_MS,
   PURGE_AGAIN_DELAY_MS,
   PURGE_RETRIES,
+  REGISTRY_CHECK_TIMEOUT_MS,
+  REGISTRY_REVOKE_RETRIES,
   registryAuthority,
   userTag,
   zonePurger,
@@ -107,7 +109,7 @@ function fakeWorld() {
   const purges: Array<{ target: PurgeTarget; at: number }> = [];
   const sleeps: number[] = [];
   const background: Array<Promise<unknown>> = [];
-  const state = { purgeFailures: 0, kvStale: false };
+  const state = { purgeFailures: 0, kvStale: false, kvDown: false };
 
   function isolate(
     options: { liveness?: boolean; withWaitUntil?: boolean } = {},
@@ -152,8 +154,12 @@ function fakeWorld() {
       now: () => clock.ms,
       edge: () => colo.edge,
       // KV is eventually consistent: another colo may not see a marker yet.
-      kvGet: async (key) =>
-        state.kvStale ? null : ((kv.get(key) as Marker | undefined) ?? null),
+      kvGet: async (key) => {
+        if (state.kvDown) throw new Error("kv down");
+        return state.kvStale
+          ? null
+          : ((kv.get(key) as Marker | undefined) ?? null);
+      },
       kvSet: async (key, value) => {
         kv.set(key, value);
       },
@@ -448,7 +454,7 @@ describe("a revocation", () => {
     error.mockRestore();
   });
 
-  it("still purges, and does not throw, when the registry cannot record it", async () => {
+  it("retries the registry, then still purges and does not throw when it cannot record it", async () => {
     const w = fakeWorld();
     const { liveness } = w.isolate();
     w.registry.state.failRevoke = true;
@@ -459,8 +465,32 @@ describe("a revocation", () => {
     ).resolves.toBeUndefined();
     await w.settle();
 
-    expect(w.purges.length).toBeGreaterThan(0);
+    expect(
+      w.registry.log.filter((entry) => entry === "revoke:session"),
+    ).toHaveLength(REGISTRY_REVOKE_RETRIES + 1);
+    // Backs off between tries, and purges only after the last.
+    expect(w.sleeps.slice(0, 2)).toEqual([250, 500]);
+    expect(w.registry.log.indexOf("purge")).toBeGreaterThan(
+      w.registry.log.lastIndexOf("revoke:session"),
+    );
+    expect(error).toHaveBeenCalled();
     error.mockRestore();
+  });
+
+  it("stops retrying once the registry records it", async () => {
+    const w = fakeWorld();
+    const { liveness } = w.isolate();
+    let failures = 1;
+    const revoke = w.registry.authority.revoke;
+    (w.registry.authority as { revoke: typeof revoke }).revoke = async (
+      request,
+    ) => {
+      if (failures-- > 0) throw new Error("blip");
+      await revoke(request);
+    };
+    await liveness!.revoke({ kind: "session", id: "session-1", at: 5 });
+    expect(w.registry.markers.has("session:session-1")).toBe(true);
+    expect(w.sleeps[0]).toBe(250);
   });
 
   it("waits for the first purge, and leaves the second, with no execution context", async () => {
@@ -545,6 +575,23 @@ describe("registryAuthority", () => {
       path: "/check",
       body: IDS,
     });
+  });
+
+  it("gives up on a check after the short timeout, so KV decides", async () => {
+    vi.useFakeTimers();
+    try {
+      const ns = {
+        idFromName: (name: string) => name,
+        get: () => ({ fetch: () => new Promise<Response>(() => {}) }),
+      } as unknown as DurableObjectNamespace;
+      const check = registryAuthority(ns).check(IDS);
+      const settled = expect(check).rejects.toThrow("timed out");
+      await vi.advanceTimersByTimeAsync(REGISTRY_CHECK_TIMEOUT_MS);
+      await settled;
+      expect(REGISTRY_CHECK_TIMEOUT_MS).toBeLessThanOrEqual(400);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("throws on an error status or an unreadable answer", async () => {
@@ -751,6 +798,55 @@ describe("the session cache with the layer on", () => {
     ).toBe(true);
   });
 
+  it("admits from the live entry without asking the registry or KV", async () => {
+    const w = fakeWorld();
+    expect(await w.isolate().cache.admit(SIGNED_IN)).toBe(true);
+    w.registry.log.length = 0;
+    w.state.kvDown = true;
+
+    expect(await w.isolate().cache.admit(SIGNED_IN)).toBe(true);
+    expect(w.registry.log).toEqual([]);
+  });
+
+  it("refuses a session whose revocation the registry failed to record, from its KV marker", async () => {
+    const w = fakeWorld();
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const hash = await hashCredentials(bearer);
+    const holder = w.isolate();
+    expect(await holder.cache.admit(SIGNED_IN)).toBe(true);
+    await holder.cache.set(hash, SIGNED_IN);
+
+    // Sign-out: KV gets the marker, the registry write fails every try.
+    w.clock.ms += 10;
+    w.registry.state.failRevoke = true;
+    await w.isolate().cache.revokeSession("session-1");
+    await w.settle();
+    expect(w.registry.markers.size).toBe(0);
+    w.clock.ms += LIVENESS_MEMO_MS + 100;
+
+    // The registry has no marker, so it alone would say live; KV refuses.
+    expect(await holder.cache.get(hash)).toBeNull();
+    expect(await w.isolate().cache.get(hash)).toBeNull();
+    expect(await w.isolate().cache.admit(SIGNED_IN)).toBe(false);
+    expect(
+      await w.isolate().cache.tokenRevoked({
+        sub: "user-1",
+        sid: "session-1",
+        issuedAtMs: w.clock.ms - 60_000,
+      }),
+    ).toBe(true);
+    // And nothing marked it live again.
+    expect(w.colo.store.has(SESSION_URL)).toBe(false);
+    error.mockRestore();
+  });
+
+  it("admits without marking when KV cannot answer and the registry has no marker", async () => {
+    const w = fakeWorld();
+    w.state.kvDown = true;
+    expect(await w.isolate().cache.admit(SIGNED_IN)).toBe(true);
+    expect(w.colo.store.has(SESSION_URL)).toBe(false);
+  });
+
   it("admits when the registry cannot answer, as without the layer", async () => {
     const w = fakeWorld();
     const { cache } = w.isolate();
@@ -763,7 +859,7 @@ describe("the session cache with the layer on", () => {
 describe("app JWTs with the layer on", () => {
   const token = { sub: "user-1", sid: "session-1", issuedAtMs: 1_000_000 };
 
-  it("skips the KV markers once the session is live", async () => {
+  it("skips the registry and the KV markers once the session is live", async () => {
     const w = fakeWorld();
     const kvGet = vi.fn(async () => null);
     const { liveness } = w.isolate();
@@ -775,7 +871,11 @@ describe("app JWTs with the layer on", () => {
       liveness: () => liveness,
     });
 
+    // The first, with no entry yet, reads the registry and KV together ...
     expect(await cache.tokenRevoked(token)).toBe(false);
+    expect(kvGet).toHaveBeenCalledTimes(2);
+    kvGet.mockClear();
+    // ... and once it is live, neither.
     expect(await cache.tokenRevoked(token)).toBe(false);
     expect(kvGet).not.toHaveBeenCalled();
     // The second answer came from memory: one registry read in all.
