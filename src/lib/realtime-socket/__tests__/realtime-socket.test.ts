@@ -740,6 +740,19 @@ describe("server give-ups", () => {
     expect(h.sockets).toHaveLength(1);
   });
 
+  it('gives up on a signed-out-elsewhere close (4004 "Signed out elsewhere")', async () => {
+    const h = harness();
+    const fake = await h.connected();
+    fake.serverClose(4004, "Signed out elsewhere");
+
+    expect(h.events).toContain("closed:signed-out");
+    expect(h.clock.pending()).toEqual([]);
+    expect(h.socket.debugState().leaving).toBe(true);
+    h.socket.wake();
+    await settle();
+    expect(h.acquireTicket).toHaveBeenCalledTimes(1);
+  });
+
   it("retries a 4004 close that is not a sign-out", async () => {
     const h = harness();
     const fake = await h.connected();

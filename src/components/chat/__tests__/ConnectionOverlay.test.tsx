@@ -3,6 +3,12 @@
 import { act, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import {
+  handleOtherTabStorageChange,
+  noteSessionSignedOut,
+  resetAppSessionRecoveryForTests,
+} from "@/lib/app-session-recovery";
+import { LOGOUT_BROADCAST_KEY } from "@/lib/desktop-auth";
 import { GatewayConnectionBanner } from "../ConnectionBanner";
 import { ConnectionOverlay } from "../ConnectionOverlay";
 
@@ -257,6 +263,54 @@ describe("connection strip (after the first connection)", () => {
     rerender(<GatewayConnectionBanner />);
     expect(strip()).toHaveAttribute("data-state", "signed-out");
     expect(screen.getByRole("button", { name: "Sign in" })).toBeInTheDocument();
+  });
+
+  describe("signed-out copy by cause", () => {
+    afterEach(() => resetAppSessionRecoveryForTests());
+
+    function dropSignedOut() {
+      chatState.connected = false;
+      chatState.gatewayFailure = "auth";
+      render(<GatewayConnectionBanner initialHasConnected />);
+    }
+
+    it("says another device only when one is confirmed", () => {
+      act(() => noteSessionSignedOut(true));
+      dropSignedOut();
+      expect(strip()).toHaveAttribute("data-state", "signed-out");
+      expect(strip()).toHaveTextContent(
+        "This device was signed out from another device. Sign in again to keep chatting.",
+      );
+    });
+
+    it("stays neutral when the origin is unknown", () => {
+      act(() => noteSessionSignedOut(false));
+      dropSignedOut();
+      expect(strip()).toHaveTextContent(
+        "You've been signed out. Sign in again to keep chatting. Everything on screen is kept.",
+      );
+      expect(strip()).not.toHaveTextContent("another device");
+    });
+
+    it("stays neutral for a sign-out in another tab", () => {
+      act(() =>
+        handleOtherTabStorageChange({
+          key: LOGOUT_BROADCAST_KEY,
+          oldValue: null,
+          newValue: "1",
+        }),
+      );
+      dropSignedOut();
+      expect(strip()).toHaveTextContent("You've been signed out.");
+      expect(strip()).not.toHaveTextContent("another device");
+    });
+
+    it("keeps the expiry copy when there is no cause", () => {
+      dropSignedOut();
+      expect(strip()).toHaveTextContent(
+        "Your session expired, so chat can't connect. Everything on screen is kept.",
+      );
+    });
   });
 
   it("says Back online after a drop that was on screen, then clears", () => {

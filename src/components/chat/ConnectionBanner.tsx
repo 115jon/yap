@@ -12,7 +12,8 @@ import { LedLabel, type LedState } from "@/components/ui/led";
 import { Num } from "@/components/ui/num";
 import {
   useAppSessionState,
-  useSignedOutElsewhere,
+  useSignedOutCause,
+  type SignedOutCause,
 } from "@/lib/app-session-recovery";
 import { signInFromHere } from "@/lib/sign-in-here";
 import { connectionStatus } from "@/lib/voice/connection-status-label";
@@ -381,6 +382,16 @@ export function ColumnConnectionSlot() {
 // ── Chat gateway ───────────────────────────────────────────────────────
 
 /** Attempts (about 30s of backoff) before "Reconnecting" turns red. */
+/** The signed-out strip's sentence per cause (see SignedOutCause). */
+const SIGNED_OUT_DETAIL: Record<SignedOutCause, string> = {
+  elsewhere:
+    "This device was signed out from another device. Sign in again to keep chatting.",
+  "signed-out":
+    "You've been signed out. Sign in again to keep chatting. Everything on screen is kept.",
+  expired:
+    "Your session expired, so chat can't connect. Everything on screen is kept.",
+};
+
 const FAILED_AFTER_ATTEMPTS = 5;
 /**
  * Edge recycles drop the chat socket for a second or two without touching
@@ -447,8 +458,8 @@ function useChatLinkIssue(
   // have got as far as a refused ticket (it stops when the user id goes),
   // so this, not only the gateway's own "auth" failure, means signed out.
   const sessionSignedOut = useAppSessionState() === "signed-out";
-  // Another device signed this one out (Settings > Devices).
-  const signedOutElsewhere = useSignedOutElsewhere();
+  // Why it is signed out: copy says "another device" only when confirmed.
+  const signedOutCause = useSignedOutCause();
   const retryChat = useChatStore((s) => s.gateway.retry);
   // Ready was seen before this mounted (connectStep stays 3 across a
   // disconnect): coming back to /chat is a reconnect, so the strip owns it.
@@ -489,9 +500,7 @@ function useChatLinkIssue(
         source: "chat",
         state: "signed-out",
         message: "Signed out",
-        detail: signedOutElsewhere
-          ? "This device was signed out from another device. Sign in again to keep chatting."
-          : "Your session expired, so chat can't connect. Everything on screen is kept.",
+        detail: SIGNED_OUT_DETAIL[signedOutCause ?? "expired"],
         signIn: signInFromHere,
       };
     }
@@ -533,7 +542,7 @@ function useChatLinkIssue(
         };
   }, [
     signedOut,
-    signedOutElsewhere,
+    signedOutCause,
     back,
     showing,
     online,

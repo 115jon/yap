@@ -8,6 +8,10 @@ import {
   appendRealtimeAdmissionHeaders,
   createRealtimeAdmissionContext,
 } from "../realtime-admission";
+import {
+  SIGNED_OUT_CLOSE_REASON,
+  SIGNED_OUT_ELSEWHERE_CLOSE_REASON,
+} from "@ralph/protocol";
 import { SESSIONS_SIGNED_OUT_PATH } from "../meeting-room";
 
 const USER = "user-signed-out";
@@ -45,7 +49,11 @@ async function chatSocket(
   name: string,
   subject: string,
   authSession?: string,
-): Promise<{ socket: WebSocket; closed: Promise<number> }> {
+): Promise<{
+  socket: WebSocket;
+  closed: Promise<number>;
+  reason: Promise<string>;
+}> {
   const response = await upgrade(name, await chatTicket(subject, authSession));
   const socket = response.webSocket;
   if (!socket) throw new Error(`no socket (${response.status})`);
@@ -53,7 +61,10 @@ async function chatSocket(
   const closed = new Promise<number>((resolve) =>
     socket.addEventListener("close", (event) => resolve(event.code)),
   );
-  return { socket, closed };
+  const reason = new Promise<string>((resolve) =>
+    socket.addEventListener("close", (event) => resolve(event.reason)),
+  );
+  return { socket, closed, reason };
 }
 
 function signedOut(name: string, body: unknown) {
@@ -87,10 +98,53 @@ describe("/sessions/signed-out", () => {
 
     expect(await response.json()).toEqual({ closed: 1 });
     expect(await closeCode(phone.closed)).toBe(4004);
+    expect(await phone.reason).toBe(SIGNED_OUT_CLOSE_REASON);
     expect(await closeCode(laptop.closed)).toBeNull();
     expect(await closeCode(legacy.closed)).toBeNull();
     expect(await closeCode(someoneElse.closed)).toBeNull();
     for (const s of [laptop, legacy, someoneElse]) s.socket.close(1000);
+  });
+
+  it("names another device as the origin only when asked to", async () => {
+    const name = `gateway-${crypto.randomUUID()}`;
+    const phone = await chatSocket(name, USER, "sess-phone");
+    const tablet = await chatSocket(name, USER, "sess-tablet");
+    const laptop = await chatSocket(name, USER, "sess-laptop");
+
+    await signedOut(name, {
+      user_id: USER,
+      auth_session_id: "sess-phone",
+      elsewhere: true,
+    });
+    expect(await closeCode(phone.closed)).toBe(4004);
+    expect(await phone.reason).toBe(SIGNED_OUT_ELSEWHERE_CLOSE_REASON);
+
+    // "Every other" is another device's doing too.
+    await signedOut(name, {
+      user_id: USER,
+      except_auth_session_id: "sess-laptop",
+      elsewhere: true,
+    });
+    expect(await closeCode(tablet.closed)).toBe(4004);
+    expect(await tablet.reason).toBe(SIGNED_OUT_ELSEWHERE_CLOSE_REASON);
+    expect(await closeCode(laptop.closed)).toBeNull();
+    laptop.socket.close(1000);
+  });
+
+  it("keeps the plain reason when the sign-out's origin is this session or unknown", async () => {
+    const name = `gateway-${crypto.randomUUID()}`;
+    const own = await chatSocket(name, USER, "sess-own");
+    const unsure = await chatSocket(name, USER, "sess-unsure");
+
+    await signedOut(name, {
+      user_id: USER,
+      auth_session_id: "sess-own",
+      elsewhere: false,
+    });
+    await signedOut(name, { user_id: USER, auth_session_id: "sess-unsure" });
+
+    expect(await own.reason).toBe(SIGNED_OUT_CLOSE_REASON);
+    expect(await unsure.reason).toBe(SIGNED_OUT_CLOSE_REASON);
   });
 
   it("closes every other session's sockets, ticketless ones too, and keeps the caller's", async () => {
