@@ -1510,13 +1510,6 @@ export class MeetingRoom extends DurableObject<Env> {
   }
 
   /**
-   * Closes `userId`'s sockets whose Kova session was signed out, and drops
-   * the ones held for a resume. A socket from a ticket without a session
-   * (issued before tickets carried one) is closed only by `except`: it may be
-   * the signed-out device. The close is AuthenticationFailed with
-   * SIGNED_OUT_CLOSE_REASON, which web clients take as final.
-   */
-  /**
    * True when `admission`'s session was signed out within the window. A
    * session named alone (`only`) is refused whenever its ticket was issued:
    * that session never comes back, and a ticket issued just after the
@@ -1543,6 +1536,13 @@ export class MeetingRoom extends DurableObject<Env> {
     );
   }
 
+  /**
+   * Closes `userId`'s sockets whose Kova session was signed out, and drops
+   * the ones held for a resume. A socket from a ticket without a session
+   * (issued before tickets carried one) is closed only by `except`: it may be
+   * the signed-out device. The close is AuthenticationFailed with
+   * SIGNED_OUT_CLOSE_REASON, which web clients take as final.
+   */
   private async closeSignedOutSessions(
     userId: string,
     filter: { only: string } | { except: string },
