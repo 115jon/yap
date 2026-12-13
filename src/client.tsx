@@ -19,6 +19,12 @@ async function bootstrap() {
     scan({ enabled: true });
   }
 
+  // A signed-in /chat load needs the media grant before its first render:
+  // ask for it now, alongside hydration, instead of after it.
+  void import("@/lib/chat-entry").then((mod) =>
+    mod.primeChatEntryEarly(window.location),
+  );
+
   const [{ StartClient }, { hydrateRoot }] = await Promise.all([
     import("@tanstack/react-start/client"),
     import("react-dom/client"),
