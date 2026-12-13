@@ -35,6 +35,9 @@ import {
   getDesktopAuthHandoffToken,
   hasRecentAuthLogoutIntent,
   isSessionTokenRejected,
+  isSessionTokenStorageKey,
+  LOGOUT_BROADCAST_KEY,
+  markAuthLogoutIntentInThisTab,
   markSessionTokenRejected,
   resetRejectedSessionTokensForTests,
   setDesktopAuthSession,
@@ -104,6 +107,58 @@ export function getSignedOutElsewhere(): boolean {
 
 export function useSignedOutElsewhere(): boolean {
   return useSyncExternalStore(subscribe, getSignedOutElsewhere, () => false);
+}
+
+// ── Other tabs ──────────────────────────────────────────────────────────────
+// Tabs share the stored token, but nothing told one tab what another did with
+// it: a sign-out in one tab left the others connected until they woke up or
+// were refused. Storage events fire only in the other tabs, never in the one
+// that wrote.
+
+const OTHER_TAB_LISTENER = "__yapOtherTabSessionListener";
+
+/** A localStorage change made by another tab of this origin. */
+export function handleOtherTabStorageChange(event: {
+  key: string | null;
+  oldValue: string | null;
+  newValue: string | null;
+}): void {
+  if (event.key === LOGOUT_BROADCAST_KEY) {
+    if (!event.newValue) return;
+    // Another tab is signing out. Do not mint from the auth-domain session
+    // while it is still being ended: this tab would sign straight back in.
+    log.info("Signed out in another tab");
+    markAuthLogoutIntentInThisTab();
+    if (event.oldValue !== event.newValue) setState("signed-out");
+    return;
+  }
+  // localStorage.clear() reports a null key: the token went with it.
+  if (event.key !== null && !isSessionTokenStorageKey(event.key)) return;
+  if (event.newValue) {
+    // Another tab signed in or minted a new token: use it here too.
+    if (!isSessionTokenRejected(event.newValue)) {
+      setDesktopAuthSession(event.newValue);
+    }
+    return;
+  }
+  // The token was removed without a sign-out: the other tab found it dead.
+  // Check whether there is still a session behind this tab.
+  if (event.oldValue) markSessionTokenRejected(event.oldValue);
+  lastAttemptAt = Number.NEGATIVE_INFINITY;
+  void recoverAppSession(null);
+}
+
+if (typeof window !== "undefined") {
+  // One listener per window: a module loaded again (hot reload, tests)
+  // replaces the previous one instead of adding to it.
+  const slot = window as unknown as Record<
+    typeof OTHER_TAB_LISTENER,
+    ((event: StorageEvent) => void) | undefined
+  >;
+  const previous = slot[OTHER_TAB_LISTENER];
+  if (previous) window.removeEventListener("storage", previous);
+  slot[OTHER_TAB_LISTENER] = handleOtherTabStorageChange;
+  window.addEventListener("storage", handleOtherTabStorageChange);
 }
 
 /**

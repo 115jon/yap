@@ -144,6 +144,23 @@ describe("ChatGateway user id going missing", () => {
     view.unmount();
   });
 
+  it("disconnects on a sign-out the SDK has not heard of", () => {
+    // Another tab signed out: this tab's SDK still reports its user.
+    const view = render(<ChatGateway authenticatedUserId="web" />);
+    mocks.sessionState = "signed-out";
+    view.rerender(<ChatGateway authenticatedUserId="web" />);
+    expect(mocks.setGatewayUserId).toHaveBeenLastCalledWith(null);
+    vi.advanceTimersByTime(500);
+    expect(mocks.disconnectGateway).toHaveBeenCalledOnce();
+
+    // Signing in again connects again.
+    mocks.sessionState = "active";
+    view.rerender(<ChatGateway authenticatedUserId="web" />);
+    expect(mocks.initGateway).toHaveBeenLastCalledWith("user-1");
+    expect(mocks.initGateway).toHaveBeenCalledTimes(2);
+    view.unmount();
+  });
+
   it("connects as the new user when the user changes", () => {
     const view = render(<ChatGateway authenticatedUserId="web" />);
     mocks.auth = { userId: "user-2", isLoaded: true };

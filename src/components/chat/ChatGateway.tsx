@@ -47,8 +47,10 @@ export function ChatGateway({ authenticatedUserId }: ChatGatewayProps) {
   // route rerunning on the client as "web") keeps the socket. Only a session
   // that is really gone lets it go.
   const [keptUserId, setKeptUserId] = useState<string | null>(null);
+  // A signed-out session ends the socket even while the SDK still reports
+  // the user it had (it does not hear of a sign-out in another tab).
   const gatewayUserId =
-    knownUserId ?? (sessionState === "signed-out" ? null : keptUserId);
+    sessionState === "signed-out" ? null : (knownUserId ?? keptUserId);
   if (gatewayUserId !== keptUserId) setKeptUserId(gatewayUserId);
 
   useEffect(() => {
