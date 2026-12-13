@@ -504,7 +504,7 @@ export class RealtimeSocket<
     if (phase.kind === "socket") {
       detach(phase.socket);
       try {
-        phase.socket.close();
+        phase.socket.close(1000);
       } catch {
         // Already closed.
       }

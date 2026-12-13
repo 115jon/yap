@@ -90,6 +90,7 @@ import {
   unauthorizedUpgrade,
   unknownOpcodeError,
 } from "./socket-core";
+import { closeReplyCode } from "./close-reply";
 import { verifyVoiceToken } from "./voice-token";
 import {
   VOICE_JOIN_GRANT_CHECK_PATH,
@@ -783,15 +784,17 @@ export class VoiceRoom extends DurableObject<Env, unknown> {
   }
 
   async webSocketClose(ws: WebSocket, code: number, reason: string) {
+    // Answer the close first: the client is waiting on it, and a closing
+    // socket still reads and writes its attachment, which handleLeave uses.
+    try {
+      ws.close(closeReplyCode(code), reason);
+    } catch {
+      /* already closed */
+    }
     try {
       await this.handleLeave(ws, false);
     } catch (e) {
       roomLog.error(`webSocketClose(${code}) threw in handleLeave:`, e);
-    }
-    try {
-      ws.close(code, reason);
-    } catch {
-      /* already closed */
     }
   }
 

@@ -934,6 +934,15 @@ describe("frames", () => {
 });
 
 describe("a socket that was stopped", () => {
+  it("closes its connection with a normal closure code", async () => {
+    // A close with no code is reported to the room as 1005, which it cannot
+    // echo back.
+    const h = harness();
+    const fake = await h.connected();
+    h.socket.stop();
+    expect(fake.closedWith).toEqual([1000, undefined]);
+  });
+
   it("reports isStopped until connect() starts it again", async () => {
     const h = harness();
     expect(h.socket.isStopped).toBe(false);
