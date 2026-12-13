@@ -27,6 +27,7 @@ import {
   createNotificationSettingsActions,
   type NotificationSettingsActions,
 } from "./notification-settings-actions";
+import { createChatSeed } from "./chat-seed";
 import { useSoundSettingsStore } from "./useSoundSettingsStore";
 import {
   readBootstrapPayload,
@@ -357,9 +358,13 @@ type MeProfile = {
 };
 
 export function createChatActions(
-  get: () => ChatState,
-  dispatch: (action: ChatAction) => void,
+  getStore: () => ChatState,
+  dispatchStore: (action: ChatAction) => void,
 ): ChatRestActions {
+  const { get, dispatch, seedInOneUpdate } = createChatSeed(
+    getStore,
+    dispatchStore,
+  );
   let inFlightBootstrap: {
     userId: string | null;
     promise: Promise<void>;
@@ -1447,57 +1452,10 @@ export function createChatActions(
       () =>
         Promise.resolve(value);
 
-    // The profile first, as in the endpoint-by-endpoint load: it settles
-    // whose data the rest is.
-    await loadCurrentUserFrom(
-      from(payload.me as unknown as MeProfile),
-      options.expectedUserId,
-    );
-
-    // The trees, members and page go in before the servers: the servers are
-    // what open a server and channel, and those then find their data here
-    // instead of fetching it.
-    if (generation === readStateGeneration) {
-      for (const [serverId, tree] of Object.entries(payload.channelsByServer)) {
-        dispatch({
-          type: "SET_CHANNELS_AND_CATEGORIES",
-          serverId,
-          channels: tree.channels,
-          categories: tree.categories,
-        });
-      }
-      const active = payload.active;
-      // Only for the server and channel this load opens: with no server
-      // asked for, the app opens the first, as the bootstrap does.
-      const opensServer =
-        active !== undefined &&
-        (startup.serverId === null || startup.serverId === active.serverId);
-      if (active && opensServer) {
-        dispatch({
-          type: "SET_MEMBERS",
-          serverId: active.serverId,
-          members: active.members,
-        });
-        if (
-          active.messages &&
-          active.channelId !== null &&
-          active.channelId === startup.channelId
-        ) {
-          dispatch({
-            type: "SET_MESSAGES",
-            channelId: active.channelId,
-            messages: active.messages.messages,
-            hasMoreBefore: active.messages.hasMoreBefore,
-            hasMoreAfter: active.messages.hasMoreAfter,
-            preserveMessagesFrom: messagesAtRequestStart,
-          });
-        }
-      }
-    }
-
-    // The inbox is not the bootstrap's: it holds unread notifications only,
-    // and the app's inbox shows read ones too.
-    const runNonCritical = () => [
+    // Everything the body carries goes into the store as one update. These
+    // loaders only resolve values already in hand, so they all settle before
+    // the next network event, and nothing else writes in between.
+    const loadNonCritical = () => [
       loadProfileFrom(
         from({
           status:
@@ -1513,24 +1471,88 @@ export function createChatActions(
       ),
       loadDmChannelsFrom(from(payload.dms), generation),
       loadRelationshipsFrom(from(payload.friends), generation),
+    ];
+    const loadSeed = (withNonCritical: boolean) =>
+      seedInOneUpdate(async () => {
+        // The profile first, as in the endpoint-by-endpoint load: it settles
+        // whose data the rest is.
+        await loadCurrentUserFrom(
+          from(payload.me as unknown as MeProfile),
+          options.expectedUserId,
+        );
+
+        // The trees, members and page go in before the servers: the servers
+        // are what open a server and channel, and those then find their data
+        // here instead of fetching it.
+        if (generation === readStateGeneration) {
+          for (const [serverId, tree] of Object.entries(
+            payload.channelsByServer,
+          )) {
+            dispatch({
+              type: "SET_CHANNELS_AND_CATEGORIES",
+              serverId,
+              channels: tree.channels,
+              categories: tree.categories,
+            });
+          }
+          const active = payload.active;
+          // Only for the server and channel this load opens: with no server
+          // asked for, the app opens the first, as the bootstrap does.
+          const opensServer =
+            active !== undefined &&
+            (startup.serverId === null || startup.serverId === active.serverId);
+          if (active && opensServer) {
+            dispatch({
+              type: "SET_MEMBERS",
+              serverId: active.serverId,
+              members: active.members,
+            });
+            if (
+              active.messages &&
+              active.channelId !== null &&
+              active.channelId === startup.channelId
+            ) {
+              dispatch({
+                type: "SET_MESSAGES",
+                channelId: active.channelId,
+                messages: active.messages.messages,
+                hasMoreBefore: active.messages.hasMoreBefore,
+                hasMoreAfter: active.messages.hasMoreAfter,
+                preserveMessagesFrom: messagesAtRequestStart,
+              });
+            }
+          }
+        }
+
+        await Promise.all([
+          loadServersFrom(from(payload.servers), generation),
+          loadReadStatesFrom(from(payload.readStates)),
+          notificationSettingsActions.loadNotificationSettings(
+            from(payload.notifySettings),
+          ),
+          ...(withNonCritical ? loadNonCritical() : []),
+        ]);
+      });
+
+    // The inbox is not the bootstrap's: it holds unread notifications only,
+    // and the app's inbox shows read ones too. It is a request of its own, so
+    // it lands after the seed.
+    const loadInbox = () =>
       options.includeNotifications
         ? loadNotifications(generation)
-        : Promise.resolve(),
-    ];
-    const critical = [
-      loadServersFrom(from(payload.servers), generation),
-      loadReadStatesFrom(from(payload.readStates)),
-      notificationSettingsActions.loadNotificationSettings(
-        from(payload.notifySettings),
-      ),
-    ];
+        : Promise.resolve();
+
     if (options.deferNonCritical) {
-      await Promise.all(critical);
+      await loadSeed(false);
       setTimeout(() => {
-        void Promise.allSettled(runNonCritical());
+        void Promise.allSettled([
+          seedInOneUpdate(() => Promise.all(loadNonCritical())),
+          loadInbox(),
+        ]);
       }, 0);
     } else {
-      await Promise.all([...critical, ...runNonCritical()]);
+      await loadSeed(true);
+      await loadInbox();
     }
     return true;
   };

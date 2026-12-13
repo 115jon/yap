@@ -12,6 +12,12 @@ import {
   useKovaAuthTokenSync,
 } from "@/lib/desktop-auth";
 import { getKovaAuthConfig } from "@/lib/kova-auth-config";
+import {
+  BOOT_ALERT_HTML,
+  BOOT_ALERT_ID,
+  BOOT_ALERT_STYLE,
+  bootWatchdogScript,
+} from "@/lib/boot-watchdog";
 import { installMediaCapRepair } from "@/lib/media-repair";
 import { getPublicWebUrl } from "@/lib/platform";
 import { KovaAuthProvider, useAuth } from "@kova/react";
@@ -31,6 +37,12 @@ import martianFont from "@fontsource-variable/martian-mono/files/martian-mono-la
 
 const authLog = clog("DesktopAuth");
 const faviconHref = import.meta.env.DEV ? "/favicon-dev.ico" : "/favicon.ico";
+// The build's commit names it for the boot watchdog (lib/boot-watchdog), so
+// each deploy earns its own single recovery reload. Server and client inline
+// the same constant, so the script renders the same text on both.
+const BOOT_WATCHDOG = bootWatchdogScript(
+  (import.meta.env.YAP_BUILD_COMMIT ?? "").slice(0, 12),
+);
 const SITE_TITLE = "Yap: voice, chat and video rooms";
 const SITE_DESCRIPTION =
   "Voice, chat, video and screen share for the people you talk to every day. Start a room, send the link, they're in.";
@@ -104,6 +116,9 @@ function RootDocument({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
+        {/* First in the head: it must be running before the entry's preloads
+            and script can fail. */}
+        <script dangerouslySetInnerHTML={{ __html: BOOT_WATCHDOG }} />
         <HeadContent />
       </head>
       <body
@@ -113,6 +128,15 @@ function RootDocument({ children }: { children: React.ReactNode }) {
         data-enable-grammarly="false"
         suppressHydrationWarning
       >
+        {/* The watchdog reveals this if the app never starts. Inline onclick:
+            no app code runs by then. */}
+        <div
+          id={BOOT_ALERT_ID}
+          role="alert"
+          hidden
+          style={BOOT_ALERT_STYLE}
+          dangerouslySetInnerHTML={{ __html: BOOT_ALERT_HTML }}
+        />
         {children}
         <Scripts />
       </body>

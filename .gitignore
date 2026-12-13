@@ -21,6 +21,7 @@ packages/*/node_modules/
 # production
 /build
 /dist
+/.asset-carry
 
 # cloudflare / opennext
 /.open-next/
