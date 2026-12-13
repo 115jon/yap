@@ -8,10 +8,15 @@ const mocks = vi.hoisted(() => ({
   disconnectGateway: vi.fn(),
   setGatewayUserId: vi.fn(),
   wake: vi.fn(),
+  auth: { userId: "user-1" as string | null, isLoaded: true },
+  sessionState: "active" as "active" | "unverified" | "signed-out",
 }));
 
 vi.mock("@kova/react", () => ({
-  useAuth: () => ({ userId: "user-1", isLoaded: true }),
+  useAuth: () => mocks.auth,
+}));
+vi.mock("@/lib/app-session-recovery", () => ({
+  useAppSessionState: () => mocks.sessionState,
 }));
 vi.mock("@/lib/desktop-auth", () => ({
   getDesktopAuthHandoffToken: () => null,
@@ -40,6 +45,9 @@ beforeEach(() => {
   vi.useFakeTimers();
   mocks.initGateway.mockClear();
   mocks.disconnectGateway.mockClear();
+  mocks.setGatewayUserId.mockClear();
+  mocks.auth = { userId: "user-1", isLoaded: true };
+  mocks.sessionState = "active";
 });
 
 afterEach(() => {
@@ -74,5 +82,91 @@ describe("ChatGateway disconnect grace", () => {
     b.unmount();
     vi.advanceTimersByTime(500);
     expect(mocks.disconnectGateway).toHaveBeenCalledOnce();
+  });
+});
+
+describe("ChatGateway user id going missing", () => {
+  it("keeps the connection when the SDK briefly has no user", () => {
+    const view = render(<ChatGateway authenticatedUserId="web" />);
+    expect(mocks.initGateway).toHaveBeenCalledWith("user-1");
+
+    mocks.auth = { userId: null, isLoaded: true };
+    view.rerender(<ChatGateway authenticatedUserId="web" />);
+    vi.advanceTimersByTime(10_000);
+    expect(mocks.disconnectGateway).not.toHaveBeenCalled();
+    expect(mocks.setGatewayUserId).not.toHaveBeenCalledWith(null);
+
+    mocks.auth = { userId: "user-1", isLoaded: true };
+    view.rerender(<ChatGateway authenticatedUserId="web" />);
+    expect(mocks.initGateway).toHaveBeenCalledOnce();
+    view.unmount();
+  });
+
+  it("keeps the connection while the SDK loads the session again", () => {
+    const view = render(<ChatGateway authenticatedUserId="web" />);
+    mocks.auth = { userId: null, isLoaded: false };
+    view.rerender(<ChatGateway authenticatedUserId="web" />);
+    vi.advanceTimersByTime(10_000);
+    expect(mocks.disconnectGateway).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it("keeps the route's user when the route reruns on the client as web", () => {
+    // Credentialed SSR gave the id; the SDK has none yet.
+    mocks.auth = { userId: null, isLoaded: true };
+    const view = render(<ChatGateway authenticatedUserId="user-1" />);
+    expect(mocks.initGateway).toHaveBeenCalledWith("user-1");
+
+    view.rerender(<ChatGateway authenticatedUserId="web" />);
+    vi.advanceTimersByTime(10_000);
+    expect(mocks.disconnectGateway).not.toHaveBeenCalled();
+    expect(mocks.initGateway).toHaveBeenCalledOnce();
+    view.unmount();
+  });
+
+  it("does not connect before auth settles, even with a route id", () => {
+    mocks.auth = { userId: null, isLoaded: false };
+    render(<ChatGateway authenticatedUserId="user-1" />);
+    expect(mocks.initGateway).not.toHaveBeenCalled();
+  });
+
+  it("disconnects when the session is signed out", () => {
+    const view = render(<ChatGateway authenticatedUserId="web" />);
+    mocks.auth = { userId: null, isLoaded: true };
+    view.rerender(<ChatGateway authenticatedUserId="web" />);
+    expect(mocks.disconnectGateway).not.toHaveBeenCalled();
+
+    mocks.sessionState = "signed-out";
+    view.rerender(<ChatGateway authenticatedUserId="web" />);
+    expect(mocks.setGatewayUserId).toHaveBeenLastCalledWith(null);
+    vi.advanceTimersByTime(500);
+    expect(mocks.disconnectGateway).toHaveBeenCalledOnce();
+    view.unmount();
+  });
+
+  it("disconnects on a sign-out the SDK has not heard of", () => {
+    // Another tab signed out: this tab's SDK still reports its user.
+    const view = render(<ChatGateway authenticatedUserId="web" />);
+    mocks.sessionState = "signed-out";
+    view.rerender(<ChatGateway authenticatedUserId="web" />);
+    expect(mocks.setGatewayUserId).toHaveBeenLastCalledWith(null);
+    vi.advanceTimersByTime(500);
+    expect(mocks.disconnectGateway).toHaveBeenCalledOnce();
+
+    // Signing in again connects again.
+    mocks.sessionState = "active";
+    view.rerender(<ChatGateway authenticatedUserId="web" />);
+    expect(mocks.initGateway).toHaveBeenLastCalledWith("user-1");
+    expect(mocks.initGateway).toHaveBeenCalledTimes(2);
+    view.unmount();
+  });
+
+  it("connects as the new user when the user changes", () => {
+    const view = render(<ChatGateway authenticatedUserId="web" />);
+    mocks.auth = { userId: "user-2", isLoaded: true };
+    view.rerender(<ChatGateway authenticatedUserId="web" />);
+    expect(mocks.initGateway).toHaveBeenLastCalledWith("user-2");
+    expect(mocks.setGatewayUserId).toHaveBeenLastCalledWith("user-2");
+    view.unmount();
   });
 });

@@ -191,7 +191,30 @@ export function handleKovaSessionTokenChange(
 
 export function markAuthLogoutIntent() {
   if (typeof window === "undefined") return;
+  markAuthLogoutIntentInThisTab();
+  // Tell the other tabs: they share the token and sign out with this one.
+  try {
+    window.localStorage.setItem(LOGOUT_BROADCAST_KEY, String(Date.now()));
+  } catch {
+    // Storage full or blocked: the other tabs find out on their next refusal.
+  }
+}
+
+/** Like markAuthLogoutIntent, without telling the other tabs. */
+export function markAuthLogoutIntentInThisTab() {
+  if (typeof window === "undefined") return;
   window.sessionStorage.setItem(LOGOUT_INTENT_KEY, String(Date.now()));
+}
+
+/**
+ * localStorage key another tab writes when it signs out. Its storage event
+ * reaches every other tab of this origin, before the token is cleared.
+ */
+export const LOGOUT_BROADCAST_KEY = "yap:logout-broadcast";
+
+/** The storage key this build keeps its session token under. */
+export function isSessionTokenStorageKey(key: string | null): boolean {
+  return key !== null && key === kovaSessionStorageKey();
 }
 
 /** How long a sign-out keeps session recovery from minting a new token. */

@@ -312,6 +312,14 @@ export class RealtimeSocket<
     return this.phase.kind === "ticket" || this.phase.kind === "socket";
   }
 
+  /**
+   * Stopped, or gave up after a close it does not retry: nothing tries again
+   * until connect(), and wake() does nothing.
+   */
+  get isStopped(): boolean {
+    return this.phase.kind === "stopped" || this.phase.kind === "given-up";
+  }
+
   get isOpen(): boolean {
     return this.openSocket() !== null;
   }
