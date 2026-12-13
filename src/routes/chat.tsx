@@ -104,26 +104,37 @@ export const Route = createFileRoute("/chat")({
 
 function ChatRoute() {
   const context = Route.useRouteContext();
-  return context.deferAuth ? (
-    <DeferredChatRoute />
-  ) : (
-    <ChatLayout userId={context.userId} />
+  // One element at one position for both contexts: the server's deferred
+  // context and a client rerun of beforeLoad (which knows the stored token)
+  // are different trees otherwise, and switching between them would unmount
+  // the chat shell and its gateway socket mid-connect.
+  return (
+    <ChatEntryGate contextUserId={context.deferAuth ? null : context.userId} />
   );
 }
 
 /**
- * The server could not tell whether this browser is signed in (it sent no
- * credentials), and with `ssr: "data-only"` the client reuses the server's
- * beforeLoad result instead of running its own, so the check runs here:
- * the splash stays up until the stored token is found, or the visitor is
- * sent to sign in, to come back to this exact location.
+ * Shows the splash until a user id is known, then the chat shell. The id
+ * comes from the route context when the route could vouch for the user.
+ *
+ * Otherwise the server could not tell whether this browser is signed in (it
+ * sent no credentials), and with `ssr: "data-only"` the client reuses the
+ * server's beforeLoad result instead of running its own, so the check runs
+ * here: the splash stays up until the stored token is found, or the visitor
+ * is sent to sign in, to come back to this exact location.
+ *
+ * Once an id is known the shell stays mounted, whatever the context does
+ * after that.
  */
-function DeferredChatRoute() {
+function ChatEntryGate({ contextUserId }: { contextUserId: string | null }) {
   const router = useRouter();
   const navigate = useNavigate();
-  const [userId, setUserId] = useState<string | null>(null);
+  const [resolvedUserId, setResolvedUserId] = useState<string | null>(null);
+  const userId = contextUserId ?? resolvedUserId;
+  const needsCheck = userId === null;
 
   useEffect(() => {
+    if (!needsCheck) return;
     // Set once the outcome is acted on, or on unmount: whichever of the
     // check, its failure and the timeout comes first wins, and nothing
     // runs after it.
@@ -139,7 +150,7 @@ function DeferredChatRoute() {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      if (id) setUserId(id);
+      if (id) setResolvedUserId(id);
       else signIn();
     };
     const timer = setTimeout(() => {
@@ -157,7 +168,7 @@ function DeferredChatRoute() {
       done = true;
       clearTimeout(timer);
     };
-  }, [navigate, router]);
+  }, [needsCheck, navigate, router]);
 
   return userId ? <ChatLayout userId={userId} /> : <SplashScreen />;
 }

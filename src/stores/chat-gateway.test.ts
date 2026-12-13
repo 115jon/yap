@@ -348,6 +348,37 @@ describe("chat gateway wake", () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(FakeWebSocket.instances).toHaveLength(1);
   });
+
+  it("retry connects again after an intentional disconnect when the user is known", async () => {
+    const { gateway } = await connected();
+    gateway.disconnectGateway();
+    expect(FakeWebSocket.instances).toHaveLength(1);
+
+    gateway.retry();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+
+    // A second tap while that attempt is out does not open another socket.
+    gateway.retry();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    gateway.disconnectGateway();
+  });
+
+  it("retry does nothing when no user id is known", async () => {
+    const { gateway } = createFixture();
+    gateway.retry();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(FakeWebSocket.instances).toHaveLength(0);
+  });
+
+  it("retry wakes a live socket like wake does", async () => {
+    const { gateway, socket } = await connected();
+
+    gateway.retry();
+    expect(sentMessages(socket)).toContainEqual({ op: 3 });
+    gateway.disconnectGateway();
+  });
 });
 
 describe("chat gateway heartbeat", () => {

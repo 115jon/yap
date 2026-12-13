@@ -12,7 +12,7 @@ const chatState = vi.hoisted(() => ({
   connectStep: 0 as 0 | 1 | 2 | 3,
   gatewayFailure: null as "auth" | null,
   user: { id: "me" },
-  gateway: { initGateway: vi.fn(), wake: vi.fn() },
+  gateway: { initGateway: vi.fn(), retry: vi.fn() },
 }));
 
 vi.mock("@/stores/chat-store", () => ({
@@ -49,7 +49,7 @@ afterEach(() => {
   chatState.reconnectAttempt = 0;
   chatState.connectStep = 0;
   chatState.gatewayFailure = null;
-  chatState.gateway.wake.mockReset();
+  chatState.gateway.retry.mockReset();
   document.documentElement.className = "";
 });
 
@@ -226,7 +226,7 @@ describe("connection strip (after the first connection)", () => {
     expect(banner).toHaveTextContent("Reconnecting");
     expect(banner).toHaveTextContent("Try 3");
     screen.getByRole("button", { name: "Retry now" }).click();
-    expect(chatState.gateway.wake).toHaveBeenCalled();
+    expect(chatState.gateway.retry).toHaveBeenCalled();
   });
 
   it("turns red with Retry once reconnecting keeps failing", () => {
@@ -235,7 +235,7 @@ describe("connection strip (after the first connection)", () => {
     expect(strip()).toHaveAttribute("data-state", "failed");
     expect(strip()).toHaveTextContent("No chat link");
     screen.getByRole("button", { name: "Retry" }).click();
-    expect(chatState.gateway.wake).toHaveBeenCalled();
+    expect(chatState.gateway.retry).toHaveBeenCalled();
   });
 
   it("offline says so, with nothing to retry", () => {

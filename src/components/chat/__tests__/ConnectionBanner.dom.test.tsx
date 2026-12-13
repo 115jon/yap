@@ -16,14 +16,14 @@ import {
 } from "../ConnectionBanner";
 
 const initGateway = vi.fn();
-const wake = vi.fn();
+const retry = vi.fn();
 
 function dropChat(reconnectAttempt: number) {
   useChatStore.setState({
     connected: false,
     reconnectAttempt,
     user: { id: "me" } as never,
-    gateway: { ...useChatStore.getState().gateway, initGateway, wake },
+    gateway: { ...useChatStore.getState().gateway, initGateway, retry },
   });
 }
 
@@ -34,7 +34,7 @@ function banners() {
 describe("one connection banner for chat and call drops (spec §3 rule 4)", () => {
   beforeEach(() => {
     initGateway.mockReset();
-    wake.mockReset();
+    retry.mockReset();
   });
   afterEach(() => {
     cleanup();
@@ -117,7 +117,7 @@ describe("one connection banner for chat and call drops (spec §3 rule 4)", () =
     expect(banners()[0]).toHaveTextContent("Can't reach chat or the call.");
     act(() => screen.getByRole("button", { name: "Retry" }).click());
     expect(retryCall).toHaveBeenCalledOnce();
-    expect(wake).toHaveBeenCalled();
+    expect(retry).toHaveBeenCalled();
   });
 
   it("a DM call drop shows in its conversation's column banner, merged with chat", async () => {

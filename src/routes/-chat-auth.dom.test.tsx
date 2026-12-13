@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { render, screen, waitFor } from "@testing-library/react";
+import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The route in the browser: after hydration of a credential-less server
@@ -17,6 +18,8 @@ const mocks = vi.hoisted(() => ({
   token: null as string | null,
   tokenError: null as Error | null,
   primeMediaGrant: vi.fn(async () => undefined),
+  layoutMounted: vi.fn(),
+  layoutUnmounted: vi.fn(),
 }));
 
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
@@ -45,9 +48,13 @@ vi.mock("@/server/route-preloads", () => ({
   routePreloadHeaders: async () => undefined,
 }));
 vi.mock("@/components/chat/ChatLayout", () => ({
-  ChatLayout: ({ userId }: { userId: string }) => (
-    <div data-testid="chat">{userId}</div>
-  ),
+  ChatLayout: ({ userId }: { userId: string }) => {
+    useEffect(() => {
+      mocks.layoutMounted();
+      return () => mocks.layoutUnmounted();
+    }, []);
+    return <div data-testid="chat">{userId}</div>;
+  },
 }));
 vi.mock("@/components/SplashScreen", () => ({
   SplashScreen: () => <div data-testid="splash" />,
@@ -72,6 +79,8 @@ beforeEach(() => {
   mocks.navigate.mockClear();
   mocks.primeMediaGrant.mockReset();
   mocks.primeMediaGrant.mockResolvedValue(undefined);
+  mocks.layoutMounted.mockClear();
+  mocks.layoutUnmounted.mockClear();
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
   vi.spyOn(console, "error").mockImplementation(() => undefined);
 });
@@ -186,6 +195,49 @@ describe("/chat after a credential-less server response", () => {
     mocks.context = { userId: "user-1", deferAuth: false };
     render(<ChatRoute />);
     expect(screen.getByTestId("chat")).toHaveTextContent("user-1");
+  });
+});
+
+describe("/chat when the route context changes under a mounted shell", () => {
+  it("keeps the chat layout mounted when the deferred context becomes a signed-in one", async () => {
+    mocks.token = "tok";
+    const { rerender } = render(<ChatRoute />);
+    expect(await screen.findByTestId("chat")).toHaveTextContent("web");
+    expect(mocks.layoutMounted).toHaveBeenCalledTimes(1);
+
+    // The client reruns beforeLoad and finds the stored token.
+    mocks.context = { userId: "web", deferAuth: false };
+    rerender(<ChatRoute />);
+
+    expect(screen.getByTestId("chat")).toHaveTextContent("web");
+    expect(mocks.layoutMounted).toHaveBeenCalledTimes(1);
+    expect(mocks.layoutUnmounted).not.toHaveBeenCalled();
+  });
+
+  it("keeps it mounted when the context flips while the check is still out", async () => {
+    mocks.token = "tok";
+    let release: () => void = () => {};
+    mocks.primeMediaGrant.mockImplementationOnce(
+      () =>
+        new Promise<undefined>(
+          (resolve) => (release = () => resolve(undefined)),
+        ),
+    );
+    const { rerender } = render(<ChatRoute />);
+    await waitFor(() => expect(mocks.primeMediaGrant).toHaveBeenCalled());
+    expect(screen.getByTestId("splash")).toBeInTheDocument();
+
+    mocks.context = { userId: "web", deferAuth: false };
+    rerender(<ChatRoute />);
+    expect(screen.getByTestId("chat")).toHaveTextContent("web");
+
+    // The check that was out when the context flipped ends quietly.
+    release();
+    await Promise.resolve();
+    expect(screen.getByTestId("chat")).toBeInTheDocument();
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    expect(mocks.layoutMounted).toHaveBeenCalledTimes(1);
+    expect(mocks.layoutUnmounted).not.toHaveBeenCalled();
   });
 });
 
