@@ -23,23 +23,30 @@ const SESSIONS_SIGNED_OUT_URL = "https://internal/sessions/signed-out";
 
 /**
  * Closes the chat sockets of `userId`'s Kova sessions that were just signed
- * out from another device: one session, or every one but the caller's. The
- * device's reconnect then finds its session gone and signs out. Sockets
- * closed, or null when the gateway could not be asked. Call rooms are left
- * alone: a call ends when its client signs out.
+ * out: one session, or every one but the caller's. The device's reconnect
+ * then finds its session gone and signs out. `elsewhere` says another device
+ * did it (the close then names that); leave it off when the origin is this
+ * session or unknown. Sockets closed, or null when the gateway could not be
+ * asked. Call rooms are left alone: a call ends when its client signs out.
  */
 export async function closeSignedOutSockets(
   meetingRooms: Namespace,
   userId: string,
   signedOut: { sessionId: string } | { allExcept: string },
+  options: { elsewhere?: boolean } = {},
 ): Promise<number | null> {
   const response = await post(
     meetingRooms,
     "global-gateway",
     SESSIONS_SIGNED_OUT_URL,
-    "sessionId" in signedOut
-      ? { user_id: userId, auth_session_id: signedOut.sessionId }
-      : { user_id: userId, except_auth_session_id: signedOut.allExcept },
+    {
+      user_id: userId,
+      auth_session_id:
+        "sessionId" in signedOut ? signedOut.sessionId : undefined,
+      except_auth_session_id:
+        "allExcept" in signedOut ? signedOut.allExcept : undefined,
+      elsewhere: options.elsewhere === true ? true : undefined,
+    },
   );
   if (!response) return null;
   const body = (await response.json().catch(() => ({}))) as {

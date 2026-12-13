@@ -266,7 +266,11 @@ describe("DELETE /api/sessions", () => {
       {
         name: "global-gateway",
         url: "https://internal/sessions/signed-out",
-        body: { user_id: "user-1", auth_session_id: "phone" },
+        body: {
+          user_id: "user-1",
+          auth_session_id: "phone",
+          elsewhere: true,
+        },
       },
     ]);
   });
@@ -285,7 +289,7 @@ describe("DELETE /api/sessions", () => {
       ["user-1", CURRENT],
     );
     expect(posts.map((post) => post.body)).toEqual([
-      { user_id: "user-1", except_auth_session_id: CURRENT },
+      { user_id: "user-1", except_auth_session_id: CURRENT, elsewhere: true },
     ]);
   });
 

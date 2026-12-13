@@ -402,11 +402,30 @@ describe("chat gateway wake", () => {
       connected: false,
     });
     // getAppSessionState is mocked in this file; read the real state.
-    const { getAppSessionState, getSignedOutElsewhere } = await vi.importActual<
+    const { getAppSessionState, getSignedOutCause } = await vi.importActual<
       typeof import("@/lib/app-session-recovery")
     >("@/lib/app-session-recovery");
     expect(getAppSessionState()).toBe("signed-out");
-    expect(getSignedOutElsewhere()).toBe(true);
+    expect(getSignedOutCause()).toBe("signed-out");
+    gateway.disconnectGateway();
+  });
+
+  it("stays down and says another device did it when the close names one", async () => {
+    const { gateway, socket } = await connected();
+    mocks.fetchSocketProtocols.mockClear();
+
+    socket.disconnect(4004, "Signed out elsewhere");
+    await vi.advanceTimersByTimeAsync(60_000);
+    gateway.wake();
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(mocks.fetchSocketProtocols).not.toHaveBeenCalled();
+    const { getAppSessionState, getSignedOutCause } = await vi.importActual<
+      typeof import("@/lib/app-session-recovery")
+    >("@/lib/app-session-recovery");
+    expect(getAppSessionState()).toBe("signed-out");
+    expect(getSignedOutCause()).toBe("elsewhere");
     gateway.disconnectGateway();
   });
 
