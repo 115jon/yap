@@ -80,6 +80,11 @@ export interface ChatGatewayActions {
   disconnectGateway: () => void;
   /** Page visible again or back online: retry now, or probe the open socket. */
   wake: () => void;
+  /**
+   * The user asked to try again (the banner's "Retry now"): like wake, and
+   * also reconnects a socket that was stopped, when a user id is known.
+   */
+  retry: () => void;
   setGatewayUserId: (userId: string | null | undefined) => void;
   getSessionId: () => string | null;
   subscribeChannel: (channelId: string) => void;
@@ -1035,6 +1040,18 @@ export function createChatGateway(
     socket.wake();
   };
 
+  const retry = () => {
+    recheckAppSession();
+    if (!appUserId) return;
+    // A stopped socket ignores wake(): the user asking again is reason enough
+    // to start it, so a stuck banner can always be recovered.
+    if (socket.debugState().phase === "stopped") {
+      socket.connect();
+      return;
+    }
+    socket.wake();
+  };
+
   const disconnectGateway = () => {
     // stop() clears the send queue, a queued op 36 included.
     socket.stop();
@@ -1156,6 +1173,7 @@ export function createChatGateway(
     initGateway,
     disconnectGateway,
     wake,
+    retry,
     setGatewayUserId,
     getSessionId: () => gatewaySessionId,
     subscribeChannel,

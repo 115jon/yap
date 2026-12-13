@@ -449,7 +449,7 @@ function useChatLinkIssue(
   const sessionSignedOut = useAppSessionState() === "signed-out";
   // Another device signed this one out (Settings > Devices).
   const signedOutElsewhere = useSignedOutElsewhere();
-  const wake = useChatStore((s) => s.gateway.wake);
+  const retryChat = useChatStore((s) => s.gateway.retry);
   // Ready was seen before this mounted (connectStep stays 3 across a
   // disconnect): coming back to /chat is a reconnect, so the strip owns it.
   const wasReady = useChatStore((s) => s.connectStep >= 3);
@@ -520,7 +520,7 @@ function useChatLinkIssue(
           message: "No chat link",
           detail:
             "Can't reach the chat server. Yap keeps trying; new messages catch up when it's back.",
-          retry: wake,
+          retry: retryChat,
         }
       : {
           source: "chat",
@@ -529,7 +529,7 @@ function useChatLinkIssue(
           detail:
             "The chat link dropped. Keep reading and sending; new messages catch up when it's back.",
           attempt: reconnectAttempt,
-          retry: wake,
+          retry: retryChat,
         };
   }, [
     signedOut,
@@ -539,7 +539,7 @@ function useChatLinkIssue(
     online,
     failed,
     reconnectAttempt,
-    wake,
+    retryChat,
   ]);
 }
 

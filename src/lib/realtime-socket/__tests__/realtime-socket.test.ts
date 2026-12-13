@@ -931,3 +931,57 @@ describe("frames", () => {
     expect(h.socket.debugState().queued).toBe(0);
   });
 });
+
+describe("a socket that was stopped", () => {
+  it("is ignored from then on: open, message, close and error change nothing", async () => {
+    const h = harness();
+    h.socket.connect();
+    const old = await h.grantTicket();
+    expect(old.readyState).toBe(0);
+    h.events.length = 0;
+
+    h.socket.stop();
+    expect(old.closedWith).not.toBeNull();
+
+    // The events the browser still delivers for the socket it was told to close.
+    old.open();
+    old.receive(HELLO);
+    old.receive(ACK);
+    old.onerror?.(new Event("error"));
+    old.serverClose(1006);
+    h.clock.advance(120_000);
+
+    expect(h.events).toEqual([]);
+    expect(h.messages).toEqual([]);
+    expect(old.sent).toEqual([]);
+    expect(h.socket.debugState()).toMatchObject({
+      phase: "stopped",
+      connected: false,
+      retries: 0,
+    });
+    expect(h.clock.pending()).toEqual([]);
+    expect(h.sockets).toHaveLength(1);
+  });
+
+  it("stays ignored when the late events arrive after connect() made a new socket", async () => {
+    const h = harness();
+    h.socket.connect();
+    const old = await h.grantTicket();
+    h.socket.stop();
+    h.socket.connect();
+    const fresh = await h.grantTicket();
+    expect(fresh).not.toBe(old);
+    h.events.length = 0;
+
+    old.open();
+    old.receive(HELLO);
+    old.serverClose(1006);
+
+    expect(h.events).toEqual([]);
+    expect(h.socket.debugState()).toMatchObject({ phase: "socket" });
+    expect(h.clock.pending().length).toBeGreaterThan(0);
+
+    fresh.open();
+    expect(h.events).toEqual(["open"]);
+  });
+});
