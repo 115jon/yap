@@ -401,8 +401,10 @@ describe("chat gateway wake", () => {
       type: "SET_CONNECTED",
       connected: false,
     });
-    const { getAppSessionState, getSignedOutElsewhere } =
-      await import("@/lib/app-session-recovery");
+    // getAppSessionState is mocked in this file; read the real state.
+    const { getAppSessionState, getSignedOutElsewhere } = await vi.importActual<
+      typeof import("@/lib/app-session-recovery")
+    >("@/lib/app-session-recovery");
     expect(getAppSessionState()).toBe("signed-out");
     expect(getSignedOutElsewhere()).toBe(true);
     gateway.disconnectGateway();
