@@ -61,8 +61,18 @@ const log = clog("session-liveness");
 
 /** An isolate takes an entry it saw this recently as still there. */
 export const LIVENESS_MEMO_MS = 1000;
-/** A "live" entry is dropped by the cache after this long, purged or not. */
-export const LIVE_ENTRY_TTL_S = 300;
+/**
+ * A "live" entry is dropped by the cache after this long, purged or not.
+ * Revocation works by purge, so this only bounds how long a purge that failed
+ * (say, a revoked or rotated purge token) leaves a session usable; such a
+ * failure is logged under `PURGE_FAILED_ALERT`, and the token is verified
+ * hourly (`checkPurgeToken`).
+ */
+export const LIVE_ENTRY_TTL_S = 900;
+/** The stable tag on the log line of a purge that failed every try. */
+export const PURGE_FAILED_ALERT = "session_liveness_purge_failed";
+/** The stable tag on the log line of a purge token that does not verify. */
+export const PURGE_TOKEN_ALERT = "session_liveness_purge_token_invalid";
 /** An entry is put only if the registry was read this recently. */
 export const MARK_LIVE_MAX_AGE_MS = 2000;
 /** The second purge, for a put that raced the first. */
@@ -204,6 +214,7 @@ export function createLiveness(deps: LivenessDeps): Liveness {
         if (attempt === PURGE_RETRIES) {
           // The message is a status or a network error: no token in it.
           log.error("Purge of liveness entries failed", {
+            alert: PURGE_FAILED_ALERT,
             attempts: attempt + 1,
             error: error instanceof Error ? error.message : "unknown",
           });
@@ -472,6 +483,45 @@ export function zonePurger(
     await response.body?.cancel();
     if (!response.ok) throw new Error(`purge answered ${response.status}`);
   };
+}
+
+/**
+ * Whether the configured purge token still verifies: an hourly check, so a
+ * revoked or expired token shows up in the logs (under `PURGE_TOKEN_ALERT`)
+ * rather than at the next sign-out. Nothing to check while the layer is off.
+ * Throws when the token does not verify, so the job is recorded as failed.
+ */
+export async function checkPurgeToken(
+  config: Pick<LivenessConfig, "token"> | null = livenessConfig(),
+  fetchImpl: typeof fetch = (input, init) => fetch(input, init),
+): Promise<"off" | "ok"> {
+  if (!config) return "off";
+  let problem: string;
+  try {
+    const response = await fetchImpl(
+      "https://api.cloudflare.com/client/v4/user/tokens/verify",
+      {
+        headers: { authorization: `Bearer ${config.token}` },
+        signal: AbortSignal.timeout(PURGE_TIMEOUT_MS),
+      },
+    );
+    const body = (await response.json().catch(() => null)) as {
+      success?: boolean;
+      result?: { status?: string };
+    } | null;
+    if (response.ok && body?.success && body.result?.status === "active") {
+      return "ok";
+    }
+    problem = `answered ${response.status}, ${body?.result?.status ?? "no status"}`;
+  } catch (error) {
+    problem = error instanceof Error ? error.message : "unknown";
+  }
+  // The message is a status or a network error: no token in it.
+  log.error("Purge token does not verify", {
+    alert: PURGE_TOKEN_ALERT,
+    problem,
+  });
+  throw new Error(`Purge token does not verify: ${problem}`);
 }
 
 function liveEdge(): Cache | null {

@@ -12,6 +12,7 @@ import {
 import {
   createSessionCache,
   hashCredentials,
+  KV_BACKSTOP_WAIT_MS,
   type SessionCacheDeps,
 } from "@/server/kova-session-cache";
 import type {
@@ -21,13 +22,16 @@ import type {
   RevokeRequest,
 } from "@/server/revocation-protocol";
 import {
+  checkPurgeToken,
   createLiveness,
   LIVENESS_MEMO_MS,
   liveLiveness,
   livenessConfig,
   MARK_LIVE_MAX_AGE_MS,
   PURGE_AGAIN_DELAY_MS,
+  PURGE_FAILED_ALERT,
   PURGE_RETRIES,
+  PURGE_TOKEN_ALERT,
   REGISTRY_CHECK_TIMEOUT_MS,
   REGISTRY_REVOKE_RETRIES,
   registryAuthority,
@@ -109,7 +113,14 @@ function fakeWorld() {
   const purges: Array<{ target: PurgeTarget; at: number }> = [];
   const sleeps: number[] = [];
   const background: Array<Promise<unknown>> = [];
-  const state = { purgeFailures: 0, kvStale: false, kvDown: false };
+  const state = {
+    purgeFailures: 0,
+    kvStale: false,
+    kvDown: false,
+    /** KV answers after this long; Infinity never answers. */
+    kvDelayMs: 0,
+    kvReads: 0,
+  };
 
   function isolate(
     options: { liveness?: boolean; withWaitUntil?: boolean } = {},
@@ -155,6 +166,11 @@ function fakeWorld() {
       edge: () => colo.edge,
       // KV is eventually consistent: another colo may not see a marker yet.
       kvGet: async (key) => {
+        state.kvReads += 1;
+        if (state.kvDelayMs === Infinity) await new Promise(() => {});
+        if (state.kvDelayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, state.kvDelayMs));
+        }
         if (state.kvDown) throw new Error("kv down");
         return state.kvStale
           ? null
@@ -249,7 +265,7 @@ describe("liveness entries", () => {
     await liveness!.markLive(IDS, w.clock.ms);
     expect([...w.colo.store.keys()]).toEqual([SESSION_URL]);
     const entry = w.colo.store.get(SESSION_URL)!;
-    expect(entry.headers.get("cache-control")).toBe("max-age=300");
+    expect(entry.headers.get("cache-control")).toBe("max-age=900");
     // The tag is a hash of the user id: neither id is in it.
     const tag = entry.headers.get("cache-tag")!;
     expect(tag).toBe(await userTag("user-1"));
@@ -450,7 +466,8 @@ describe("a revocation", () => {
 
     // The first run: one try and `PURGE_RETRIES` more; the delayed run: the same.
     expect(w.purges).toHaveLength(2 * (PURGE_RETRIES + 1));
-    expect(error).toHaveBeenCalled();
+    // Loud, under a tag an alert can match.
+    expect(JSON.stringify(error.mock.calls)).toContain(PURGE_FAILED_ALERT);
     error.mockRestore();
   });
 
@@ -501,6 +518,54 @@ describe("a revocation", () => {
     expect(w.purges.length).toBeGreaterThanOrEqual(1);
     await vi.waitFor(() => expect(w.purges).toHaveLength(2));
     expect(w.sleeps).toContain(PURGE_AGAIN_DELAY_MS);
+  });
+});
+
+describe("checkPurgeToken", () => {
+  const verify = (status: number, body: unknown) =>
+    vi.fn<typeof fetch>(async () => Response.json(body, { status }));
+
+  it("checks nothing while the layer is off", async () => {
+    const fetchImpl = verify(200, {});
+    await expect(checkPurgeToken(null, fetchImpl)).resolves.toBe("off");
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("passes an active token, sent in a header only", async () => {
+    const fetchImpl = verify(200, {
+      success: true,
+      result: { status: "active" },
+    });
+    await expect(
+      checkPurgeToken({ token: "purge-secret" }, fetchImpl),
+    ).resolves.toBe("ok");
+    const [url, init] = fetchImpl.mock.calls[0]!;
+    expect(String(url)).not.toContain("purge-secret");
+    expect(new Headers(init?.headers).get("authorization")).toBe(
+      "Bearer purge-secret",
+    );
+  });
+
+  it("throws and logs under its alert tag for a dead token, without the token", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    for (const fetchImpl of [
+      verify(401, { success: false }),
+      verify(200, { success: true, result: { status: "disabled" } }),
+      vi.fn<typeof fetch>(async () => {
+        throw new Error("network down");
+      }),
+    ]) {
+      error.mockClear();
+      const run = checkPurgeToken({ token: "purge-secret" }, fetchImpl);
+      await expect(run).rejects.toThrow("does not verify");
+      await run.catch((thrown: Error) =>
+        expect(thrown.message).not.toContain("purge-secret"),
+      );
+      const logged = JSON.stringify(error.mock.calls);
+      expect(logged).toContain(PURGE_TOKEN_ALERT);
+      expect(logged).not.toContain("purge-secret");
+    }
+    error.mockRestore();
   });
 });
 
@@ -845,6 +910,58 @@ describe("the session cache with the layer on", () => {
     w.state.kvDown = true;
     expect(await w.isolate().cache.admit(SIGNED_IN)).toBe(true);
     expect(w.colo.store.has(SESSION_URL)).toBe(false);
+  });
+
+  describe("KV as the registry's backstop", () => {
+    it("serves without marking when KV is slower than the cap, and reads it again next time", async () => {
+      const w = fakeWorld();
+      w.state.kvDelayMs = Infinity;
+      const started = Date.now();
+      expect(await w.isolate().cache.admit(SIGNED_IN)).toBe(true);
+      expect(Date.now() - started).toBeLessThan(KV_BACKSTOP_WAIT_MS + 200);
+      expect(w.colo.store.has(SESSION_URL)).toBe(false);
+
+      // Not marked, so the next request asks both again ...
+      w.state.kvDelayMs = 0;
+      w.registry.log.length = 0;
+      expect(await w.isolate().cache.admit(SIGNED_IN)).toBe(true);
+      expect(w.registry.log).toEqual(["check"]);
+      // ... and with KV in time, marks the entry.
+      expect(w.colo.store.has(SESSION_URL)).toBe(true);
+    });
+
+    it("refuses on a KV marker that answers within the cap", async () => {
+      const w = fakeWorld();
+      w.kv.set("kova-revoked:session:session-1", { at: w.clock.ms });
+      w.state.kvDelayMs = 5;
+      expect(await w.isolate().cache.admit(SIGNED_IN)).toBe(false);
+      expect(w.colo.store.has(SESSION_URL)).toBe(false);
+    });
+
+    it("waits for KV past the cap when the registry cannot answer", async () => {
+      const w = fakeWorld();
+      w.registry.state.failCheck = true;
+      w.kv.set("kova-revoked:session:session-1", { at: w.clock.ms });
+      w.state.kvDelayMs = KV_BACKSTOP_WAIT_MS + 40;
+      expect(await w.isolate().cache.admit(SIGNED_IN)).toBe(false);
+    });
+
+    it("refuses a cached entry and a JWT on a slow-but-in-time KV marker too", async () => {
+      const w = fakeWorld();
+      const hash = await hashCredentials(bearer);
+      await w.isolate({ liveness: false }).cache.set(hash, SIGNED_IN);
+      w.clock.ms += 10;
+      w.kv.set("kova-revoked:session:session-1", { at: w.clock.ms });
+      w.state.kvDelayMs = 5;
+      expect(await w.isolate().cache.get(hash)).toBeNull();
+      expect(
+        await w.isolate().cache.tokenRevoked({
+          sub: "user-1",
+          sid: "session-1",
+          issuedAtMs: w.clock.ms - 60_000,
+        }),
+      ).toBe(true);
+    });
   });
 
   it("admits when the registry cannot answer, as without the layer", async () => {

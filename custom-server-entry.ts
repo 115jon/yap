@@ -30,7 +30,10 @@ import {
   startUpgrade,
   type UpgradeStart,
 } from "./src/server/socket-upgrade";
-import { SESSION_LIVE_PATH_PREFIX } from "./src/server/session-liveness";
+import {
+  checkPurgeToken,
+  SESSION_LIVE_PATH_PREFIX,
+} from "./src/server/session-liveness";
 import { serveWithTiming } from "./src/server/timing";
 import { handleYtDlpRequest } from "./src/lib/ytdlp/http";
 import { syncYtDlpUpstream } from "./src/lib/ytdlp/upstream";
@@ -446,6 +449,19 @@ const worker = {
           {
             name: "Message postprocessing retry",
             run: () => retryMessagePostprocessing(env),
+          },
+        ],
+      },
+      // Session liveness purges need their token: a dead one is an alert
+      // within the hour, not a surprise at the next sign-out.
+      sessionLiveness: {
+        crons: [MAINTENANCE_CRON, COLLECTIBLES_SYNC_CRON],
+        jobs: [
+          {
+            name: "Purge token check",
+            run: async () => {
+              await checkPurgeToken();
+            },
           },
         ],
       },
