@@ -141,7 +141,7 @@ vi.mock("@/lib/sounds", () => ({
   resumeSoundContext: vi.fn(),
 }));
 
-vi.mock("@/lib/voice/audio-pipeline", () => ({
+vi.mock("@/lib/voice/prewarm-audio-context", () => ({
   disposePrewarmedAudioContext: vi.fn(),
   prewarmAudioContext: vi.fn(),
 }));

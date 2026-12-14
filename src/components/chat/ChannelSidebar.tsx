@@ -112,8 +112,7 @@ import { avatarShape } from "@/components/ui/avatar-shape";
 import { UserDisplayName } from "./UserDisplayName";
 import UserProfilePopover from "./UserProfilePopover";
 import { VoiceStreamHoverCard } from "./VoiceStreamHoverCard";
-import VoiceChannelMediaStatusModal from "./VoiceChannelMediaStatusModal";
-import VoiceChannelTextStatusModal from "./VoiceChannelTextStatusModal";
+import { VoiceSurface } from "./VoiceSurface";
 import InlineEmojiText from "./InlineEmojiText";
 import { ListenTogetherSidebarStatus } from "./ListenTogetherSidebarStatus";
 import { notificationsMenuItem } from "./NotificationSettingsMenu";
@@ -123,6 +122,12 @@ const StreamContextMenu = lazy(() =>
   import("../StreamContextMenu").then((mod) => ({
     default: mod.StreamContextMenu,
   })),
+);
+const VoiceChannelMediaStatusModal = lazy(
+  () => import("./VoiceChannelMediaStatusModal"),
+);
+const VoiceChannelTextStatusModal = lazy(
+  () => import("./VoiceChannelTextStatusModal"),
 );
 /** Hover dwell before a voice row counts as join intent. */
 const VOICE_HOVER_INTENT_MS = 120;
@@ -1028,19 +1033,23 @@ const SortableChannelItem = memo(function SortableChannelItem({
         )}
       </div>
 
-      <VoiceChannelTextStatusModal
-        open={isVoiceTextStatusOpen}
-        channel={channel}
-        voiceSessionId={localVoiceSessionId}
-        onClose={() => setIsVoiceTextStatusOpen(false)}
-      />
+      <VoiceSurface open={isVoiceTextStatusOpen}>
+        <VoiceChannelTextStatusModal
+          open={isVoiceTextStatusOpen}
+          channel={channel}
+          voiceSessionId={localVoiceSessionId}
+          onClose={() => setIsVoiceTextStatusOpen(false)}
+        />
+      </VoiceSurface>
 
-      <VoiceChannelMediaStatusModal
-        open={isVoiceMediaStatusOpen}
-        channel={channel}
-        voiceSessionId={localVoiceSessionId}
-        onClose={() => setIsVoiceMediaStatusOpen(false)}
-      />
+      <VoiceSurface open={isVoiceMediaStatusOpen}>
+        <VoiceChannelMediaStatusModal
+          open={isVoiceMediaStatusOpen}
+          channel={channel}
+          voiceSessionId={localVoiceSessionId}
+          onClose={() => setIsVoiceMediaStatusOpen(false)}
+        />
+      </VoiceSurface>
     </div>
   );
 });

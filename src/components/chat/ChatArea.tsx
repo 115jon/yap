@@ -3,6 +3,7 @@ import { useBackButton } from "@/hooks/useBackButton";
 import { cn } from "@/lib/utils";
 import type { Channel } from "@/lib/types";
 import {
+  lazy,
   memo,
   Suspense,
   useCallback,
@@ -18,6 +19,7 @@ import { PinnedMessagesSidebar } from "./PinnedMessagesSidebar";
 import type { SearchScope } from "./SearchPanel";
 import { OPEN_MESSAGE_SEARCH_EVENT } from "./search/open-message-search";
 import { useChatStore } from "@/stores/chat-store";
+import { useCallStore } from "@/stores/useCallStore";
 import ThreadSidebar from "./ThreadSidebar";
 import { UnreadBanner } from "./UnreadBanner";
 import VirtualMessageList from "./VirtualMessageList";
@@ -43,7 +45,6 @@ import { ColumnConnectionSlot } from "./ConnectionBanner";
 import { ChatJumpToPresent } from "./ChatJumpToPresent";
 import { ChatTypingIndicator } from "./ChatTypingIndicator";
 import { ChatWelcomeContent } from "./ChatWelcomeContent";
-import { DMCallRegion } from "./DMCallRegion";
 import { DmBlockedComposer } from "./DmBlockedComposer";
 import { useDmComposerBlock } from "./useDmComposerBlock";
 import { BanMemberDialog } from "./BanMemberDialog";
@@ -55,6 +56,27 @@ import { EmptyChatArea } from "./EmptyChatArea";
 import { useChatArea } from "./useChatArea";
 
 const MemoizedChatWelcomeContent = memo(ChatWelcomeContent);
+const DMCallRegion = lazy(() =>
+  import("./DMCallRegion").then((module) => ({ default: module.DMCallRegion })),
+);
+
+function DMCallRegionHost({ channelId }: { channelId: string }) {
+  const occupied = useChatStore(
+    (s) => !!s.voiceChannelStates[channelId]?.length,
+  );
+  const ringing = useCallStore(
+    (s) =>
+      s.channelId === channelId &&
+      (s.status === "ringing_incoming" || s.status === "ringing_outgoing"),
+  );
+  if (!occupied && !ringing) return null;
+
+  return (
+    <Suspense fallback={null}>
+      <DMCallRegion channelId={channelId} />
+    </Suspense>
+  );
+}
 
 export default function ChatArea({
   channelId,
@@ -329,7 +351,7 @@ export default function ChatArea({
         <div className="flex flex-1 flex-col min-w-0 min-h-0 bg-ply-0 relative chat-messages-container">
           <div className="flex flex-1 min-h-0 flex-col">
             {/* In-DM call region */}
-            {isDM && channelId && <DMCallRegion channelId={channelId} />}
+            {isDM && channelId && <DMCallRegionHost channelId={channelId} />}
             <div className="relative flex min-h-0 flex-1 flex-col">
               {/* Overlays the list's top edge (and its sticky day label), so
                 the column never jumps when unread state changes. */}

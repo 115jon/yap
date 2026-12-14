@@ -38,76 +38,57 @@ export const useMediaDeviceStore = create<
   _update: (partial) => set(partial),
 }));
 
-// ── Eager permission pre-check on module import ─────────────────────────
-// 1. Check permissions.query() first — resolves in <5ms, no device lock.
-//    If permission is already granted, set hasMicrophone/hasCamera immediately
-//    so the UI (mic button, isMicOn, device swap effect) isn't disabled for
-//    the ~9 seconds it takes enumerateDevices() to resolve in Firefox with
-//    virtual audio drivers.
-// 2. Then call enumerateDevices() to populate the full device lists (labels,
-//    audioInputs[], etc.) — this may be slow but only blocks device label
-//    display, not the basic enabled/disabled state.
-if (typeof navigator !== "undefined" && navigator.mediaDevices) {
-  // Quick permission check — sets hasMic/hasCam flags synchronously-ish
-  if (navigator.permissions?.query) {
-    Promise.all([
-      navigator.permissions
-        .query({ name: "microphone" as PermissionName })
-        .catch(() => null),
-      navigator.permissions
-        .query({ name: "camera" as PermissionName })
-        .catch(() => null),
-    ])
-      .then(([micPerm, camPerm]) => {
-        const hasMic = micPerm?.state === "granted";
-        const hasCam = camPerm?.state === "granted";
-        if (hasMic || hasCam) {
-          useMediaDeviceStore
-            .getState()
-            ._update({ hasMicrophone: hasMic, hasCamera: hasCam });
-        }
-      })
-      .catch(() => {
-        /* not supported — fall through to enumerateDevices */
-      });
-  }
-
-  // Full enumerate for device labels — slower but needed for the device picker menus.
-  // hasMicrophone/hasCamera may already be true from the permission check above,
-  // so this call only blocks device label display, not join/publish flow.
-  if (navigator.mediaDevices.enumerateDevices) {
-    navigator.mediaDevices
-      .enumerateDevices()
-      .then((devices) => {
-        const hasMic = devices.some((d) => d.kind === "audioinput");
-        const hasCam = devices.some((d) => d.kind === "videoinput");
-        useMediaDeviceStore
-          .getState()
-          ._update({ hasMicrophone: hasMic, hasCamera: hasCam });
-      })
-      .catch(() => {
-        /* ignore — we'll retry on full mount */
-      });
-
-    // Keep the store current when devices are plugged/unplugged, even before
-    // any component mounts useMediaDevices().
-    navigator.mediaDevices.addEventListener("devicechange", () => {
-      navigator.mediaDevices
-        .enumerateDevices()
-        .then((devices) => {
-          const hasMic = devices.some((d) => d.kind === "audioinput");
-          const hasCam = devices.some((d) => d.kind === "videoinput");
-          useMediaDeviceStore
-            .getState()
-            ._update({ hasMicrophone: hasMic, hasCamera: hasCam });
-        })
-        .catch(() => {});
+/** A prior grant can unlock controls before enumeration finishes. */
+function checkGrantedDevices(isCurrent: () => boolean): void {
+  if (!navigator.mediaDevices || !navigator.permissions?.query) return;
+  const granted = (name: PermissionName) =>
+    navigator.permissions.query({ name }).then(
+      (permission) => permission.state === "granted",
+      () => false,
+    );
+  void Promise.all([
+    granted("microphone" as PermissionName),
+    granted("camera" as PermissionName),
+  ]).then(([hasMicrophone, hasCamera]) => {
+    if (!isCurrent() || (!hasMicrophone && !hasCamera)) return;
+    useMediaDeviceStore.getState()._update({
+      ...(hasMicrophone && { hasMicrophone }),
+      ...(hasCamera && { hasCamera }),
     });
-  }
+  });
 }
 
-/** Read-only selector for components that only need hasMicrophone / hasCamera */
-export function useDeviceAvailability() {
+/** Availability for visible controls that do not need device names. */
+export function useDeviceAvailability(enabled = true) {
+  useEffect(() => {
+    const devices = navigator.mediaDevices;
+    if (!enabled || !devices?.enumerateDevices) return;
+    let active = true;
+    let enumerated = false;
+    const enumerate = async () => {
+      try {
+        const available = await devices.enumerateDevices();
+        if (!active) return;
+        enumerated = true;
+        useMediaDeviceStore.getState()._update({
+          hasMicrophone: available.some(
+            (device) => device.kind === "audioinput",
+          ),
+          hasCamera: available.some((device) => device.kind === "videoinput"),
+        });
+      } catch {
+        // A picker or a voice session can retry when it opens.
+      }
+    };
+    checkGrantedDevices(() => active && !enumerated);
+    void enumerate();
+    devices.addEventListener?.("devicechange", enumerate);
+    return () => {
+      active = false;
+      devices.removeEventListener?.("devicechange", enumerate);
+    };
+  }, [enabled]);
+
   return useMediaDeviceStore(
     useShallow((s) => ({
       hasMicrophone: s.hasMicrophone,
@@ -125,9 +106,19 @@ export function useMediaDevices(): MediaDeviceState {
 
   useEffect(() => {
     _mountCount++;
-    if (_mountCount > 1) return; // already enumerated by another consumer
+    const release = () => {
+      _mountCount--;
+      if (_mountCount === 0 && _cleanup) {
+        _cleanup();
+        _cleanup = null;
+      }
+    };
+    if (_mountCount > 1) return release;
 
     const update = useMediaDeviceStore.getState()._update;
+    let active = true;
+    let enumerated = false;
+    checkGrantedDevices(() => active && !enumerated);
 
     const enumerate = async () => {
       try {
@@ -145,6 +136,8 @@ export function useMediaDevices(): MediaDeviceState {
 
         mediaLog.debug("Requesting device list...");
         const snapshot = await getMediaDeviceSnapshot();
+        if (!active) return;
+        enumerated = true;
         mediaLog.debug(
           "Raw devices:",
           JSON.stringify(
@@ -173,7 +166,7 @@ export function useMediaDevices(): MediaDeviceState {
       } catch (err) {
         mediaLog.error("Enumeration failed:", err);
         // On error, we default to false to be safe (disable controls)
-        update({ hasMicrophone: false, hasCamera: false });
+        if (active) update({ hasMicrophone: false, hasCamera: false });
       }
     };
 
@@ -196,6 +189,7 @@ export function useMediaDevices(): MediaDeviceState {
             enumerate();
           }
         };
+        if (!active) return;
         status.addEventListener("change", onChange);
         permissionCleanups.push(() =>
           status.removeEventListener("change", onChange),
@@ -208,17 +202,12 @@ export function useMediaDevices(): MediaDeviceState {
     watchPermission("microphone");
 
     _cleanup = () => {
+      active = false;
       navigator.mediaDevices?.removeEventListener?.("devicechange", enumerate);
       permissionCleanups.forEach((fn) => fn());
     };
 
-    return () => {
-      _mountCount--;
-      if (_mountCount === 0 && _cleanup) {
-        _cleanup();
-        _cleanup = null;
-      }
-    };
+    return release;
   }, []);
 
   return {

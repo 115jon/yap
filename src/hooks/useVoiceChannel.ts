@@ -70,7 +70,7 @@ import {
   setClaimedVoiceAudible,
   useVoiceStandbyActive,
 } from "@/lib/voice/voice-standby";
-import { prewarmAudioContext } from "@/lib/voice/audio-pipeline";
+import { prewarmAudioContext } from "@/lib/voice/prewarm-audio-context";
 import { markVoice } from "@/lib/voice/latency-marks";
 import { prefetchVoiceChannelJoin } from "@/lib/voice/voice-admission-client";
 import { prewarmWebRtc } from "@/lib/voice/webrtc-prewarm";

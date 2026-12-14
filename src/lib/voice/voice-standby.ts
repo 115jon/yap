@@ -348,7 +348,7 @@ export function useVoiceStandbyActive(): boolean {
   return active;
 }
 
-export function useOccupiedVoiceStandby(input: {
+export function useOccupiedVoiceStandby(input?: {
   serverId: string | null;
   joinedChannelId: string | null;
   activeChannelId: string | null;
@@ -363,9 +363,9 @@ export function useOccupiedVoiceStandby(input: {
   >;
   user: User | null | undefined;
 }): void {
-  const userId = input.user?.id ?? "";
+  const userId = input?.user?.id ?? "";
   const occupiedIds: string[] = [];
-  if (input.serverId && input.serverId !== "@me" && userId) {
+  if (input?.serverId && input.serverId !== "@me" && userId) {
     for (const channel of input.channels) {
       if (
         channel.server_id !== input.serverId ||
@@ -390,7 +390,7 @@ export function useOccupiedVoiceStandby(input: {
   const latestRef = useRef({ input, standbyIds });
   const holdsRef = useRef(new Map<string, () => void>());
   const active = useVoiceStandbyActive();
-  const targetKey = `${active ? "on" : "off"}|${input.serverId ?? ""}|${userId}|${input.joinedChannelId ?? ""}|${standbyKey}`;
+  const targetKey = `${active ? "on" : "off"}|${input?.serverId ?? ""}|${userId}|${input?.joinedChannelId ?? ""}|${standbyKey}`;
 
   useEffect(() => {
     latestRef.current = { input, standbyIds };
@@ -399,7 +399,7 @@ export function useOccupiedVoiceStandby(input: {
   useEffect(() => {
     const holds = holdsRef.current;
     const current = latestRef.current.input;
-    const profile = current.user;
+    const profile = current?.user;
     const desired = new Set(latestRef.current.standbyIds);
     const releaseMissing = () => {
       for (const [channelId, release] of holds) {
@@ -410,7 +410,7 @@ export function useOccupiedVoiceStandby(input: {
     };
     if (
       !active ||
-      !current.serverId ||
+      !current?.serverId ||
       current.serverId === "@me" ||
       !profile?.id
     ) {

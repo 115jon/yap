@@ -6,6 +6,7 @@ import type {
 import type { StreamWatchersByStreamer } from "@/lib/stream-watchers";
 import { useStreamQualities } from "@/hooks/useEntitlement";
 import { isActivityType, useActivityStore } from "@/stores/useActivityStore";
+import { useOccupiedVoiceStandby } from "@/lib/voice/voice-standby";
 
 import {
   lazy,
@@ -88,6 +89,7 @@ interface VoiceChannelViewProps {
   channelId: string;
   channelName: string;
   serverId: string;
+  standby?: Parameters<typeof useOccupiedVoiceStandby>[0];
   onToggleTextChat: () => void;
   showTextChat: boolean;
   onMenuClick?: () => void;
@@ -111,6 +113,7 @@ export default function VoiceChannelView({
   channelId,
   channelName,
   serverId,
+  standby,
   onToggleTextChat,
   showTextChat,
   onMenuClick,
@@ -123,6 +126,7 @@ export default function VoiceChannelView({
   onOpenMessageUser,
   onBeforeJoin,
 }: VoiceChannelViewProps) {
+  useOccupiedVoiceStandby(standby);
   const {
     joined,
     isScreenSharing,

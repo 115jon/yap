@@ -13,7 +13,7 @@ import { isVoiceMemberReconnecting } from "@/lib/voice-presence";
 import {
   disposePrewarmedAudioContext,
   prewarmAudioContext,
-} from "@/lib/voice/audio-pipeline";
+} from "@/lib/voice/prewarm-audio-context";
 import { useStreamQualities } from "@/hooks/useEntitlement";
 import { useChatStore } from "@/stores/chat-store";
 import { useCallStore } from "@/stores/useCallStore";

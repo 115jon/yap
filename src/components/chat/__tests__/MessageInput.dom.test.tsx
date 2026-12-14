@@ -101,6 +101,32 @@ describe("composer box", () => {
     expect(attach.className).not.toContain("bg-rm-tint-1");
     expect(attach.className).toContain("size-12");
   });
+
+  it("observes composer width only while text can wrap", () => {
+    const observe = vi.fn();
+    const disconnect = vi.fn();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe = observe;
+        disconnect = disconnect;
+      },
+    );
+    try {
+      const { textarea, unmount } = renderComposer();
+      const container = textarea.parentElement;
+      expect(observe).not.toHaveBeenCalledWith(container);
+
+      type(textarea, "A draft");
+      expect(observe).toHaveBeenCalledWith(container);
+
+      type(textarea, "");
+      expect(disconnect).toHaveBeenCalled();
+      unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe("ComposerReadOnly", () => {

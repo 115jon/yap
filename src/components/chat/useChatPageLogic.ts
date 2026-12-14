@@ -5,7 +5,7 @@ import {
   getDesktopAuthHandoffToken,
   subscribeDesktopTokenChanges,
 } from "@/lib/desktop-auth";
-import { prewarmAudioContext } from "@/lib/voice/audio-pipeline";
+import { prewarmAudioContext } from "@/lib/voice/prewarm-audio-context";
 import type { StartupPlace } from "@/stores/chat-actions";
 import { useChatActions, useChatStore } from "@/stores/chat-store";
 import { useCallStore } from "@/stores/useCallStore";
