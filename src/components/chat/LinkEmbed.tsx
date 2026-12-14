@@ -55,6 +55,7 @@ import {
   EMBED_PORTRAIT_MAX_HEIGHT,
   type EmbedWidth,
   getDirectMediaBox,
+  getLinkEmbedVariant,
   getSpotifyEmbedUrl,
   getSpotifyPlayerHeight,
   getXSingleImageBoxStyle,
@@ -5005,14 +5006,7 @@ export const LinkEmbed = memo(
     // Mount the confirm on first use (not per embed up front), then keep it
     // so its close animation can run.
     const [modalMounted, setModalMounted] = useState(false);
-    const providerName = embed.provider?.name?.toLowerCase();
-    const isXEmbed =
-      providerName === "x" ||
-      providerName === "twitter" ||
-      embed.footer?.text?.toLowerCase() === "x" ||
-      /https?:\/\/(?:www\.)?(?:x|twitter|fxtwitter|fixupx)\.com\//i.test(
-        embed.url,
-      );
+    const variant = getLinkEmbedVariant(embed);
 
     const handleCancel = useCallback(() => {
       setShowModal(false);
@@ -5040,9 +5034,9 @@ export const LinkEmbed = memo(
     let embedContent: React.ReactNode;
 
     // Provider-specific routing
-    if (embed.unavailable) {
+    if (variant === "unavailable") {
       embedContent = <UnavailableSocialEmbed embed={embed} />;
-    } else if (embed.direct) {
+    } else if (variant === "direct") {
       embedContent = (
         <DirectMediaEmbed
           embed={embed}
@@ -5052,7 +5046,7 @@ export const LinkEmbed = memo(
           onMediaStop={onMediaStop}
         />
       );
-    } else if (providerName === "youtube" && embed.video?.url) {
+    } else if (variant === "youtube") {
       embedContent = (
         <YouTubeEmbed
           embed={embed}
@@ -5060,7 +5054,7 @@ export const LinkEmbed = memo(
           onMediaStop={onMediaStop}
         />
       );
-    } else if (providerName === "tiktok") {
+    } else if (variant === "tiktok") {
       embedContent = (
         <TikTokEmbed
           key={getTikTokHydrationSignature(embed)}
@@ -5071,9 +5065,9 @@ export const LinkEmbed = memo(
           onJumpToMessage={onJumpToMessage}
         />
       );
-    } else if (providerName === "spotify") {
+    } else if (variant === "spotify") {
       embedContent = <SpotifyEmbed embed={embed} />;
-    } else if (providerName === "instagram") {
+    } else if (variant === "instagram") {
       embedContent = (
         <InstagramEmbed
           embed={embed}
@@ -5083,7 +5077,7 @@ export const LinkEmbed = memo(
           onJumpToMessage={onJumpToMessage}
         />
       );
-    } else if (isXEmbed) {
+    } else if (variant === "x") {
       embedContent = (
         <XEmbed
           embed={embed}
@@ -5095,7 +5089,7 @@ export const LinkEmbed = memo(
       );
     } else {
       // Type-based routing
-      switch (embed.type) {
+      switch (variant) {
         case "video":
           embedContent = <VideoEmbed embed={embed} />;
           break;
@@ -5109,8 +5103,6 @@ export const LinkEmbed = memo(
           );
           break;
         case "link":
-        case "image":
-        default:
           embedContent = <LinkEmbed_ embed={embed} />;
           break;
       }

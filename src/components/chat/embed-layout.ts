@@ -1,4 +1,31 @@
 import type { CSSProperties } from "react";
+import type { EmbedInfo } from "@/lib/types";
+
+export function getLinkEmbedVariant(embed: EmbedInfo) {
+  if (embed.unavailable) return "unavailable";
+  if (embed.direct) return "direct";
+  const provider = embed.provider?.name?.toLowerCase();
+  if (provider === "youtube" && embed.video?.url) return "youtube";
+  if (
+    provider === "tiktok" ||
+    provider === "spotify" ||
+    provider === "instagram"
+  ) {
+    return provider;
+  }
+  if (
+    provider === "x" ||
+    provider === "twitter" ||
+    embed.footer?.text?.toLowerCase() === "x" ||
+    /https?:\/\/(?:www\.)?(?:x|twitter|fxtwitter|fixupx)\.com\//i.test(
+      embed.url,
+    )
+  ) {
+    return "x";
+  }
+  if (embed.type === "video" || embed.type === "rich") return embed.type;
+  return "link";
+}
 
 /** Shared sizing and URL helpers for LinkEmbed (kept out of the component
  * module so it only exports components). */

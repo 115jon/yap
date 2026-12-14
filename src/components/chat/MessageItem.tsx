@@ -64,7 +64,7 @@ import { MessageReactionSubmenu } from "./MessageReactionSubmenu";
 import { Icon } from "@/components/ui/icon";
 import { ImageGrid } from "./ImageGrid";
 import { GifFavoriteButton } from "./GifFavoriteButton";
-import { LinkEmbed } from "./LinkEmbed";
+import { LazyLinkEmbed } from "./LazyLinkEmbed";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import MessageShareModal from "./MessageShareModal";
 import ReactionDetailsModal from "./ReactionDetailsModal";
@@ -1545,7 +1545,7 @@ const MessageItem = memo(
             {!editing &&
               message.embeds?.map((embed, i) => (
                 <div key={i} data-embed-url={embed.url}>
-                  <LinkEmbed
+                  <LazyLinkEmbed
                     embed={embed}
                     messageId={message.id}
                     onJumpToMessage={onJump}
