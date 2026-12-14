@@ -6,6 +6,7 @@ import { ConnectionOverlay } from "@/components/chat/ConnectionOverlay";
 import { ImageViewerModal } from "@/components/chat/ImageViewerModal";
 import { PendingDeletionGate } from "@/components/chat/PendingDeletionGate";
 import { SettingsHost } from "@/components/chat/SettingsHost";
+import ThemePreferenceBootstrap from "@/components/ThemePreferenceBootstrap";
 import { setStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
 import { useAuthCodeExchangePending } from "@/lib/auth-code-exchange";
 import { useAuth } from "@kova/react";
@@ -38,6 +39,7 @@ export function ChatLayout({ userId }: { userId: string }) {
   return (
     // An account waiting for deletion gets the restore screen instead.
     <PendingDeletionGate>
+      <ThemePreferenceBootstrap />
       <ChatGateway authenticatedUserId={userId} />
       {/* The app is inert while the cold-load screen covers it. */}
       <ConnectionOverlay>
