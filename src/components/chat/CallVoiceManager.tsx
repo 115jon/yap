@@ -16,7 +16,8 @@ import { useVoiceChannel } from "@/hooks/useVoiceChannel";
 import { useChatStore } from "@/stores/chat-store";
 import { useCallStore } from "@/stores/useCallStore";
 import { useCallVoiceStore } from "@/stores/useCallVoiceStore";
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
+import { consumeCallVideoJoin, getCallVideoJoin } from "./call-video-join";
 
 /**
  * Top-level component — mount once in ChatPageClient.
@@ -27,6 +28,7 @@ export function CallVoiceManager() {
   const voiceRoomId = useCallStore((s) => s.voiceRoomId);
   const channelId = useCallStore((s) => s.channelId);
   const hasJoinedSFU = useCallStore((s) => s.hasJoinedSFU);
+  const callKey = useCallStore((s) => s.callId ?? s.startedAt);
   // Reset store when call ends
   useEffect(() => {
     if (status !== "active") {
@@ -37,7 +39,13 @@ export function CallVoiceManager() {
   if (status !== "active" || !hasJoinedSFU || !voiceRoomId || !channelId)
     return null;
 
-  return <ActiveCallSession voiceRoomId={voiceRoomId} channelId={channelId} />;
+  return (
+    <ActiveCallSession
+      key={`${channelId}:${voiceRoomId}:${callKey}`}
+      voiceRoomId={voiceRoomId}
+      channelId={channelId}
+    />
+  );
 }
 
 /**
@@ -52,6 +60,7 @@ function ActiveCallSession({
   channelId: string;
 }) {
   const localUserId = useChatStore((s) => s.user?.id);
+  const [videoJoin] = useState(getCallVideoJoin);
 
   const voice = useVoiceChannel({
     channelId,
@@ -70,6 +79,51 @@ function ActiveCallSession({
       call.endCall("disconnected");
     },
   });
+  const {
+    cameraReady,
+    isCameraActive,
+    joined,
+    roomSlug,
+    sfu,
+    toggleCamera,
+    voiceSessionId,
+  } = voice;
+  const videoJoinClient = useRef<typeof sfu>(null);
+  const videoJoinSessionId = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!videoJoin) return;
+    if (
+      (videoJoinClient.current && sfu !== videoJoinClient.current) ||
+      (videoJoinSessionId.current &&
+        voiceSessionId !== videoJoinSessionId.current)
+    ) {
+      videoJoin.cancel();
+      return;
+    }
+    videoJoinClient.current ??= sfu;
+    videoJoinSessionId.current ??= voiceSessionId;
+    if (
+      joined &&
+      voiceSessionId &&
+      roomSlug === voiceRoomId &&
+      cameraReady &&
+      consumeCallVideoJoin(videoJoin) &&
+      !isCameraActive
+    ) {
+      void toggleCamera();
+    }
+  }, [
+    videoJoin,
+    cameraReady,
+    isCameraActive,
+    joined,
+    roomSlug,
+    sfu,
+    toggleCamera,
+    voiceSessionId,
+    voiceRoomId,
+  ]);
 
   // Sync frequently-changing voice state → useCallVoiceStore
   useEffect(() => {

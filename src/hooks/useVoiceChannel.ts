@@ -818,6 +818,7 @@ export function useVoiceChannel({
   // cleared by the teardown's releaseClient step; sfuRef is used for all
   // imperative calls.
   const [sfuInstance, setSfuInstance] = useState<SFUClient | null>(null);
+  const [cameraReadyFor, setCameraReadyFor] = useState<SFUClient | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const publishedAudioProcessorRef = useRef<LocalAudioProcessorHandle | null>(
     null,
@@ -3413,6 +3414,7 @@ export function useVoiceChannel({
 
     void swapDevices().finally(() => {
       run.done = true;
+      if (isCall && isCurrent()) setCameraReadyFor(session);
     });
     // No cleanup: the next run cancels this one (unless it is the first
     // capture asking for the same thing), and the teardown releases what
@@ -3434,6 +3436,7 @@ export function useVoiceChannel({
     hasMicrophone,
     captureRetryNonce,
     sfuInstance,
+    isCall,
     setDevice,
     stopCameraBackgroundEffect,
     localMediaOwner,
@@ -4637,6 +4640,7 @@ export function useVoiceChannel({
     toggleMic,
     toggleDeafen,
     toggleCamera,
+    cameraReady: sfuInstance !== null && cameraReadyFor === sfuInstance,
     toggleScreenShare,
     onToggleStreamAudio,
     togglePreviewHidden,
