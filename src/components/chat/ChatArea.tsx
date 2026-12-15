@@ -60,16 +60,14 @@ const DMCallRegion = lazy(() =>
   import("./DMCallRegion").then((module) => ({ default: module.DMCallRegion })),
 );
 
-function DMCallRegionHost({ channelId }: { channelId: string }) {
+export function DMCallRegionHost({ channelId }: { channelId: string }) {
   const occupied = useChatStore(
     (s) => !!s.voiceChannelStates[channelId]?.length,
   );
-  const ringing = useCallStore(
-    (s) =>
-      s.channelId === channelId &&
-      (s.status === "ringing_incoming" || s.status === "ringing_outgoing"),
+  const hasCall = useCallStore(
+    (s) => s.channelId === channelId && s.status !== "idle",
   );
-  if (!occupied && !ringing) return null;
+  if (!occupied && !hasCall) return null;
 
   return (
     <Suspense fallback={null}>

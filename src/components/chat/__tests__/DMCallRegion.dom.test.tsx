@@ -169,6 +169,7 @@ vi.mock("@/lib/voice-presence", () => ({
 }));
 
 import { DMCallRegion } from "@/components/chat/DMCallRegion";
+import { DMCallRegionHost } from "@/components/chat/ChatArea";
 
 describe("DMCallRegion preview actions", () => {
   beforeEach(() => {
@@ -213,7 +214,7 @@ describe("DMCallRegion video joins", () => {
     });
   }
 
-  function renderCall() {
+  function renderCall(Region = DMCallRegion) {
     const loaded = Promise.withResolvers<void>();
     const Manager = lazy(async () => {
       await loaded.promise;
@@ -224,7 +225,7 @@ describe("DMCallRegion video joins", () => {
       const active = useCallStore((s) => s.status === "active");
       return (
         <TooltipProvider>
-          {showRegion && <DMCallRegion channelId={channelId} />}
+          {showRegion && <Region channelId={channelId} />}
           <Suspense fallback={null}>{active && <Manager />}</Suspense>
         </TooltipProvider>
       );
@@ -235,6 +236,7 @@ describe("DMCallRegion video joins", () => {
   beforeEach(() => {
     useCallStore.getState().reset();
     useCallVoiceStore.getState().reset();
+    mocks.chatState.voiceChannelStates[channelId] = [{ user_id: "user-1" }];
     Object.assign(mocks.voice, {
       joined: false,
       voiceSessionId: null,
@@ -243,6 +245,25 @@ describe("DMCallRegion video joins", () => {
     });
     mocks.voice.toggleCamera.mockClear();
     ring("first-call");
+  });
+
+  it("starts video through the call host before the voice roster arrives", async () => {
+    mocks.chatState.voiceChannelStates[channelId] = [];
+    const { loaded } = renderCall(DMCallRegionHost);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Join with video" }),
+    );
+    act(() => useCallStore.getState().acceptCall());
+    Object.assign(mocks.voice, {
+      joined: true,
+      voiceSessionId: "first-session",
+      cameraReady: true,
+      connectionState: "connected",
+    });
+    await act(async () => loaded.resolve());
+
+    await waitFor(() => expect(useCallVoiceStore.getState().joined).toBe(true));
+    expect(mocks.voice.toggleCamera).toHaveBeenCalledOnce();
   });
 
   it("does not start video on a later voice-only call when the first join was cancelled during loading", async () => {
