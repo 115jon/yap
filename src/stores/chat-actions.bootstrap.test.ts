@@ -6,6 +6,7 @@ import { readBootstrapPayload } from "@/lib/bootstrap-payload";
 vi.mock("@/lib/desktop-auth", () => ({
   getDesktopAuthHandoffToken: vi.fn(() => null),
   getStoredKovaAuthSessionToken: vi.fn(() => "test-token"),
+  subscribeDesktopTokenChanges: vi.fn(() => () => undefined),
   waitForDesktopToken: vi.fn(async () => "test-token"),
 }));
 
@@ -233,10 +234,10 @@ describe("bootstrapChat from /api/bootstrap", () => {
     };
     const bootstrap = actions.bootstrapChat(options);
 
-    expect(actions.getVerifiedBootstrapSignal("user-1")).toBeUndefined();
+    expect(actions.getVerifiedBootstrapSession("user-1")).toBeUndefined();
     response.resolve(json(bootBody()));
     await bootstrap;
-    const verified = actions.getVerifiedBootstrapSignal("user-1");
+    const verified = actions.getVerifiedBootstrapSession("user-1")?.signal;
     expect(verified?.aborted).toBe(false);
 
     const staleResponse = Promise.withResolvers<Response>();
@@ -245,7 +246,7 @@ describe("bootstrapChat from /api/bootstrap", () => {
     actions.resetReadStateTracking("user-2");
     staleResponse.resolve(json(bootBody()));
     await staleBootstrap;
-    expect(actions.getVerifiedBootstrapSignal("user-1")).toBeUndefined();
+    expect(actions.getVerifiedBootstrapSession("user-1")).toBeUndefined();
     expect(verified?.aborted).toBe(true);
   });
 
@@ -267,7 +268,9 @@ describe("bootstrapChat from /api/bootstrap", () => {
     await Promise.all([first, second]);
 
     expect(paths().filter((path) => path === "/api/bootstrap")).toHaveLength(2);
-    expect(actions.getVerifiedBootstrapSignal("user-1")?.aborted).toBe(false);
+    expect(actions.getVerifiedBootstrapSession("user-1")?.signal.aborted).toBe(
+      false,
+    );
   });
 
   it("seeds every store from one request and calls none of the endpoints it replaces", async () => {

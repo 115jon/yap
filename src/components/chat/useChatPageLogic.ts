@@ -178,7 +178,7 @@ export function useChatPageLogic() {
   const navigate = useNavigate();
   const {
     bootstrapChat,
-    getVerifiedBootstrapSignal,
+    getVerifiedBootstrapSession,
     loadChannels,
     loadMembers,
     subscribeChannel,
@@ -752,7 +752,7 @@ export function useChatPageLogic() {
     shouldSyncTheme:
       dmChannelsLoaded &&
       !!themeUserId &&
-      !!getVerifiedBootstrapSignal(themeUserId),
+      !!getVerifiedBootstrapSession(themeUserId),
     setProfileUser,
   };
 }

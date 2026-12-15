@@ -20,12 +20,16 @@ type AppearanceThemeHookOptions = {
   enableBootstrap?: boolean;
 };
 
+function verifiedSession(userId: string) {
+  return useChatStore.getState().actions.getVerifiedBootstrapSession(userId);
+}
+
 export function useAppearanceTheme(options?: AppearanceThemeHookOptions) {
   const user = useChatStore((s) => s.user);
   const userId = user?.id;
   const dispatch = useChatStore((s) => s.dispatch);
   const { theme, setTheme } = useTheme();
-  const seededSyncRef = useRef(false);
+  const seededSyncRef = useRef<AbortSignal | null>(null);
   const enableBootstrap = options?.enableBootstrap ?? false;
 
   const preferences = useMemo<ThemePreferences>(
@@ -34,9 +38,9 @@ export function useAppearanceTheme(options?: AppearanceThemeHookOptions) {
   );
 
   useEffect(() => {
-    if (!enableBootstrap) return;
-    if (!theme) return;
-    if (!user?.id) return;
+    if (!enableBootstrap || !theme || !userId) return;
+    const verified = verifiedSession(userId);
+    if (!verified) return;
 
     if (shouldApplySyncedTheme(theme, preferences)) {
       setTheme(preferences.themePreference);
@@ -44,29 +48,34 @@ export function useAppearanceTheme(options?: AppearanceThemeHookOptions) {
     }
 
     const seedTheme = getThemePreferenceSeed(preferences, theme);
-    if (!seededSyncRef.current && seedTheme) {
-      seededSyncRef.current = true;
-      void apiPatch("/api/update-profile", {
-        themePreference: seedTheme,
-        themeSyncEnabled: true,
-      })
+    if (seededSyncRef.current !== verified.signal && seedTheme) {
+      seededSyncRef.current = verified.signal;
+      void apiPatch(
+        "/api/update-profile",
+        { themePreference: seedTheme, themeSyncEnabled: true },
+        { signal: verified.signal, boundSessionToken: verified.token },
+      )
         .then(() => {
+          if (verifiedSession(userId) !== verified) return;
           dispatch({
             type: "UPDATE_MEMBER_PROFILE",
-            userId: user.id,
+            userId,
             theme_preference: seedTheme,
             theme_sync_enabled: true,
           });
         })
         .catch(() => {
-          seededSyncRef.current = false;
+          if (seededSyncRef.current === verified.signal)
+            seededSyncRef.current = null;
         });
     }
-  }, [dispatch, enableBootstrap, preferences, setTheme, theme, user?.id]);
+  }, [dispatch, enableBootstrap, preferences, setTheme, theme, userId]);
 
   const persistAppearance = useCallback(
     async (nextTheme: AppTheme | null, syncEnabled: boolean) => {
       if (!userId) return;
+      const verified = verifiedSession(userId);
+      if (!verified) return;
 
       dispatch({
         type: "UPDATE_MEMBER_PROFILE",
@@ -75,13 +84,16 @@ export function useAppearanceTheme(options?: AppearanceThemeHookOptions) {
         theme_sync_enabled: syncEnabled,
       });
 
+      if (verifiedSession(userId) !== verified) return;
       try {
-        await apiPatch("/api/update-profile", {
-          themePreference: nextTheme,
-          themeSyncEnabled: syncEnabled,
-        });
+        await apiPatch(
+          "/api/update-profile",
+          { themePreference: nextTheme, themeSyncEnabled: syncEnabled },
+          { signal: verified.signal, boundSessionToken: verified.token },
+        );
       } catch {
-        void useChatStore.getState().actions.loadCurrentUser();
+        if (verifiedSession(userId) === verified)
+          void useChatStore.getState().actions.loadCurrentUser();
       }
     },
     [dispatch, userId],

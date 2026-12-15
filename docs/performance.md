@@ -21,8 +21,8 @@ scripts then hydrate it. What differs per page is the chunks it asks for.
 | `/chat`, on demand              | Link embeds when a message has one, the voice stack when a call or voice surface opens, settings, the profile editor, and the shop tab                                        | Opened by the person, not on the first screen                                                          |
 | Any page, after the first idle  | The Toaster (`sonner` and the card). On `/chat` it mounts as soon as the chat store loads                                                                                     | No public page raises a toast; the signed-in app does, at once                                         |
 
-The chat layout applies the signed-in user's synced theme. The shared theme provider
-handles the local or system theme on public pages.
+The shared theme provider applies the local or system theme on first paint. Chat applies
+the synced theme after bootstrap verifies the signed-in profile.
 
 - **`chat-store-loaded`** (`src/stores/chat-store-loaded.ts`): the chat store flips this flag
   when it loads so the Toaster can mount immediately on chat.

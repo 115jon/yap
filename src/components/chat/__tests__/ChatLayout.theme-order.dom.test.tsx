@@ -1,99 +1,272 @@
 // @vitest-environment jsdom
 
-import { act, render, screen, waitFor } from "@testing-library/react";
-import { useEffect, type ReactNode } from "react";
-import { useTheme } from "next-themes";
-import { beforeEach, expect, it, vi } from "vitest";
-import ThemePreferenceBootstrap from "@/components/ThemePreferenceBootstrap";
-import { ChatLayout } from "../ChatLayout";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({
-  bootstrap: vi.fn(),
-  patch: vi.fn().mockResolvedValue(undefined),
-  setTheme: vi.fn(),
-  getVerifiedBootstrapSignal:
-    vi.fn<(userId: string) => AbortSignal | undefined>(),
-  state: {
-    user: { id: "retained-user", theme_sync_enabled: true },
-    dispatch: vi.fn(),
-  },
-}));
+import { resetAppJwtForTests } from "@/lib/app-jwt";
+import { resetAppSessionRecoveryForTests } from "@/lib/app-session-recovery";
+import { setDesktopAuthSession } from "@/lib/desktop-auth";
+import { useChatStore } from "@/stores/chat-store";
+import { useAppearanceTheme } from "../useAppearanceTheme";
 
-vi.mock("@/lib/api-client", () => ({ apiPatch: mocks.patch }));
-vi.mock("@/stores/chat-store", () => ({
-  useChatStore: Object.assign(
-    (select: (state: typeof mocks.state) => unknown) => select(mocks.state),
-    {
-      getState: () => ({
-        actions: {
-          getVerifiedBootstrapSignal: mocks.getVerifiedBootstrapSignal,
-        },
-      }),
-    },
-  ),
-}));
+const { setTheme } = vi.hoisted(() => ({ setTheme: vi.fn() }));
+
 vi.mock("next-themes", () => ({
-  useTheme: () => ({ theme: "dark", setTheme: mocks.setTheme }),
+  useTheme: () => ({ theme: "dark", setTheme }),
 }));
-vi.mock("@/components/chat/ChatPageClient", () => ({
-  default: function ChatPage() {
-    const { theme } = useTheme();
-    useEffect(() => {
-      void mocks.bootstrap();
-    }, []);
-    return <div data-testid="chat" data-theme={theme} />;
+vi.mock("@/lib/kova-auth-config", () => ({
+  KOVA_AUTH_PUBLISHABLE_KEY: "pk_theme",
+  getKovaAuthUrl: () => "",
+}));
+vi.mock("@/lib/platform", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/platform")>()),
+  apiUrl: (path: string) => path,
+}));
+
+const tokenKey = "kova-auth:pk_theme:session-token";
+const oldUser = { id: "old-user", username: "old", theme_sync_enabled: true };
+
+function bootstrapBody(userId: string) {
+  return {
+    me: { id: userId, username: userId, theme_sync_enabled: 1 },
+    servers: [],
+    readStates: { read_states: [], last_messages: [] },
+    dms: [],
+    friends: [],
+    notifySettings: { settings: [] },
+    channelsByServer: {},
+  };
+}
+
+let bootstrapResponse: Promise<Response>;
+let oldPatchResponse: Promise<Response> | undefined;
+let jwtResponse: Promise<Response> | undefined;
+const fetchMock = vi.fn(
+  async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url === "/api/bootstrap") return bootstrapResponse;
+    if (url === "/api/pub/apps/pk_theme/token" && jwtResponse)
+      return jwtResponse;
+    if (url === "/api/update-profile") {
+      if (
+        new Headers(init?.headers).get("Authorization") ===
+          "Bearer old-token" &&
+        oldPatchResponse
+      )
+        return oldPatchResponse;
+      return Response.json({ ok: true });
+    }
+    throw new Error("Unexpected request " + url);
   },
-}));
-vi.mock("@/components/chat/ChatGateway", () => ({ ChatGateway: () => null }));
-vi.mock("@/components/chat/PendingDeletionGate", () => ({
-  PendingDeletionGate: ({ children }: { children: ReactNode }) => children,
-}));
-vi.mock("@/components/chat/ConnectionOverlay", () => ({
-  ConnectionOverlay: ({ children }: { children: ReactNode }) => children,
-}));
-vi.mock("@/components/chat/ConnectionReturn", () => ({
-  ConnectionReturn: () => null,
-}));
-vi.mock("@/components/chat/ImageViewerModal", () => ({
-  ImageViewerModal: () => null,
-}));
-vi.mock("@/components/chat/SettingsHost", () => ({ SettingsHost: () => null }));
-vi.mock("@/components/CommandMenu", () => ({ default: () => null }));
+);
+
+function patchRequests() {
+  return fetchMock.mock.calls
+    .filter(([input]) => String(input) === "/api/update-profile")
+    .map(([, init]) => ({
+      bearer: new Headers(init?.headers).get("Authorization"),
+      body: JSON.parse(String(init?.body)),
+    }));
+}
+
+function bootstrap(userId = oldUser.id) {
+  return useChatStore.getState().actions.bootstrapChat({
+    expectedUserId: userId,
+    includeNotifications: false,
+    startup: { serverId: null, channelId: null },
+  });
+}
+
+function signInFromOtherTab() {
+  const receivingTab = window.sessionStorage;
+  // Simulate a distinct tab's sessionStorage while sharing the same localStorage.
+  const entries = new Map<string, string>();
+  const signingInTab: Storage = {
+    getItem: (key) => entries.get(key) ?? null,
+    setItem: (key, value) => {
+      entries.set(key, value);
+    },
+    removeItem: (key) => {
+      entries.delete(key);
+    },
+    clear: () => entries.clear(),
+    key: (index) => [...entries.keys()][index] ?? null,
+    get length() {
+      return entries.size;
+    },
+  };
+  const oldValue = localStorage.getItem(tokenKey);
+  vi.stubGlobal("sessionStorage", signingInTab);
+  localStorage.setItem(tokenKey, "new-token");
+  vi.stubGlobal("sessionStorage", receivingTab);
+
+  return () =>
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: tokenKey,
+        oldValue,
+        newValue: "new-token",
+        storageArea: localStorage,
+      }),
+    );
+}
 
 beforeEach(() => {
-  vi.clearAllMocks();
-  mocks.state.user = { id: "retained-user", theme_sync_enabled: true };
-  mocks.getVerifiedBootstrapSignal.mockReturnValue(undefined);
+  localStorage.clear();
+  sessionStorage.clear();
+  fetchMock.mockClear();
+  oldPatchResponse = undefined;
+  jwtResponse = undefined;
+  resetAppJwtForTests();
+  setTheme.mockClear();
+  vi.stubGlobal("fetch", fetchMock);
+  localStorage.setItem(tokenKey, "old-token");
+  useChatStore.getState().actions.resetReadStateTracking(null);
+  useChatStore.setState({ user: oldUser });
+  bootstrapResponse = Promise.resolve(Response.json(bootstrapBody(oldUser.id)));
 });
 
-it("keeps the local theme while bootstrap verifies the user before a seed PATCH", async () => {
-  const bootstrap = Promise.withResolvers<void>();
-  mocks.bootstrap.mockReturnValue(bootstrap.promise);
-  render(<ChatLayout userId="current-user" />);
-
-  expect(mocks.bootstrap).toHaveBeenCalledOnce();
-  expect(screen.getByTestId("chat")).toHaveAttribute("data-theme", "dark");
-  expect(mocks.patch).not.toHaveBeenCalled();
-  expect(mocks.setTheme).not.toHaveBeenCalled();
-  await act(async () => bootstrap.resolve());
-  expect(mocks.patch).not.toHaveBeenCalled();
+afterEach(() => {
+  useChatStore.getState().actions.resetReadStateTracking(null);
+  resetAppSessionRecoveryForTests();
+  vi.unstubAllGlobals();
 });
 
-it("seeds the theme only for the profile verified by bootstrap", async () => {
-  const controller = new AbortController();
-  mocks.getVerifiedBootstrapSignal.mockImplementation((userId) =>
-    userId === "current-user" ? controller.signal : undefined,
-  );
-  const { rerender } = render(<ThemePreferenceBootstrap />);
-  expect(mocks.patch).not.toHaveBeenCalled();
-
-  mocks.state.user = { id: "current-user", theme_sync_enabled: true };
-  rerender(<ThemePreferenceBootstrap />);
+it("keeps the local theme until chat bootstrap verifies the current profile", async () => {
+  const response = Promise.withResolvers<Response>();
+  bootstrapResponse = response.promise;
+  const bootstrapping = bootstrap();
   await waitFor(() =>
-    expect(mocks.patch).toHaveBeenCalledWith(
-      "/api/update-profile",
-      { themePreference: "dark", themeSyncEnabled: true },
-      { signal: controller.signal },
-    ),
+    expect(
+      fetchMock.mock.calls.some(([input]) => input === "/api/bootstrap"),
+    ).toBe(true),
   );
+
+  const { result } = renderHook(() =>
+    useAppearanceTheme({ enableBootstrap: true }),
+  );
+  try {
+    await act(async () => {});
+    expect(result.current.theme).toBe("dark");
+    expect(setTheme).not.toHaveBeenCalled();
+    expect(patchRequests()).toEqual([]);
+  } finally {
+    await act(async () => {
+      response.resolve(Response.json(bootstrapBody(oldUser.id)));
+      await bootstrapping;
+    });
+  }
+  expect(patchRequests()).toEqual([
+    {
+      bearer: "Bearer old-token",
+      body: { themePreference: "dark", themeSyncEnabled: true },
+    },
+  ]);
+});
+
+it("never sends the previous profile's theme PATCH after another tab changes accounts", async () => {
+  await bootstrap();
+  const actions = useChatStore.getState().actions;
+  const oldProof = actions.getVerifiedBootstrapSession(oldUser.id)?.signal;
+  expect(oldProof).toBeDefined();
+
+  const { result } = renderHook(() => useAppearanceTheme());
+  let deliverStorageEvents: (() => void) | undefined;
+  const stop = useChatStore.subscribe((state) => {
+    if (state.user?.theme_preference !== "light" || deliverStorageEvents)
+      return;
+    // Switch after the theme hook checks its identity, during the optimistic update.
+    deliverStorageEvents = signInFromOtherTab();
+  });
+  try {
+    await act(async () => result.current.setAppearanceTheme("light"));
+    expect(deliverStorageEvents).toBeDefined();
+    expect(useChatStore.getState().user?.id).toBe(oldUser.id);
+    expect(patchRequests()).toEqual([]);
+    expect(actions.getVerifiedBootstrapSession(oldUser.id)).toBeUndefined();
+    expect(oldProof?.aborted).toBe(true);
+
+    bootstrapResponse = Promise.resolve(
+      Response.json(bootstrapBody("new-user")),
+    );
+    await act(async () => bootstrap("new-user"));
+    await act(async () => result.current.setAppearanceTheme("dark"));
+    expect(patchRequests()).toEqual([
+      {
+        bearer: "Bearer new-token",
+        body: { themePreference: "dark", themeSyncEnabled: true },
+      },
+    ]);
+  } finally {
+    stop();
+    await act(async () => deliverStorageEvents?.());
+  }
+});
+
+it("aborts the bootstrap proof synchronously on a same-tab token change", async () => {
+  await bootstrap();
+  const actions = useChatStore.getState().actions;
+  const proof = actions.getVerifiedBootstrapSession(oldUser.id)?.signal;
+  expect(proof?.aborted).toBe(false);
+
+  setDesktopAuthSession("new-token");
+  expect(proof?.aborted).toBe(true);
+  expect(actions.getVerifiedBootstrapSession(oldUser.id)).toBeUndefined();
+});
+
+it("does not retry a rejected theme PATCH under a replacement token", async () => {
+  await bootstrap();
+  const response = Promise.withResolvers<Response>();
+  oldPatchResponse = response.promise;
+  const { result } = renderHook(() => useAppearanceTheme());
+  let pending: Promise<void> | undefined;
+  act(() => {
+    pending = result.current.setAppearanceTheme("light");
+  });
+  await waitFor(() => expect(patchRequests()).toHaveLength(1));
+
+  const deliver = signInFromOtherTab();
+  try {
+    await act(async () => {
+      response.resolve(
+        Response.json({ error: "Unauthorized" }, { status: 401 }),
+      );
+      await pending;
+    });
+    expect(patchRequests().map((request) => request.bearer)).toEqual([
+      "Bearer old-token",
+    ]);
+  } finally {
+    await act(async () => deliver());
+  }
+});
+
+it("drops the theme PATCH if the stored token changes during the bearer exchange", async () => {
+  await bootstrap();
+  localStorage.setItem("yap:kova-jwt", "1");
+  const response = Promise.withResolvers<Response>();
+  jwtResponse = response.promise;
+  const { result } = renderHook(() => useAppearanceTheme());
+  let pending: Promise<void> | undefined;
+  act(() => {
+    pending = result.current.setAppearanceTheme("light");
+  });
+  await waitFor(() =>
+    expect(
+      fetchMock.mock.calls.some(
+        ([input]) => input === "/api/pub/apps/pk_theme/token",
+      ),
+    ).toBe(true),
+  );
+
+  const deliver = signInFromOtherTab();
+  try {
+    await act(async () => {
+      response.resolve(Response.json({ token: "old-jwt", expires_in: 300 }));
+      await pending;
+    });
+    expect(patchRequests()).toEqual([]);
+  } finally {
+    await act(async () => deliver());
+  }
 });

@@ -1,6 +1,10 @@
 import { useSyncExternalStore } from "react";
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from "@/lib/api-client";
 import { getAppSessionState } from "@/lib/app-session-recovery";
+import {
+  getStoredKovaAuthSessionToken,
+  subscribeDesktopTokenChanges,
+} from "@/lib/desktop-auth";
 import { parseMediaContentFilter } from "@/lib/media-content-filter";
 import { parseUserBadges } from "@/lib/badges";
 import { parsePublicConnections } from "@/lib/connections";
@@ -82,6 +86,12 @@ export interface BootstrapChatOptions {
    * place, and load endpoint by endpoint only if that fails.
    */
   startup?: StartupPlace;
+}
+
+interface VerifiedBootstrapSession {
+  readonly userId: string;
+  readonly token: string;
+  readonly signal: AbortSignal;
 }
 
 export interface ChatRestActions extends NotificationSettingsActions {
@@ -183,7 +193,9 @@ export interface ChatRestActions extends NotificationSettingsActions {
   openDm: (targetUserId: string) => Promise<string | null>;
   loadNotifications: () => Promise<void>;
   bootstrapChat: (options?: BootstrapChatOptions) => Promise<void>;
-  getVerifiedBootstrapSignal: (userId: string) => AbortSignal | undefined;
+  getVerifiedBootstrapSession: (
+    userId: string,
+  ) => VerifiedBootstrapSession | undefined;
   markNotificationsRead: (ids?: string[]) => Promise<void>;
   clearNotifications: () => Promise<void>;
   reorderChannels: (
@@ -380,15 +392,25 @@ export function createChatActions(
   const unreadBarriers = new Set<string>();
   let readStateOwnerId: string | null = null;
   let readStateGeneration = 0;
-  let verifiedBootstrap: AbortController | undefined;
+  let verifiedBootstrap:
+    | (VerifiedBootstrapSession & { abort: () => void })
+    | undefined;
+  let stopWatchingBootstrapToken: (() => void) | undefined;
   const messageRequestGenerations = new Map<string, number>();
+
+  const clearVerifiedBootstrap = () => {
+    const previous = verifiedBootstrap;
+    verifiedBootstrap = undefined;
+    stopWatchingBootstrapToken?.();
+    stopWatchingBootstrapToken = undefined;
+    previous?.abort();
+  };
 
   const resetReadStateTracking = (userId: string | null) => {
     if (readStateOwnerId === userId) return;
     readStateOwnerId = userId;
     readStateGeneration++;
-    verifiedBootstrap?.abort();
-    verifiedBootstrap = undefined;
+    clearVerifiedBootstrap();
     lastMarkedReadAtByChannel.clear();
     readStateWrites.clear();
     readStateMutations.clear();
@@ -926,7 +948,7 @@ export function createChatActions(
   const loadCurrentUserFrom = async (
     read: () => Promise<MeProfile>,
     expectedUserId?: string,
-    verifyBootstrap = false,
+    getBootstrapToken?: () => string | undefined,
   ) => {
     const loadGeneration = readStateGeneration;
     const userIdAtStart = expectedUserId ?? get().user?.id ?? null;
@@ -1023,8 +1045,21 @@ export function createChatActions(
         },
         profile.id,
       );
-      if (verifyBootstrap && generation === readStateGeneration) {
-        verifiedBootstrap ??= new AbortController();
+      const token = getBootstrapToken?.();
+      if (
+        token &&
+        generation === readStateGeneration &&
+        (verifiedBootstrap?.token !== token ||
+          verifiedBootstrap.userId !== profile.id)
+      ) {
+        clearVerifiedBootstrap();
+        const controller = new AbortController();
+        verifiedBootstrap = {
+          userId: profile.id,
+          token,
+          signal: controller.signal,
+          abort: () => controller.abort(),
+        };
       }
       return true;
     } catch {
@@ -1032,12 +1067,25 @@ export function createChatActions(
     }
   };
 
-  const loadCurrentUser = (expectedUserId?: string, verifyBootstrap = false) =>
-    loadCurrentUserFrom(
-      () => withAuthRequiredRetry(() => apiGet<MeProfile>("/api/users/me")),
+  const loadCurrentUser = (
+    expectedUserId?: string,
+    verifyBootstrap = false,
+  ) => {
+    let bootstrapToken: string | undefined;
+    const onAuthenticatedResponse = verifyBootstrap
+      ? (token: string) => {
+          bootstrapToken = token;
+        }
+      : undefined;
+    return loadCurrentUserFrom(
+      () =>
+        withAuthRequiredRetry(() =>
+          apiGet<MeProfile>("/api/users/me", { onAuthenticatedResponse }),
+        ),
       expectedUserId,
-      verifyBootstrap,
+      verifyBootstrap ? () => bootstrapToken : undefined,
     );
+  };
 
   const loadReadStatesFrom = async (read: () => Promise<ReadStatesBody>) => {
     const loadGeneration = readStateGeneration;
@@ -1446,10 +1494,15 @@ export function createChatActions(
         : (get().messagesByChannelId[startup.channelId] ?? []);
 
     let boot: BootstrapPayload | undefined;
+    let bootstrapToken: string | undefined;
     try {
       boot = readBootstrapPayload(
         await withAuthRequiredRetry(() =>
-          apiGet<unknown>(`/api/bootstrap${query ? `?${query}` : ""}`),
+          apiGet<unknown>(`/api/bootstrap${query ? `?${query}` : ""}`, {
+            onAuthenticatedResponse: (token) => {
+              bootstrapToken = token;
+            },
+          }),
         ),
       );
     } catch (error) {
@@ -1492,7 +1545,7 @@ export function createChatActions(
         await loadCurrentUserFrom(
           from(payload.me as unknown as MeProfile),
           options.expectedUserId,
-          true,
+          () => bootstrapToken,
         );
 
         // The trees, members and page go in before the servers: the servers
@@ -1734,12 +1787,20 @@ export function createChatActions(
     openDm,
     loadNotifications,
     bootstrapChat,
-    getVerifiedBootstrapSignal: (userId) =>
-      userId === readStateOwnerId &&
-      userId === get().user?.id &&
-      getAppSessionState() === "active"
-        ? verifiedBootstrap?.signal
-        : undefined,
+    getVerifiedBootstrapSession: (userId) => {
+      const verified = verifiedBootstrap;
+      if (verified?.userId !== userId || userId !== get().user?.id) return;
+      if (getStoredKovaAuthSessionToken() !== verified.token) {
+        clearVerifiedBootstrap();
+        return;
+      }
+      if (getAppSessionState() !== "active") return;
+      stopWatchingBootstrapToken ??= subscribeDesktopTokenChanges(() => {
+        if (getStoredKovaAuthSessionToken() !== verified.token)
+          clearVerifiedBootstrap();
+      });
+      return verified;
+    },
     markNotificationsRead,
     clearNotifications,
     reorderChannels,
