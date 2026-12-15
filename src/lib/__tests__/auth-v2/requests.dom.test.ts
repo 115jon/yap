@@ -1,0 +1,400 @@
+// @vitest-environment jsdom
+
+import { afterEach, expect, it, vi } from "vitest";
+import { decodeChatGatewayServerFrame } from "../../gateway-protocol";
+import { initialState } from "../../chat-reducer";
+import { deferred, installTwoTabs } from "./two-tabs";
+import {
+  firstToken,
+  hasLegacyRevision,
+  inspectFetch,
+  loadAuthTab,
+  publishableKey,
+  secondToken,
+} from "./legacy-baseline";
+
+const ticketPath = "/api/voice/socket-ticket";
+const admissionPath = "/api/voice/admission";
+const mintPath = "/auth/session-token";
+const sessionPath = "/api/auth/get-session";
+
+vi.mock("@/lib/kova-auth-config", () => ({
+  KOVA_AUTH_PUBLISHABLE_KEY: publishableKey,
+  getKovaAuthUrl: () => window.location.origin,
+}));
+vi.mock("@/lib/platform", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../platform")>()),
+  apiUrl: (path: string) => path,
+  getApiBaseUrl: () => window.location.origin,
+}));
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+async function signedInTabs<T>(loadFeatures: () => Promise<T>) {
+  const harness = installTwoTabs();
+  const first = await loadAuthTab(harness, "first", loadFeatures);
+  const second = await loadAuthTab(harness, "second");
+  expect(
+    harness.run("first", () => first.signIn(firstToken, "user-first")),
+  ).toBe(true);
+  return { harness, first, second };
+}
+
+it("B4 drops a queued sound-settings patch when its author is replaced", async () => {
+  const { harness, first, second } = await signedInTabs(
+    () => import("@/stores/useSoundSettingsStore"),
+  );
+  const response = deferred<Response>();
+  const patchStarted = deferred<void>();
+  const requests: ReturnType<typeof inspectFetch>[] = [];
+  const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+    const request = inspectFetch(input, init);
+    requests.push(request);
+    if (requests.length === 1) {
+      patchStarted.resolve();
+      return response.promise;
+    }
+    return Response.json({});
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  const { useSoundSettingsStore } = first.features!;
+
+  harness.run("first", () => {
+    const store = useSoundSettingsStore.getState();
+    store.setCurrentUser("user-first");
+    store.updateSettings({ soundboardVolume: 25 });
+    store.updateSettings({ soundboardVolume: 50 });
+  });
+  await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+  await patchStarted.promise;
+  expect(requests).toEqual([
+    {
+      path: "/api/users/me",
+      method: "PATCH",
+      bearer: firstToken,
+      body: { sound_settings: { soundboardVolume: 25 } },
+    },
+  ]);
+  expect(
+    harness.run("second", () => second.signIn(secondToken, "user-second")),
+  ).toBe(true);
+  harness.run("first", () => first.verify(secondToken, "user-second"));
+  response.resolve(Response.json({}));
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+  expect(requests.map(({ bearer, body }) => ({ bearer, body }))).toEqual([
+    { bearer: firstToken, body: { sound_settings: { soundboardVolume: 25 } } },
+  ]);
+});
+
+class TestSocket {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSED = 3;
+  static instances: TestSocket[] = [];
+  readyState = TestSocket.CONNECTING;
+  onopen: ((event: Event) => void) | null = null;
+  onmessage: ((event: MessageEvent) => void) | null = null;
+  onclose: ((event: CloseEvent) => void) | null = null;
+  onerror: ((event: Event) => void) | null = null;
+
+  constructor() {
+    TestSocket.instances.push(this);
+  }
+
+  close() {
+    this.readyState = TestSocket.CLOSED;
+  }
+
+  send() {}
+}
+
+it("B5 ignores late room credentials instead of admitting the old voice participant as the new account", async () => {
+  const { harness, first, second } = await signedInTabs(
+    () => import("../../voice/gateways/voice-gateway"),
+  );
+  const requests: ReturnType<typeof inspectFetch>[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn<typeof fetch>(async (input, init) => {
+      requests.push(inspectFetch(input, init));
+      return Response.json({
+        voice_ticket: "voice-ticket",
+        participant_id: "first-participant",
+      });
+    }),
+  );
+  TestSocket.instances = [];
+  vi.stubGlobal("WebSocket", TestSocket);
+  const { VoiceGateway } = first.features!;
+  const voice = harness.run("first", () => new VoiceGateway());
+  const target = { channelId: "voice-channel" };
+  const url = (path: string) => `ws://${window.location.host}${path}`;
+  try {
+    harness.run("first", () => voice.prepareVoice("voice-room", url, target));
+    await vi.waitFor(() => expect(TestSocket.instances).toHaveLength(1));
+    expect(requests[0]).toMatchObject({
+      path: admissionPath,
+      bearer: firstToken,
+    });
+
+    expect(
+      harness.run("second", () => second.signIn(secondToken, "user-second")),
+    ).toBe(true);
+    harness.run("first", () => voice.forceReconnect());
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    if (hasLegacyRevision) expect(requests).toHaveLength(1);
+
+    // This is the public callback target used when Ready/MediaReady supplies
+    // the credentials of the original room after the account has changed.
+    harness.run("first", () => {
+      voice.connectVoice(
+        "first-participant",
+        "first-voice-token",
+        "voice-room",
+        url,
+        target,
+      );
+    });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(requests.filter(({ bearer }) => bearer === secondToken)).toEqual([]);
+  } finally {
+    harness.run("first", () => voice.disconnect());
+  }
+});
+
+it("B6 retries a recovering ticket using mint identity without an extra session lookup", async () => {
+  const { harness, first } = await signedInTabs(
+    () => import("../../voice/socket-ticket-client"),
+  );
+  const requests: ReturnType<typeof inspectFetch>[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn<typeof fetch>(async (input, init) => {
+      const request = inspectFetch(input, init);
+      requests.push(request);
+      if (request.path === ticketPath) {
+        return request.bearer === secondToken
+          ? Response.json({ ticket: "reconnected" })
+          : Response.json(null, { status: 401 });
+      }
+      if (request.path === mintPath) {
+        return Response.json({
+          sessionToken: secondToken,
+          userId: "user-first",
+          expiresAt: Date.now() + 60_000,
+        });
+      }
+      if (request.path === sessionPath) {
+        return Response.json({
+          user: { id: "user-first" },
+          session: { expiresAt: Date.now() + 60_000 },
+        });
+      }
+      throw new Error(`Unexpected request ${request.path}`);
+    }),
+  );
+  const { fetchSocketProtocols } = first.features!;
+
+  await expect(
+    harness.run("first", () => fetchSocketProtocols({ audience: "global" })),
+  ).resolves.toContain("ralph.ticket.reconnected");
+  expect(
+    requests.map(({ method, path, bearer }) => [method, path, bearer]),
+  ).toEqual([
+    ["POST", ticketPath, firstToken],
+    ["POST", mintPath, null],
+    ["POST", ticketPath, secondToken],
+  ]);
+});
+
+it("B6 keeps a minted candidate unverified when identity is unavailable", async () => {
+  const { harness, first } = await signedInTabs(
+    () => import("../../voice/socket-ticket-client"),
+  );
+  const requests: ReturnType<typeof inspectFetch>[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn<typeof fetch>(async (input, init) => {
+      const request = inspectFetch(input, init);
+      requests.push(request);
+      if (request.path === ticketPath)
+        return Response.json(null, { status: 401 });
+      if (request.path === mintPath)
+        return Response.json({ sessionToken: secondToken });
+      if (request.path === sessionPath)
+        return Response.json(null, { status: 503 });
+      throw new Error(`Unexpected request ${request.path}`);
+    }),
+  );
+  const { fetchSocketProtocols } = first.features!;
+
+  await expect(
+    harness.run("first", () => fetchSocketProtocols({ audience: "global" })),
+  ).rejects.toBeDefined();
+  expect(
+    requests
+      .filter(({ path }) => path === ticketPath)
+      .map(({ bearer }) => bearer),
+  ).toEqual([firstToken]);
+  expect(harness.run("first", () => first.recovery.getAppSessionState())).toBe(
+    "unverified",
+  );
+});
+
+it("B7 keeps realtime reconnecting after a mint outage instead of reporting sign-out", async () => {
+  const { harness, first } = await signedInTabs(
+    () => import("../../voice/socket-ticket-client"),
+  );
+  const requests: ReturnType<typeof inspectFetch>[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn<typeof fetch>(async (input, init) => {
+      const request = inspectFetch(input, init);
+      requests.push(request);
+      if (request.path === ticketPath)
+        return Response.json(null, { status: 401 });
+      if (request.path === mintPath)
+        return Response.json(null, { status: 503 });
+      throw new Error(`Unexpected request ${request.path}`);
+    }),
+  );
+  const { fetchSocketProtocols } = first.features!;
+  const { RealtimeSocket, CHAT_SOCKET_POLICY } =
+    await import("../../realtime-socket");
+  const authFailed = vi.fn();
+  const failed = vi.fn();
+  vi.useFakeTimers();
+  const socket = new RealtimeSocket({
+    label: "Test gateway",
+    policy: CHAT_SOCKET_POLICY,
+    decode: decodeChatGatewayServerFrame,
+    acquireTicket: async (signal) => ({
+      url: `ws://${window.location.host}/test-gateway`,
+      protocols: await fetchSocketProtocols({ audience: "global" }, signal),
+    }),
+    hooks: { authFailed, ticketFailed: failed, message: () => {} },
+  });
+  try {
+    harness.run("first", () => socket.connect());
+    await harness.run("first", () => vi.advanceTimersByTimeAsync(4_000));
+    expect(requests.slice(0, 3).map(({ path }) => path)).toEqual([
+      ticketPath,
+      mintPath,
+      ticketPath,
+    ]);
+    expect(failed.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(authFailed).not.toHaveBeenCalled();
+  } finally {
+    socket.stop();
+  }
+});
+
+it.runIf(hasLegacyRevision)(
+  "suspends gateway and voice tickets during a pending logout",
+  async () => {
+    const { harness, first } = await signedInTabs(async () => ({
+      ...(await import("@/stores/chat-gateway")),
+      ...(await import("@/stores/chat-actions")),
+      ...(await import("../../voice/gateways/voice-gateway")),
+    }));
+    const requests: ReturnType<typeof inspectFetch>[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async (input, init) => {
+        requests.push(inspectFetch(input, init));
+        return Response.json(null, { status: 503 });
+      }),
+    );
+    const { createChatActions, createChatGateway, VoiceGateway } =
+      first.features!;
+    const read = () => initialState;
+    const dispatch = () => {};
+    const chat = createChatGateway(
+      read,
+      dispatch,
+      createChatActions(read, dispatch),
+    );
+    const voice = new VoiceGateway();
+    const logout = harness.run("first", () =>
+      first.desktop.suspendDesktopSessionForSignOut!(),
+    );
+    try {
+      harness.run("first", () => {
+        chat.initGateway("user-first");
+        voice.prepareVoice(
+          "voice-room",
+          (path) => `ws://${window.location.host}${path}`,
+          {},
+        );
+      });
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      expect(requests).toEqual([]);
+    } finally {
+      chat.disconnectGateway();
+      voice.disconnect();
+      harness.run("first", () => logout.finish());
+    }
+  },
+);
+
+it("discards a late media pass and renews it for the replacement account", async () => {
+  const { harness, first, second } = await signedInTabs(
+    () => import("../../media-pass"),
+  );
+  const { ensureMediaPass } = first.features!;
+  const response = deferred<Response>();
+  const bearers: Array<string | null> = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn<typeof fetch>(async (input, init) => {
+      const request = inspectFetch(input, init);
+      expect(request.path).toBe("/api/proxy-media");
+      bearers.push(request.bearer);
+      return request.bearer === firstToken
+        ? response.promise
+        : Response.json({ expiresIn: 3600 });
+    }),
+  );
+  const oldPass = harness.run("first", () => ensureMediaPass());
+  expect(bearers).toEqual([firstToken]);
+  expect(
+    harness.run("second", () => second.signIn(secondToken, "user-second")),
+  ).toBe(true);
+  response.resolve(Response.json({ expiresIn: 3600 }));
+  await oldPass;
+  await harness.run("first", () => ensureMediaPass());
+
+  expect(bearers).toEqual([firstToken, secondToken]);
+});
+
+it("evicts a stalled prefetched voice admission and releases its join waiter", async () => {
+  const { harness, first } = await signedInTabs(
+    () => import("../../voice/voice-admission-client"),
+  );
+  const { prefetchVoiceAdmission, beginCallAdmission, takeVoiceSocketTicket } =
+    first.features!;
+  const pending = deferred<Response>();
+  const fetchMock = vi.fn<typeof fetch>(() => pending.promise);
+  vi.stubGlobal("fetch", fetchMock);
+  vi.useFakeTimers();
+  const room = { roomSlug: "voice-room" };
+  const settled = vi.fn();
+  const joining = harness.run("first", () => {
+    prefetchVoiceAdmission(room);
+    beginCallAdmission(room);
+    return takeVoiceSocketTicket(room, null).then(settled, settled);
+  });
+  try {
+    expect(fetchMock).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(settled).toHaveBeenCalledOnce();
+  } finally {
+    pending.resolve(Response.json(null, { status: 503 }));
+    await joining;
+  }
+});
