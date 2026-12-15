@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => {
 
   const actions = {
     bootstrapChat: vi.fn().mockResolvedValue(undefined),
+    getVerifiedBootstrapSignal: vi.fn(() => undefined),
     loadChannels: vi.fn(),
     loadMembers: vi.fn(),
     subscribeChannel: vi.fn(),

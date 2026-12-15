@@ -223,6 +223,53 @@ afterEach(() => {
 });
 
 describe("bootstrapChat from /api/bootstrap", () => {
+  it("verifies theme identity only after bootstrap succeeds in the current generation", async () => {
+    const { actions } = setup();
+    const response = Promise.withResolvers<Response>();
+    bootstrapAnswers.push(() => response.promise);
+    const options = {
+      expectedUserId: "user-1",
+      startup: { serverId: null, channelId: null },
+    };
+    const bootstrap = actions.bootstrapChat(options);
+
+    expect(actions.getVerifiedBootstrapSignal("user-1")).toBeUndefined();
+    response.resolve(json(bootBody()));
+    await bootstrap;
+    const verified = actions.getVerifiedBootstrapSignal("user-1");
+    expect(verified?.aborted).toBe(false);
+
+    const staleResponse = Promise.withResolvers<Response>();
+    bootstrapAnswers.push(() => staleResponse.promise);
+    const staleBootstrap = actions.bootstrapChat(options);
+    actions.resetReadStateTracking("user-2");
+    staleResponse.resolve(json(bootBody()));
+    await staleBootstrap;
+    expect(actions.getVerifiedBootstrapSignal("user-1")).toBeUndefined();
+    expect(verified?.aborted).toBe(true);
+  });
+
+  it("starts a new verification when the same user returns in a later generation", async () => {
+    const { actions } = setup();
+    const response = Promise.withResolvers<Response>();
+    bootstrapAnswers.push(
+      () => response.promise,
+      () => json(bootBody()),
+    );
+    const options = {
+      expectedUserId: "user-1",
+      startup: { serverId: null, channelId: null },
+    };
+    const first = actions.bootstrapChat(options);
+    actions.resetReadStateTracking("user-2");
+    const second = actions.bootstrapChat(options);
+    response.resolve(json(bootBody()));
+    await Promise.all([first, second]);
+
+    expect(paths().filter((path) => path === "/api/bootstrap")).toHaveLength(2);
+    expect(actions.getVerifiedBootstrapSignal("user-1")?.aborted).toBe(false);
+  });
+
   it("seeds every store from one request and calls none of the endpoints it replaces", async () => {
     bootstrapAnswers.push(() => json(bootBody()));
     const { actions, state } = setup();

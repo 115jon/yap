@@ -1,4 +1,5 @@
 import ChannelSidebar from "@/components/chat/ChannelSidebar";
+import ThemePreferenceBootstrap from "@/components/ThemePreferenceBootstrap";
 import { SidePanel } from "@/components/ui/side-panel";
 import { isMobileViewport } from "@/hooks/useMediaQuery";
 import { WebAppTitleBar } from "@/components/chat/AppTitleBar";
@@ -211,6 +212,7 @@ export default function ChatPage() {
     onVoiceJoin,
     onVoiceLeave,
     isDmMode,
+    shouldSyncTheme,
     setProfileUser,
   } = useChatPageLogic();
   useEffect(() => warmLazyPanels(), []);
@@ -1078,6 +1080,7 @@ export default function ChatPage() {
       className="flex h-full flex-col overflow-hidden bg-ply-0"
       data-app-layout="true"
     >
+      {shouldSyncTheme && <ThemePreferenceBootstrap />}
       <WebAppTitleBar />
       <SiteAnnouncementBanner />
       <div

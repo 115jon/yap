@@ -178,6 +178,7 @@ export function useChatPageLogic() {
   const navigate = useNavigate();
   const {
     bootstrapChat,
+    getVerifiedBootstrapSignal,
     loadChannels,
     loadMembers,
     subscribeChannel,
@@ -330,7 +331,7 @@ export function useChatPageLogic() {
   }, [authReady, bootstrapChat, slug, user?.id]);
 
   useEffect(() => {
-    resetReadStateTracking(user?.id ?? null);
+    resetReadStateTracking(user?.id ?? chatUser?.id ?? null);
     if (!user) return;
     const existingAvatar = chatUser?.avatar_url;
     const isR2Avatar = existingAvatar?.startsWith("/api/avatars/");
@@ -568,6 +569,7 @@ export function useChatPageLogic() {
   }, [activeServerId, activeChannelId, navigate, ui.pendingJump]);
 
   const isDmMode = activeServerId === "@me" || activeServerId === "%40me";
+  const themeUserId = user?.id ?? chatUser?.id;
 
   // Subscribe to all servers for message delivery (Op 35)
   // This runs when the server list changes (e.g. after initial load or joining a new server)
@@ -747,6 +749,10 @@ export function useChatPageLogic() {
     onVoiceJoin,
     onVoiceLeave,
     isDmMode,
+    shouldSyncTheme:
+      dmChannelsLoaded &&
+      !!themeUserId &&
+      !!getVerifiedBootstrapSignal(themeUserId),
     setProfileUser,
   };
 }

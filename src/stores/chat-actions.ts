@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from "@/lib/api-client";
+import { getAppSessionState } from "@/lib/app-session-recovery";
 import { parseMediaContentFilter } from "@/lib/media-content-filter";
 import { parseUserBadges } from "@/lib/badges";
 import { parsePublicConnections } from "@/lib/connections";
@@ -182,6 +183,7 @@ export interface ChatRestActions extends NotificationSettingsActions {
   openDm: (targetUserId: string) => Promise<string | null>;
   loadNotifications: () => Promise<void>;
   bootstrapChat: (options?: BootstrapChatOptions) => Promise<void>;
+  getVerifiedBootstrapSignal: (userId: string) => AbortSignal | undefined;
   markNotificationsRead: (ids?: string[]) => Promise<void>;
   clearNotifications: () => Promise<void>;
   reorderChannels: (
@@ -367,6 +369,7 @@ export function createChatActions(
   );
   let inFlightBootstrap: {
     userId: string | null;
+    generation: number;
     promise: Promise<void>;
   } | null = null;
   const lastMarkedReadAtByChannel = new Map<string, string>();
@@ -377,12 +380,15 @@ export function createChatActions(
   const unreadBarriers = new Set<string>();
   let readStateOwnerId: string | null = null;
   let readStateGeneration = 0;
+  let verifiedBootstrap: AbortController | undefined;
   const messageRequestGenerations = new Map<string, number>();
 
   const resetReadStateTracking = (userId: string | null) => {
     if (readStateOwnerId === userId) return;
     readStateOwnerId = userId;
     readStateGeneration++;
+    verifiedBootstrap?.abort();
+    verifiedBootstrap = undefined;
     lastMarkedReadAtByChannel.clear();
     readStateWrites.clear();
     readStateMutations.clear();
@@ -920,6 +926,7 @@ export function createChatActions(
   const loadCurrentUserFrom = async (
     read: () => Promise<MeProfile>,
     expectedUserId?: string,
+    verifyBootstrap = false,
   ) => {
     const loadGeneration = readStateGeneration;
     const userIdAtStart = expectedUserId ?? get().user?.id ?? null;
@@ -933,6 +940,7 @@ export function createChatActions(
       }
       const current = get().user;
       resetReadStateTracking(profile.id);
+      const generation = readStateGeneration;
       useSoundSettingsStore
         .getState()
         .hydrateFromBackend(profile.sound_settings, profile.id);
@@ -1015,16 +1023,20 @@ export function createChatActions(
         },
         profile.id,
       );
+      if (verifyBootstrap && generation === readStateGeneration) {
+        verifiedBootstrap ??= new AbortController();
+      }
       return true;
     } catch {
       return false;
     }
   };
 
-  const loadCurrentUser = (expectedUserId?: string) =>
+  const loadCurrentUser = (expectedUserId?: string, verifyBootstrap = false) =>
     loadCurrentUserFrom(
       () => withAuthRequiredRetry(() => apiGet<MeProfile>("/api/users/me")),
       expectedUserId,
+      verifyBootstrap,
     );
 
   const loadReadStatesFrom = async (read: () => Promise<ReadStatesBody>) => {
@@ -1441,8 +1453,9 @@ export function createChatActions(
         ),
       );
     } catch (error) {
-      return isAuthRefusal(error);
+      return options.generation !== readStateGeneration || isAuthRefusal(error);
     }
+    if (options.generation !== readStateGeneration) return true;
     if (!boot) return false;
     const payload = boot;
 
@@ -1479,6 +1492,7 @@ export function createChatActions(
         await loadCurrentUserFrom(
           from(payload.me as unknown as MeProfile),
           options.expectedUserId,
+          true,
         );
 
         // The trees, members and page go in before the servers: the servers
@@ -1562,13 +1576,18 @@ export function createChatActions(
   ): Promise<void> => {
     const expectedUserId = options?.expectedUserId ?? get().user?.id ?? null;
     resetReadStateTracking(expectedUserId);
+    const bootstrapGeneration = readStateGeneration;
     const existingBootstrap = inFlightBootstrap;
     if (existingBootstrap) {
-      if (existingBootstrap.userId === expectedUserId) {
+      if (
+        existingBootstrap.userId === expectedUserId &&
+        existingBootstrap.generation === bootstrapGeneration
+      ) {
         return existingBootstrap.promise;
       }
 
-      const startNextBootstrap = (): Promise<void> => {
+      const startNextBootstrap = () => {
+        if (bootstrapGeneration !== readStateGeneration) return;
         if (inFlightBootstrap?.promise === existingBootstrap.promise) {
           inFlightBootstrap = null;
         }
@@ -1583,7 +1602,6 @@ export function createChatActions(
 
     const includeNotifications = options?.includeNotifications ?? true;
     const deferNonCritical = options?.deferNonCritical ?? false;
-    const bootstrapGeneration = readStateGeneration;
     const runNonCritical = () => [
       loadProfile(bootstrapGeneration),
       loadDmChannels(bootstrapGeneration),
@@ -1604,7 +1622,7 @@ export function createChatActions(
       ) {
         return;
       }
-      await loadCurrentUser(options?.expectedUserId);
+      await loadCurrentUser(options?.expectedUserId, true);
       if (deferNonCritical) {
         await Promise.all([
           loadServers(bootstrapGeneration),
@@ -1623,7 +1641,11 @@ export function createChatActions(
         ]);
       }
     })();
-    inFlightBootstrap = { userId: expectedUserId, promise: bootstrapPromise };
+    inFlightBootstrap = {
+      userId: expectedUserId,
+      generation: bootstrapGeneration,
+      promise: bootstrapPromise,
+    };
     bootstrapPromise.then(
       () => {
         if (inFlightBootstrap?.promise === bootstrapPromise) {
@@ -1712,6 +1734,12 @@ export function createChatActions(
     openDm,
     loadNotifications,
     bootstrapChat,
+    getVerifiedBootstrapSignal: (userId) =>
+      userId === readStateOwnerId &&
+      userId === get().user?.id &&
+      getAppSessionState() === "active"
+        ? verifiedBootstrap?.signal
+        : undefined,
     markNotificationsRead,
     clearNotifications,
     reorderChannels,
