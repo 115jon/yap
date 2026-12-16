@@ -95,7 +95,8 @@ it("revokes the server session of an exchange that a newer sign-in made obsolete
     }),
   ).toBe(false);
 
-  expect(getAuthExchangeStatus()).toBe("failed");
+  // The newer sign-in settled this return when it landed: it is the outcome.
+  expect(getAuthExchangeStatus()).toBe("succeeded");
   expect(getStoredKovaAuthSessionToken()).toBe("tok_other");
   await vi.waitFor(() => expect(revoked()).toEqual(["tok_stale"]));
 });

@@ -43,6 +43,8 @@ let acceptedToken: string | undefined;
 /** The record rev that recorded this return's outbound attempt, if it matched. */
 let exchangeRev: number | undefined;
 let timer: ReturnType<typeof setTimeout> | undefined;
+/** The exchange's answer is being recorded: its own write is no supersession. */
+let accepting = false;
 const listeners = new Set<() => void>();
 
 function setExchange(next: ExchangeStatus) {
@@ -152,12 +154,18 @@ export async function beginKovaAttempt(
 
   if (kind === "exchange") {
     if (exchange !== "pending") return false;
-    // The result is judged when it arrives: only a record still at the rev
-    // that recorded this attempt may accept it.
-    exchangeRev =
-      current?.attempt?.rev === rev && current.attempt.state === state
-        ? rev
-        : undefined;
+    // Only the record that recorded this return's attempt may take its
+    // answer, and only while it is still at that rev: anything else would
+    // spend the code for nothing.
+    if (current?.attempt?.rev !== rev || current.attempt.state !== state) {
+      settleAuthCodeExchange();
+      return false;
+    }
+    exchangeRev = rev;
+    const signal = accountSignal();
+    // The SDK drops a superseded exchange without a word: settle it now.
+    signal.addEventListener("abort", settleSuperseded, { once: true });
+    return signal;
   }
   if (
     kind === "mint" &&
@@ -175,6 +183,14 @@ function revokeStale(token: string) {
   void import("./sign-out-steps").then((steps) =>
     steps.revokeStaleSession(token),
   );
+}
+
+function settleSuperseded() {
+  if (accepting || exchange !== "pending") return;
+  // A newer sign-in that landed is this return's outcome; otherwise it failed.
+  const token = getStoredKovaAuthSessionToken();
+  acceptedToken = token ?? undefined;
+  setExchange(token ? "succeeded" : "failed");
 }
 
 export async function persistKovaToken(
@@ -201,12 +217,13 @@ export async function persistKovaToken(
     typeof source.expiresAt === "string"
       ? Date.parse(source.expiresAt)
       : source.expiresAt;
+  accepting = source.kind === "exchange";
   const accepted = await transition(current?.rev ?? 0, {
     state: "signed-in",
     token,
     userId: source.userId,
     expiresAt: Number.isFinite(expiry) ? expiry : undefined,
-  });
+  }).finally(() => (accepting = false));
   if (!accepted.ok || readAuthState()?.nonce !== accepted.current.nonce) {
     if (source.kind === "exchange") {
       settleAuthCodeExchange();

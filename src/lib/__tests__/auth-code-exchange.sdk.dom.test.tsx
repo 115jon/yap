@@ -80,6 +80,17 @@ function RootShell() {
 let releaseExchange: () => void = () => {};
 /** The exchange's server is down. */
 let exchangeFails = false;
+/** The exchange answers without a token. */
+let exchangeBlank = false;
+/** The Kova cookie is cross-site from Yap: no cookie session to mint from. */
+const noCookie = () => Response.json({}, { status: 401 });
+let mintAnswer = noCookie;
+/** The accounts behind the bearers the auth service knows. */
+const accounts: Record<string, string> = {
+  tok_new: "user-1",
+  tok_live: "user-1",
+  tok_other: "user-2",
+};
 
 function bearerOf(input: RequestInfo | URL, init?: RequestInit) {
   const headers =
@@ -92,18 +103,20 @@ const fetchMock = vi.fn(
     const url = String(input instanceof Request ? input.url : input);
     if (url.endsWith("/exchange-code")) {
       if (exchangeFails) return Response.json(null, { status: 503 });
+      if (exchangeBlank) return Response.json({});
       await new Promise<void>((resolve) => {
         releaseExchange = resolve;
       });
       return Response.json({ sessionToken: "tok_new" });
     }
-    // The Kova cookie is cross-site from Yap: no cookie session to mint from.
-    if (url === MINT_URL) return Response.json({}, { status: 401 });
+    if (url === MINT_URL) return mintAnswer();
     if (url.includes("/api/auth/get-session")) {
-      return bearerOf(input, init) === "tok_new"
+      const token = bearerOf(input, init);
+      const userId = token ? accounts[token] : undefined;
+      return userId
         ? Response.json({
-            session: { id: "s1", token: "tok_new", userId: "user-1" },
-            user: { id: "user-1", name: "Jon", email: "jon@test" },
+            session: { id: "s1", token, userId },
+            user: { id: userId, name: "Jon", email: "jon@test" },
           })
         : Response.json(null);
     }
@@ -118,6 +131,8 @@ beforeEach(() => {
   resetAppSessionRecoveryForTests();
   resetAuthCodeExchangeForTests();
   exchangeFails = false;
+  exchangeBlank = false;
+  mintAnswer = noCookie;
   fetchMock.mockClear();
   vi.stubGlobal("fetch", fetchMock);
 });
@@ -212,6 +227,34 @@ describe("session recovery during a code exchange", () => {
   });
 });
 
+function ErrorProbe() {
+  useAppSessionRecovery();
+  return <output data-testid="error">{useKovaAuth().authError}</output>;
+}
+
+/** The provider sends the browser back with the code for `state`. */
+async function returnWithCode(state: string) {
+  window.history.replaceState(
+    {},
+    "",
+    `/sign-in?redirect_url=%2Fchat&kova_auth_code=code1&state=${state}`,
+  );
+  beginAuthCodeExchangeForTests();
+  render(
+    <AppAuthProvider>
+      <ErrorProbe />
+    </AppAuthProvider>,
+  );
+}
+
+/** The SDK's own record of the states it sent out. */
+function sentStates(...states: string[]) {
+  localStorage.setItem(
+    `kova-auth:${PK}:pending-states`,
+    JSON.stringify(states.map((state) => ({ state, createdAt: Date.now() }))),
+  );
+}
+
 function exchangeCalls() {
   return fetchMock.mock.calls.filter(([input]) =>
     String(input instanceof Request ? input.url : input).endsWith(
@@ -221,11 +264,6 @@ function exchangeCalls() {
 }
 
 describe("a code exchange the server could not finish", () => {
-  function ErrorProbe() {
-    useAppSessionRecovery();
-    return <output data-testid="error">{useKovaAuth().authError}</output>;
-  }
-
   it("shows the sign-in error, never retries the code, and lets a new sign-in start", async () => {
     exchangeFails = true;
     localStorage.setItem(
@@ -259,6 +297,57 @@ describe("a code exchange the server could not finish", () => {
       AbortSignal,
     );
   });
+});
+
+describe("a code exchange that cannot or need not finish", () => {
+  it("is refused before the code is spent when the record holds a newer attempt", async () => {
+    sentStates("st1", "st2");
+    await leaveForProvider("st1");
+    await leaveForProvider("st2");
+
+    await returnWithCode("st1");
+
+    await waitFor(() =>
+      expect(screen.getByTestId("error")).toHaveTextContent("STATE_MISMATCH"),
+    );
+    expect(getAuthExchangeStatus()).toBe("failed");
+    expect(exchangeCalls()).toHaveLength(0);
+  });
+
+  it.each([
+    ["a newer sign-in", "succeeded", "tok_other"],
+    ["a sign-out", "failed", null],
+  ] as const)(
+    "settles at once when %s supersedes it, without waiting for the answer",
+    async (_, settled, token) => {
+      sentStates("st1");
+      await leaveForProvider("st1");
+      await returnWithCode("st1");
+      await waitFor(() => expect(exchangeCalls()).toHaveLength(1));
+      expect(isAuthCodeExchangePending()).toBe(true);
+
+      await act(async () => {
+        if (token)
+          expect(await acceptExplicitSignIn(token, "user-2")).toBe(true);
+        else
+          await transition(readAuthState()!.rev, {
+            state: "signed-out",
+            cause: "signed-out",
+          });
+      });
+
+      expect(getAuthExchangeStatus()).toBe(settled);
+      expect(getStoredKovaAuthSessionToken()).toBe(token);
+      // The superseded answer changes nothing when it does arrive.
+      await act(async () => {
+        releaseExchange();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+      expect(getAuthExchangeStatus()).toBe(settled);
+      expect(getStoredKovaAuthSessionToken()).toBe(token);
+      expect(screen.getByTestId("error")).toHaveTextContent("");
+    },
+  );
 });
 
 describe("an emailed sign-in while a sign-out is finishing", () => {

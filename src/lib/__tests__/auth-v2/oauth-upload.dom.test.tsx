@@ -144,12 +144,18 @@ it("B3 rejects a real OAuth return when logout and the outbound attempt share a 
     ),
   );
   try {
-    await waitFor(() => expect(exchangeStarted).toHaveBeenCalledOnce());
+    // The record holds no attempt for this return: the code is never spent.
+    await waitFor(() =>
+      expect(harness.run("first", () => gate.getAuthExchangeStatus())).toBe(
+        "failed",
+      ),
+    );
     await harness.run("first", () =>
       act(async () => {
         returned.resolve(Response.json({ sessionToken: secondToken }));
       }),
     );
+    expect(exchangeStarted).not.toHaveBeenCalled();
     expect(
       harness.run("first", () =>
         callback.desktop.getStoredKovaAuthSessionToken(),
