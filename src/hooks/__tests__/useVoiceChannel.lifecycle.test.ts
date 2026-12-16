@@ -3121,6 +3121,55 @@ describe("useVoiceChannel SFU lifecycle", () => {
     hook.unmount();
   });
 
+  it("publishes the pending camera once despite late mic enumeration", async () => {
+    mediaDevicesState.hasMicrophone = false;
+    const initialAudio = createTrack("audio", "initial-audio");
+    vi.mocked(acquireLocalStream).mockResolvedValue(
+      createStream([initialAudio.track]),
+    );
+    const cameraCapture = deferred<MediaStream>();
+    const getUserMedia = vi.fn(() => cameraCapture.promise);
+    vi.stubGlobal("navigator", { mediaDevices: { getUserMedia } });
+
+    const hook = renderHook(() =>
+      useVoiceChannel({ channelId: "channel", serverId: "server" }),
+    );
+    await act(async () => {
+      await hook.result.current.handleJoin();
+    });
+    const sfu = sfuInstances[0];
+    if (!sfu) throw new Error("SFU was not created");
+
+    await act(async () => {
+      sfu.emit("joined", { participantId: "self", participants: [] });
+    });
+    await waitFor(() => expect(sfu.publishTracks).toHaveBeenCalledTimes(1));
+    sfu.publishTracks.mockClear();
+    sfu.replaceTrack.mockClear();
+
+    const togglePromise = hook.result.current.toggleCamera();
+    await waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      mediaDevicesState.hasMicrophone = true;
+      hook.rerender();
+    });
+
+    const lateTrack = createTrack("video", "late-camera");
+    await act(async () => {
+      cameraCapture.resolve(createStream([lateTrack.track]));
+      await togglePromise;
+    });
+
+    expect(lateTrack.stop).not.toHaveBeenCalled();
+    expect(sfu.publishTracks).toHaveBeenCalledOnce();
+    expect(sfu.publishTracks.mock.calls[0][0].getVideoTracks()).toEqual([
+      lateTrack.track,
+    ]);
+    expect(hook.result.current.isCameraActive).toBe(true);
+
+    hook.unmount();
+  });
+
   it("cancels a pending device swap when direct camera capture starts", async () => {
     const initialAudio = createTrack("audio", "initial-audio");
     const pendingSwap = deferred<MediaStream>();

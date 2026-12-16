@@ -2964,11 +2964,7 @@ export function useVoiceChannel({
         customCameraBackgrounds,
       );
 
-      // Always attempt audio — useMediaDevices() takes ~8s to set hasMicrophone
-      // via its useEffect enumeration. Depending on that flag for the early-exit
-      // means the initial publish is delayed. Instead, we always call getUserMedia
-      // and let it throw NotFoundError if there's genuinely no mic (caught below).
-      // hasMicrophone remains a dep so the effect re-runs when a mic is plugged in.
+      // Capture can succeed before device enumeration exposes the microphone.
       try {
         // Skip if the current stream already uses the requested devices
         // AND the same audio processing settings. This prevents a redundant
@@ -3428,7 +3424,7 @@ export function useVoiceChannel({
   }, [
     // Capture-sync triggers (packages/voice/DEVICES.md, "When to capture
     // again"): device intent and fallback retry per kind, camera state,
-    // processing settings, a microphone appearing, the unmute retry, and
+    // processing settings, the capture retry, and
     // a new client.
     microphoneIntent,
     inputFallbackRetryId,
@@ -3439,7 +3435,6 @@ export function useVoiceChannel({
     customCameraBackgrounds,
     isCameraActive,
     audioProcessingSettings,
-    enumeratedMicrophone,
     captureRetryNonce,
     sfuInstance,
     isCall,
@@ -3451,6 +3446,29 @@ export function useVoiceChannel({
     publicationFor,
     committedPublicationTrack,
     voiceSession,
+  ]);
+
+  const previouslyEnumeratedMic = useRef(enumeratedMicrophone);
+  useEffect(() => {
+    const appeared = enumeratedMicrophone && !previouslyEnumeratedMic.current;
+    previouslyEnumeratedMic.current = enumeratedMicrophone;
+    if (
+      appeared &&
+      sfuInstance &&
+      !localStreamRef.current
+        ?.getAudioTracks()
+        .some((track) => track.readyState === "live") &&
+      !isCaptureInFlight(sfuInstance) &&
+      desiredCameraStateRef.current === isCameraActive
+    ) {
+      setCaptureRetryNonce((nonce) => nonce + 1);
+    }
+  }, [
+    enumeratedMicrophone,
+    isCaptureInFlight,
+    sfuInstance,
+    isCameraActive,
+    desiredCameraStateRef,
   ]);
 
   // Unmount: drop whatever capture is still in flight.
