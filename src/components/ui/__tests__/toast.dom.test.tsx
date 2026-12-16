@@ -141,12 +141,12 @@ describe("toast for the signed-in account", () => {
 
   /** Whether the account's toast is on screen as the event reaches `target`. */
   function shownDuring(target: EventTarget, type: string) {
-    const seen: { shown?: boolean } = {};
+    let shown: boolean | undefined;
     target.addEventListener(type, () => {
-      seen.shown =
+      shown =
         screen.queryByText("A mention only this account may read") !== null;
     });
-    return seen;
+    return () => shown;
   }
 
   it("goes when the account does, on any route, and leaves the app's", async () => {
@@ -162,7 +162,7 @@ describe("toast for the signed-in account", () => {
     });
 
     // Gone as the account goes, not after an exit animation.
-    expect(during.shown).toBe(false);
+    expect(during()).toBe(false);
     expect(
       screen.queryByText("A mention only this account may read"),
     ).toBeNull();
@@ -182,7 +182,7 @@ describe("toast for the signed-in account", () => {
     });
 
     // Gone as the account goes, not after an exit animation.
-    expect(during.shown).toBe(false);
+    expect(during()).toBe(false);
     expect(
       screen.queryByText("A mention only this account may read"),
     ).toBeNull();
