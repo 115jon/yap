@@ -1,3 +1,4 @@
+import { loadChunk } from "@/lib/load-chunk";
 import { getStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
 import { sayNotSignedOut } from "@/lib/sign-out-refused";
 import {
@@ -28,7 +29,7 @@ async function runDesktopSignOut(
   // end it now. One that hangs gives way to the deadline, which aborts the
   // owner's signal.
   const steps = await Promise.race([
-    import("./sign-out-steps").catch(() => undefined),
+    loadChunk(() => import("./sign-out-steps")).catch(() => undefined),
     new Promise<undefined>((resolve) => {
       if (owner.aborted) resolve(undefined);
       owner.addEventListener("abort", () => resolve(undefined), {

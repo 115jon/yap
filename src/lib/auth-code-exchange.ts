@@ -10,6 +10,7 @@ import {
 } from "@/lib/auth-state";
 import { withAuthDeadline } from "@/lib/auth-deadline";
 import { clog } from "@/lib/console-logger";
+import { loadChunk } from "@/lib/load-chunk";
 import { getStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
 import { sayNotSignedOut } from "@/lib/sign-out-refused";
 
@@ -148,7 +149,7 @@ export async function beginKovaAttempt(
     await withAuthDeadline(
       2_000,
       async (signal) =>
-        (await import("./yap-sign-out")).reportSignOutToYap(
+        (await loadChunk(() => import("./yap-sign-out"))).reportSignOutToYap(
           current.token ?? null,
           signal,
         ),
@@ -217,9 +218,9 @@ export async function beginKovaAttempt(
 
 /** An exchange nobody accepted still made a server session: end it. */
 function revokeStale(token: string) {
-  // A step module that won't load can't reach the server either: the session
-  // is left to expire.
-  void import("./sign-out-steps").then(
+  // A step module that won't load (or a deploy removed: a ChunkLoadError)
+  // can't reach the server either: the session is left to expire.
+  void loadChunk(() => import("./sign-out-steps")).then(
     (steps) => steps.revokeStaleSession(token),
     () => {},
   );

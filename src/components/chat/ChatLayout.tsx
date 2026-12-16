@@ -25,9 +25,10 @@ import { useAuthExchangeStatus } from "@/lib/auth-code-exchange";
 import { useChatStore } from "@/stores/chat-store";
 import { Navigate, useNavigate } from "@tanstack/react-router";
 import { flushSync } from "react-dom";
+import { loadChunk } from "@/lib/load-chunk";
+import { lazy } from "@/lib/recoverable-lazy";
 import {
   Suspense,
-  lazy,
   useCallback,
   useEffect,
   useRef,
@@ -37,9 +38,15 @@ import {
 
 // The rare blocked screen stays off the boot path; it is fetched once the
 // chat has mounted, so it is ready offline too.
-const loadBlockedPanel = () => import("@/components/chat/SessionBlockedPanel");
+const loadBlockedPanel = () =>
+  loadChunk(() => import("@/components/chat/SessionBlockedPanel"));
 const SessionBlockedPanel = lazy(() =>
-  loadBlockedPanel().catch(() => ({ default: BlockedPanelUnavailable })),
+  loadBlockedPanel().catch(() => {
+    // As lib/recoverable-lazy does: the recovery script takes the failure,
+    // and this screen still offers its own reload.
+    window.__yapRecover?.();
+    return { default: BlockedPanelUnavailable };
+  }),
 );
 
 /** Offline or after a deploy, the panel may not load: offer a reload. */
