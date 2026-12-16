@@ -227,3 +227,50 @@ it("leaves older tabs signed in when this build's tab can no longer trust the re
   expect(oldTab()).toEqual({ state: "active", token: firstToken });
   expect(mints()).toEqual([]);
 });
+
+it("ignores an older build's sign-out broadcast sent before this account signed in", async () => {
+  const { harness, first, mints } = await withOldBuildTab();
+
+  // Sent a minute ago, heard only after the sign-in below.
+  harness.run("third", () =>
+    localStorage.setItem(broadcastKey, String(Date.now() - 60_000)),
+  );
+  await harness.run("first", () =>
+    first.desktop.acceptExplicitSignIn(secondToken, "user-second"),
+  );
+  harness.deliverStorage("first");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  expect(readAuthRecord()).toMatchObject({
+    state: "signed-in",
+    token: secondToken,
+  });
+  expect(mints()).toEqual([]);
+});
+
+it("signs out as it starts, without a mint, when an older build signed out while no tab of this build heard it", async () => {
+  const { harness, old, mints } = await withOldBuildTab();
+
+  // This build's tab is closed: it hears nothing more. main's first two
+  // sign-out steps leave their broadcast stored.
+  harness.run("third", () => {
+    old.desktop.markAuthLogoutIntent();
+    old.desktop.clearDesktopAuthSession();
+  });
+  const next = await loadAuthTab(harness, "second");
+  harness.run("second", () => next.desktop.initializeDesktopAuth());
+
+  await vi.waitFor(() =>
+    expect(readAuthRecord()).toMatchObject({
+      state: "signed-out",
+      cause: "signed-out",
+    }),
+  );
+  expect(
+    await harness.run("second", () =>
+      next.recovery.recoverAppSession(firstToken),
+    ),
+  ).toBeNull();
+  expect(mints()).toEqual([]);
+  expect(localStorage.getItem(slot)).toBeNull();
+});

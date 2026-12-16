@@ -6,6 +6,7 @@ import {
   readAuthState,
   subscribeAuthState,
   transition,
+  type AuthState,
 } from "@/lib/auth-state";
 
 /** Bearer slots from before the auth record. */
@@ -153,8 +154,28 @@ function followLegacySignOut(event: StorageEvent) {
   )
     return;
   const record = readAuthState();
+  // Older builds write the time of their sign-out: one from before this
+  // account signed in is not about it.
+  const sent = Number(event.newValue);
+  if (record?.at && Number.isFinite(sent) && sent < record.at) return;
   if (record?.state === "signed-in")
     void transition(record.rev, { state: "signed-out", cause: "signed-out" });
+}
+
+/**
+ * An older build's tab signed out after this record's sign-in while no tab of
+ * this build was open to hear it: its broadcast is still stored.
+ */
+function signedOutByOlderBuild(record: AuthState | null): record is AuthState {
+  if (record?.state !== "signed-in" || !record.at) return false;
+  try {
+    const stored = localStorage.getItem(LEGACY_LOGOUT_BROADCAST_KEY);
+    if (!stored || stored.endsWith(BROADCAST_TAG)) return false;
+    const sent = Number(stored);
+    return Number.isFinite(sent) && sent >= record.at;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -194,8 +215,12 @@ export function initializeDesktopAuth() {
   if (authStorageUnavailable()) return;
   const stop = subscribeAuthState(reconcileLegacyTokens);
   window.addEventListener("storage", followLegacySignOut);
-  const token = readAuthState() ? null : legacyToken();
-  if (token)
+  const record = readAuthState();
+  const token = record ? null : legacyToken();
+  // The sign-out's write reconciles the slots as it lands.
+  if (signedOutByOlderBuild(record))
+    void transition(record.rev, { state: "signed-out", cause: "signed-out" });
+  else if (token)
     void transition(0, { state: "signed-in", token }).then(
       reconcileLegacyTokens,
     );

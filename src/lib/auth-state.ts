@@ -11,9 +11,11 @@ export type AuthState = {
   cause?: "elsewhere" | "signed-out" | "expired";
   /** The account generation: kept only while one account stays signed in. */
   epoch?: number;
+  /** When this generation's sign-in was accepted (ms since the epoch). */
+  at?: number;
 };
 
-type NextState = Omit<AuthState, "rev" | "nonce" | "epoch">;
+type NextState = Omit<AuthState, "rev" | "nonce" | "epoch" | "at">;
 type TransitionResult =
   | { ok: true; current: AuthState }
   | { ok: false; current: AuthState | null };
@@ -190,12 +192,15 @@ export async function transition(
     }
     try {
       const prior = serialized;
+      const kept = keepsAccount(current, next);
       const record: AuthState = {
         ...next,
         rev: expectedRev + 1,
         nonce: crypto.randomUUID(),
-        epoch: keepsAccount(current, next) ? epochOf(current) : expectedRev + 1,
+        epoch: kept ? epochOf(current) : expectedRev + 1,
       };
+      if (next.state === "signed-in")
+        record.at = (kept && current.at) || Date.now();
       const value = JSON.stringify(record);
       localStorage.setItem(AUTH_STORAGE_KEY, value);
       const stored = localStorage.getItem(AUTH_STORAGE_KEY);
