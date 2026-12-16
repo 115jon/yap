@@ -343,7 +343,7 @@ export default function MessageInput({
               placeholder=""
               className={cn(
                 COMPOSER_TEXT,
-                "custom-scrollbar relative z-10 block w-full resize-none overflow-y-auto bg-transparent text-transparent caret-accent-ink outline-none selection:bg-(--selection) selection:text-transparent",
+                "custom-scrollbar relative z-10 block min-h-12 w-full resize-none overflow-y-auto bg-transparent text-transparent caret-accent-ink outline-none selection:bg-(--selection) selection:text-transparent",
               )}
               data-gramm="false"
               autoComplete="off"

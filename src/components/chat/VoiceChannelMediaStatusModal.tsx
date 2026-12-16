@@ -25,7 +25,8 @@ import type {
 import { voiceChannelStatusMediaFromGifItem } from "@/lib/voice-channel-status";
 import { useChatActions } from "@/stores/chat-store";
 import { Icon } from "@/components/ui/icon";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy } from "@/lib/recoverable-lazy";
 
 /** Both actions share one anatomy: icon tile, title, one line. */
 const ACTION_CARD =

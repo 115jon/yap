@@ -2,7 +2,7 @@ import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Alchemy from "alchemy";
 import * as Effect from "effect/Effect";
 
-import { isThrowawayStage } from "./stages.ts";
+import { carriedAssetsBucketName, isThrowawayStage } from "./stages.ts";
 
 /** D1 migrations, as `wrangler d1 migrations apply` used them. */
 export const MIGRATIONS_DIR = "./migrations";
@@ -23,8 +23,9 @@ export const PREVIEW_DATABASE_NAME = "ralph-chat-db-preview";
 export const LOCAL_SCHEMA_FILE = "./d1_schema.sql";
 
 /**
- * Yap's data: D1, KV, R2 and the background task queue with its dead-letter
- * queue. Throwaway stages get fresh resources named by Alchemy.
+ * Yap's data: D1, KV, R2 (attachments, and the carried build files in a bucket
+ * of their own) and the background task queue with its dead-letter queue.
+ * Throwaway stages get fresh resources named by Alchemy.
  */
 export const YapData = Effect.gen(function* () {
   const { stage } = yield* Alchemy.Stack;
@@ -45,8 +46,19 @@ export const YapData = Effect.gen(function* () {
   );
   const cache = yield* Cloudflare.KV.Namespace("Cache");
   const bucket = yield* Cloudflare.R2.Bucket("Bucket", { forceDestroy: true });
+  const carriedAssets = yield* Cloudflare.R2.Bucket("CarriedAssets", {
+    name: carriedAssetsBucketName(stage),
+    forceDestroy: isThrowawayStage(stage),
+  });
   const backgroundTasksDlq =
     yield* Cloudflare.Queues.Queue("BackgroundTasksDlq");
   const backgroundTasks = yield* Cloudflare.Queues.Queue("BackgroundTasks");
-  return { db, cache, bucket, backgroundTasks, backgroundTasksDlq };
+  return {
+    db,
+    cache,
+    bucket,
+    carriedAssets,
+    backgroundTasks,
+    backgroundTasksDlq,
+  };
 });

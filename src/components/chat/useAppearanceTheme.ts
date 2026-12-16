@@ -1,9 +1,3 @@
-import {
-  accountIsCurrent,
-  accountSignal,
-  readAuthState,
-  subscribeAuthState,
-} from "@/lib/auth-state";
 import { apiPatch } from "@/lib/api-client";
 import {
   getThemePreferenceSeed,
@@ -14,14 +8,14 @@ import {
   type ThemePreferences,
 } from "@/lib/theme-preferences";
 import { useChatStore } from "@/stores/chat-store";
-import { useTheme } from "next-themes";
 import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useSyncExternalStore,
-} from "react";
+  dropThemeWrite,
+  hasHeldThemeWrite,
+  holdThemeWrite,
+  sendThemeWrite,
+} from "@/stores/theme-write-queue";
+import { useTheme } from "next-themes";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 
 type UpdateOptions = {
   syncEnabled?: boolean;
@@ -32,17 +26,16 @@ type AppearanceThemeHookOptions = {
   enableBootstrap?: boolean;
 };
 
+function verifiedSession(userId: string) {
+  return useChatStore.getState().actions.getVerifiedBootstrapSession(userId);
+}
+
 export function useAppearanceTheme(options?: AppearanceThemeHookOptions) {
   const user = useChatStore((s) => s.user);
   const userId = user?.id;
-  const auth = useSyncExternalStore(
-    subscribeAuthState,
-    readAuthState,
-    () => null,
-  );
   const dispatch = useChatStore((s) => s.dispatch);
   const { theme, setTheme } = useTheme();
-  const seededSyncRef = useRef(false);
+  const seededSyncRef = useRef<AbortSignal | null>(null);
   const enableBootstrap = options?.enableBootstrap ?? false;
 
   const preferences = useMemo<ThemePreferences>(
@@ -51,10 +44,12 @@ export function useAppearanceTheme(options?: AppearanceThemeHookOptions) {
   );
 
   useEffect(() => {
-    if (!enableBootstrap) return;
-    if (!theme) return;
-    if (!user?.id || auth?.userId !== user.id) return;
-    const owner = accountSignal();
+    if (!enableBootstrap || !theme || !userId) return;
+    // A choice waiting on, or being sent after, verification is newer than
+    // the profile that verification loads.
+    if (hasHeldThemeWrite()) return;
+    const verified = verifiedSession(userId);
+    if (!verified) return;
 
     if (shouldApplySyncedTheme(theme, preferences)) {
       setTheme(preferences.themePreference);
@@ -62,36 +57,40 @@ export function useAppearanceTheme(options?: AppearanceThemeHookOptions) {
     }
 
     const seedTheme = getThemePreferenceSeed(preferences, theme);
-    if (!seededSyncRef.current && seedTheme) {
-      seededSyncRef.current = true;
+    if (seededSyncRef.current !== verified.signal && seedTheme) {
+      seededSyncRef.current = verified.signal;
       void apiPatch(
         "/api/update-profile",
-        {
-          themePreference: seedTheme,
-          themeSyncEnabled: true,
-        },
-        { signal: owner },
+        { themePreference: seedTheme, themeSyncEnabled: true },
+        { signal: verified.signal, boundSession: verified },
       )
         .then(() => {
-          if (!accountIsCurrent(owner)) return;
+          if (verifiedSession(userId) !== verified) return;
           dispatch({
             type: "UPDATE_MEMBER_PROFILE",
-            userId: user.id,
+            userId,
             theme_preference: seedTheme,
             theme_sync_enabled: true,
           });
         })
         .catch(() => {
-          seededSyncRef.current = false;
+          if (seededSyncRef.current === verified.signal)
+            seededSyncRef.current = null;
         });
     }
-  }, [auth, dispatch, enableBootstrap, preferences, setTheme, theme, user?.id]);
+  }, [dispatch, enableBootstrap, preferences, setTheme, theme, userId]);
 
   const persistAppearance = useCallback(
     async (nextTheme: AppTheme | null, syncEnabled: boolean) => {
-      if (!userId || readAuthState()?.userId !== userId) return;
-      const owner = accountSignal();
+      if (!userId) return;
+      const verified = verifiedSession(userId);
+      const write = {
+        userId,
+        themePreference: nextTheme,
+        themeSyncEnabled: syncEnabled,
+      };
 
+      // The choice shows at once, verified or not.
       dispatch({
         type: "UPDATE_MEMBER_PROFILE",
         userId,
@@ -99,19 +98,14 @@ export function useAppearanceTheme(options?: AppearanceThemeHookOptions) {
         theme_sync_enabled: syncEnabled,
       });
 
-      try {
-        await apiPatch(
-          "/api/update-profile",
-          {
-            themePreference: nextTheme,
-            themeSyncEnabled: syncEnabled,
-          },
-          { signal: owner },
-        );
-      } catch {
-        if (accountIsCurrent(owner))
-          void useChatStore.getState().actions.loadCurrentUser();
+      if (!verified) {
+        // Waits for this account's session to verify; the latest choice wins.
+        holdThemeWrite(write);
+        return;
       }
+      dropThemeWrite();
+      if (verifiedSession(userId) !== verified) return;
+      await sendThemeWrite(write, verified);
     },
     [dispatch, userId],
   );

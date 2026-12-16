@@ -11,7 +11,7 @@ import { Icon } from "@/components/ui/icon";
 import { Num } from "@/components/ui/num";
 import { useMessageTimeFormat } from "./message-time";
 import { GifProviderBranding } from "./GifProviderBranding";
-import { LinkEmbed } from "./LinkEmbed";
+import { LazyLinkEmbed } from "./LazyLinkEmbed";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import SensitiveMediaFrame from "./SensitiveMediaFrame";
 import VideoAttachment from "./VideoAttachment";
@@ -147,7 +147,7 @@ export default function ShareSnapshotPreview({
         {embeds.length > 0 && (
           <div className="mt-3 flex flex-col items-start gap-2">
             {embeds.map((embed, index) => (
-              <LinkEmbed
+              <LazyLinkEmbed
                 key={embed.id || `${embed.url}-${index}`}
                 embed={embed}
               />

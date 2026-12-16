@@ -13,14 +13,13 @@ import { isVoiceMemberReconnecting } from "@/lib/voice-presence";
 import {
   disposePrewarmedAudioContext,
   prewarmAudioContext,
-} from "@/lib/voice/audio-pipeline";
+} from "@/lib/voice/prewarm-audio-context";
 import { useStreamQualities } from "@/hooks/useEntitlement";
 import { useChatStore } from "@/stores/chat-store";
 import { useCallStore } from "@/stores/useCallStore";
 import { useCallVoiceStore } from "@/stores/useCallVoiceStore";
 import { useVoiceSettingsStore } from "@/stores/useVoiceSettingsStore";
 import {
-  lazy,
   Suspense,
   useEffect,
   useMemo,
@@ -28,6 +27,7 @@ import {
   useState,
   type MouseEvent,
 } from "react";
+import { lazy } from "@/lib/recoverable-lazy";
 import { TileAvatar, TileNameplate } from "@/components/voice/TileParts";
 import {
   ROW_TILE_AVATAR_BOX,
@@ -37,6 +37,7 @@ import {
 } from "@/components/voice/tile-utils";
 import { VoiceControls } from "@/components/voice/VoiceControls";
 import { VoiceGrid } from "@/components/voice/VoiceGrid";
+import { requestCallVideoJoin } from "./call-video-join";
 
 const UnifiedScreenShareModal = lazy(() =>
   import("@/components/UnifiedScreenShareModal").then((mod) => ({
@@ -197,6 +198,8 @@ export function DMCallRegion({ channelId }: { channelId: string }) {
 
   const _prevVideoCount = useRef<number>(0);
   const prevFirstScreenId = useRef<string | null>(null);
+  const videoJoin = useRef<ReturnType<typeof requestCallVideoJoin>>(undefined);
+  useEffect(() => () => videoJoin.current?.cancel(), [channelId]);
 
   // Auto-reset UI and auto-focus streams
   useEffect(() => {
@@ -248,6 +251,7 @@ export function DMCallRegion({ channelId }: { channelId: string }) {
   // ── Handlers ──────────────────────────────────────────────────────────────
 
   const handleAccept = (joinedAt: number) => {
+    videoJoin.current?.cancel();
     prewarmAudioContext();
     resumeSoundContext();
     window.dispatchEvent(new CustomEvent("force-voice-disconnect"));
@@ -311,15 +315,11 @@ export function DMCallRegion({ channelId }: { channelId: string }) {
 
   const handleAcceptWithVideo = (event: MouseEvent<HTMLButtonElement>) => {
     handleAccept(getEventEpochMs(event));
-    const unsub = useCallVoiceStore.subscribe((state) => {
-      if (state.toggleCamera) {
-        state.toggleCamera();
-        unsub();
-      }
-    });
+    videoJoin.current = requestCallVideoJoin(channelId);
   };
 
   const handleDecline = () => {
+    videoJoin.current?.cancel();
     disposePrewarmedAudioContext();
     playRingStop();
     if (callId) gateway?.sendCallDecline(callId);
@@ -327,6 +327,7 @@ export function DMCallRegion({ channelId }: { channelId: string }) {
   };
 
   const handleLeave = async () => {
+    videoJoin.current?.cancel();
     // Leave the SFU and fully reset the call store.
     // The SFU disconnect (via callVoice.handleLeave) sends sendVoiceChannelLeave
     // which removes from voiceChannelMembers → broadcasts VOICE_CHANNEL_STATE_UPDATE.
@@ -336,6 +337,7 @@ export function DMCallRegion({ channelId }: { channelId: string }) {
   };
 
   const handleCancelCall = () => {
+    videoJoin.current?.cancel();
     disposePrewarmedAudioContext();
     playRingStop();
     if (callId) gateway?.sendCallEnd(callId);

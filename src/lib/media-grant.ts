@@ -26,6 +26,7 @@ import {
   type MediaGrant,
   withMediaCap,
 } from "@/lib/media-capability";
+import { loadChunk } from "@/lib/load-chunk";
 
 const log = clog("media-grant");
 
@@ -222,7 +223,7 @@ export function ensureMediaGrant(
 
   inflight = (async () => {
     try {
-      const { apiPost } = await import("@/lib/api-client");
+      const { apiPost } = await loadChunk(() => import("@/lib/api-client"));
       if (!accountIsCurrent(owner)) return null;
       const grant = await withAuthDeadline(
         8_000,

@@ -1,4 +1,5 @@
 import ChannelSidebar from "@/components/chat/ChannelSidebar";
+import ThemePreferenceBootstrap from "@/components/ThemePreferenceBootstrap";
 import { SidePanel } from "@/components/ui/side-panel";
 import { isMobileViewport } from "@/hooks/useMediaQuery";
 import { WebAppTitleBar } from "@/components/chat/AppTitleBar";
@@ -7,13 +8,14 @@ import { AppConnectionBanner } from "@/components/chat/ConnectionBanner";
 import { EmptyState } from "@/components/ui/empty-state";
 import ChatArea from "@/components/chat/ChatArea";
 import DMSidebar from "@/components/chat/DMSidebar";
-import FloatingStreamPreview from "@/components/chat/FloatingStreamPreview";
 import FriendsView from "@/components/chat/FriendsView";
 import ProfileModalHost from "@/components/chat/ProfileModalHost";
 import ProfileStudioHost from "@/components/chat/ProfileStudioHost";
 import { MobileNavigationSheet } from "@/components/chat/MobileNavigationSheet";
 import ServerList from "@/components/chat/ServerList";
 import UserPanel from "@/components/chat/UserPanel";
+import { VoiceStandbyLauncher } from "@/components/chat/VoiceStandbyLauncher";
+import { loadVoiceChannelView } from "@/components/chat/voice-channel-view-chunk";
 import {
   silentPush,
   useChatPageLogic,
@@ -32,8 +34,7 @@ import {
 import { onSoundInteractionNeeded, resumeSoundContext } from "@/lib/sounds";
 import type { User } from "@/lib/types";
 import { cn } from "@/lib/utils";
-import { prewarmAudioContext } from "@/lib/voice/audio-pipeline";
-import { useOccupiedVoiceStandby } from "@/lib/voice/voice-standby";
+import { prewarmAudioContext } from "@/lib/voice/prewarm-audio-context";
 import { useFollowVoiceMove } from "./useFollowVoiceMove";
 import { useJoinVoiceAfterLeave } from "./useJoinVoiceAfterLeave";
 import { useChatActions, useChatStore } from "@/stores/chat-store";
@@ -41,18 +42,20 @@ import { useCallStore } from "@/stores/useCallStore";
 import { useVoiceSettingsStore } from "@/stores/useVoiceSettingsStore";
 import { warmLazyPanels } from "./lazy-panels";
 import { getPersistentVoiceViewIdentity } from "./voice-session-view";
+import { VoiceSurface } from "./VoiceSurface";
 import {
-  lazy,
   Suspense,
   useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
+import { lazy } from "@/lib/recoverable-lazy";
 import { useShallow } from "zustand/shallow";
 
 const AudioInteractionModal = lazy(() =>
@@ -65,6 +68,7 @@ const CallVoiceManager = lazy(() =>
     default: mod.CallVoiceManager,
   })),
 );
+const FloatingStreamPreview = lazy(() => import("./FloatingStreamPreview"));
 const IncomingCallModal = lazy(() =>
   import("@/components/chat/IncomingCallModal").then((mod) => ({
     default: mod.IncomingCallModal,
@@ -79,9 +83,7 @@ const StartCallModal = lazy(() =>
     default: mod.StartCallModal,
   })),
 );
-const VoiceChannelView = lazy(
-  () => import("@/components/chat/VoiceChannelView"),
-);
+const VoiceChannelView = lazy(loadVoiceChannelView);
 const VoiceSwitchModal = lazy(() =>
   import("@/components/chat/VoiceSwitchModal").then((mod) => ({
     default: mod.VoiceSwitchModal,
@@ -101,6 +103,16 @@ const VoiceMediaManager = lazy(() =>
 // The shop tab is not on screen when the shell first paints, so it does not
 // ship with it.
 const ShopView = lazy(() => import("@/components/chat/ShopView"));
+
+function FloatingStreamPreviewHost(
+  props: ComponentProps<typeof FloatingStreamPreview>,
+) {
+  return (
+    <Suspense fallback={null}>
+      <FloatingStreamPreview {...props} />
+    </Suspense>
+  );
+}
 
 const EMPTY_GRID_ITEMS: never[] = [];
 const TAILWIND_SPACING_UNIT_PX = 4;
@@ -200,17 +212,11 @@ export default function ChatPage() {
     onVoiceJoin,
     onVoiceLeave,
     isDmMode,
+    shouldSyncTheme,
+    bootstrapSettled,
     setProfileUser,
   } = useChatPageLogic();
   useEffect(() => warmLazyPanels(), []);
-  useOccupiedVoiceStandby({
-    serverId: activeServerId,
-    joinedChannelId: voiceState.joined ? voiceState.channelId : null,
-    activeChannelId,
-    channels,
-    voiceChannelStates,
-    user,
-  });
 
   // ── Unified audio interaction modal ──────────────────────────────────────
   const [showAudioModal, setShowAudioModal] = useState(false);
@@ -391,7 +397,8 @@ export default function ChatPage() {
   const voiceSettings = useVoiceSettingsStore((s) => s.getSettings(user?.id));
   const alwaysShowStreamPreview = !!voiceSettings.alwaysShowStreamPreview;
 
-  const callActive = useCallStore((s) => s.status === "active");
+  const callStatus = useCallStore((s) => s.status);
+  const callActive = callStatus === "active";
   const isViewingCurrentVoiceChannel =
     voiceState.joined && voiceState.channelId === activeChannelId;
   const showVoiceAsMain =
@@ -1074,6 +1081,7 @@ export default function ChatPage() {
       className="flex h-full flex-col overflow-hidden bg-ply-0"
       data-app-layout="true"
     >
+      {shouldSyncTheme && <ThemePreferenceBootstrap />}
       <WebAppTitleBar />
       <SiteAnnouncementBanner />
       <div
@@ -1306,6 +1314,19 @@ export default function ChatPage() {
               renders in ChatArea's slot under the header; here only for a
               view without one. On the voice stage its slot carries both. */}
           <AppConnectionBanner stageOnScreen={!!showVoiceAsMain} />
+          {/* Warm sessions for the server's occupied voice channels, from any
+              route: a join from a text channel claims one instead of dialing. */}
+          <VoiceStandbyLauncher
+            bootstrapSettled={bootstrapSettled}
+            standby={{
+              serverId: activeServerId,
+              joinedChannelId: voiceState.joined ? voiceState.channelId : null,
+              activeChannelId,
+              channels,
+              voiceChannelStates,
+              user,
+            }}
+          />
           {/* Unified Voice Session: survives navigation by staying mounted (hidden when not active) */}
           {(voiceState.joined || showVoiceAsMain) && (
             <div
@@ -1322,6 +1343,16 @@ export default function ChatPage() {
                     showVoiceAsMain ? channelDisplayName : voiceChannelName
                   }
                   serverId={persistentVoiceViewIdentity.serverId!}
+                  standby={{
+                    serverId: activeServerId,
+                    joinedChannelId: voiceState.joined
+                      ? voiceState.channelId
+                      : null,
+                    activeChannelId,
+                    channels,
+                    voiceChannelStates,
+                    user,
+                  }}
                   onToggleTextChat={handleToggleVoiceTextChat}
                   showTextChat={showVoiceTextChat}
                   onOpenActivities={() => setVoiceAppsModal("activities")}
@@ -1489,7 +1520,7 @@ export default function ChatPage() {
         </div>
 
         {shouldRenderFloatingStreamPreview && localStreamState && (
-          <FloatingStreamPreview
+          <FloatingStreamPreviewHost
             userId={floatingPreviewUserId}
             channelName={voiceChannelName}
             displayName={floatingPreviewDisplayName}
@@ -1522,7 +1553,7 @@ export default function ChatPage() {
         {shouldRenderWatchedStreamPreviews &&
           localStreamState &&
           watchedRemoteScreenItems.map((item, index) => (
-            <FloatingStreamPreview
+            <FloatingStreamPreviewHost
               key={`watched-stream-preview-${item.userId}`}
               userId={item.userId}
               channelName={voiceChannelName}
@@ -1565,7 +1596,7 @@ export default function ChatPage() {
           </Suspense>
         )}
 
-        <Suspense fallback={null}>
+        <VoiceSurface open={voiceAppsModal !== null}>
           <VoiceAppsModal
             isOpen={!!voiceAppsModal}
             initialTab={voiceAppsModal ?? "activities"}
@@ -1576,7 +1607,7 @@ export default function ChatPage() {
             localUserId={user?.id}
             gridItems={localStreamState?.gridItems ?? EMPTY_GRID_ITEMS}
           />
-        </Suspense>
+        </VoiceSurface>
 
         {activeServerId && activeServer ? (
           <Suspense fallback={null}>
@@ -1625,7 +1656,7 @@ export default function ChatPage() {
         <ProfileModalHost />
         <ProfileStudioHost />
 
-        <Suspense fallback={null}>
+        <VoiceSurface open={showAudioModal}>
           <AudioInteractionModal
             open={showAudioModal}
             onInteract={() => {
@@ -1635,16 +1666,18 @@ export default function ChatPage() {
             }}
             onClose={() => setShowAudioModal(false)}
           />
-        </Suspense>
+        </VoiceSurface>
 
         {/* Call Modals + SFU Manager */}
-        <Suspense fallback={null}>
+        <VoiceSurface open={callActive}>
           <CallVoiceManager />
+        </VoiceSurface>
+        <VoiceSurface open={callStatus === "ringing_incoming"}>
           <IncomingCallModal />
-        </Suspense>
+        </VoiceSurface>
 
         {/* Voice Switch Confirmation */}
-        <Suspense fallback={null}>
+        <VoiceSurface open={pendingSwitch != null}>
           <VoiceSwitchModal
             open={pendingSwitch != null}
             targetName={
@@ -1667,17 +1700,17 @@ export default function ChatPage() {
             onConfirm={handleSwitchConfirm}
             onCancel={handleSwitchCancel}
           />
-        </Suspense>
+        </VoiceSurface>
 
         {/* Start call Confirmation */}
-        <Suspense fallback={null}>
+        <VoiceSurface open={pendingCallTarget != null}>
           <StartCallModal
             open={pendingCallTarget != null}
             targetName={pendingCallTarget?.displayName ?? ""}
             onConfirm={handleCallConfirm}
             onCancel={handleCallCancel}
           />
-        </Suspense>
+        </VoiceSurface>
       </div>
     </div>
   );

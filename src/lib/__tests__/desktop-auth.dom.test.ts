@@ -18,6 +18,10 @@ import {
   setStoredKovaAuthSessionToken,
   subscribeDesktopTokenChanges,
 } from "../desktop-auth";
+import {
+  rememberJoinedVoiceChannel,
+  selectStandbyChannelIds,
+} from "@/lib/voice/voice-standby-targets";
 
 const CURRENT = "kova-auth:pk_live_new:session-token";
 const OLD = "kova-auth:pk_dev_old:session-token";
@@ -126,6 +130,34 @@ describe("stored Kova session token", () => {
     );
     for (const key of [CURRENT, OLD, LEGACY_OLD])
       expect(localStorage.getItem(key)).toBe("tok_current");
+  });
+
+  it("forgets the voice channels this browser last joined on sign-out", async () => {
+    initializeDesktopAuth();
+    await setStoredKovaAuthSessionToken("tok_record", "user-1");
+    const member = { user_id: "other", connected: true };
+    const standby = {
+      serverId: "server",
+      joinedChannelId: null,
+      activeChannelId: "text",
+      channels: [
+        { id: "a", server_id: "server", channel_type: "voice" },
+        { id: "c", server_id: "server", channel_type: "voice" },
+      ],
+      voiceChannelStates: { a: [member], c: [member] },
+      user: { id: "user-1", username: "ada" },
+    };
+    rememberJoinedVoiceChannel("user-1", "server", "c");
+    localStorage.setItem("ralph:voice-standby", "off");
+    expect(selectStandbyChannelIds(standby)).toEqual(["c"]);
+
+    await clearDesktopAuthSession();
+
+    expect(localStorage.getItem("ralph:last-voice-channel:user-1:server")).toBe(
+      null,
+    );
+    expect(localStorage.getItem("ralph:voice-standby")).toBe("off");
+    expect(selectStandbyChannelIds(standby)).toEqual(["a"]);
   });
 
   it("points slots left beside a record that already exists at its token", async () => {

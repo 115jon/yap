@@ -9,6 +9,7 @@ import {
   transition,
   type AuthState,
 } from "@/lib/auth-state";
+import { clearLastJoinedVoiceChannels } from "@/lib/voice/voice-standby-targets";
 
 /** Bearer slots from before the auth record. */
 function legacyKeys(): string[] {
@@ -253,9 +254,23 @@ function reconcileLegacyTokens() {
   } catch {}
 }
 
+/**
+ * Which voice channel an account last joined is that account's to keep: a
+ * sign-out forgets them, whichever tab, build or server answer wrote it.
+ */
+function forgetOnSignOut() {
+  let signedIn = readAuthState()?.state === "signed-in";
+  return subscribeAuthState(() => {
+    const wasSignedIn = signedIn;
+    signedIn = readAuthState()?.state === "signed-in";
+    if (wasSignedIn && !signedIn) clearLastJoinedVoiceChannels();
+  });
+}
+
 export function initializeDesktopAuth() {
   if (authStorageUnavailable()) return;
   const stop = subscribeAuthState(reconcileLegacyTokens);
+  const stopForgetting = forgetOnSignOut();
   window.addEventListener("storage", followLegacySignOut);
   const record = readAuthState();
   const token = record ? null : legacyToken();
@@ -270,6 +285,7 @@ export function initializeDesktopAuth() {
   else reconcileLegacyTokens();
   return () => {
     stop();
+    stopForgetting();
     window.removeEventListener("storage", followLegacySignOut);
   };
 }

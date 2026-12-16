@@ -42,6 +42,7 @@ vi.mock("@/components/chat/VideoAttachment", async () => {
 });
 
 import { LinkEmbed } from "../LinkEmbed";
+import { LazyLinkEmbed } from "../LazyLinkEmbed";
 import { clearEmbedHydrationCache } from "@/lib/embed-hydration-cache";
 import { loadEmojiData } from "@/lib/emoji";
 
@@ -102,6 +103,45 @@ function makeStandaloneEmbed(rawDescription: string): EmbedInfo {
     fields: [],
   };
 }
+
+it("reserves the loaded quoted image height while the post embed is buffered", async () => {
+  let enter = () => {};
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
+        enter = () => callback([{ isIntersecting: true }]);
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const embed = makeQuotedEmbed("quoted text");
+  // URL-only metadata must select the same provider card in both renders.
+  embed.provider = undefined;
+  embed.footer = undefined;
+  embed.referencedTweet!.media = [
+    { type: "image", url: "/quoted-image", width: 300, height: 200 },
+  ];
+  try {
+    const { container } = render(<LazyLinkEmbed embed={embed} />);
+    const reservedMedia = container.querySelector<HTMLElement>(
+      '[style*="aspect-ratio"]',
+    );
+    expect(reservedMedia).toBeInTheDocument();
+    const reservedBody = reservedMedia?.parentElement;
+    act(enter);
+    const image = await screen.findByRole("img", { name: "x-image-1" });
+    const loadedMedia = image as HTMLImageElement;
+    expect(reservedMedia?.style.cssText).toBe(loadedMedia.style.cssText);
+    expect(reservedMedia?.style.aspectRatio).toBe("300 / 200");
+    expect(reservedBody?.className).toBe(
+      image.closest("button")?.parentElement?.className,
+    );
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 function makeInstagramCarouselEmbed(
   overrides: Partial<EmbedInfo> = {},

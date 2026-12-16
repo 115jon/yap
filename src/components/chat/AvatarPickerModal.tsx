@@ -24,7 +24,8 @@ import type { TooBigSituation } from "@/lib/too-big-copy";
 import { useMyEntitlement } from "@/hooks/useEntitlement";
 import { clientUploadLimitFor } from "@/lib/upload-limits";
 import { cn } from "@/lib/utils";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
+import { lazy } from "@/lib/recoverable-lazy";
 
 const GifPickerModal = lazy(() => import("@/components/chat/GifPickerModal"));
 

@@ -1,3 +1,5 @@
+import { loadChunk } from "@/lib/load-chunk";
+
 /**
  * "Open in the shop" from a wishlist card: closes the profile and shows the
  * shop on the DM home, the same steps as the Shop row in the DM sidebar.
@@ -7,7 +9,7 @@
  * (the store is already loaded wherever a profile can open).
  */
 export async function openShopFromWishlist(): Promise<void> {
-  const { useChatStore } = await import("@/stores/chat-store");
+  const { useChatStore } = await loadChunk(() => import("@/stores/chat-store"));
   const { dispatch } = useChatStore.getState();
   dispatch({ type: "SET_PROFILE_USER", user: null });
   dispatch({ type: "SET_DM_HOME_VIEW", view: "shop" });

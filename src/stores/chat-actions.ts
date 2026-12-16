@@ -2,8 +2,15 @@ import {
   accountIsCurrent,
   accountSignal,
   readAuthState,
+  subscribeAuthState,
 } from "@/lib/auth-state";
-import { noteVerifiedAppSession } from "@/lib/app-session-recovery";
+import {
+  getAppSessionState,
+  isActiveSessionProof,
+  noteVerifiedAppSession,
+  subscribeAppSessionState,
+  type ActiveSessionProof,
+} from "@/lib/app-session-recovery";
 import { UnverifiedSessionError } from "@/lib/auth-verdict";
 import { getStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
 import { useSyncExternalStore } from "react";
@@ -93,6 +100,13 @@ export interface BootstrapChatOptions {
    * place, and load endpoint by endpoint only if that fails.
    */
   startup?: StartupPlace;
+}
+
+export type ReverifyOutcome = "verified" | "lost" | "failed";
+
+export interface VerifiedBootstrapSession extends ActiveSessionProof {
+  readonly userId: string;
+  readonly signal: AbortSignal;
 }
 
 export interface ChatRestActions extends NotificationSettingsActions {
@@ -194,6 +208,21 @@ export interface ChatRestActions extends NotificationSettingsActions {
   openDm: (targetUserId: string) => Promise<string | null>;
   loadNotifications: () => Promise<void>;
   bootstrapChat: (options?: BootstrapChatOptions) => Promise<void>;
+  getVerifiedBootstrapSession: (
+    userId: string,
+  ) => VerifiedBootstrapSession | undefined;
+  /** Pure read of the verified session: safe in a selector or snapshot. */
+  peekVerifiedBootstrapSession: (
+    userId: string,
+  ) => VerifiedBootstrapSession | undefined;
+  /** Fires when a session becomes verified or stops being verified. */
+  subscribeVerifiedBootstrap: (listener: () => void) => () => void;
+  /**
+   * Re-reads the profile under the current token. `verified`: the session is
+   * verified again. `lost`: it never will be (another account, signed out, or
+   * a newer load took over). `failed`: the read failed; trying again may work.
+   */
+  reverifyThemeSession: (userId: string) => Promise<ReverifyOutcome>;
   markNotificationsRead: (ids?: string[]) => Promise<void>;
   clearNotifications: () => Promise<void>;
   reorderChannels: (
@@ -379,6 +408,7 @@ export function createChatActions(
   );
   let inFlightBootstrap: {
     userId: string | null;
+    generation: number;
     promise: Promise<void>;
   } | null = null;
   const lastMarkedReadAtByChannel = new Map<string, string>();
@@ -389,12 +419,43 @@ export function createChatActions(
   const unreadBarriers = new Set<string>();
   let readStateOwnerId: string | null = null;
   let readStateGeneration = 0;
+  let verifiedBootstrap:
+    | (VerifiedBootstrapSession & { abort: () => void })
+    | undefined;
+  let stopWatchingBootstrapToken: (() => void) | undefined;
+  const verifiedBootstrapListeners = new Set<() => void>();
+  const notifyVerifiedBootstrap = () => {
+    for (const listener of [...verifiedBootstrapListeners]) listener();
+  };
   const messageRequestGenerations = new Map<string, number>();
+
+  const clearVerifiedBootstrap = () => {
+    const previous = verifiedBootstrap;
+    verifiedBootstrap = undefined;
+    stopWatchingBootstrapToken?.();
+    stopWatchingBootstrapToken = undefined;
+    previous?.abort();
+    if (previous) notifyVerifiedBootstrap();
+  };
+
+  // A session that stops being active takes its verification with it at
+  // once, so whatever waits on it (warm voice sessions, held theme writes)
+  // hears about it now rather than on its next read.
+  subscribeAppSessionState(() => {
+    if (getAppSessionState() !== "active") clearVerifiedBootstrap();
+  });
+
+  const peekVerifiedBootstrapSession = (userId: string) => {
+    const verified = verifiedBootstrap;
+    if (verified?.userId !== userId || userId !== getStore().user?.id) return;
+    return isActiveSessionProof(verified) ? verified : undefined;
+  };
 
   const resetReadStateTracking = (userId: string | null) => {
     if (readStateOwnerId === userId) return;
     readStateOwnerId = userId;
     readStateGeneration++;
+    clearVerifiedBootstrap();
     lastMarkedReadAtByChannel.clear();
     readStateWrites.clear();
     readStateMutations.clear();
@@ -949,6 +1010,8 @@ export function createChatActions(
   const loadCurrentUserFrom = async (
     read: () => Promise<MeProfile>,
     expectedUserId?: string,
+    getBootstrapProof?: () => ActiveSessionProof | undefined,
+    onSuperseded?: () => void,
   ) => {
     const loadGeneration = readStateGeneration;
     const userIdAtStart = expectedUserId ?? get().user?.id ?? null;
@@ -958,10 +1021,12 @@ export function createChatActions(
         loadGeneration !== readStateGeneration ||
         (userIdAtStart !== null && profile.id !== userIdAtStart)
       ) {
+        onSuperseded?.();
         return false;
       }
       const current = get().user;
       resetReadStateTracking(profile.id);
+      const generation = readStateGeneration;
       useSoundSettingsStore
         .getState()
         .hydrateFromBackend(profile.sound_settings, profile.id);
@@ -1044,17 +1109,56 @@ export function createChatActions(
         },
         profile.id,
       );
+      const proof = getBootstrapProof?.();
+      if (
+        proof &&
+        generation === readStateGeneration &&
+        (verifiedBootstrap?.token !== proof.token ||
+          verifiedBootstrap.account !== proof.account ||
+          verifiedBootstrap.userId !== profile.id)
+      ) {
+        clearVerifiedBootstrap();
+        const controller = new AbortController();
+        const verified = {
+          userId: profile.id,
+          ...proof,
+          signal: controller.signal,
+          abort: () => controller.abort(),
+        };
+        verifiedBootstrap = verified;
+        // Another bearer or another account ends it as the record changes.
+        stopWatchingBootstrapToken = subscribeAuthState(() => {
+          if (!isActiveSessionProof(verified)) clearVerifiedBootstrap();
+        });
+        notifyVerifiedBootstrap();
+      }
       return true;
     } catch {
       return false;
     }
   };
 
-  const loadCurrentUser = (expectedUserId?: string) =>
-    loadCurrentUserFrom(
-      () => withAuthRequiredRetry(() => apiGet<MeProfile>("/api/users/me")),
+  const loadCurrentUser = (
+    expectedUserId?: string,
+    verifyBootstrap = false,
+    onSuperseded?: () => void,
+  ) => {
+    let bootstrapProof: ActiveSessionProof | undefined;
+    const onAuthenticatedResponse = verifyBootstrap
+      ? (proof: ActiveSessionProof) => {
+          bootstrapProof = proof;
+        }
+      : undefined;
+    return loadCurrentUserFrom(
+      () =>
+        withAuthRequiredRetry(() =>
+          apiGet<MeProfile>("/api/users/me", { onAuthenticatedResponse }),
+        ),
       expectedUserId,
+      verifyBootstrap ? () => bootstrapProof : undefined,
+      onSuperseded,
     );
+  };
 
   const loadReadStatesFrom = async (read: () => Promise<ReadStatesBody>) => {
     const loadGeneration = readStateGeneration;
@@ -1486,15 +1590,21 @@ export function createChatActions(
     const owner = accountSignal();
     const bearer = getStoredKovaAuthSessionToken();
     let boot: BootstrapPayload | undefined;
+    let bootstrapProof: ActiveSessionProof | undefined;
     try {
       boot = readBootstrapPayload(
         await withAuthRequiredRetry(() =>
-          apiGet<unknown>(`/api/bootstrap${query ? `?${query}` : ""}`),
+          apiGet<unknown>(`/api/bootstrap${query ? `?${query}` : ""}`, {
+            onAuthenticatedResponse: (proof) => {
+              bootstrapProof = proof;
+            },
+          }),
         ),
       );
     } catch (error) {
-      return isAuthRefusal(error);
+      return options.generation !== readStateGeneration || isAuthRefusal(error);
     }
+    if (options.generation !== readStateGeneration) return true;
     if (!boot || !accountIsCurrent(owner)) return false;
     const payload = boot;
     // A payload for another user than the verified one is not this account's.
@@ -1535,6 +1645,7 @@ export function createChatActions(
         await loadCurrentUserFrom(
           from(payload.me as unknown as MeProfile),
           options.expectedUserId,
+          () => bootstrapProof,
         );
 
         // The trees, members and page go in before the servers: the servers
@@ -1618,13 +1729,18 @@ export function createChatActions(
   ): Promise<void> => {
     const expectedUserId = options?.expectedUserId ?? get().user?.id ?? null;
     resetReadStateTracking(expectedUserId);
+    const bootstrapGeneration = readStateGeneration;
     const existingBootstrap = inFlightBootstrap;
     if (existingBootstrap) {
-      if (existingBootstrap.userId === expectedUserId) {
+      if (
+        existingBootstrap.userId === expectedUserId &&
+        existingBootstrap.generation === bootstrapGeneration
+      ) {
         return existingBootstrap.promise;
       }
 
-      const startNextBootstrap = (): Promise<void> => {
+      const startNextBootstrap = () => {
+        if (bootstrapGeneration !== readStateGeneration) return;
         if (inFlightBootstrap?.promise === existingBootstrap.promise) {
           inFlightBootstrap = null;
         }
@@ -1639,7 +1755,6 @@ export function createChatActions(
 
     const includeNotifications = options?.includeNotifications ?? true;
     const deferNonCritical = options?.deferNonCritical ?? false;
-    const bootstrapGeneration = readStateGeneration;
     const runNonCritical = () => [
       loadProfile(bootstrapGeneration),
       loadDmChannels(bootstrapGeneration),
@@ -1660,7 +1775,7 @@ export function createChatActions(
       ) {
         return;
       }
-      await loadCurrentUser(options?.expectedUserId);
+      await loadCurrentUser(options?.expectedUserId, true);
       if (deferNonCritical) {
         await Promise.all([
           loadServers(bootstrapGeneration),
@@ -1679,7 +1794,11 @@ export function createChatActions(
         ]);
       }
     })();
-    inFlightBootstrap = { userId: expectedUserId, promise: bootstrapPromise };
+    inFlightBootstrap = {
+      userId: expectedUserId,
+      generation: bootstrapGeneration,
+      promise: bootstrapPromise,
+    };
     bootstrapPromise.then(
       () => {
         if (inFlightBootstrap?.promise === bootstrapPromise) {
@@ -1768,6 +1887,35 @@ export function createChatActions(
     openDm,
     loadNotifications,
     bootstrapChat,
+    reverifyThemeSession: async (userId) => {
+      if (getStore().user?.id !== userId) return "lost";
+      let superseded = false;
+      await loadCurrentUser(userId, true, () => {
+        superseded = true;
+      });
+      if (peekVerifiedBootstrapSession(userId)) return "verified";
+      if (
+        superseded ||
+        getStore().user?.id !== userId ||
+        getAppSessionState() !== "active"
+      )
+        return "lost";
+      return "failed";
+    },
+    getVerifiedBootstrapSession: (userId) => {
+      const verified = verifiedBootstrap;
+      if (verified?.userId !== userId || userId !== getStore().user?.id) return;
+      if (!isActiveSessionProof(verified)) {
+        clearVerifiedBootstrap();
+        return;
+      }
+      return verified;
+    },
+    peekVerifiedBootstrapSession,
+    subscribeVerifiedBootstrap: (listener) => {
+      verifiedBootstrapListeners.add(listener);
+      return () => verifiedBootstrapListeners.delete(listener);
+    },
     markNotificationsRead,
     clearNotifications,
     reorderChannels,

@@ -35,7 +35,8 @@ import { dispatchOpenProfileEditorEvent } from "@/lib/profile-editor-events";
 import type { Role, User } from "@/lib/types";
 import { useChatActions, useChatStore } from "@/stores/chat-store";
 import { useGameActivity } from "@/hooks/useGameActivity";
-import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useState } from "react";
+import { lazy } from "@/lib/recoverable-lazy";
 import { dispatchOpenProfileStudioEvent } from "@/lib/profile-studio-events";
 
 // The board column (Board, Activity, Wishlist) loads with the modal's first

@@ -1,4 +1,5 @@
-import { lazy, Suspense } from "react";
+import { Suspense } from "react";
+import { lazy } from "@/lib/recoverable-lazy";
 import { useShallow } from "zustand/shallow";
 
 import { useSettingsDialogStore } from "@/stores/useSettingsDialogStore";

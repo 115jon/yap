@@ -159,6 +159,215 @@ describe("custom server session liveness entries", () => {
   });
 });
 
+describe("custom server carried assets", () => {
+  const ctx = { waitUntil: vi.fn() } as unknown as ExecutionContext;
+  const stored = new Map([
+    [
+      "assets/Chat-Ab12Cd34.js",
+      { text: "export const old = 1;", contentType: "text/javascript" },
+    ],
+  ]);
+  const fakeBucket = (objects: typeof stored) => ({
+    get: vi.fn(async (key: string) => {
+      const object = objects.get(key);
+      if (!object) return null;
+      return {
+        body: new Response(object.text).body,
+        httpEtag: '"etag-1"',
+        httpMetadata: { contentType: object.contentType },
+      };
+    }),
+    head: vi.fn(async (key: string) => {
+      const object = objects.get(key);
+      return object
+        ? {
+            httpEtag: '"etag-1"',
+            httpMetadata: { contentType: object.contentType },
+          }
+        : null;
+    }),
+  });
+  const bucket = fakeBucket(stored);
+  // The attachments bucket holds the same key: it must never be read.
+  const attachments = fakeBucket(
+    new Map([
+      [
+        "assets/Chat-Ab12Cd34.js",
+        { text: "user upload", contentType: "text/javascript" },
+      ],
+      [
+        "carried-assets/assets/Chat-Ab12Cd34.js",
+        { text: "user upload", contentType: "text/javascript" },
+      ],
+    ]),
+  );
+  type Env = Parameters<typeof server.fetch>[1];
+  const env = {
+    CARRIED_ASSETS: bucket,
+    BUCKET: attachments,
+  } as unknown as Env;
+
+  const expectPlain404 = async (response: Response) => {
+    expect(response.status).toBe(404);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    await expect(response.text()).resolves.toBe("Not found");
+  };
+
+  it("serves an earlier build's file the current build lacks, immutable", async () => {
+    tanStackHandler.mockClear();
+    const response = await server.fetch(
+      new Request("https://meet.test/assets/Chat-Ab12Cd34.js"),
+      env,
+      ctx,
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe(
+      "public, max-age=31536000, immutable",
+    );
+    expect(response.headers.get("Content-Type")).toBe(
+      "text/javascript; charset=utf-8",
+    );
+    expect(response.headers.get("ETag")).toBe('"etag-1"');
+    expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    await expect(response.text()).resolves.toBe("export const old = 1;");
+    expect(bucket.get).toHaveBeenCalledWith("assets/Chat-Ab12Cd34.js");
+    expect(tanStackHandler).not.toHaveBeenCalled();
+  });
+
+  it("takes the content type from the name, never from stored metadata", async () => {
+    const objects = new Map([
+      [
+        "assets/Chat-Ab12Cd34.js",
+        { text: "export const old = 1;", contentType: "text/html" },
+      ],
+      ["assets/style-Ab12Cd34.css", { text: "a{}", contentType: "text/html" }],
+      ["assets/font-Ab12Cd34.woff", { text: "font", contentType: "text/html" }],
+      [
+        "assets/logo-Ab12Cd34.svg",
+        { text: "<svg/>", contentType: "image/svg+xml" },
+      ],
+    ]);
+    const tricked = {
+      CARRIED_ASSETS: fakeBucket(objects),
+    } as unknown as Env;
+    const typeOf = async (path: string) =>
+      (
+        await server.fetch(
+          new Request(`https://meet.test${path}`),
+          tricked,
+          ctx,
+        )
+      ).headers.get("Content-Type");
+    expect(await typeOf("/assets/Chat-Ab12Cd34.js")).toBe(
+      "text/javascript; charset=utf-8",
+    );
+    expect(await typeOf("/assets/style-Ab12Cd34.css")).toBe(
+      "text/css; charset=utf-8",
+    );
+    expect(await typeOf("/assets/font-Ab12Cd34.woff")).toBe("font/woff");
+    expect(await typeOf("/assets/logo-Ab12Cd34.svg")).toBe(
+      "application/octet-stream",
+    );
+  });
+
+  it("answers HEAD without a body", async () => {
+    const response = await server.fetch(
+      new Request("https://meet.test/assets/Chat-Ab12Cd34.js", {
+        method: "HEAD",
+      }),
+      env,
+      ctx,
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toContain("immutable");
+    await expect(response.text()).resolves.toBe("");
+  });
+
+  it("reads only the carried-assets bucket, never the attachments bucket", async () => {
+    for (const path of [
+      "/assets/Chat-Ab12Cd34.js",
+      "/assets/Gone-Zz99Yy88.js",
+    ]) {
+      await server.fetch(new Request(`https://meet.test${path}`), env, ctx);
+      await server.fetch(
+        new Request(`https://meet.test${path}`, { method: "HEAD" }),
+        env,
+        ctx,
+      );
+    }
+    // With only the attachments bucket bound, nothing is served from it.
+    const onlyAttachments = { BUCKET: attachments } as unknown as Env;
+    await expectPlain404(
+      await server.fetch(
+        new Request("https://meet.test/assets/Chat-Ab12Cd34.js"),
+        onlyAttachments,
+        ctx,
+      ),
+    );
+    expect(attachments.get).not.toHaveBeenCalled();
+    expect(attachments.head).not.toHaveBeenCalled();
+  });
+
+  it("answers a plain 404 when the binding is missing", async () => {
+    tanStackHandler.mockClear();
+    await expectPlain404(
+      await server.fetch(
+        new Request("https://meet.test/assets/Chat-Ab12Cd34.js"),
+        {} as Env,
+        ctx,
+      ),
+    );
+    expect(tanStackHandler).not.toHaveBeenCalled();
+  });
+
+  it("answers a plain 404 when nothing is stored, the read fails, or the name is not a build file", async () => {
+    bucket.get.mockClear();
+    tanStackHandler.mockClear();
+    await expectPlain404(
+      await server.fetch(
+        new Request("https://meet.test/assets/Gone-Zz99Yy88.js"),
+        env,
+        ctx,
+      ),
+    );
+    expect(bucket.get).toHaveBeenCalledTimes(1);
+    for (const path of ["/assets/index.html", "/assets/sub/main-Dki8OQg4.js"]) {
+      await expectPlain404(
+        await server.fetch(new Request(`https://meet.test${path}`), env, ctx),
+      );
+    }
+    await expectPlain404(
+      await server.fetch(
+        new Request("https://meet.test/assets/Chat-Ab12Cd34.js", {
+          method: "POST",
+        }),
+        env,
+        ctx,
+      ),
+    );
+    expect(bucket.get).toHaveBeenCalledTimes(1);
+
+    const failing = {
+      CARRIED_ASSETS: {
+        get: vi.fn(async () => {
+          throw new Error("read failed");
+        }),
+      },
+    } as unknown as Env;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await expectPlain404(
+      await server.fetch(
+        new Request("https://meet.test/assets/Chat-Ab12Cd34.js"),
+        failing,
+        ctx,
+      ),
+    );
+    warn.mockRestore();
+    expect(tanStackHandler).not.toHaveBeenCalled();
+  });
+});
+
 describe("custom server soundboard media rate limiting", () => {
   it("returns 429 after the aggregate requester and route threshold", async () => {
     const ctx = {
@@ -330,6 +539,44 @@ describe("custom server document security headers", () => {
   const env = {} as Parameters<typeof server.fetch>[1];
   const ctx = { waitUntil: vi.fn() } as unknown as ExecutionContext;
 
+  it("makes browsers revalidate a page that sets no cache policy", async () => {
+    const response = await server.fetch(
+      new Request("https://meet.test/"),
+      env,
+      ctx,
+    );
+    expect(response.headers.get("Cache-Control")).toBe("no-cache");
+  });
+
+  it("keeps a page's own cache policy", async () => {
+    tanStackHandler.mockResolvedValueOnce(
+      new Response("<html>chat</html>", {
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "private, no-store",
+        },
+      }),
+    );
+    const response = await server.fetch(
+      new Request("https://meet.test/chat"),
+      env,
+      ctx,
+    );
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+  });
+
+  it("leaves the cache policy of non-HTML responses alone", async () => {
+    tanStackHandler.mockResolvedValueOnce(
+      new Response("{}", { headers: { "Content-Type": "application/json" } }),
+    );
+    const response = await server.fetch(
+      new Request("https://meet.test/manifest.webmanifest"),
+      env,
+      ctx,
+    );
+    expect(response.headers.get("Cache-Control")).toBeNull();
+  });
+
   it("adds compatible security headers to HTML fallback responses", async () => {
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
@@ -412,8 +659,9 @@ describe("custom server document security headers", () => {
     });
     tanStackHandler.mockResolvedValueOnce(assetFallback);
 
+    // Not under /assets/: those never reach TanStack (carried assets).
     const assetResponse = await server.fetch(
-      new Request("https://meet.test/assets/app.js"),
+      new Request("https://meet.test/app.js"),
       env,
       ctx,
     );

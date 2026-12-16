@@ -4,10 +4,15 @@ import {
   readAuthState,
 } from "@/lib/auth-state";
 import { UnverifiedSessionError } from "@/lib/auth-verdict";
-import { getAppSessionState } from "@/lib/app-session-recovery";
 import { announcePendingDeletion } from "@/lib/account-deletion-events";
 import { sendWithApiBearer } from "@/lib/app-jwt";
-import { recoverAppSession } from "@/lib/app-session-recovery";
+import {
+  captureActiveSessionProof,
+  getAppSessionState,
+  isActiveSessionProof,
+  recoverAppSession,
+  type ActiveSessionProof,
+} from "@/lib/app-session-recovery";
 import {
   getStoredKovaAuthSessionToken,
   waitForDesktopToken,
@@ -140,6 +145,17 @@ function apiGetDedupeKey(url: string, opts?: ApiOptions) {
  */
 interface ApiFetchInit extends RequestInit {
   skipAuth?: boolean;
+  boundSession?: ActiveSessionProof;
+  onAuthenticatedResponse?: (proof: ActiveSessionProof) => void;
+}
+
+function assertBoundSession(
+  proof: ActiveSessionProof,
+  signal?: AbortSignal | null,
+) {
+  signal?.throwIfAborted();
+  if (!isActiveSessionProof(proof))
+    throw new DOMException("Session changed", "AbortError");
 }
 
 async function apiFetch<T>(
@@ -147,22 +163,32 @@ async function apiFetch<T>(
   init?: ApiFetchInit,
 ): Promise<T> {
   const requestStartedAt = Date.now();
-  const { skipAuth = false, ...fetchInit } = init ?? {};
-  let owner = accountSignal();
+  const {
+    skipAuth = false,
+    boundSession,
+    onAuthenticatedResponse,
+    ...fetchInit
+  } = init ?? {};
+  // A bound request belongs to the account its session was verified for.
+  let owner = boundSession?.account ?? accountSignal();
   const originalUserId = readAuthState()?.userId;
   const checkOwner = () => {
     if (!skipAuth) assertOwned(owner, fetchInit.signal);
+    if (boundSession) assertBoundSession(boundSession, fetchInit.signal);
   };
   // Prefix relative paths with the platform-appropriate base URL
   const resolved =
     typeof input === "string" && input.startsWith("/") ? apiUrl(input) : input;
-  const initialToken = skipAuth ? null : await getInitialBearerToken();
+  const initialToken = skipAuth
+    ? null
+    : (boundSession?.token ?? (await getInitialBearerToken()));
 
   checkOwner();
   if (!skipAuth && !initialToken) reportMissingBearer();
 
   /** The bearer the last request carried. */
   let sentToken: string | null = null;
+  let sentProof: ActiveSessionProof | undefined;
   const doFetch = (token?: string | null) => {
     checkOwner();
     const t = token ?? null;
@@ -177,6 +203,8 @@ async function apiFetch<T>(
     // `bearer` is the session token, or its app JWT when that is switched on.
     return sendWithApiBearer(t, String(resolved), (bearer) => {
       checkOwner();
+      if (onAuthenticatedResponse && t)
+        sentProof = captureActiveSessionProof(t);
       const authHeaders: Record<string, string> = {};
       if (bearer) authHeaders["Authorization"] = `Bearer ${bearer}`;
       return fetch(resolved, {
@@ -213,8 +241,11 @@ async function apiFetch<T>(
   });
 
   checkOwner();
-  // A refused call may retry once after recovery confirms the user.
-  if (!skipAuth && res.status === 401) {
+  // Only unbound requests retry, once recovery confirms the user. A bound
+  // one's refusal still sends its bearer to recovery.
+  if (boundSession && res.status === 401)
+    void recoverFrom401(sentToken).catch(() => {});
+  if (!skipAuth && !boundSession && res.status === 401) {
     log.warn("401 received; attempting session recovery", {
       url: String(resolved),
     });
@@ -318,6 +349,8 @@ async function apiFetch<T>(
         : undefined,
   });
 
+  if (sentProof && isActiveSessionProof(sentProof))
+    onAuthenticatedResponse?.(sentProof);
   return json as T;
 }
 
@@ -331,13 +364,17 @@ interface ApiOptions {
 /**
  * GET request helper.
  */
-export async function apiGet<T>(url: string, opts?: ApiOptions): Promise<T> {
-  if (opts?.signal) {
+export async function apiGet<T>(
+  url: string,
+  opts?: ApiOptions & Pick<ApiFetchInit, "onAuthenticatedResponse">,
+): Promise<T> {
+  if (opts?.signal || opts?.onAuthenticatedResponse) {
     return apiFetch<T>(url, {
       method: "GET",
       signal: opts.signal,
       headers: opts.headers,
       skipAuth: opts.skipAuth,
+      onAuthenticatedResponse: opts.onAuthenticatedResponse,
     });
   }
 
@@ -396,7 +433,7 @@ export async function apiPut<T, B = unknown>(
 export async function apiPatch<T, B = unknown>(
   url: string,
   body: B,
-  opts?: ApiOptions,
+  opts?: ApiOptions & Pick<ApiFetchInit, "boundSession">,
 ): Promise<T> {
   return apiFetch<T>(url, {
     method: "PATCH",
@@ -404,6 +441,7 @@ export async function apiPatch<T, B = unknown>(
     signal: opts?.signal,
     headers: opts?.headers,
     skipAuth: opts?.skipAuth,
+    boundSession: opts?.boundSession,
   });
 }
 

@@ -30,7 +30,8 @@ import { useGameActivity } from "@/hooks/useGameActivity";
 import { Icon } from "@/components/ui/icon";
 import { IconButton } from "@/components/ui/IconButton";
 
-import { lazy, Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
+import { lazy } from "@/lib/recoverable-lazy";
 import { useShallow } from "zustand/shallow";
 import { dispatchOpenProfileStudioEvent } from "@/lib/profile-studio-events";
 

@@ -14,7 +14,8 @@ import {
   type ScreenShareSupport,
 } from "@/lib/screen-share-support";
 import type { StartScreenShareOptions } from "@/lib/screen-share-types";
-import { lazy, Suspense, useState } from "react";
+import { Suspense, useState } from "react";
+import { lazy } from "@/lib/recoverable-lazy";
 
 export interface UnifiedScreenShareModalProps {
   isOpen: boolean;

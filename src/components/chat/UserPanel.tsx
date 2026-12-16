@@ -45,7 +45,6 @@ import { useCallVoiceStore } from "@/stores/useCallVoiceStore";
 import { useVoiceSettingsStore } from "@/stores/useVoiceSettingsStore";
 
 import {
-  lazy,
   Suspense,
   useCallback,
   useEffect,
@@ -53,6 +52,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { lazy } from "@/lib/recoverable-lazy";
 import { useShallow } from "zustand/shallow";
 import { UserDisplayName } from "./UserDisplayName";
 import { UserNameplateLayer } from "./UserNameplateLayer";
@@ -480,7 +480,7 @@ export default function UserPanel({
   // Global device availability from the shared store — used for the bottom-bar
   // mute button so it stays accurate even when no VC/call is active.
   // When a VC IS active, the prop overrides (it comes from the same store anyway).
-  const globalDevices = useDeviceAvailability();
+  const globalDevices = useDeviceAvailability(!!user && !isMobile);
   const gameActivity = useGameActivity(user?.id);
   const effectiveHasMic = hasMicrophone ?? globalDevices.hasMicrophone;
   const showIdentity =

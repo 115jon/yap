@@ -5,12 +5,15 @@ import {
 } from "@/lib/auth-code-exchange";
 import { useSyncExternalStore } from "react";
 import {
+  accountIsCurrent,
+  accountSignal,
   authStorageUnavailable,
   readAuthState,
   subscribeAuthState,
   transition,
 } from "@/lib/auth-state";
 import { clog } from "@/lib/console-logger";
+import { loadChunk } from "@/lib/load-chunk";
 import { getStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
 
 export type AppSessionState =
@@ -35,10 +38,12 @@ function emit() {
 }
 
 function getRecovery() {
-  return import("./session-recovery-requests").then((module) => {
-    loadedRecovery = module;
-    return module;
-  });
+  return loadChunk(() => import("./session-recovery-requests")).then(
+    (module) => {
+      loadedRecovery = module;
+      return module;
+    },
+  );
 }
 
 export function getAppSessionState(): AppSessionState {
@@ -61,6 +66,34 @@ export function getSignedOutElsewhere(): boolean {
 function subscribe(listener: () => void) {
   listeners.add(listener);
   return () => listeners.delete(listener);
+}
+
+export const subscribeAppSessionState = subscribe;
+
+/** A bearer this tab sent, and the account generation it was sent for. */
+export interface ActiveSessionProof {
+  readonly token: string;
+  readonly account: AbortSignal;
+}
+
+/** Proof that `token` is the active session's bearer, for this account. */
+export function captureActiveSessionProof(
+  token: string,
+): ActiveSessionProof | undefined {
+  const proof = { token, account: accountSignal() };
+  return isActiveSessionProof(proof) ? proof : undefined;
+}
+
+/**
+ * Whether the session `proof` was taken under is still the active one: the
+ * same account generation, the same bearer, and nothing wrong with it.
+ */
+export function isActiveSessionProof(proof: ActiveSessionProof): boolean {
+  return (
+    getAppSessionState() === "active" &&
+    accountIsCurrent(proof.account) &&
+    proof.token === getStoredKovaAuthSessionToken()
+  );
 }
 
 export function useAppSessionState() {

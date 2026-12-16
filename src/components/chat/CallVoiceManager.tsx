@@ -16,7 +16,8 @@ import { useVoiceChannel } from "@/hooks/useVoiceChannel";
 import { useChatStore } from "@/stores/chat-store";
 import { useCallStore } from "@/stores/useCallStore";
 import { useCallVoiceStore } from "@/stores/useCallVoiceStore";
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
+import { consumeCallVideoJoin, getCallVideoJoin } from "./call-video-join";
 
 /**
  * Top-level component — mount once in ChatPageClient.
@@ -27,6 +28,17 @@ export function CallVoiceManager() {
   const voiceRoomId = useCallStore((s) => s.voiceRoomId);
   const channelId = useCallStore((s) => s.channelId);
   const hasJoinedSFU = useCallStore((s) => s.hasJoinedSFU);
+  const callId = useCallStore((s) => s.callId);
+  // `acceptCall` rewrites startedAt on a live call, so it cannot identify the
+  // session. Without a call id, a join nonce does: it moves only when this
+  // user joins the call's SFU again.
+  const [joinNonce, setJoinNonce] = useState(0);
+  const [previousJoined, setPreviousJoined] = useState(hasJoinedSFU);
+  if (previousJoined !== hasJoinedSFU) {
+    setPreviousJoined(hasJoinedSFU);
+    if (hasJoinedSFU) setJoinNonce((nonce) => nonce + 1);
+  }
+  const callKey = callId ?? `join-${joinNonce}`;
   // Reset store when call ends
   useEffect(() => {
     if (status !== "active") {
@@ -37,7 +49,13 @@ export function CallVoiceManager() {
   if (status !== "active" || !hasJoinedSFU || !voiceRoomId || !channelId)
     return null;
 
-  return <ActiveCallSession voiceRoomId={voiceRoomId} channelId={channelId} />;
+  return (
+    <ActiveCallSession
+      key={`${channelId}:${voiceRoomId}:${callKey}`}
+      voiceRoomId={voiceRoomId}
+      channelId={channelId}
+    />
+  );
 }
 
 /**
@@ -52,6 +70,7 @@ function ActiveCallSession({
   channelId: string;
 }) {
   const localUserId = useChatStore((s) => s.user?.id);
+  const [videoJoin] = useState(getCallVideoJoin);
 
   const voice = useVoiceChannel({
     channelId,
@@ -70,6 +89,75 @@ function ActiveCallSession({
       call.endCall("disconnected");
     },
   });
+  const {
+    cameraReady,
+    isCameraActive,
+    joined,
+    roomSlug,
+    sfu,
+    toggleCamera,
+    voiceSessionId,
+  } = voice;
+  const videoJoinClient = useRef<typeof sfu>(null);
+  const videoJoinSessionId = useRef<string | null>(null);
+  const startingVideo = useRef(false);
+
+  useEffect(() => {
+    // Act only while this intent is still the pending one: once it is spent
+    // (camera started, toggle failed) or cancelled by its call, a later
+    // dependency change (the user turning the camera off, a new toggle
+    // identity) must never start the camera again.
+    if (!videoJoin || getCallVideoJoin() !== videoJoin) return;
+    if (
+      (videoJoinClient.current && sfu !== videoJoinClient.current) ||
+      (videoJoinSessionId.current &&
+        voiceSessionId !== videoJoinSessionId.current)
+    ) {
+      videoJoin.cancel();
+      return;
+    }
+    videoJoinClient.current ??= sfu;
+    videoJoinSessionId.current ??= voiceSessionId;
+    if (
+      !joined ||
+      !voiceSessionId ||
+      roomSlug !== voiceRoomId ||
+      !cameraReady
+    ) {
+      return;
+    }
+    if (isCameraActive) {
+      consumeCallVideoJoin(videoJoin);
+      return;
+    }
+    if (startingVideo.current) return;
+    // The intent is spent once the camera toggle has started or failed: one
+    // the session ignored (its first capture is still running) keeps it, but
+    // a rejection is not retried on later dependency changes.
+    startingVideo.current = true;
+    void toggleCamera()
+      .then(
+        (started) => {
+          if (started) consumeCallVideoJoin(videoJoin);
+        },
+        () => {
+          consumeCallVideoJoin(videoJoin);
+        },
+      )
+      .finally(() => {
+        startingVideo.current = false;
+      });
+  }, [
+    videoJoin,
+    cameraReady,
+    isCameraActive,
+    joined,
+    roomSlug,
+    sfu,
+    toggleCamera,
+    voiceSessionId,
+    voiceRoomId,
+  ]);
 
   // Sync frequently-changing voice state → useCallVoiceStore
   useEffect(() => {
