@@ -176,6 +176,11 @@ export async function noteVerifiedAppSession(
     token,
     userId,
     expiresAt: expiresAt ?? current?.expiresAt,
+    // A sign-in sent out from this account still returns to it.
+    attempt:
+      !current?.userId || current.userId === userId
+        ? current?.attempt
+        : undefined,
   });
 }
 

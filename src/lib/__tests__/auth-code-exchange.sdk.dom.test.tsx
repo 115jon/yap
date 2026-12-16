@@ -273,6 +273,40 @@ describe("an exchange answer the record moved past", () => {
     expect(revokedBearers()).toEqual([]);
   });
 
+  it("is kept when the same account's expiry was renewed between leaving and returning", async () => {
+    expect(await acceptExplicitSignIn("tok_live", "user-1")).toBe(true);
+    sentStates("st1");
+    await leaveForProvider("st1");
+    await act(async () => {
+      await noteVerifiedAppSession(
+        "tok_live",
+        "user-1",
+        Date.now() + 3_600_000,
+      );
+    });
+
+    await returnWithCode("st1");
+    await waitFor(() => expect(exchangeCalls()).toHaveLength(1));
+    await act(async () => releaseExchange());
+
+    await waitFor(() => expect(getAuthExchangeStatus()).toBe("succeeded"));
+    expect(getStoredKovaAuthSessionToken()).toBe("tok_new");
+    expect(revokedBearers()).toEqual([]);
+  });
+
+  it("is refused before the code is spent when another account signed in between leaving and returning", async () => {
+    expect(await acceptExplicitSignIn("tok_live", "user-1")).toBe(true);
+    sentStates("st1");
+    await leaveForProvider("st1");
+    expect(await acceptExplicitSignIn("tok_other", "user-2")).toBe(true);
+
+    await returnWithCode("st1");
+
+    await waitFor(() => expect(getAuthExchangeStatus()).toBe("failed"));
+    expect(exchangeCalls()).toHaveLength(0);
+    expect(getStoredKovaAuthSessionToken()).toBe("tok_other");
+  });
+
   it("fails when another account signed in meanwhile over a session it began from", async () => {
     expect(await acceptExplicitSignIn("tok_live", "user-1")).toBe(true);
     sentStates("st1");

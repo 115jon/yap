@@ -168,9 +168,14 @@ export async function beginKovaAttempt(
   if (kind === "exchange") {
     if (exchange !== "pending") return false;
     // Only the record that recorded this return's attempt may take its
-    // answer, and only while it is still at that rev: anything else would
-    // spend the code for nothing.
-    if (current?.attempt?.rev !== rev || current.attempt.state !== state) {
+    // answer, and only while the account it was recorded under is still the
+    // one signed in: a renewed expiry carries the attempt and keeps the
+    // account. Anything else would spend the code for nothing.
+    if (
+      !current?.attempt ||
+      current.attempt.state !== state ||
+      epochOf(current) > current.attempt.rev
+    ) {
       settleAuthCodeExchange();
       return false;
     }
@@ -238,12 +243,27 @@ export async function persistKovaToken(
       ? Date.parse(source.expiresAt)
       : source.expiresAt;
   accepting = source.kind === "exchange";
-  const accepted = await transition(current?.rev ?? 0, {
-    state: "signed-in",
+  const next = {
+    state: "signed-in" as const,
     token,
     userId: source.userId,
     expiresAt: Number.isFinite(expiry) ? expiry : undefined,
-  }).finally(() => (accepting = false));
+  };
+  let accepted;
+  try {
+    accepted = await transition(current?.rev ?? 0, next);
+    // A renewed expiry that landed between the read and the lock keeps the
+    // account: take the answer over it, once.
+    if (
+      !accepted.ok &&
+      source.kind === "exchange" &&
+      accepted.current &&
+      epochOf(accepted.current) === exchangeEpoch
+    )
+      accepted = await transition(accepted.current.rev, next);
+  } finally {
+    accepting = false;
+  }
   if (!accepted.ok || readAuthState()?.nonce !== accepted.current.nonce) {
     if (source.kind === "exchange") {
       settleAuthCodeExchange();
