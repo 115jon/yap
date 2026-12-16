@@ -2,12 +2,10 @@ import {
   recheckAppSession,
   getAppSessionState,
   useAppSessionState,
+  useAppSuspended,
 } from "@/lib/app-session-recovery";
 import { readAuthState } from "@/lib/auth-state";
-import { signInFromHere } from "@/lib/sign-in-here";
 import CommandMenu from "@/components/CommandMenu";
-import { Button } from "@/components/ui/button";
-import { EmptyState } from "@/components/ui/empty-state";
 import { ChatGateway } from "@/components/chat/ChatGateway";
 import ChatPageClient from "@/components/chat/ChatPageClient";
 import { ConnectionReturn } from "@/components/chat/ConnectionReturn";
@@ -18,7 +16,19 @@ import { SettingsHost } from "@/components/chat/SettingsHost";
 import { getStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
 import { useAuthExchangeStatus } from "@/lib/auth-code-exchange";
 import { Navigate, useNavigate } from "@tanstack/react-router";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+
+// The rare blocked screen stays off the boot path; it is fetched once the
+// chat has mounted, so it is ready offline too.
+const loadBlockedPanel = () => import("@/components/chat/SessionBlockedPanel");
+const SessionBlockedPanel = lazy(loadBlockedPanel);
 
 /**
  * The signed-in shell behind /chat: one of four modules the server build leaves
@@ -86,12 +96,17 @@ function ChatSessionView({ userId }: { userId: string }) {
   useEffect(() => {
     if (!restoring && cachedChat.current) cachedChat.current.hidden = false;
   }, [restoring]);
+  useEffect(() => {
+    void loadBlockedPanel().catch(() => {});
+  }, []);
 
   const accountChanged =
     !!readAuthState()?.userId &&
     userId !== "web" &&
     userId !== readAuthState()?.userId;
-  const reloadable = session === "storage-unavailable" || accountChanged;
+  const suspended = useAppSuspended();
+  const reloadable =
+    session === "storage-unavailable" || accountChanged || suspended;
   const blocked = restoring || reloadable;
   return (
     <>
@@ -100,38 +115,15 @@ function ChatSessionView({ userId }: { userId: string }) {
           className="grid min-h-dvh place-content-center bg-[var(--rm-bg-primary)]"
           aria-label="Session recovery"
         >
-          <EmptyState
-            motif={session === "signed-out" ? "empty" : "mark"}
-            loading={session !== "signed-out" && !reloadable}
-            title={
-              session === "storage-unavailable"
-                ? "Session storage is unavailable"
-                : session === "signed-out"
-                  ? "Signed out"
-                  : accountChanged
-                    ? "Signed in as someone else"
-                    : "Checking your session…"
-            }
-            description={
-              session === "signed-out"
-                ? "Sign in again to pick up where you left off."
-                : undefined
-            }
-            action={
-              session === "signed-out" ? (
-                <Button onClick={signInFromHere}>Sign in</Button>
-              ) : (
-                <Button
-                  variant="secondary"
-                  onClick={() =>
-                    reloadable ? window.location.reload() : void check()
-                  }
-                >
-                  {reloadable ? "Reload" : "Retry"}
-                </Button>
-              )
-            }
-          />
+          <Suspense fallback={<p role="status">Checking your session…</p>}>
+            <SessionBlockedPanel
+              session={session}
+              accountChanged={accountChanged}
+              suspended={suspended}
+              reloadable={reloadable}
+              check={check}
+            />
+          </Suspense>
         </section>
       ) : null}
       <div ref={cachedChat} hidden={blocked} inert={blocked}>

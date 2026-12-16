@@ -128,7 +128,9 @@ it("B2 keeps the cached chat covered while the mint is unreachable after expiry"
   await waitFor(() => expect(mintCalls()).toHaveLength(1));
   const recovery = await import("@/lib/app-session-recovery");
   await waitFor(() => expect(recovery.getAppSessionState()).toBe("unverified"));
-  expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+  expect(
+    await screen.findByRole("button", { name: "Retry" }),
+  ).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
   expect(chat.hidden).toBe(true);
   expect(state.readAuthState()).toMatchObject({
@@ -154,4 +156,24 @@ it("B2 reveals the cached chat once the mint renews the session after expiry", a
   });
   expect(mintCalls()).toHaveLength(1);
   expect(sessionLookups()).toHaveLength(0);
+});
+
+it("says sign-in is unavailable when the account service turns the app away, and stops asking", async () => {
+  mint = () =>
+    Response.json({ error: "Application suspended" }, { status: 403 });
+  const { chat, state } = await restoreAfterExpiry();
+
+  expect(await screen.findByText("Sign-in is unavailable")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Reload" })).toBeInTheDocument();
+  expect(chat.hidden).toBe(true);
+  // Past the recovery cooldown, a check still sends nothing.
+  vi.setSystemTime(Date.now() + 60_000);
+  const recovery = await import("@/lib/app-session-recovery");
+  await expect(recovery.recheckAppSession()).resolves.toBeNull();
+  expect(mintCalls()).toHaveLength(1);
+  expect(recovery.getAppSessionState()).toBe("unverified");
+  expect(state.readAuthState()).toMatchObject({
+    state: "signed-in",
+    token: "tok_live",
+  });
 });
