@@ -28,7 +28,17 @@ export function CallVoiceManager() {
   const voiceRoomId = useCallStore((s) => s.voiceRoomId);
   const channelId = useCallStore((s) => s.channelId);
   const hasJoinedSFU = useCallStore((s) => s.hasJoinedSFU);
-  const callKey = useCallStore((s) => s.callId ?? s.startedAt);
+  const callId = useCallStore((s) => s.callId);
+  // `acceptCall` rewrites startedAt on a live call, so it cannot identify the
+  // session. Without a call id, a join nonce does: it moves only when this
+  // user joins the call's SFU again.
+  const [joinNonce, setJoinNonce] = useState(0);
+  const [previousJoined, setPreviousJoined] = useState(hasJoinedSFU);
+  if (previousJoined !== hasJoinedSFU) {
+    setPreviousJoined(hasJoinedSFU);
+    if (hasJoinedSFU) setJoinNonce((nonce) => nonce + 1);
+  }
+  const callKey = callId ?? `join-${joinNonce}`;
   // Reset store when call ends
   useEffect(() => {
     if (status !== "active") {
