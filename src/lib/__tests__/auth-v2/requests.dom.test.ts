@@ -16,7 +16,6 @@ import {
 const ticketPath = "/api/voice/socket-ticket";
 const admissionPath = "/api/voice/admission";
 const mintPath = "/auth/session-token";
-const sessionPath = "/api/auth/get-session";
 
 vi.mock("@/lib/kova-auth-config", () => ({
   KOVA_AUTH_PUBLISHABLE_KEY: publishableKey,
@@ -189,13 +188,7 @@ it("B6 retries a recovering ticket using mint identity without an extra session 
         return Response.json({
           sessionToken: secondToken,
           userId: "user-first",
-          expiresAt: Date.now() + 60_000,
-        });
-      }
-      if (request.path === sessionPath) {
-        return Response.json({
-          user: { id: "user-first" },
-          session: { expiresAt: Date.now() + 60_000 },
+          expiresAt: "2099-01-01T00:00:00.000Z",
         });
       }
       throw new Error(`Unexpected request ${request.path}`);
@@ -215,39 +208,53 @@ it("B6 retries a recovering ticket using mint identity without an extra session 
   ]);
 });
 
-it("B6 keeps a minted candidate unverified when identity is unavailable", async () => {
-  const { harness, first } = await signedInTabs(
-    () => import("../../voice/socket-ticket-client"),
-  );
-  const requests: ReturnType<typeof inspectFetch>[] = [];
-  vi.stubGlobal(
-    "fetch",
-    vi.fn<typeof fetch>(async (input, init) => {
-      const request = inspectFetch(input, init);
-      requests.push(request);
-      if (request.path === ticketPath)
-        return Response.json(null, { status: 401 });
-      if (request.path === mintPath)
-        return Response.json({ sessionToken: secondToken });
-      if (request.path === sessionPath)
-        return Response.json(null, { status: 503 });
-      throw new Error(`Unexpected request ${request.path}`);
-    }),
-  );
-  const { fetchSocketProtocols } = first.features!;
+it.each([
+  [
+    "the user",
+    { sessionToken: secondToken, expiresAt: "2099-01-01T00:00:00.000Z" },
+  ],
+  ["the expiry", { sessionToken: secondToken, userId: "user-first" }],
+  [
+    "a null expiry",
+    { sessionToken: secondToken, userId: "user-first", expiresAt: null },
+  ],
+])(
+  "B6 keeps a minted candidate unverified when the mint lacks %s",
+  async (_, body) => {
+    const { harness, first } = await signedInTabs(
+      () => import("../../voice/socket-ticket-client"),
+    );
+    const requests: ReturnType<typeof inspectFetch>[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async (input, init) => {
+        const request = inspectFetch(input, init);
+        requests.push(request);
+        if (request.path === ticketPath)
+          return Response.json(null, { status: 401 });
+        if (request.path === mintPath) return Response.json(body);
+        throw new Error(`Unexpected request ${request.path}`);
+      }),
+    );
+    const { fetchSocketProtocols } = first.features!;
 
-  await expect(
-    harness.run("first", () => fetchSocketProtocols({ audience: "global" })),
-  ).rejects.toBeDefined();
-  expect(
-    requests
-      .filter(({ path }) => path === ticketPath)
-      .map(({ bearer }) => bearer),
-  ).toEqual([firstToken]);
-  expect(harness.run("first", () => first.recovery.getAppSessionState())).toBe(
-    "unverified",
-  );
-});
+    await expect(
+      harness.run("first", () => fetchSocketProtocols({ audience: "global" })),
+    ).rejects.toBeDefined();
+    expect(
+      requests
+        .filter(({ path }) => path === ticketPath)
+        .map(({ bearer }) => bearer),
+    ).toEqual([firstToken]);
+    expect(
+      harness.run("first", () => first.recovery.getAppSessionState()),
+    ).toBe("unverified");
+    expect(readAuthRecord()).toMatchObject({
+      state: "signed-in",
+      token: firstToken,
+    });
+  },
+);
 
 it("B7 keeps realtime reconnecting after a mint outage instead of reporting sign-out", async () => {
   const { harness, first } = await signedInTabs(

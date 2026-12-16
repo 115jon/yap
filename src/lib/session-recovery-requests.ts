@@ -11,24 +11,21 @@ import {
 } from "@/lib/auth-state";
 import { withAuthDeadline } from "@/lib/auth-deadline";
 import { authVerdict } from "@/lib/auth-verdict";
-import { getStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
 import { SESSION_RECOVERY_COOLDOWN_MS } from "@/lib/app-session-recovery";
 import {
   isAuthCodeExchangePending,
   whenAuthCodeExchangeSettles,
 } from "@/lib/auth-code-exchange";
-import { apiUrl } from "@/lib/platform";
 
 let mint:
   | { rev: number; result: Promise<string | null>; at: number; token?: string }
   | undefined;
-let probe: { rev: number; result: Promise<string | null> } | undefined;
 
 function matches(rev: number) {
   return (readAuthState()?.rev ?? 0) === rev;
 }
 
-function readExpiry(value: string | number | undefined) {
+function readExpiry(value: string | number | null | undefined) {
   const time = typeof value === "string" ? Date.parse(value) : value;
   return time !== undefined && Number.isFinite(time) ? time : undefined;
 }
@@ -36,9 +33,7 @@ function readExpiry(value: string | number | undefined) {
 type SessionPayload = {
   sessionToken?: string;
   userId?: string;
-  expiresAt?: string | number;
-  session?: { expiresAt?: string | number };
-  user?: { id?: string };
+  expiresAt?: string | number | null;
   error?: string;
 };
 
@@ -62,12 +57,7 @@ async function mintOwned(
 ) {
   const record = readAuthState();
   const owner = accountSignal();
-  if (
-    !matches(rev) ||
-    record?.state === "signing-out" ||
-    (record?.state === "signed-out" && !record.attempt)
-  )
-    return null;
+  if (!matches(rev) || (record && record.state !== "signed-in")) return null;
   if (isAuthCodeExchangePending()) {
     await whenAuthCodeExchangeSettles();
     return null;
@@ -102,17 +92,21 @@ async function mintOwned(
     if (verdict === "terminal")
       return finishTerminal(record, data?.error === "app_session_revoked");
 
-    const token = data?.sessionToken;
-    const userId = data?.userId ?? data?.user?.id;
-    if (
-      verdict !== "ok" ||
-      !token ||
-      (bearer && (!userId || (!!record?.userId && record.userId !== userId)))
-    ) {
+    // The mint names the account and the session's expiry. An answer missing
+    // either can't be trusted, so the session stays unverified. A different
+    // user starts a new account generation (transition aborts the old one).
+    const token = data?.sessionToken?.trim() ? data.sessionToken : undefined;
+    const userId = data?.userId;
+    const expiresAt = readExpiry(data?.expiresAt);
+    if (verdict !== "ok" || !token || !userId || !expiresAt) {
       unverified(rev);
       return null;
     }
-    if (token === bearer) {
+    if (
+      token === bearer &&
+      record?.userId === userId &&
+      record.expiresAt === expiresAt
+    ) {
       verified(rev);
       return null;
     }
@@ -120,9 +114,11 @@ async function mintOwned(
       state: "signed-in",
       token,
       userId,
-      expiresAt: readExpiry(data?.expiresAt ?? data?.session?.expiresAt),
+      expiresAt,
     });
-    return result.ok && readAuthState()?.nonce === result.current.nonce
+    return result.ok &&
+      token !== bearer &&
+      readAuthState()?.nonce === result.current.nonce
       ? token
       : null;
   } catch {
@@ -138,7 +134,6 @@ export function requestRecovery(
   verified: (rev: number) => void,
 ): Promise<string | null> {
   if (!matches(rev)) return Promise.resolve(null);
-  if (probe?.rev === rev) return probe.result.then(() => null);
   if (mint && Date.now() - mint.at < SESSION_RECOVERY_COOLDOWN_MS) {
     if (mint.rev === rev) return mint.result;
     // The bearer this mint produced was refused too: wait out the cooldown.
@@ -174,60 +169,6 @@ export function requestRecovery(
   return result;
 }
 
-export function probeExpiry(
-  record: AuthState,
-  unverified: (rev: number) => void,
-  verified: (rev: number) => void,
-): Promise<string | null> {
-  if (!matches(record.rev)) return Promise.resolve(null);
-  if (probe?.rev === record.rev) return probe.result;
-  const owner = accountSignal();
-  const result = withAuthDeadline(
-    8_000,
-    async (signal) => {
-      const response = await fetch(apiUrl("/api/auth/get-session"), {
-        credentials: "include",
-        headers: { Authorization: `Bearer ${record.token}` },
-        signal,
-      });
-      const verdict = authVerdict(response.status, "session");
-      if (!accountIsCurrent(owner)) return null;
-      if (verdict === "terminal") return finishTerminal(record, false);
-      if (verdict === "ok") {
-        const data = (await response.json()) as SessionPayload;
-        if (!accountIsCurrent(owner)) return null;
-        const userId = data.userId ?? data.user?.id;
-        const expiresAt = readExpiry(data.expiresAt ?? data.session?.expiresAt);
-        if (userId && (!record.userId || record.userId === userId)) {
-          if (expiresAt && expiresAt > Date.now()) {
-            await transition(record.rev, {
-              state: "signed-in",
-              token: record.token,
-              userId,
-              expiresAt,
-            });
-          }
-          verified(record.rev);
-          return getStoredKovaAuthSessionToken();
-        }
-      }
-      unverified(record.rev);
-      return null;
-    },
-    owner,
-  )
-    .catch(() => {
-      if (accountIsCurrent(owner)) unverified(record.rev);
-      return null;
-    })
-    .finally(() => {
-      if (probe?.result === result) probe = undefined;
-    });
-  probe = { rev: record.rev, result };
-  return result;
-}
-
 export function resetSessionRequestsForTests() {
-  probe = undefined;
   mint = undefined;
 }

@@ -62,8 +62,13 @@ beforeEach(() => {
   fetchMock.mockClear();
   vi.stubGlobal("fetch", fetchMock);
   validTokens = new Set(["tok_fresh"]);
-  // The mint names the user, so recovery can confirm it is the same account.
-  mint = () => Response.json({ sessionToken: "tok_fresh", userId: USER });
+  // The mint names the user and the session's expiry.
+  mint = () =>
+    Response.json({
+      sessionToken: "tok_fresh",
+      userId: USER,
+      expiresAt: "2099-01-01T00:00:00.000Z",
+    });
 });
 
 afterEach(() => {
@@ -86,7 +91,7 @@ async function freshClient(session: { expiresAt?: number } | null = {}) {
     });
     expect(record.ok).toBe(true);
   }
-  return { apiGet: api.apiGet, auth };
+  return { apiGet: api.apiGet, api, auth, state };
 }
 
 describe("api-client 401 recovery (web)", () => {
@@ -159,6 +164,7 @@ describe("api-client 401 recovery (web)", () => {
   });
 
   it("does not say another device did it for a plain expired session", async () => {
+    mint = () => Response.json({ error: "Not authenticated" }, { status: 401 });
     // The record's own expiry has passed: that is what makes it "expired".
     const { apiGet } = await freshClient({ expiresAt: Date.now() - 1_000 });
 
@@ -192,6 +198,101 @@ describe("api-client 401 recovery (web)", () => {
     await expect(apiGet("/api/users/me")).rejects.toMatchObject({
       status: 401,
     });
+    expect(mintCalls()).toHaveLength(0);
+  });
+
+  it.each([
+    [
+      "the user",
+      { sessionToken: "tok_fresh", expiresAt: "2099-01-01T00:00:00.000Z" },
+    ],
+    ["the expiry", { sessionToken: "tok_fresh", userId: USER }],
+    [
+      "a null expiry",
+      { sessionToken: "tok_fresh", userId: USER, expiresAt: null },
+    ],
+  ])(
+    "B1 stays unverified, with no retry, when the mint lacks %s",
+    async (_, body) => {
+      mint = () => Response.json(body);
+      const { api, state } = await freshClient();
+      const before = state.readAuthState();
+
+      await expect(
+        api.apiPatch("/api/users/me", { bio: "hello" }),
+      ).rejects.toBeDefined();
+      const writes = fetchMock.mock.calls.filter(
+        ([, init]) => init?.method === "PATCH",
+      );
+      expect(writes.map(([, init]) => bearerOf(init))).toEqual(["tok_revoked"]);
+      expect(state.readAuthState()).toEqual(before);
+      const { getAppSessionState } = await import("@/lib/app-session-recovery");
+      expect(getAppSessionState()).toBe("unverified");
+    },
+  );
+
+  it("B1 starts a new account generation and drops the write when the mint names another user", async () => {
+    mint = () =>
+      Response.json({
+        sessionToken: "tok_fresh",
+        userId: "user_other",
+        expiresAt: "2099-01-01T00:00:00.000Z",
+      });
+    const { api, state } = await freshClient();
+    const owner = state.accountSignal();
+
+    await expect(
+      api.apiPatch("/api/users/me", { bio: "hello" }),
+    ).rejects.toBeDefined();
+    const writes = fetchMock.mock.calls.filter(
+      ([, init]) => init?.method === "PATCH",
+    );
+    expect(writes.map(([, init]) => bearerOf(init))).toEqual(["tok_revoked"]);
+    expect(owner.aborted).toBe(true);
+    expect(state.readAuthState()).toMatchObject({
+      state: "signed-in",
+      token: "tok_fresh",
+      userId: "user_other",
+    });
+  });
+
+  it("B1 keeps the generation and retries a write when the mint names the same user", async () => {
+    const { api, state } = await freshClient();
+    const owner = state.accountSignal();
+
+    await expect(
+      api.apiPatch("/api/users/me", { bio: "hello" }),
+    ).resolves.toMatchObject({ token: "tok_fresh" });
+    expect(owner.aborted).toBe(false);
+    expect(state.readAuthState()).toMatchObject({
+      token: "tok_fresh",
+      userId: USER,
+      expiresAt: Date.parse("2099-01-01T00:00:00.000Z"),
+    });
+  });
+
+  it("retries a 401 that arrives after the same account rotated its bearer, with no mint", async () => {
+    const { api, state } = await freshClient();
+    let answer!: (response: Response) => void;
+    fetchMock.mockImplementationOnce(
+      () => new Promise<Response>((resolve) => (answer = resolve)),
+    );
+    const write = api.apiPatch("/api/users/me", { bio: "hello" });
+    await vi.waitFor(() => expect(answer).toBeTypeOf("function"));
+
+    const rev = state.readAuthState()!.rev;
+    expect(
+      (
+        await state.transition(rev, {
+          state: "signed-in",
+          token: "tok_fresh",
+          userId: USER,
+        })
+      ).ok,
+    ).toBe(true);
+    answer(Response.json({ error: "Unauthorized" }, { status: 401 }));
+
+    await expect(write).resolves.toMatchObject({ token: "tok_fresh" });
     expect(mintCalls()).toHaveLength(0);
   });
 });

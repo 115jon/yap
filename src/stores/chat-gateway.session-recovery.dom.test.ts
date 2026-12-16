@@ -164,7 +164,11 @@ async function createFixture() {
 
 /** Kova's mint answering for the cookie session of `user-1`. */
 const freshMint = () =>
-  Response.json({ sessionToken: "tok_fresh", userId: "user-1" });
+  Response.json({
+    sessionToken: "tok_fresh",
+    userId: "user-1",
+    expiresAt: "2099-01-01T00:00:00.000Z",
+  });
 
 const authFailure = { type: "SET_GATEWAY_FAILURE", failure: "auth" };
 
@@ -373,6 +377,99 @@ describe("chat gateway with a revoked app token", () => {
       type: "SET_CONNECTED",
       connected: false,
     });
+    gateway.disconnectGateway();
+  });
+});
+
+describe("chat gateway when the session's expiry passes", () => {
+  /** user-1 connected on tok_revoked, whose recorded expiry is a minute out. */
+  async function connectedUntilExpiry() {
+    validTokens.add("tok_revoked");
+    const fixture = await createFixture();
+    const state = await import("@/lib/auth-state");
+    const current = state.readAuthState()!;
+    expect(
+      (
+        await state.transition(current.rev, {
+          state: "signed-in",
+          token: "tok_revoked",
+          userId: "user-1",
+          expiresAt: Date.now() + 60_000,
+        })
+      ).ok,
+    ).toBe(true);
+    fixture.gateway.initGateway("user-1");
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = FakeWebSocket.instances[0]!;
+    socket.open();
+    socket.message({ op: 8, d: { heartbeat_interval: 45_000 } });
+    socket.message({ op: 2, d: { participant_id: "session-1" } });
+    await vi.advanceTimersByTimeAsync(0);
+    fixture.dispatch.mockClear();
+    return fixture;
+  }
+
+  const sessionLookups = () =>
+    fetchMock.mock.calls.filter(([input]) =>
+      String(input).includes("/api/auth/get-session"),
+    );
+
+  it("B2 checks with the mint on wake, and a refusal ends the session as expired", async () => {
+    mint = signedOutMint;
+    const { gateway, dispatch, storedToken } = await connectedUntilExpiry();
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    gateway.wake();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(mintCalls()).toHaveLength(1);
+    expect(sessionLookups()).toHaveLength(0);
+    const recovery = await import("@/lib/app-session-recovery");
+    expect(recovery.getAppSessionState()).toBe("signed-out");
+    expect(recovery.getSignedOutCause()).toBe("expired");
+    expect(storedToken()).toBeNull();
+    expect(dispatch).toHaveBeenCalledWith(authFailure);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    gateway.disconnectGateway();
+  });
+
+  it("B2 stays unverified, never signed out, when the mint is unreachable at expiry", async () => {
+    mint = () => Response.json(null, { status: 503 });
+    const { gateway, dispatch, storedToken } = await connectedUntilExpiry();
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    gateway.wake();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(mintCalls()).toHaveLength(1);
+    expect(sessionLookups()).toHaveLength(0);
+    const recovery = await import("@/lib/app-session-recovery");
+    expect(recovery.getAppSessionState()).toBe("unverified");
+    expect(storedToken()).toBe("tok_revoked");
+    expect(dispatch).not.toHaveBeenCalledWith(authFailure);
+    gateway.disconnectGateway();
+  });
+
+  it("B2 keeps the socket and renews the bearer when the mint answers at expiry", async () => {
+    const { gateway, dispatch, storedToken } = await connectedUntilExpiry();
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    gateway.wake();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(mintCalls()).toHaveLength(1);
+    expect(sessionLookups()).toHaveLength(0);
+    expect(storedToken()).toBe("tok_fresh");
+    const recovery = await import("@/lib/app-session-recovery");
+    expect(recovery.getAppSessionState()).toBe("active");
+    // The same user: the open socket stays, and the next one uses the renewal.
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    FakeWebSocket.instances[0]!.disconnect();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(FakeWebSocket.instances.at(-1)!.protocols).toEqual(
+      expect.arrayContaining([expect.stringContaining("ticket_tok_fresh")]),
+    );
+    expect(dispatch).not.toHaveBeenCalledWith(authFailure);
     gateway.disconnectGateway();
   });
 });

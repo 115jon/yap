@@ -102,19 +102,13 @@ export function recoverAppSession(
   const bearer = getStoredKovaAuthSessionToken();
   if (getAppSessionState() === "signed-out" || authStorageUnavailable())
     return Promise.resolve(null);
-  if (rejectedToken && rejectedToken !== bearer) return Promise.resolve(null);
-  if (rejectedToken && record?.expiresAt && record.expiresAt <= Date.now()) {
-    return getRecovery()
-      .then((recovery) =>
-        recovery.probeExpiry(
-          record,
-          markAppSessionUnverified,
-          markAppSessionVerified,
-        ),
-      )
-      .then(() => null);
-  }
-  if (!rejectedToken && bearer && getAppSessionState() === "active")
+  // A refusal that arrives after the bearer was replaced: retry with the
+  // current one. The caller still checks that it belongs to its account.
+  if (rejectedToken && rejectedToken !== bearer) return Promise.resolve(bearer);
+  // At expiry the mint is the session check: a 401 from it is terminal
+  // ("expired"), an outage leaves the session unverified.
+  const expired = !!record?.expiresAt && record.expiresAt <= Date.now();
+  if (!rejectedToken && !expired && bearer && getAppSessionState() === "active")
     return Promise.resolve(bearer);
   return getRecovery()
     .then((recovery) =>
@@ -166,19 +160,9 @@ export async function noteVerifiedAppSession(
 }
 
 export function recheckAppSession(): Promise<string | null> {
-  const record = readAuthState();
   const state = getAppSessionState();
   if (state === "signed-out" || state === "storage-unavailable")
     return Promise.resolve(null);
-  if (record?.expiresAt && record.expiresAt <= Date.now()) {
-    return getRecovery().then((recovery) =>
-      recovery.probeExpiry(
-        record,
-        markAppSessionUnverified,
-        markAppSessionVerified,
-      ),
-    );
-  }
   return recoverAppSession(null);
 }
 

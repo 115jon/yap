@@ -125,7 +125,12 @@ async function holdRevokedToken() {
 
 describe("a stored app token Kova no longer knows", () => {
   it("is replaced from the cookie session, and the user comes back", async () => {
-    mint = () => Response.json({ sessionToken: "tok_fresh", userId: "user-1" });
+    mint = () =>
+      Response.json({
+        sessionToken: "tok_fresh",
+        userId: "user-1",
+        expiresAt: "2099-01-01T00:00:00.000Z",
+      });
     await holdRevokedToken();
     render(<RootShell />);
 

@@ -33,7 +33,11 @@ vi.mock("@/lib/console-logger", () => ({
 /** A mint that would succeed: the cookie session is still alive. */
 const fetchMock = vi.fn(async (input: RequestInfo | URL) =>
   String(input) === MINT_URL
-    ? Response.json({ sessionToken: "tok_minted", userId: USER })
+    ? Response.json({
+        sessionToken: "tok_minted",
+        userId: USER,
+        expiresAt: "2099-01-01T00:00:00.000Z",
+      })
     : Response.json({ error: "not found" }, { status: 404 }),
 );
 

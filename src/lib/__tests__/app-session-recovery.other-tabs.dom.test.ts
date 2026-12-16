@@ -15,7 +15,6 @@ const PK = "pk_live_tabs";
 const PK_KEY = `kova-auth:${PK}:session-token`;
 const AUTH_KEY = "yap:auth";
 const MINT_URL = `https://auth.test/api/pub/apps/${PK}/session-token`;
-const SESSION_URL = "https://meet.test/api/auth/get-session";
 
 vi.mock("@/lib/kova-auth-config", () => ({
   KOVA_AUTH_PUBLISHABLE_KEY: "pk_live_tabs",
@@ -38,9 +37,6 @@ let mint: () => Response | Promise<Response>;
 
 const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
   if (String(input) === MINT_URL) return mint();
-  if (String(input) === SESSION_URL) {
-    return Response.json({ error: "Not authenticated" }, { status: 401 });
-  }
   return Response.json({ error: "not found" }, { status: 404 });
 });
 
@@ -56,7 +52,12 @@ beforeEach(() => {
   sessionStorage.clear();
   fetchMock.mockClear();
   vi.stubGlobal("fetch", fetchMock);
-  mint = () => Response.json({ sessionToken: "tok_fresh", userId: "user-1" });
+  mint = () =>
+    Response.json({
+      sessionToken: "tok_fresh",
+      userId: "user-1",
+      expiresAt: "2099-01-01T00:00:00.000Z",
+    });
 });
 
 afterEach(() => {
@@ -259,6 +260,7 @@ describe("the signed-out cause", () => {
   });
 
   it("is an expiry when Kova has no session and nobody signed out", async () => {
+    mint = signedOutMint;
     const { recovery, state } = await freshModules();
     const current = state.readAuthState()!;
 
