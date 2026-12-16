@@ -16,6 +16,7 @@ import {
   BOOT_ALERT_HTML,
   BOOT_ALERT_ID,
   BOOT_ALERT_STYLE,
+  BOOT_ALERT_TEXT_ID,
   bootWatchdogScript,
 } from "@/lib/boot-watchdog";
 import { installMediaCapRepair } from "@/lib/media-repair";
@@ -37,12 +38,9 @@ import martianFont from "@fontsource-variable/martian-mono/files/martian-mono-la
 
 const authLog = clog("DesktopAuth");
 const faviconHref = import.meta.env.DEV ? "/favicon-dev.ico" : "/favicon.ico";
-// The build's commit names it for the boot watchdog (lib/boot-watchdog), so
-// each deploy earns its own single recovery reload. Server and client inline
-// the same constant, so the script renders the same text on both.
-const BOOT_WATCHDOG = bootWatchdogScript(
-  (import.meta.env.YAP_BUILD_COMMIT ?? "").slice(0, 12),
-);
+// Deploy recovery (lib/boot-watchdog). Server and client inline the same
+// constant, so the script renders the same text on both.
+const BOOT_WATCHDOG = bootWatchdogScript();
 const SITE_TITLE = "Yap: voice, chat and video rooms";
 const SITE_DESCRIPTION =
   "Voice, chat, video and screen share for the people you talk to every day. Start a room, send the link, they're in.";
@@ -128,11 +126,12 @@ function RootDocument({ children }: { children: React.ReactNode }) {
         data-enable-grammarly="false"
         suppressHydrationWarning
       >
-        {/* The watchdog reveals this if the app never starts. Inline onclick:
-            no app code runs by then. */}
+        {/* The recovery script fills in and reveals this while it reloads
+            after a deploy, or when the app cannot load. */}
         <div
           id={BOOT_ALERT_ID}
-          role="alert"
+          role="status"
+          aria-labelledby={BOOT_ALERT_TEXT_ID}
           hidden
           style={BOOT_ALERT_STYLE}
           dangerouslySetInnerHTML={{ __html: BOOT_ALERT_HTML }}

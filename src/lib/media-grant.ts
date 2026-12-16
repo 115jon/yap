@@ -19,6 +19,7 @@ import {
   type MediaGrant,
   withMediaCap,
 } from "@/lib/media-capability";
+import { loadChunk } from "@/lib/load-chunk";
 
 const log = clog("media-grant");
 
@@ -204,7 +205,7 @@ export function ensureMediaGrant(
 
   inflight = (async () => {
     try {
-      const { apiPost } = await import("@/lib/api-client");
+      const { apiPost } = await loadChunk(() => import("@/lib/api-client"));
       const grant = await apiPost<unknown>("/api/media/grant", {});
       if (!isGrant(grant)) throw new Error("Malformed media grant");
       const issuedAt = (grant as { issuedAt?: unknown }).issuedAt;

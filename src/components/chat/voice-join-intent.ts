@@ -2,6 +2,7 @@ import { noteStandbyIntent } from "@/lib/voice/standby-gate";
 import { isStandbyWarm } from "@/lib/voice/standby-registry";
 import { prefetchVoiceChannelJoin } from "@/lib/voice/voice-admission-client";
 import { prewarmWebRtc } from "@/lib/voice/webrtc-prewarm";
+import { ignoreChunkLoadError } from "@/lib/load-chunk";
 import { loadVoiceChannelView } from "./voice-channel-view-chunk";
 
 /**
@@ -20,7 +21,7 @@ export function startVoiceJoinIntent(target: {
   // Hover, focus and press count as use of the page, and name the channel:
   // an occupied one is warmed (or its warm session kept) at once.
   noteStandbyIntent({ userId, serverId, channelId });
-  void loadVoiceChannelView();
+  void loadVoiceChannelView().catch(ignoreChunkLoadError);
   if (isStandbyWarm(channelId, serverId)) return;
   prewarmWebRtc();
   prefetchVoiceChannelJoin({ serverId, channelId });

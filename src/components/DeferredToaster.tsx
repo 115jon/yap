@@ -3,13 +3,8 @@ import {
   isChatStoreLoaded,
   subscribeChatStoreLoaded,
 } from "@/stores/chat-store-loaded";
-import {
-  lazy,
-  Suspense,
-  useEffect,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { Suspense, useEffect, useState, useSyncExternalStore } from "react";
+import { lazy } from "@/lib/recoverable-lazy";
 
 // Sonner and the toast card are about 45 KB raw that no public page shows
 // before someone does something, so the root mounts the Toaster after first

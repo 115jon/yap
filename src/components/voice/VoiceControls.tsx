@@ -1,5 +1,6 @@
 import { Menu } from "@base-ui/react/menu";
-import { lazy, Suspense, useCallback, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useMemo, useRef, useState } from "react";
+import { lazy } from "@/lib/recoverable-lazy";
 
 import { CameraSettingsModal } from "@/components/CameraSettingsModal";
 import { ActionSheet } from "@/components/ui/action-sheet";

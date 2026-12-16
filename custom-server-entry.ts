@@ -7,6 +7,7 @@
 //   /api/channels/:channelId/ws     → MeetingRoom DO  (Channel-scoped presence)
 //   /api/channels/:channelId/voice  → VoiceRoom DO    (Voice Gateway — media)
 //   /.well-known/assetlinks.json    → Android App Links statement
+//   /assets/* the build lacks       → an earlier build's stored copy
 //   Replayable early-data requests → 425 (src/server/early-data.ts)
 //   Page loads on the legacy host   → 301 to the Yap host (src/server/legacy-host.ts)
 //   Everything else                 → TanStack Start handler
@@ -20,6 +21,7 @@ import {
 import { logger } from "./src/lib/logger";
 import { buildHealthzPayload } from "./src/lib/healthz";
 import { handleAssetLinksRequest } from "./src/server/assetlinks";
+import { serveCarriedAsset } from "./src/server/carried-assets";
 import { earlyDataRejection } from "./src/server/early-data";
 import { legacyHostRedirect } from "./src/server/legacy-host";
 import { withRequestOrigin } from "./src/server/media-proxy/origin";
@@ -145,6 +147,10 @@ function withDocumentSecurityHeaders(
     "Content-Security-Policy",
     buildDocumentContentSecurityPolicy(resolveAuthOrigin(env)),
   );
+  // A page names its build's hashed files, which a later deploy stops
+  // serving, so browsers must ask before reusing it. Routes that set their
+  // own policy (/chat: private, no-store) keep it.
+  if (!headers.has("Cache-Control")) headers.set("Cache-Control", "no-cache");
   if (new URL(request.url).protocol === "https:") {
     headers.set(
       "Strict-Transport-Security",
@@ -169,6 +175,8 @@ interface Env {
   VOICE_ROOM: DurableObjectNamespace;
   DB: D1Database;
   BUCKET: R2Bucket;
+  /** Earlier builds' hashed client files (src/server/carried-assets.ts). */
+  CARRIED_ASSETS?: R2Bucket;
   CACHE: KVNamespace;
   BACKGROUND_TASKS?: Queue<BackgroundTaskEnvelope>;
   PG?: Hyperdrive;
@@ -357,6 +365,13 @@ const worker = {
         audience: "voice",
         roomSlug: channelId,
       });
+    }
+
+    // An earlier build's hashed file: the current build's files never reach
+    // the Worker, so this is one it lacks. Served from its own bucket, or a
+    // plain 404 (src/server/carried-assets.ts).
+    if (url.pathname.startsWith("/assets/")) {
+      return serveCarriedAsset(request, env.CARRIED_ASSETS);
     }
 
     // ── Everything else → TanStack Start ──────────────────────────────

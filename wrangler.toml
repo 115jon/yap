@@ -138,6 +138,13 @@ id = "0ee41653bb684978af83430e53623019"
 binding = "BUCKET"
 bucket_name = "ralph-chat-attachments"
 
+# Earlier builds' hashed client files (src/server/carried-assets.ts), written
+# only by the production deploy (scripts/store-carried-assets.mjs). Its own
+# bucket: nothing user-writable shares it. Same name as infra/stages.ts.
+[[r2_buckets]]
+binding = "CARRIED_ASSETS"
+bucket_name = "yap-carried-assets"
+
 # ── Postgres (message search index) ──────────────────────────────────────
 # D1 stays the source of truth; Postgres holds a derived search index only.
 # `localConnectionString` is for `wrangler dev` / vite dev, never deployed.
@@ -226,6 +233,10 @@ id = "f88422d0cbad46f49e807608a10e0a6d"
 [[previews.r2_buckets]]
 binding = "BUCKET"
 bucket_name = "ralph-chat-attachments-preview"
+
+[[previews.r2_buckets]]
+binding = "CARRIED_ASSETS"
+bucket_name = "yap-carried-assets-preview"
 
 # No BACKGROUND_TASKS producer: a Preview cannot consume a queue, so queued
 # tasks would never run. Without the binding the Worker does that work inline,

@@ -1,4 +1,5 @@
-import { useId, useState, useRef, Suspense, lazy } from "react";
+import { useId, useState, useRef, Suspense } from "react";
+import { lazy } from "@/lib/recoverable-lazy";
 import { Icon } from "@/components/ui/icon";
 import { Button } from "@/components/ui/button";
 import {

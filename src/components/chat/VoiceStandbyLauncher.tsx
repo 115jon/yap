@@ -1,10 +1,5 @@
-import {
-  lazy,
-  Suspense,
-  useEffect,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { Suspense, useEffect, useState, useSyncExternalStore } from "react";
+import { lazy } from "@/lib/recoverable-lazy";
 import {
   getStandbyIntent,
   isStandbyGateOpen,

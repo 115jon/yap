@@ -19,6 +19,7 @@ import {
   GATE_LOOKAHEAD_MS,
   VAD_SILENCE_DELAY_MS,
 } from "./vad-processor.worklet.js";
+import { loadChunk } from "@/lib/load-chunk";
 
 export type NoiseReductionProviderId = "rnnoise" | "krisp-browser";
 export type LocalAudioProcessingMode =
@@ -293,8 +294,9 @@ async function createProcessor(
       wasmBinary: ArrayBuffer;
     } | null = null;
     if (mode === "rnnoise") {
-      const { RnnoiseWorkletNode, loadRnnoise } =
-        await import("@sapphi-red/web-noise-suppressor");
+      const { RnnoiseWorkletNode, loadRnnoise } = await loadChunk(
+        () => import("@sapphi-red/web-noise-suppressor"),
+      );
       await loadCaptureWorkletModule(context, rnnoiseWorkletUrl);
       rnnoise = {
         Node: RnnoiseWorkletNode,
