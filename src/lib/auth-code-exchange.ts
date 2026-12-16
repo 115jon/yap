@@ -9,8 +9,11 @@ import {
   transition,
 } from "@/lib/auth-state";
 import { withAuthDeadline } from "@/lib/auth-deadline";
+import { clog } from "@/lib/console-logger";
 import { getStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
 import { sayNotSignedOut } from "@/lib/sign-out-refused";
+
+const log = clog("auth-exchange");
 
 export const EXCHANGE_TIMEOUT_MS = 15_000;
 type ExchangeStatus = "idle" | "pending" | "failed" | "succeeded";
@@ -252,6 +255,19 @@ export async function persistKovaToken(
   if (!source.signal || !accountIsCurrent(source.signal)) return false;
   if (source.kind === "mint" && current) return false;
   if (current?.state === "signing-out" && current.token === token) return false;
+  if (!source.userId) {
+    // The record can't hold a bearer it can't name: the sign-in fails where
+    // it shows, with a line saying what answered (never the token or body).
+    // The SDK hands over only a successful answer, so its status is a 2xx.
+    log.warn("Kova's answer did not name the account", {
+      endpoint: source.kind === "exchange" ? "exchange-code" : "session-token",
+      status: "2xx",
+    });
+    if (source.kind === "exchange") settleAuthCodeExchange();
+    else setExchange("failed");
+    revokeStale(token);
+    return false;
+  }
 
   const expiry =
     typeof source.expiresAt === "string"

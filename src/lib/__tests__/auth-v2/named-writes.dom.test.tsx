@@ -24,6 +24,7 @@ import { AppAuthProvider } from "@/lib/app-auth-provider";
 import {
   beginAuthCodeExchangeForTests,
   beginKovaAttempt,
+  getAuthExchangeStatus,
   persistKovaToken,
   resetAuthCodeExchangeForTests,
 } from "@/lib/auth-code-exchange";
@@ -59,7 +60,10 @@ const calls = (suffix: string) =>
     String(input instanceof Request ? input.url : input).endsWith(suffix),
   );
 
+const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
 beforeEach(() => {
+  warn.mockClear();
   localStorage.clear();
   sessionStorage.clear();
   resetAuthStateForTests();
@@ -87,6 +91,20 @@ function startExchange() {
   beginAuthCodeExchangeForTests();
 }
 
+/**
+ * One line says an answer couldn't name its account: what answered and how,
+ * never the token, the answer or an id.
+ */
+function expectWarnedOnly(endpoint: string) {
+  const lines = warn.mock.calls
+    .map((call) => JSON.stringify(call))
+    .filter((line) => line.includes("did not name the account"));
+  expect(lines).toHaveLength(1);
+  expect(lines[0]).toContain(endpoint);
+  expect(lines[0]).toContain("2xx");
+  expect(lines[0]).not.toMatch(/tok_|user-|sessionToken/);
+}
+
 describe("a signed-in write", () => {
   it("is refused when it doesn't name its account", async () => {
     expect(
@@ -102,6 +120,8 @@ describe("a signed-in write", () => {
       }),
     ).toBe(false);
     expect(getStoredKovaAuthSessionToken()).toBeNull();
+    expect(getAuthExchangeStatus()).toBe("failed");
+    expectWarnedOnly("session-token");
   });
 
   it("from the SDK's mint is refused without the account's id", async () => {
@@ -112,9 +132,10 @@ describe("a signed-in write", () => {
       </AppAuthProvider>,
     );
 
-    await waitFor(() => expect(calls("/session-token")).toHaveLength(1));
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await waitFor(() => expect(getAuthExchangeStatus()).toBe("failed"));
+    expect(calls("/session-token")).toHaveLength(1);
     expect(getStoredKovaAuthSessionToken()).toBeNull();
+    expectWarnedOnly("session-token");
   });
 
   it("from the code exchange is refused without the account's id", async () => {
@@ -129,9 +150,10 @@ describe("a signed-in write", () => {
       </AppAuthProvider>,
     );
 
-    await waitFor(() => expect(calls("/exchange-code")).toHaveLength(1));
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await waitFor(() => expect(getAuthExchangeStatus()).toBe("failed"));
+    expect(calls("/exchange-code")).toHaveLength(1);
     expect(getStoredKovaAuthSessionToken()).toBeNull();
+    expectWarnedOnly("exchange-code");
   });
 
   it("from the code exchange names its account", async () => {
