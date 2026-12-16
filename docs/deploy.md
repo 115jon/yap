@@ -85,22 +85,10 @@ pick up the rolled-back build, but never by itself during a voice call.
 Runs that stop before production (the kill switch is off, or the commit is no
 longer the tip of `main`) do not register their build.
 
-### Creating the buckets
+### Before the first deploy
 
-The stack does not manage production or the shared preview yet, so their two
-buckets are created by hand, once, before the first deploy that binds them
-(a deploy whose binding names a missing bucket fails). Use the names of
-`PROD_CARRIED_ASSETS_BUCKET` and `PREVIEW_CARRIED_ASSETS_BUCKET` in
-`infra/stages.ts`:
-
-```sh
-pnpm exec wrangler r2 bucket create <PROD_CARRIED_ASSETS_BUCKET>
-pnpm exec wrangler r2 bucket create <PREVIEW_CARRIED_ASSETS_BUCKET>
-```
-
-Leave both private: no public access (no `r2.dev` URL) and no custom domain.
-Only the Worker binding and the deploy step read or write them. Other stages
-get their buckets from the stack.
+The carried-assets store must exist before the first deploy that binds it; its
+setup is in the private operations notes.
 
 ### Moving off the Actions cache
 
