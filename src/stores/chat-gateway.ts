@@ -1,4 +1,9 @@
 import {
+  accountIsCurrent,
+  accountSignal,
+  readAuthState,
+} from "@/lib/auth-state";
+import {
   getAppSessionState,
   noteSessionSignedOut,
   recheckAppSession,
@@ -133,6 +138,11 @@ function readGameActivity(value: unknown): GameActivity | null | undefined {
   return parseGameActivity(value) ?? null;
 }
 
+/** Only an explicit offline reading counts; an unknown one is online. */
+function isOffline(): boolean {
+  return typeof navigator !== "undefined" && navigator.onLine === false;
+}
+
 export function createChatGateway(
   get: () => ChatState,
   dispatch: (action: ChatAction) => void,
@@ -141,6 +151,7 @@ export function createChatGateway(
   const typingTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Identify was sent on the current socket. */
   let identified = false;
+  let gatewayOwner: AbortSignal | undefined;
   let appUserId: string | null | undefined = null;
   /** The last user id the gateway had (survives the id going null). */
   let lastUserId: string | null = null;
@@ -181,7 +192,8 @@ export function createChatGateway(
       protocols: await fetchSocketProtocols({ audience: "global" }, signal),
     }),
     // A desktop session without a user id never identifies: do not retry it.
-    shouldRetry: () => Boolean(appUserId),
+    shouldRetry: () =>
+      Boolean(appUserId && gatewayOwner && accountIsCurrent(gatewayOwner)),
     hooks: {
       attemptStarted: () => {
         if (!hasConnectedBefore)
@@ -226,7 +238,10 @@ export function createChatGateway(
         if (next === "signed-out") {
           // The server ended this session: signed out now, with no mint and
           // no reconnect.
-          noteSessionSignedOut(reason === SIGNED_OUT_ELSEWHERE_CLOSE_REASON);
+          if (gatewayOwner && accountIsCurrent(gatewayOwner))
+            void noteSessionSignedOut(
+              reason === SIGNED_OUT_ELSEWHERE_CLOSE_REASON,
+            );
           authFailureShown = true;
           dispatch({ type: "SET_GATEWAY_FAILURE", failure: "auth" });
         }
@@ -1047,21 +1062,26 @@ export function createChatGateway(
   const wake = () => {
     // A refused session (signed out, or Kova was unreachable when it was
     // refused) is checked again first: it is what brings the user id back.
-    recheckAppSession();
-    if (!appUserId) return;
-    socket.wake();
+    if (isOffline()) return;
+    void recheckAppSession().then((token) => {
+      if (!token || !appUserId) return;
+      if (gatewayOwner && accountIsCurrent(gatewayOwner)) socket.wake();
+      // A new sign-in replaced the account this socket was bound to.
+      else initGateway(appUserId);
+    });
   };
 
   const retry = () => {
-    recheckAppSession();
-    if (!appUserId) return;
-    // A stopped socket ignores wake(): the user asking again is reason enough
-    // to start it, so a stuck banner can always be recovered.
-    if (socket.isStopped) {
-      socket.connect();
-      return;
-    }
-    socket.wake();
+    if (isOffline()) return;
+    void recheckAppSession().then((token) => {
+      if (!token || !appUserId) return;
+      if (!gatewayOwner || !accountIsCurrent(gatewayOwner)) {
+        initGateway(appUserId);
+        return;
+      }
+      if (socket.isStopped) socket.connect();
+      else socket.wake();
+    });
   };
 
   const disconnectGateway = () => {
@@ -1107,14 +1127,36 @@ export function createChatGateway(
   };
 
   const initGateway = (userId: string | null | undefined) => {
+    const current = readAuthState();
+    if (
+      getAppSessionState() === "storage-unavailable" ||
+      getAppSessionState() === "signed-out" ||
+      (current?.userId && current.userId !== userId)
+    )
+      return;
+    const owner = accountSignal();
+    if (gatewayOwner !== owner) {
+      gatewayOwner = owner;
+      owner.addEventListener(
+        "abort",
+        () => {
+          if (gatewayOwner !== owner) return;
+          disconnectGateway();
+          // A confirmed sign-out ends the socket: say so, as a refusal would.
+          if (getAppSessionState() === "signed-out" && !authFailureShown) {
+            authFailureShown = true;
+            dispatch({ type: "SET_GATEWAY_FAILURE", failure: "auth" });
+          }
+        },
+        { once: true },
+      );
+    }
     if (appUserId !== userId && socket.isActive) {
       disconnectGateway();
     }
     noteUser(userId);
     appUserId = userId;
-    // Connects unless already connecting or connected; a pending retry (or
-    // the signed-out state) tries now.
-    socket.connect();
+    if (!isOffline()) socket.connect();
   };
 
   const setGatewayUserId = (userId: string | null | undefined) => {
@@ -1122,7 +1164,13 @@ export function createChatGateway(
     // (the SDK still loading or refetching, or the route answering "web" on a
     // client rerun) is not a sign-out: keep the socket and the user it is
     // for. A real sign-out ends at "signed-out", or leaves the page.
-    if (!userId && appUserId && getAppSessionState() !== "signed-out") {
+    if (
+      !userId &&
+      appUserId &&
+      gatewayOwner &&
+      accountIsCurrent(gatewayOwner) &&
+      getAppSessionState() !== "signed-out"
+    ) {
       chatLog.info("Keeping the gateway user through a missing user id");
       return;
     }

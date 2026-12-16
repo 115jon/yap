@@ -1,30 +1,48 @@
+import { getStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
 import {
-  clearDesktopAuthSession,
-  getStoredKovaAuthSessionToken,
-  markAuthLogoutIntent,
-} from "@/lib/desktop-auth";
-import { endKovaBrowserSession } from "@/lib/kova-sign-out";
-import { reportSignOutToYap } from "@/lib/yap-sign-out";
+  accountIsCurrent,
+  accountSignal,
+  readAuthState,
+  transition,
+} from "@/lib/auth-state";
 
-/**
- * Sign out on this device and land on /sign-in: settings' Sign out, and the
- * last step of asking for account deletion.
- */
+export async function finishDesktopSignOut(
+  signOut: (callbackURL?: string) => Promise<void>,
+  target: string,
+): Promise<boolean> {
+  const bearer = getStoredKovaAuthSessionToken();
+  const pending = await transition(readAuthState()?.rev ?? 0, {
+    state: "signing-out",
+    token: bearer ?? undefined,
+  });
+  if (!pending.ok) return false;
+  const owner = accountSignal();
+  const current = () =>
+    accountIsCurrent(owner) && readAuthState()?.nonce === pending.current.nonce;
+  const { runSignOutSteps } = await import("./sign-out-steps");
+  if (current())
+    await runSignOutSteps(bearer, owner, current, () => signOut(target));
+  return (
+    current() &&
+    (
+      await transition(pending.current.rev, {
+        state: "signed-out",
+        cause: "signed-out",
+      })
+    ).ok
+  );
+}
+
 export function signOutToSignIn(
   signOut: (callbackURL?: string) => Promise<void>,
 ): void {
-  // Read before it is cleared: Yap is told which session is ending.
-  const token = getStoredKovaAuthSessionToken();
-  markAuthLogoutIntent();
-  clearDesktopAuthSession();
-  // Yap first (best effort), then the auth-domain session, so the SDK can't
-  // mint a new token from it mid sign-out and land /sign-in signed in again.
-  void reportSignOutToYap(token)
-    .then(() => endKovaBrowserSession())
-    .then(() => signOut("/sign-in"))
-    .finally(() => {
-      if (typeof window !== "undefined") {
-        window.location.replace("/sign-in");
-      }
-    });
+  void finishDesktopSignOut(signOut, "/sign-in").then((finished) => {
+    if (
+      finished &&
+      typeof window !== "undefined" &&
+      readAuthState()?.state === "signed-out"
+    ) {
+      window.location.replace("/sign-in");
+    }
+  });
 }

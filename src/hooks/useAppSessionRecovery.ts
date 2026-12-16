@@ -1,6 +1,9 @@
 import { useAuth, useKovaAuth } from "@kova/react";
 import { useEffect, useRef } from "react";
-import { recoverAppSession } from "@/lib/app-session-recovery";
+import {
+  noteVerifiedAppSession,
+  recoverAppSession,
+} from "@/lib/app-session-recovery";
 import { settleAuthCodeExchange } from "@/lib/auth-code-exchange";
 import { getDesktopAuthHandoffToken } from "@/lib/desktop-auth";
 
@@ -16,7 +19,7 @@ import { getDesktopAuthHandoffToken } from "@/lib/desktop-auth";
  * again; taking that as a verdict refused every fresh sign-in token.
  */
 export function useAppSessionRecovery(): void {
-  const { isLoaded, isSignedIn } = useAuth();
+  const { isLoaded, isSignedIn, userId } = useAuth();
   const { sessionToken, sessionResult, authError } = useKovaAuth();
   const sessionCheckFailed = Boolean(sessionResult.error);
   const isPending = sessionResult.isPending;
@@ -31,6 +34,31 @@ export function useAppSessionRecovery(): void {
   useEffect(() => {
     if (isPending) checkedToken.current = sessionToken;
   }, [isPending, sessionToken]);
+
+  useEffect(() => {
+    if (
+      !isLoaded ||
+      !isSignedIn ||
+      !userId ||
+      !sessionToken ||
+      checkedToken.current !== sessionToken
+    )
+      return;
+    const session = (
+      sessionResult.data as {
+        session?: { expiresAt?: string | number | Date };
+      } | null
+    )?.session;
+    const time =
+      session?.expiresAt == null
+        ? undefined
+        : new Date(session.expiresAt).getTime();
+    void noteVerifiedAppSession(
+      sessionToken,
+      userId,
+      Number.isFinite(time) ? time : undefined,
+    );
+  }, [isLoaded, isSignedIn, userId, sessionToken, sessionResult.data]);
 
   useEffect(() => {
     if (!isLoaded || isSignedIn || sessionCheckFailed || !sessionToken) return;

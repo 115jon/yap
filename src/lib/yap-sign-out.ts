@@ -15,13 +15,14 @@ const YAP_SIGN_OUT_TIMEOUT_MS = 2000;
  */
 export async function reportSignOutToYap(
   token: string | null = getStoredKovaAuthSessionToken(),
+  signal?: AbortSignal,
 ): Promise<void> {
   if (!token) return;
   try {
     await fetch(apiUrl("/api/auth/sign-out"), {
       method: "POST",
       headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(YAP_SIGN_OUT_TIMEOUT_MS),
+      signal: signal ?? AbortSignal.timeout(YAP_SIGN_OUT_TIMEOUT_MS),
     });
   } catch {
     // The sign-out must not depend on it.
