@@ -39,7 +39,11 @@ function BlockedPanelUnavailable() {
   return (
     <div role="alert">
       <p>Yap couldn't load this screen.</p>
-      <Button variant="secondary" onClick={() => window.location.reload()}>
+      <Button
+        variant="secondary"
+        autoFocus
+        onClick={() => window.location.reload()}
+      >
         Reload
       </Button>
     </div>
@@ -147,20 +151,24 @@ function ChatSessionView({ userId }: { userId: string }) {
           </Suspense>
         </section>
       ) : null}
-      <div ref={cachedChat} hidden={blocked} inert={blocked}>
-        {/* An account waiting for deletion gets the restore screen instead. */}
-        <PendingDeletionGate>
-          {blocked ? null : <ChatGateway authenticatedUserId={userId} />}
-          {/* The app is inert while the cold-load screen covers it. */}
-          <ConnectionOverlay>
-            <ChatPageClient />
-            <ImageViewerModal />
-            <SettingsHost />
-            <ConnectionReturn />
-            <CommandMenu />
-          </ConnectionOverlay>
-        </PendingDeletionGate>
-      </div>
+      {/* Only a reload leaves this verdict: the chat goes, and with it the
+          dialogs it renders into the body. */}
+      {reloadable ? null : (
+        <div ref={cachedChat} hidden={blocked} inert={blocked}>
+          {/* An account waiting for deletion gets the restore screen instead. */}
+          <PendingDeletionGate>
+            {blocked ? null : <ChatGateway authenticatedUserId={userId} />}
+            {/* The app is inert while the cold-load screen covers it. */}
+            <ConnectionOverlay>
+              <ChatPageClient />
+              <ImageViewerModal />
+              <SettingsHost />
+              <ConnectionReturn />
+              <CommandMenu />
+            </ConnectionOverlay>
+          </PendingDeletionGate>
+        </div>
+      )}
     </>
   );
 }

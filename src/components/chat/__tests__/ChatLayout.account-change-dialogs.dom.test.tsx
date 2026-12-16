@@ -1,0 +1,110 @@
+// @vitest-environment jsdom
+
+/**
+ * Dialogs the chat renders into the body: when another account signs in
+ * while one is open, the blocked screen offers only Reload, so the chat goes
+ * and its dialogs go with it, and focus lands on Reload. The real image
+ * viewer and quick switcher; the network and the rest of the shell are faked.
+ */
+
+import { act, render, screen } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+vi.mock("@/lib/kova-auth-config", () => ({
+  KOVA_AUTH_PUBLISHABLE_KEY: "pk_live_account_change",
+  getKovaAuthUrl: () => "https://auth.test",
+}));
+vi.mock("@tanstack/react-router", () => ({
+  Navigate: () => null,
+  useNavigate: () => vi.fn(),
+}));
+vi.mock("@/components/chat/ChatGateway", () => ({ ChatGateway: () => null }));
+vi.mock("@/components/chat/ChatPageClient", () => ({ default: () => null }));
+vi.mock("@/components/chat/ConnectionReturn", () => ({
+  ConnectionReturn: () => null,
+}));
+vi.mock("@/components/chat/ConnectionOverlay", () => ({
+  ConnectionOverlay: ({ children }: { children: ReactNode }) => children,
+}));
+vi.mock("@/components/chat/PendingDeletionGate", () => ({
+  PendingDeletionGate: ({ children }: { children: ReactNode }) => children,
+}));
+vi.mock("@/components/chat/SettingsHost", () => ({
+  SettingsHost: () => null,
+}));
+
+beforeEach(() => {
+  // jsdom lacks it; the quick switcher's list scrolls its selection into view.
+  Element.prototype.scrollIntoView = () => {};
+  localStorage.clear();
+  sessionStorage.clear();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(null, { status: 404 })),
+  );
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+async function firstAccountChat() {
+  vi.resetModules();
+  const state = await import("@/lib/auth-state");
+  state.resetAuthStateForTests();
+  const desktop = await import("@/lib/desktop-auth");
+  expect(await desktop.acceptExplicitSignIn("tok_a", "user-a")).toBe(true);
+  const { ChatLayout } = await import("../ChatLayout");
+  render(<ChatLayout userId="user-a" />);
+  return desktop;
+}
+
+async function expectOnlyReloadOffered(desktop: {
+  acceptExplicitSignIn(token: string, userId: string): Promise<boolean>;
+}) {
+  await act(async () => {
+    expect(await desktop.acceptExplicitSignIn("tok_b", "user-b")).toBe(true);
+  });
+  const reload = await screen.findByRole("button", { name: "Reload" });
+  expect(screen.getByText("Signed in as someone else")).toBeInTheDocument();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(reload);
+}
+
+it("closes the first account's image viewer when another account signs in", async () => {
+  const desktop = await firstAccountChat();
+  const { useImageViewerStore } = await import("@/stores/useImageViewerStore");
+  act(() => {
+    useImageViewerStore.getState().actions.open([
+      {
+        id: "attachment-a",
+        filename: "first-account-photo.png",
+        file_key: "first-account-photo.png",
+        content_type: "image/png",
+        size_bytes: 1,
+        url: "https://media.test/first-account-photo.png",
+      },
+    ]);
+  });
+  expect(await screen.findByRole("dialog")).toBeInTheDocument();
+
+  await expectOnlyReloadOffered(desktop);
+  expect(document.body.textContent).not.toContain("first-account-photo");
+  expect(document.querySelector('img[src*="first-account-photo"]')).toBeNull();
+});
+
+it("closes the first account's quick switcher when another account signs in", async () => {
+  const desktop = await firstAccountChat();
+  act(() => {
+    window.dispatchEvent(new Event("open-command-menu"));
+  });
+  expect(
+    await screen.findByPlaceholderText("Jump to a channel, person or server"),
+  ).toBeInTheDocument();
+
+  await expectOnlyReloadOffered(desktop);
+  expect(
+    screen.queryByPlaceholderText("Jump to a channel, person or server"),
+  ).toBeNull();
+});

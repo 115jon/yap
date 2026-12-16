@@ -2,8 +2,7 @@
 
 /**
  * /chat for one account while the record holds another: the blocked screen
- * covers the chat, and the first account's messages stay out of sight and
- * out of the accessibility tree. The real auth record; only the network and
+ * replaces the chat, so the first account's messages leave the page. The real auth record; only the network and
  * the chat shell's children are faked.
  */
 
@@ -67,12 +66,11 @@ async function signedInAs(userId: string, token: string) {
   return { desktop, ChatLayout };
 }
 
-function expectFirstAccountChatConcealed() {
+function expectFirstAccountChatGone() {
   expect(screen.queryByRole("list", { name: "Messages" })).toBeNull();
-  const list = screen.getByText("A message only the first account may read");
-  const shell = list.closest("[inert]");
-  expect(shell).not.toBeNull();
-  expect((shell as HTMLElement).hidden).toBe(true);
+  expect(
+    screen.queryByText("A message only the first account may read"),
+  ).toBeNull();
 }
 
 it("keeps the first account's chat concealed when another account signs in", async () => {
@@ -87,7 +85,7 @@ it("keeps the first account's chat concealed when another account signs in", asy
   expect(
     await screen.findByText("Signed in as someone else"),
   ).toBeInTheDocument();
-  expectFirstAccountChatConcealed();
+  expectFirstAccountChatGone();
 });
 
 it("keeps the first account's chat concealed when its route opens over another account", async () => {
@@ -98,7 +96,7 @@ it("keeps the first account's chat concealed when its route opens over another a
   expect(
     await screen.findByText("Signed in as someone else"),
   ).toBeInTheDocument();
-  expectFirstAccountChatConcealed();
+  expectFirstAccountChatGone();
 });
 
 it("keeps it concealed when the page comes back from the back/forward cache", async () => {
@@ -115,5 +113,5 @@ it("keeps it concealed when the page comes back from the back/forward cache", as
     );
   });
 
-  expectFirstAccountChatConcealed();
+  expectFirstAccountChatGone();
 });

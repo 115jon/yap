@@ -44,6 +44,10 @@ export default function SessionBlockedPanel({
           <Button onClick={signInFromHere}>Sign in</Button>
         ) : (
           <Button
+            // Remounted as Reload, so focus moves to it from the chat that
+            // went away.
+            key={reloadable ? "reload" : "retry"}
+            autoFocus={reloadable}
             variant="secondary"
             onClick={() =>
               reloadable ? window.location.reload() : void check()
