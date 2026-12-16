@@ -1000,7 +1000,9 @@ describe("chat gateway CALL_RING_STOP", () => {
 
     expect(endCall).toHaveBeenCalledWith("blocked");
     expect(playCallEnd).not.toHaveBeenCalled();
-    expect(toast.error).toHaveBeenCalledWith("You can't call this user.");
+    expect(toast.error).toHaveBeenCalledWith("You can't call this user.", {
+      account: true,
+    });
     gateway.disconnectGateway();
   });
 
@@ -1027,6 +1029,7 @@ describe("chat gateway CALL_RING_STOP", () => {
     expect(playCallEnd).not.toHaveBeenCalled();
     expect(toast.error).toHaveBeenCalledWith(
       "Alex isn't accepting calls from you.",
+      { account: true },
     );
     gateway.disconnectGateway();
   });

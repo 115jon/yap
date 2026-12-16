@@ -2600,6 +2600,7 @@ export function useVoiceChannel({
       vcLog.warn("Voice moved to another device", { channelId, mode });
       toast.info("You joined this call on another device", {
         description: "Voice is connected there now.",
+        account: true,
       });
       window.dispatchEvent(new CustomEvent("force-voice-disconnect"));
     });
@@ -2611,6 +2612,7 @@ export function useVoiceChannel({
       vcLog.warn("Voice session lost", { reason, channelId, mode });
       toast.info("Voice disconnected", {
         description: "Your voice session ended. Join again to reconnect.",
+        account: true,
       });
       forceDisconnectRef.current?.();
     };
@@ -2631,6 +2633,7 @@ export function useVoiceChannel({
       });
       toast.call(
         `${move.moverName ?? "A moderator"} moved you to ${move.channelName ?? "another channel"}`,
+        { account: true },
       );
       const detail: VoiceMoveDetail = {
         serverId: move.serverId,

@@ -1300,7 +1300,7 @@ export default function ChannelSidebar({
         fromChannelId: drag.channelId,
         toChannelId,
       }).then((error) => {
-        if (error) toast.error(error);
+        if (error) toast.error(error, { account: true });
       });
     },
     [canDropMember, effectiveCurrentUserId, onSelect, serverId],

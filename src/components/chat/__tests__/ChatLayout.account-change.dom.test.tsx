@@ -6,7 +6,7 @@
  * the chat shell's children are faked.
  */
 
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -373,4 +373,55 @@ it("moves focus to the checking screen when the chat hides, and into the chat's 
 
   const message = await screen.findByRole("textbox", { name: "Message" });
   expect(document.activeElement).toBe(message);
+});
+
+/** A toast with the first account's content, and an app-level one. */
+async function showToasts() {
+  const { Toaster, toast } = await import("@/components/ui/toast");
+  render(<Toaster />);
+  act(() => {
+    toast.info("A mention only the first account may read", { account: true });
+    toast.info("A new version of Yap is ready");
+  });
+  await screen.findByText("A mention only the first account may read");
+  return toast;
+}
+
+it("takes the first account's toasts down when another account signs in, and leaves the app's", async () => {
+  const { desktop, ChatLayout } = await signedInAs("user-a", "tok_a");
+  render(<ChatLayout userId="user-a" />);
+  const toast = await showToasts();
+
+  await act(async () => {
+    expect(await desktop.acceptExplicitSignIn("tok_b", "user-b")).toBe(true);
+  });
+
+  await screen.findByText("Signed in as someone else");
+  await waitFor(() =>
+    expect(
+      screen.queryByText("A mention only the first account may read"),
+    ).toBeNull(),
+  );
+  expect(screen.getByText("A new version of Yap is ready")).toBeInTheDocument();
+  act(() => {
+    toast.dismiss();
+  });
+});
+
+it("takes the account's toasts down when it signs out in another tab", async () => {
+  const { ChatLayout } = await signedInAs("user-a", "tok_a");
+  render(<ChatLayout userId="user-a" />);
+  const toast = await showToasts();
+
+  writeFromAnotherTab({ state: "signed-out" });
+
+  await waitFor(() =>
+    expect(
+      screen.queryByText("A mention only the first account may read"),
+    ).toBeNull(),
+  );
+  expect(screen.getByText("A new version of Yap is ready")).toBeInTheDocument();
+  act(() => {
+    toast.dismiss();
+  });
 });

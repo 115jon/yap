@@ -13,6 +13,7 @@ import {
 } from "@/lib/auth-state";
 import CommandMenu from "@/components/CommandMenu";
 import { Button } from "@/components/ui/button";
+import { dismissAccountToasts } from "@/components/ui/toast";
 import { ChatGateway } from "@/components/chat/ChatGateway";
 import ChatPageClient from "@/components/chat/ChatPageClient";
 import { ConnectionReturn } from "@/components/chat/ConnectionReturn";
@@ -232,8 +233,19 @@ function ChatSessionView({ userId }: { userId: string }) {
   useEffect(() => {
     // Another account: the first one's socket goes now, not after the grace
     // an unmount leaves for a remount.
-    if (accountChanged) useChatStore.getState().gateway.disconnectGateway();
+    if (!accountChanged) return;
+    useChatStore.getState().gateway.disconnectGateway();
+    dismissAccountToasts();
   }, [accountChanged]);
+  useEffect(
+    () =>
+      // On a sign-out, as the record changes (before any redirect unmounts
+      // this view): the account's toasts go with it.
+      subscribeAuthState(() => {
+        if (readAuthState()?.state !== "signed-in") dismissAccountToasts();
+      }),
+    [],
+  );
 
   return (
     <>

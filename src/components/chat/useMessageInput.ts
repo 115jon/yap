@@ -1044,6 +1044,7 @@ export function useMessageInput({
           }),
           {
             id: "rm-gif-send",
+            account: true,
           },
         );
       }

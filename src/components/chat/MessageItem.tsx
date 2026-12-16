@@ -784,6 +784,7 @@ const MessageItem = memo(
         toast.error("Couldn't delete the message", {
           id: `delete-${message.id}`,
           description: "Check your connection and try again.",
+          account: true,
         });
       });
     }, [deleteMessage, message.channel_id, message.id]);
@@ -816,6 +817,7 @@ const MessageItem = memo(
         toast.error("Couldn't save your edit", {
           id: `edit-${message.id}`,
           description: "Your message is unchanged. Try editing it again.",
+          account: true,
         });
       });
     }, [

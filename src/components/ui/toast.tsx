@@ -48,7 +48,16 @@ export type ToastOptions = {
   action?: { label: string; onClick: () => void };
   /** The toast's light; defaults by kind (talk, off, muted, idle for call). */
   led?: LedState;
+  /**
+   * It carries the signed-in account's content (a name, a message, a call)
+   * or acts on it: dismissAccountToasts() takes it down when that account
+   * goes. App-level toasts (updates, connection) leave it unset.
+   */
+  account?: boolean;
 };
+
+/** The visible toasts that carry the signed-in account's content. */
+const accountToasts = new Set<string | number>();
 
 const KIND: Record<ToastKind, { led: LedState; duration: number }> = {
   success: { led: "talk", duration: TOAST_DURATION_MS },
@@ -211,7 +220,8 @@ export function ToastCard({
 function show(kind: ToastKind, message: React.ReactNode, opts?: ToastOptions) {
   measureToastClearance();
   const duration = opts?.duration ?? KIND[kind].duration;
-  return sonner.custom(
+  const forget = (t: { id: string | number }) => accountToasts.delete(t.id);
+  const id = sonner.custom(
     (id) => (
       <ToastCard
         id={id}
@@ -226,8 +236,23 @@ function show(kind: ToastKind, message: React.ReactNode, opts?: ToastOptions) {
     {
       id: opts?.id,
       duration,
+      onDismiss: forget,
+      onAutoClose: forget,
     },
   );
+  // A repeat under the same id takes the new toast's tag.
+  if (opts?.account) accountToasts.add(id);
+  else accountToasts.delete(id);
+  return id;
+}
+
+/**
+ * Takes down every toast that carries the signed-in account's content (on
+ * a sign-out, or another account taking over); app-level ones stay.
+ */
+export function dismissAccountToasts(): void {
+  for (const id of [...accountToasts]) sonner.dismiss(id);
+  accountToasts.clear();
 }
 
 export const toast = {

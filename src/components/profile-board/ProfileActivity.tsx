@@ -176,6 +176,7 @@ export default function ProfileActivity({
           {
             id: `activity-hide-${event.id}`,
             description: describeApiError(error, "change this event"),
+            account: true,
           },
         );
       });

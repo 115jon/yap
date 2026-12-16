@@ -869,7 +869,7 @@ export function createChatGateway(
         // or the callee's "who can DM you" setting, which sends its sentence).
         if (call_id === null) initiatingChannelId = null;
         if (call_id === null && reason === "blocked") {
-          toast.error(CALL_BLOCKED_COPY);
+          toast.error(CALL_BLOCKED_COPY, { account: true });
         }
         if (call_id === null && reason === RING_NOT_ACCEPTING_REASON) {
           const message = (d.data as { message?: unknown }).message;
@@ -877,6 +877,7 @@ export function createChatGateway(
             typeof message === "string" && message.trim()
               ? message
               : dmNotAcceptingCall(null),
+            { account: true },
           );
         }
 

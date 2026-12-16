@@ -407,7 +407,8 @@ export function createChatActions(
     get,
     dispatch,
     {
-      onSaveError: () => toast.error("Couldn't save notification settings"),
+      onSaveError: () =>
+        toast.error("Couldn't save notification settings", { account: true }),
     },
   );
 
@@ -1398,7 +1399,7 @@ export function createChatActions(
       // and the server's sentence says why.
       const refused =
         blockErrorMessage(error) ?? dmNotAcceptingErrorMessage(error);
-      if (refused) toast.error(refused);
+      if (refused) toast.error(refused, { account: true });
       return null;
     }
   };
