@@ -2,9 +2,22 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ apiPost: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  apiPost: vi.fn(),
+  /** Stands in for the browser's import of api-client when set. */
+  importApiClient: null as null | (() => Promise<unknown>),
+}));
 
 vi.mock("@/lib/api-client", () => ({ apiPost: mocks.apiPost }));
+// The real loadChunk, around a stand-in import when a test sets one.
+vi.mock("@/lib/load-chunk", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/load-chunk")>();
+  return {
+    ...real,
+    loadChunk: (load: () => Promise<unknown>) =>
+      real.loadChunk(mocks.importApiClient ?? load),
+  };
+});
 
 import { issueMediaGrant, verifyMediaCap } from "../media-capability";
 import {
@@ -15,6 +28,7 @@ import {
   signMediaUrl,
 } from "../media-grant";
 import { KOVA_AUTH_PUBLISHABLE_KEY } from "@/lib/kova-auth-config";
+import { ChunkLoadError } from "@/lib/load-chunk";
 
 /** Where the signed-in session's token lives (lib/desktop-auth). */
 const SESSION_KEY = `kova-auth:${KOVA_AUTH_PUBLISHABLE_KEY}:session-token`;
@@ -34,13 +48,56 @@ function announceToken(token: string | null) {
 
 beforeEach(() => {
   mocks.apiPost.mockReset();
+  mocks.importApiClient = null;
   signIn("session-a");
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
   window.localStorage.clear();
   resetMediaGrantForTests();
+});
+
+describe("media grant when its chunk fails", () => {
+  /** What the grant fetch logged, serialized. */
+  function warned(warn: ReturnType<typeof vi.spyOn>): string {
+    return JSON.stringify(warn.mock.calls);
+  }
+
+  it("treats a rejected import as before: logged, no grant, no retry for 30 s", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const load = vi.fn(() =>
+      Promise.reject(
+        new TypeError("Failed to fetch dynamically imported module"),
+      ),
+    );
+    mocks.importApiClient = load;
+
+    await expect(ensureMediaGrant()).resolves.toBeNull();
+    await expect(ensureMediaGrant()).resolves.toBeNull();
+
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(mocks.apiPost).not.toHaveBeenCalled();
+    expect(warned(warn)).toContain("Could not fetch a media grant");
+    expect(warned(warn)).toContain(
+      "Failed to fetch dynamically imported module",
+    );
+  });
+
+  it("reports a module that resolved to nothing as a ChunkLoadError on the same path", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const load = vi.fn(() => Promise.resolve(undefined));
+    mocks.importApiClient = load;
+
+    await expect(ensureMediaGrant()).resolves.toBeNull();
+    await expect(ensureMediaGrant()).resolves.toBeNull();
+
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(mocks.apiPost).not.toHaveBeenCalled();
+    expect(warned(warn)).toContain("Could not fetch a media grant");
+    expect(warned(warn)).toContain(new ChunkLoadError().message);
+  });
 });
 
 describe("media grant", () => {

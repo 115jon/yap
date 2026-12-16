@@ -7,6 +7,7 @@ import {
   readString,
   required,
 } from "@/lib/persisted-guard";
+import { loadChunk } from "@/lib/load-chunk";
 
 export const MAX_AI_EMOJI_PROMPT_LENGTH = 300;
 const MAX_EMOJI_RECENTS = 36;
@@ -438,7 +439,9 @@ export function isEmojiDataReady(): boolean {
  */
 export function loadEmojiData(): Promise<void> {
   if (emojiDataPromise) return emojiDataPromise;
-  emojiDataPromise = import("@emoji-mart/data/sets/15/native.json")
+  emojiDataPromise = loadChunk(
+    () => import("@emoji-mart/data/sets/15/native.json"),
+  )
     .then((module) => {
       const data = ((module as { default?: unknown }).default ??
         module) as EmojiMartPayload;

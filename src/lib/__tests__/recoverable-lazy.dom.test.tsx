@@ -259,24 +259,34 @@ function vitePreload(load: () => Promise<unknown>) {
 }
 
 /**
- * A router as the route tree builds it: the call lives above the routes, and
- * /gone is a split route component whose chunk a deploy removed.
+ * A router shaped like the app's: the root only renders an Outlet, and the
+ * call lives inside a route component (/chat stands in for /chat/$ and
+ * /room/$slug, whose voice hosts end the call when they unmount). /gone is a
+ * split route component whose chunk a deploy removed.
  */
 function routerWithMissingRoute(session?: ReturnType<typeof fakeSession>) {
-  const rootRoute = createRootRoute({
-    component: function Root() {
-      useEffect(() => {
-        if (!session) return;
-        holdReloadDuringCall(session);
-        return () => session.move("idle");
-      }, [session]);
-      return <Outlet />;
-    },
-  });
+  const rootRoute = createRootRoute({ component: () => <Outlet /> });
   const home = createRoute({
     getParentRoute: () => rootRoute,
     path: "/",
     component: () => <p>home</p>,
+  });
+  const chat = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/chat",
+    component: function CallHost() {
+      useEffect(() => {
+        if (!session) return;
+        // As useVoiceChannel does; leaving the page sends the leave, and the
+        // session is idle once it is out.
+        holdReloadDuringCall(session);
+        return () => {
+          session.move("leaving");
+          session.move("idle");
+        };
+      }, [session]);
+      return <p>in the call</p>;
+    },
   });
   const gone = createRoute({
     getParentRoute: () => rootRoute,
@@ -289,8 +299,8 @@ function routerWithMissingRoute(session?: ReturnType<typeof fakeSession>) {
     errorComponent: () => <p>route error</p>,
   });
   return createRouter({
-    routeTree: rootRoute.addChildren([home, gone]),
-    history: createMemoryHistory({ initialEntries: ["/"] }),
+    routeTree: rootRoute.addChildren([home, chat, gone]),
+    history: createMemoryHistory({ initialEntries: [session ? "/chat" : "/"] }),
   });
 }
 
@@ -302,22 +312,23 @@ function routerReloadKeys(): string[] {
 }
 
 describe("a route whose chunk is gone", () => {
-  it("in a call, keeps the call and asks: the router never reloads", async () => {
+  it("from a call's page, asks first and reloads once leaving the page ends the call", async () => {
     startRecovery();
     const session = fakeSession("joined");
+    const phaseAtReload: string[] = [];
+    reload.mockImplementation(() => phaseAtReload.push(session.phase));
     const router = routerWithMissingRoute(session);
     render(<RouterProvider router={router} />);
-    expect(await screen.findByText("home")).toBeTruthy();
+    expect(await screen.findByText("in the call")).toBeTruthy();
     // A client navigation, as a link makes one.
     await act(async () => router.history.push("/gone"));
     expect(await screen.findByText("route error")).toBeTruthy();
+    expect(screen.queryByText("in the call")).toBeNull();
     expect(routerReloadKeys()).toEqual([]);
-    expect(session.phase).toBe("joined");
     expect(document.getElementById(CALL_RELOAD_NOTICE_ID)).not.toBeNull();
     expect(document.getElementById(BOOT_ALERT_ID)!.hidden).toBe(true);
-    expect(reload).not.toHaveBeenCalled();
-    session.move("idle");
-    expect(reload).toHaveBeenCalledTimes(1);
+    // The failure came while the call was up; the reload waited for its end.
+    expect(phaseAtReload).toEqual(["idle"]);
   });
 
   it("outside a call, reloads once within the budget", async () => {
@@ -477,7 +488,8 @@ describe("lazy surfaces", () => {
     }
   });
 
-  it("all go through lib/recoverable-lazy, never React's lazy", () => {
+  /** Every source file of the app and its packages, tests left out. */
+  function allSources(): string[] {
     const dirs = [
       "src",
       ...readdirSync(path.join(root, "packages"), { withFileTypes: true })
@@ -489,7 +501,11 @@ describe("lazy surfaces", () => {
         .map((entry) => `packages/${entry.name}/src`),
     ];
     expect(dirs.length).toBeGreaterThan(1);
-    const bare = dirs.flatMap(sources).filter((file) => {
+    return dirs.flatMap(sources);
+  }
+
+  it("all go through lib/recoverable-lazy, never React's lazy", () => {
+    const bare = allSources().filter((file) => {
       if (ALLOWED.has(file) || ALLOWED_DIRS.some((d) => file.startsWith(d))) {
         return false;
       }
@@ -502,6 +518,113 @@ describe("lazy surfaces", () => {
         "the router's code splitting. The match is loose: z.lazy( or a " +
         "router .lazy( match too. If the use is legitimate, add the file to " +
         "ALLOWED with the reason.",
+    ).toEqual([]);
+  });
+
+  // Code that never runs in the browser: its imports are not chunks.
+  const SERVER_DIRS = [
+    "src/server/",
+    "src/services/",
+    "src/routes/api/",
+    "src/lib/ytdlp/",
+  ];
+  const SERVER_FILES = new Set([
+    // Request auth for the API routes.
+    "src/lib/api-helpers.ts",
+    // The queue consumer.
+    "src/lib/background-tasks.ts",
+    // The profile board's production wiring (imports cloudflare:workers).
+    "src/lib/profile-board-routes.ts",
+  ]);
+  // Loaded only in development.
+  const DEV_ONLY_IMPORTS = new Set(["react-scan", "@/lib/dev-game-activity"]);
+  const DEV_ONLY_FILES = new Set(["src/routes/ui-fixtures.tsx"]);
+
+  /** Where `open` (an opening paren) closes. */
+  function closingParen(text: string, open: number): number {
+    let depth = 0;
+    for (let i = open; i < text.length; i++) {
+      if (text[i] === "(") depth++;
+      else if (text[i] === ")" && --depth === 0) return i;
+    }
+    return text.length;
+  }
+
+  /**
+   * Lines of `text` with an `import()` that neither goes through loadChunk
+   * nor is handed to lib/recoverable-lazy's `lazy` (which checks for an empty
+   * module itself), nor runs on the server (`.handler(...)` of a server
+   * function). Types (`typeof import("x")`, `import("x").Name`), comments and
+   * dev-only modules do not count.
+   */
+  function bareImports(text: string): number[] {
+    const spans = [
+      ...text.matchAll(/\b(?:lazy|loadChunk)\s*\(|\.handler\s*\(/g),
+    ].map((match) => [
+      match.index,
+      closingParen(text, match.index + match[0].length - 1),
+    ]);
+    const lines: number[] = [];
+    for (const match of text.matchAll(/(?<![\w.$])import\s*\(/g)) {
+      const at = match.index;
+      const line = text.slice(0, at).split("\n").length;
+      const source = text.split("\n")[line - 1]!.trim();
+      if (source.startsWith("*") || source.startsWith("//")) continue;
+      if (/typeof\s*$/.test(text.slice(Math.max(0, at - 10), at))) continue;
+      const call = /^import\s*\(\s*["']([^"']+)["']\s*\)\s*(\.\s*\w+)?/.exec(
+        text.slice(at, at + 200),
+      );
+      if (call?.[2] && !/^\.\s*(then|catch|finally)$/.test(call[2])) continue;
+      if (call?.[1] && DEV_ONLY_IMPORTS.has(call[1])) continue;
+      if (spans.some(([start, end]) => at > start! && at < end!)) continue;
+      lines.push(line);
+    }
+    return lines;
+  }
+
+  it("catches an import() that skips loadChunk", () => {
+    for (const text of [
+      'const { apiPost } = await import("@/lib/api-client");',
+      'void import("@/lib/prefetch").then((mod) => mod.run());',
+      'Promise.all([import("./a"), loadChunk(() => import("./b"))]);',
+    ]) {
+      expect(bareImports(text), text).not.toEqual([]);
+    }
+    for (const text of [
+      'const { apiPost } = await loadChunk(() => import("@/lib/api-client"));',
+      'const Panel = lazy(() => import("./Panel").then((m) => ({ default: m.P })));',
+      'type Api = typeof import("@/lib/api-client");',
+      'let mod: import("@/lib/api-client").Api;',
+      'const fn = createServerFn().handler(async () => { await import("./db"); });',
+      'if (import.meta.env.DEV) void import("react-scan");',
+      '// import("./old") is gone',
+    ]) {
+      expect(bareImports(text), text).toEqual([]);
+    }
+  });
+
+  it("load client chunks through loadChunk", () => {
+    const bare = allSources().flatMap((file) => {
+      if (
+        SERVER_FILES.has(file) ||
+        DEV_ONLY_FILES.has(file) ||
+        SERVER_DIRS.some((dir) => file.startsWith(dir)) ||
+        ALLOWED_DIRS.some((dir) => file.startsWith(dir))
+      ) {
+        return [];
+      }
+      const text = readFileSync(path.join(root, file), "utf8");
+      return bareImports(text).map((line) => `${file}:${line}`);
+    });
+    expect(
+      bare,
+      "These client import() calls skip loadChunk. After a deploy the import " +
+        "can resolve to nothing (the recovery script cancels Vite's report), " +
+        'so wrap it: loadChunk(() => import("…")) from @/lib/load-chunk, and ' +
+        "for a preload nothing awaits, add .catch(ignoreChunkLoadError). An " +
+        "import handed straight to lazy() from @/lib/recoverable-lazy needs " +
+        "nothing. Server-only or dev-only code goes in SERVER_FILES, " +
+        "SERVER_DIRS or DEV_ONLY_IMPORTS with the reason.",
     ).toEqual([]);
   });
 });

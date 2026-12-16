@@ -22,7 +22,11 @@
  * never sees one: every split import goes through Vite's preload, whose
  * failure report the recovery script always cancels, so the import resolves
  * empty and the route shows its error page, while the script takes the failure
- * (in a call it asks first; otherwise it reloads within its budget).
+ * (in a call it asks first; otherwise it reloads within its budget). A call
+ * runs only on /chat/$ and /room/$slug, whose route components have loaded by
+ * the time it is up, so a failed route chunk is always another page's: the
+ * navigation to it unmounts the call's page, which ends the call, and the
+ * page then reloads.
  */
 import { lazy as reactLazy, type ComponentType } from "react";
 

@@ -4,6 +4,7 @@ import type {
   CameraBackgroundSetting,
   CustomCameraBackground,
 } from "@/stores/useVoiceSettingsStore";
+import { loadChunk } from "@/lib/load-chunk";
 
 const bgLog = clog("CameraBackground");
 
@@ -142,8 +143,9 @@ function getBackgroundImageSource(
 async function defaultCreateSegmenter(): Promise<CameraSegmenter> {
   if (!segmenterPromise) {
     segmenterPromise = (async () => {
-      const { FilesetResolver, ImageSegmenter } =
-        await import("@mediapipe/tasks-vision");
+      const { FilesetResolver, ImageSegmenter } = await loadChunk(
+        () => import("@mediapipe/tasks-vision"),
+      );
       const vision = await FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_URL);
       const create = (delegate: "GPU" | "CPU") =>
         ImageSegmenter.createFromOptions(vision, {
