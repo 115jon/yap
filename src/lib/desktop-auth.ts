@@ -8,16 +8,22 @@ import {
   transition,
 } from "@/lib/auth-state";
 
+/** Bearer slots from before the auth record. */
+function legacyKeys(): string[] {
+  const keys = [];
+  for (let index = 0; index < localStorage.length; index++) {
+    const key = localStorage.key(index);
+    if (key && /^(?:kova-auth|ralph-auth):[^:]+:session-token$/.test(key))
+      keys.push(key);
+  }
+  return keys;
+}
+
 function legacyToken(): string | null {
   if (typeof window === "undefined" || !KOVA_AUTH_PUBLISHABLE_KEY) return null;
   try {
     // This publishable key's slots first, then any other key's, in order.
-    const keys = [];
-    for (let index = 0; index < localStorage.length; index++) {
-      const key = localStorage.key(index);
-      if (key && /^(?:kova-auth|ralph-auth):[^:]+:session-token$/.test(key))
-        keys.push(key);
-    }
+    const keys = legacyKeys();
     for (const key of [
       `kova-auth:${KOVA_AUTH_PUBLISHABLE_KEY}:session-token`,
       `ralph-auth:${KOVA_AUTH_PUBLISHABLE_KEY}:session-token`,
@@ -125,8 +131,22 @@ export function useKovaAuthTokenSync(
   };
 }
 
+/** The record is the only bearer store; a rollback re-mints from the cookie. */
+function dropLegacyTokens() {
+  try {
+    for (const key of legacyKeys()) localStorage.removeItem(key);
+  } catch {}
+}
+
 export function initializeDesktopAuth() {
-  if (readAuthState() || authStorageUnavailable()) return;
+  if (authStorageUnavailable()) return;
+  if (readAuthState()) {
+    dropLegacyTokens();
+    return;
+  }
   const token = legacyToken();
-  if (token) void transition(0, { state: "signed-in", token });
+  if (token)
+    void transition(0, { state: "signed-in", token }).then((result) => {
+      if (result.ok) dropLegacyTokens();
+    });
 }

@@ -32,7 +32,7 @@ beforeEach(() => {
 
 // Until the first v2 record exists, a token an older build left under a
 // publishable-key slot is read as the bearer; initializeDesktopAuth moves it
-// into the record once. After that the legacy slots are inert.
+// into the record once and removes every slot.
 describe("stored Kova session token", () => {
   it("prefers the current publishable key's token", () => {
     localStorage.setItem(CURRENT, "tok_current");
@@ -95,11 +95,56 @@ describe("stored Kova session token", () => {
     await clearDesktopAuthSession();
 
     expect(getDesktopAuthHandoffToken()).toBeNull();
-    // The legacy slots are still in storage, but the signed-out record
-    // decides: a later start must not adopt them again.
+    // The signed-out record decides: a later start adopts nothing.
     initializeDesktopAuth();
     expect(readAuthState()?.state).toBe("signed-out");
     expect(getDesktopAuthHandoffToken()).toBeNull();
+  });
+
+  it("removes every slot once the record holds the token", async () => {
+    localStorage.setItem(CURRENT, "tok_current");
+    localStorage.setItem(OLD, "tok_old");
+    localStorage.setItem(LEGACY_OLD, "tok_legacy");
+
+    initializeDesktopAuth();
+
+    await vi.waitFor(() =>
+      expect(readAuthState()).toMatchObject({
+        state: "signed-in",
+        token: "tok_current",
+      }),
+    );
+    for (const key of [CURRENT, OLD, LEGACY_OLD])
+      expect(localStorage.getItem(key)).toBeNull();
+  });
+
+  it("removes slots left beside a record that already exists", async () => {
+    await setStoredKovaAuthSessionToken("tok_record");
+    localStorage.setItem(OLD, "tok_old");
+    localStorage.setItem(LEGACY_CURRENT, "tok_legacy");
+
+    initializeDesktopAuth();
+
+    expect(localStorage.getItem(OLD)).toBeNull();
+    expect(localStorage.getItem(LEGACY_CURRENT)).toBeNull();
+    expect(getStoredKovaAuthSessionToken()).toBe("tok_record");
+  });
+
+  it("leaves no token anywhere in storage after a migrated session signs out", async () => {
+    localStorage.setItem(CURRENT, "tok_current");
+    localStorage.setItem(LEGACY_OLD, "tok_legacy");
+    initializeDesktopAuth();
+    await vi.waitFor(() => expect(readAuthState()?.state).toBe("signed-in"));
+
+    await clearDesktopAuthSession();
+
+    const stored = [localStorage, sessionStorage].flatMap((area) =>
+      Array.from({ length: area.length }, (_, index) => {
+        const key = area.key(index)!;
+        return `${key}=${area.getItem(key)}`;
+      }),
+    );
+    expect(stored.filter((entry) => entry.includes("tok_"))).toEqual([]);
   });
 
   it("prefers a newly stored token to other keys' tokens", async () => {
