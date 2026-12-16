@@ -108,6 +108,10 @@ function shownAccountVerdict(
   if (record.userId) {
     if (shown.userId && shown.userId !== record.userId)
       return [{ ...shown, changed: true }, "changed"];
+    // A view that never learned its account's name can't tell a new
+    // generation's account from its own.
+    if (!shown.userId && shown.epoch !== undefined && shown.epoch !== epoch)
+      return [{ ...shown, changed: true }, "changed"];
     return [
       shown.epoch === epoch && shown.userId === record.userId
         ? shown

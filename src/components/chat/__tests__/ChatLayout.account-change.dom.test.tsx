@@ -211,6 +211,29 @@ it("remembers a web view's account across a sign-out, and refuses the next accou
   expectFirstAccountChatGone();
 });
 
+it("refuses a web view's chat when a new generation names an account the view never learned", async () => {
+  vi.resetModules();
+  const state = await import("@/lib/auth-state");
+  state.resetAuthStateForTests();
+  // An older build's bearer, taken over at start: nobody has named it yet.
+  const adopted = await state.transition(
+    0,
+    { state: "signed-in", token: "tok_a" },
+    { legacyAdoption: true },
+  );
+  expect(adopted.ok).toBe(true);
+  const { ChatLayout } = await import("../ChatLayout");
+  render(<ChatLayout userId="web" />);
+  expect(screen.getByRole("list", { name: "Messages" })).toBeInTheDocument();
+
+  writeFromAnotherTab({ state: "signed-in", token: "tok_b", userId: "user-b" });
+
+  expect(
+    await screen.findByText("Signed in as someone else"),
+  ).toBeInTheDocument();
+  expectFirstAccountChatGone();
+});
+
 it("holds a web view's chat while a new account is unidentified, and shows it again once it is the same user", async () => {
   const { ChatLayout } = await signedInAs("user-a", "tok_a");
   render(<ChatLayout userId="web" />);
