@@ -560,3 +560,47 @@ describe("a password sign-in while a sign-out is finishing", () => {
     });
   });
 });
+
+describe("the SDK dropping its bearer outside its own sign-out", () => {
+  const sdk = { clear: () => {} };
+  function ClearProbe() {
+    Object.assign(sdk, { clear: useKovaAuth().clearSessionToken });
+    return null;
+  }
+
+  async function dropBearer() {
+    render(
+      <AppAuthProvider>
+        <ClearProbe />
+      </AppAuthProvider>,
+    );
+    await act(async () => sdk.clear());
+  }
+
+  it("leaves a signed-in record as it was", async () => {
+    expect(await acceptExplicitSignIn("tok_live", "user-1")).toBe(true);
+    const before = readAuthState();
+
+    await dropBearer();
+
+    expect(readAuthState()).toEqual(before);
+  });
+
+  it("leaves a sign-out the app recorded for the app to finish", async () => {
+    expect(await acceptExplicitSignIn("tok_live", "user-1")).toBe(true);
+    const signedIn = readAuthState()!;
+    expect(
+      (
+        await transition(signedIn.rev, {
+          state: "signing-out",
+          token: "tok_live",
+        })
+      ).ok,
+    ).toBe(true);
+    const before = readAuthState();
+
+    await dropBearer();
+
+    expect(readAuthState()).toEqual(before);
+  });
+});
