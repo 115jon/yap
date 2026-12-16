@@ -18,8 +18,15 @@ export const THEME_REVERIFY_RETRY_MS = 1_500;
 const REVERIFY_RETRY_MAX_MS = 30_000;
 
 let pending: ThemeWrite | null = null;
-let writing = false;
+/** Writes in flight: they can overlap, so not a flag the first one clears. */
+let writing = 0;
 let stopWaiting: (() => void) | null = null;
+/**
+ * Moves whenever a wait ends. A reverify that resolves after its wait ended
+ * (a newer choice started another) neither drops that choice nor schedules
+ * a retry nothing would ever clear.
+ */
+let waitGeneration = 0;
 
 function actions() {
   return useChatStore.getState().actions;
@@ -27,14 +34,14 @@ function actions() {
 
 /** A choice is waiting for its session, or is being sent. */
 export function hasHeldThemeWrite(): boolean {
-  return pending !== null || writing;
+  return pending !== null || writing > 0;
 }
 
 export async function sendThemeWrite(
   write: ThemeWrite,
   verified: VerifiedBootstrapSession,
 ): Promise<void> {
-  writing = true;
+  writing += 1;
   try {
     await apiPatch(
       "/api/update-profile",
@@ -48,13 +55,14 @@ export async function sendThemeWrite(
     if (actions().getVerifiedBootstrapSession(write.userId) === verified)
       void actions().loadCurrentUser();
   } finally {
-    writing = false;
+    writing -= 1;
   }
 }
 
 /** Drops a waiting choice: its session is gone, or a newer write took over. */
 export function dropThemeWrite(): void {
   pending = null;
+  waitGeneration += 1;
   stopWaiting?.();
   stopWaiting = null;
 }
@@ -78,6 +86,7 @@ function flush(): void {
 
 function startWaiting(): void {
   if (stopWaiting) return;
+  const generation = ++waitGeneration;
   let running = false;
   let attempt = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -94,6 +103,7 @@ function startWaiting(): void {
     clearTimeout(timer);
     const outcome = await actions().reverifyThemeSession(write.userId);
     running = false;
+    if (generation !== waitGeneration) return;
     if (!pending || outcome === "verified") return;
     if (outcome === "lost") dropThemeWrite();
     else schedule();
@@ -131,5 +141,5 @@ export function holdThemeWrite(write: ThemeWrite): void {
 
 export function resetThemeWriteQueueForTests(): void {
   dropThemeWrite();
-  writing = false;
+  writing = 0;
 }
