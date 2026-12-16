@@ -7,7 +7,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   CARRIED_ASSETS_PREFIX,
@@ -16,6 +16,7 @@ import {
   parseIndex,
   syncCarriedAssets,
 } from "../../scripts/lib/carry-assets.mjs";
+import { wranglerStore } from "../../scripts/lib/wrangler-store.mjs";
 import {
   CARRIED_ASSETS_PREFIX as WORKER_PREFIX,
   carriedAssetName,
@@ -288,5 +289,105 @@ describe("syncCarriedAssets", () => {
     ).rejects.toThrow("network down");
     expect(store.index).toBe(before);
     expect(stored(store)).toEqual(["a-AAAAAAAA.js"]);
+  });
+});
+
+/** `count` hashed chunk files, named so their order is stable. */
+function chunks(count: number): Record<string, string> {
+  return Object.fromEntries(
+    Array.from({ length: count }, (_, i) => [
+      `chunk${i}-${String(i).padStart(8, "0")}.js`,
+      `export const n = ${i};`,
+    ]),
+  );
+}
+
+describe("a run that is cut short", () => {
+  it("leaves an index the next run continues from", async () => {
+    build(chunks(60));
+    const store = memoryStore();
+    const put = store.put.bind(store);
+    // The step's time limit: after 50 uploads nothing more ever finishes.
+    store.put = (name: string, file: string) =>
+      store.calls.put.length >= 50
+        ? new Promise<void>(() => {})
+        : put(name, file);
+    void syncCarriedAssets({
+      distDir: dist,
+      store,
+      buildId: "build-1",
+      now: new Date(T0),
+      checkpointEvery: 25,
+    });
+    await vi.waitFor(() => expect(indexed(store)).toHaveLength(50));
+    expect(stored(store)).toHaveLength(50);
+
+    store.put = put;
+    store.calls.put.length = 0;
+    const result = await sync(store, "build-1", T0 + 60_000);
+    expect(result.uploaded).toBe(10);
+    expect(store.calls.put).toHaveLength(10);
+    expect(indexed(store)).toHaveLength(60);
+    expect(stored(store)).toHaveLength(60);
+  });
+});
+
+describe("the store over the wrangler CLI", () => {
+  it("runs uploads 8 at once", async () => {
+    build(chunks(20));
+    let inFlight = 0;
+    let peak = 0;
+    const puts: string[][] = [];
+    const run = async (args: string[]) => {
+      if (args[0] === "get") {
+        return { ok: false, output: "The specified key does not exist." };
+      }
+      const asset = args[0] === "put" && args[1]?.includes("/assets/");
+      if (asset) {
+        puts.push(args);
+        inFlight += 1;
+        peak = Math.max(peak, inFlight);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      if (asset) inFlight -= 1;
+      return { ok: true, output: "" };
+    };
+    const result = await syncCarriedAssets({
+      distDir: dist,
+      store: wranglerStore("carried", run),
+      buildId: "build-1",
+      now: new Date(T0),
+    });
+    expect(result.uploaded).toBe(20);
+    expect(peak).toBe(8);
+    expect(puts[0]).toEqual(
+      expect.arrayContaining([
+        "carried/assets/chunk0-00000000.js",
+        "--content-type",
+        "--cache-control",
+        "public, max-age=31536000, immutable",
+      ]),
+    );
+  });
+});
+
+/** The workflow step that runs scripts/store-carried-assets.mjs. */
+function storeStep(): string {
+  const workflow = readFileSync(
+    new URL("../../.github/workflows/deploy-web.yml", import.meta.url),
+    "utf8",
+  );
+  const start = workflow.indexOf(
+    "- name: Store this build's assets for later deploys",
+  );
+  const end = workflow.indexOf("\n      - name:", start + 1);
+  return workflow.slice(start, end === -1 ? undefined : end);
+}
+
+describe("the deploy step", () => {
+  it("can never hold up or fail the deploy", () => {
+    const step = storeStep();
+    expect(step).toMatch(/^\s+timeout-minutes: \d+$/m);
+    expect(step).toMatch(/^\s+continue-on-error: true$/m);
   });
 });

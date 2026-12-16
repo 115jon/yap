@@ -207,11 +207,16 @@ jobs:
       # (src/server/carried-assets.ts), and prune builds past the retention.
       # Only production writes this store: the config names production's
       # bucket, and the Preview binds a bucket of its own. A failure only
-      # warns. Refs from before this script redeploy without it.
+      # warns, and the step can never hold up or fail the deploy: it has a
+      # time limit, and the index records progress, so the next run picks up
+      # where a cut-short one stopped. Refs from before this script redeploy
+      # without it.
       - name: Store this build's assets for later deploys
         if: >-
           steps.gate.outputs.enabled == 'true' &&
           hashFiles('scripts/store-carried-assets.mjs') != ''
+        timeout-minutes: 10
+        continue-on-error: true
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           BUILD_ID: ${{ github.run_id }}-${{ github.run_attempt }}

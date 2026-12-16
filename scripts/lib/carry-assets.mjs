@@ -32,6 +32,8 @@ export const DEFAULT_KEEP_BUILDS = 5;
 export const DEFAULT_KEEP_DAYS = 7;
 /** Uploads and deletes in flight at once. */
 export const DEFAULT_CONCURRENCY = 8;
+/** Uploads between two progress writes of the index. */
+export const DEFAULT_CHECKPOINT_EVERY = 25;
 
 /** Key prefix of a stored file; the Worker reads the same keys. */
 export const CARRIED_ASSETS_PREFIX = "assets/";
@@ -286,11 +288,18 @@ async function eachLimited(items, limit, task) {
 const message = (reason) =>
   reason instanceof Error ? reason.message : String(reason);
 
+/** @param {StoreIndex} index */
+const serialize = (index) => `${JSON.stringify(index, null, 2)}\n`;
+
 /**
  * Store the build's new files, prune the store, then write the index. A file
  * whose upload failed is left out of the index (the next deploy tries again),
  * and one whose delete failed stays in it (the next deploy prunes it again).
  * A store whose index cannot be read is left alone: the promise rejects.
+ *
+ * Every `checkpointEvery` uploads the index is written with the files stored
+ * so far, so a run that is cut short (the deploy step's time limit) leaves an
+ * index the next run continues from instead of uploading everything again.
  *
  * @param {{
  *   distDir: string,
@@ -300,6 +309,7 @@ const message = (reason) =>
  *   keepBuilds?: number,
  *   keepDays?: number,
  *   concurrency?: number,
+ *   checkpointEvery?: number,
  * }} options
  */
 export async function syncCarriedAssets({
@@ -310,6 +320,7 @@ export async function syncCarriedAssets({
   keepBuilds = DEFAULT_KEEP_BUILDS,
   keepDays = DEFAULT_KEEP_DAYS,
   concurrency = DEFAULT_CONCURRENCY,
+  checkpointEvery = DEFAULT_CHECKPOINT_EVERY,
 }) {
   const assetsDir = path.join(distDir, "assets");
   const warnings = [];
@@ -326,9 +337,27 @@ export async function syncCarriedAssets({
     keepDays,
   });
 
-  const failedUploads = await eachLimited(upload, concurrency, (name) =>
-    store.put(name, path.join(assetsDir, name)),
-  );
+  /** @type {StoreIndex} */
+  const progress = {
+    version: INDEX_VERSION,
+    builds: [...index.builds],
+    files: { ...index.files },
+  };
+  let sinceCheckpoint = 0;
+  let checkpoint = Promise.resolve();
+  const failedUploads = await eachLimited(upload, concurrency, async (name) => {
+    await store.put(name, path.join(assetsDir, name));
+    progress.files[name] = next.files[name];
+    if (++sinceCheckpoint < checkpointEvery) return;
+    sinceCheckpoint = 0;
+    const text = serialize(progress);
+    checkpoint = checkpoint
+      .then(() => store.writeIndex(text))
+      .catch((reason) => {
+        warnings.push(`Could not record progress: ${message(reason)}`);
+      });
+  });
+  await checkpoint;
   for (const { item, reason } of failedUploads) {
     delete next.files[item];
     warnings.push(`Could not store ${item}: ${message(reason)}`);
@@ -341,7 +370,7 @@ export async function syncCarriedAssets({
     warnings.push(`Could not prune ${item}: ${message(reason)}`);
   }
 
-  await store.writeIndex(`${JSON.stringify(next, null, 2)}\n`);
+  await store.writeIndex(serialize(next));
   return {
     buildFiles: current.length,
     uploaded: upload.length - failedUploads.length,
