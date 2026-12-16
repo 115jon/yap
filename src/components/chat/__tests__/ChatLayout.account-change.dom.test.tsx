@@ -84,7 +84,7 @@ function expectFirstAccountChatGone() {
   ).toBeNull();
 }
 
-it("keeps the first account's chat concealed when another account signs in", async () => {
+it("takes the first account's chat away when another account signs in", async () => {
   const { desktop, ChatLayout } = await signedInAs("user-a", "tok_a");
   render(<ChatLayout userId="user-a" />);
   expect(screen.getByRole("list", { name: "Messages" })).toBeInTheDocument();
@@ -99,7 +99,7 @@ it("keeps the first account's chat concealed when another account signs in", asy
   expectFirstAccountChatGone();
 });
 
-it("keeps the first account's chat concealed when its route opens over another account", async () => {
+it("takes the first account's chat away when its route opens over another account", async () => {
   const { ChatLayout } = await signedInAs("user-b", "tok_b");
 
   render(<ChatLayout userId="user-a" />);
@@ -110,7 +110,7 @@ it("keeps the first account's chat concealed when its route opens over another a
   expectFirstAccountChatGone();
 });
 
-it("keeps it concealed when the page comes back from the back/forward cache", async () => {
+it("keeps it away when the page comes back from the back/forward cache", async () => {
   const { ChatLayout } = await signedInAs("user-b", "tok_b");
   render(<ChatLayout userId="user-a" />);
   await screen.findByText("Signed in as someone else");
