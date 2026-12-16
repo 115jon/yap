@@ -139,12 +139,17 @@ describe("toast for the signed-in account", () => {
     return state;
   }
 
+  /** Whether the account's toast is on screen. */
+  function accountToastShown() {
+    const card = screen.queryByText("A mention only this account may read");
+    return card !== null && card.closest("[hidden]") === null;
+  }
+
   /** Whether the account's toast is on screen as the event reaches `target`. */
   function shownDuring(target: EventTarget, type: string) {
     let shown: boolean | undefined;
     target.addEventListener(type, () => {
-      shown =
-        screen.queryByText("A mention only this account may read") !== null;
+      shown = accountToastShown();
     });
     return () => shown;
   }
@@ -169,6 +174,51 @@ describe("toast for the signed-in account", () => {
     expect(
       screen.getByText("A new version of Yap is ready"),
     ).toBeInTheDocument();
+  });
+
+  it("goes when a render finds the account gone, without flushing React inside that render", async () => {
+    const state = await showToasts();
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    // Another tab's write whose storage event hasn't arrived yet: the next
+    // read of the record, here in a render, finds the new account.
+    const current = state.readAuthState()!;
+    localStorage.setItem(
+      "yap:auth",
+      JSON.stringify({
+        state: "signed-in",
+        token: "tok_b",
+        userId: "user-b",
+        rev: current.rev + 1,
+        nonce: crypto.randomUUID(),
+        epoch: current.rev + 1,
+      }),
+    );
+    let shownInRender: boolean | undefined;
+    function ReadsTheRecord() {
+      state.readAuthState();
+      shownInRender = accountToastShown();
+      return null;
+    }
+
+    try {
+      render(<ReadsTheRecord />);
+
+      // Hidden in the render that found it, not after an exit animation.
+      expect(shownInRender).toBe(false);
+      await waitFor(() =>
+        expect(
+          screen.queryByText("A mention only this account may read"),
+        ).toBeNull(),
+      );
+      expect(
+        screen.getByText("A new version of Yap is ready"),
+      ).toBeInTheDocument();
+      expect(
+        errors.mock.calls.filter((call) => /flushSync/.test(String(call[0]))),
+      ).toEqual([]);
+    } finally {
+      errors.mockRestore();
+    }
   });
 
   it("goes before the page is put away in the back/forward cache", async () => {

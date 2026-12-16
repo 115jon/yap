@@ -19,7 +19,6 @@
  */
 
 import * as React from "react";
-import { flushSync } from "react-dom";
 import { toast as sonner, Toaster as SonnerToaster } from "sonner";
 
 import { DitherDots } from "@/components/ui/dither";
@@ -67,6 +66,8 @@ let watchedAccount: AbortSignal | undefined;
 /** Account toasts taken down: they draw nothing while sonner removes them. */
 const goneToasts = new Set<string | number>();
 const goneListeners = new Set<() => void>();
+/** Each shown account toast's wrapper, hidden directly as the account goes. */
+const accountToastNodes = new Map<string | number, HTMLElement>();
 
 function subscribeGone(listener: () => void) {
   goneListeners.add(listener);
@@ -86,6 +87,17 @@ function AccountToast({
     () => goneToasts.has(id),
     () => false,
   );
+  const wrapper = React.useCallback(
+    (node: HTMLDivElement | null) => {
+      if (!node) return;
+      accountToastNodes.set(id, node);
+      return () => {
+        // A repeat under the same id may have mounted its own already.
+        if (accountToastNodes.get(id) === node) accountToastNodes.delete(id);
+      };
+    },
+    [id],
+  );
   // Removed for good: the id may come back as a new toast.
   React.useEffect(
     () => () => {
@@ -93,20 +105,33 @@ function AccountToast({
     },
     [id],
   );
-  return gone ? null : children;
+  return (
+    <div ref={wrapper} hidden={gone} className="contents">
+      {gone ? null : children}
+    </div>
+  );
 }
 
 /**
  * Takes down every toast that carries the signed-in account's content, at
- * once: the cards are emptied before this returns, with no exit animation,
+ * once: the cards are hidden before this returns, with no exit animation,
  * so nothing of the account is on screen (or in a cached page) after it.
+ * The cards are hidden in the DOM here; React empties them on its next
+ * render. `duringRender`: the account can be found gone while React
+ * renders (a component reading the record), so React hears of it after.
  */
-function dismissAccountToasts() {
+function dismissAccountToasts(duringRender = false) {
   if (!accountToasts.size) return;
-  for (const id of accountToasts) goneToasts.add(id);
-  flushSync(() => {
+  for (const id of accountToasts) {
+    goneToasts.add(id);
+    const node = accountToastNodes.get(id);
+    if (node) node.hidden = true;
+  }
+  const emptyCards = () => {
     for (const listener of goneListeners) listener();
-  });
+  };
+  if (duringRender) queueMicrotask(emptyCards);
+  else emptyCards();
   for (const id of accountToasts) sonner.dismiss(id);
   accountToasts.clear();
 }
@@ -122,7 +147,10 @@ function watchAccount() {
       if (event.persisted) dismissAccountToasts();
     });
   watchedAccount = signal;
-  signal.addEventListener("abort", dismissAccountToasts, { once: true });
+  // An abort may come from a read inside a render.
+  signal.addEventListener("abort", () => dismissAccountToasts(true), {
+    once: true,
+  });
 }
 
 const KIND: Record<ToastKind, { led: LedState; duration: number }> = {
