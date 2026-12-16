@@ -38,3 +38,13 @@ export async function endKovaBrowserSession(
     clearTimeout(timer);
   }
 }
+
+/** Signs out the one app session `token` names, not the browser's cookie. */
+export async function revokeKovaToken(
+  token: string,
+  signal: AbortSignal,
+): Promise<void> {
+  await createKovaAuthClient(getKovaAuthConfig()).signOut({
+    fetchOptions: { signal, headers: { Authorization: `Bearer ${token}` } },
+  });
+}

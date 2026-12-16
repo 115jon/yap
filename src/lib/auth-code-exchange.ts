@@ -117,6 +117,8 @@ export async function beginKovaAttempt(
   if (authStorageUnavailable()) return false;
 
   if (kind === "outbound") {
+    // A sign-out in progress finishes first: recording over it would strand it.
+    if (current?.state === "signing-out") return false;
     const recorded = await transition(rev, {
       state:
         current?.state ??
@@ -152,6 +154,13 @@ export async function beginKovaAttempt(
   return accountSignal();
 }
 
+/** An exchange nobody accepted still made a server session: end it. */
+function revokeStale(token: string) {
+  void import("./sign-out-steps").then((steps) =>
+    steps.revokeStaleSession(token),
+  );
+}
+
 export async function persistKovaToken(
   token: string,
   source: SessionSource,
@@ -164,6 +173,7 @@ export async function persistKovaToken(
       current?.rev !== exchangeRev;
     if (obsolete || !source.signal || !accountIsCurrent(source.signal)) {
       settleAuthCodeExchange();
+      revokeStale(token);
       return false;
     }
   }
@@ -182,7 +192,10 @@ export async function persistKovaToken(
     expiresAt: Number.isFinite(expiry) ? expiry : undefined,
   });
   if (!accepted.ok || readAuthState()?.nonce !== accepted.current.nonce) {
-    if (source.kind === "exchange") settleAuthCodeExchange();
+    if (source.kind === "exchange") {
+      settleAuthCodeExchange();
+      revokeStale(token);
+    }
     return false;
   }
   if (source.kind === "exchange" || source.kind === "credentials") {
