@@ -108,6 +108,9 @@ export function useAuthCodeExchangePending(): boolean {
   return useAuthExchangeStatus() === "pending";
 }
 
+/** The record's signing-out write that the SDK's own sign-out started. */
+let sdkSignOut: string | undefined;
+
 export async function beginKovaAttempt(
   kind: AttemptKind,
   state?: string,
@@ -115,6 +118,19 @@ export async function beginKovaAttempt(
   const current = readAuthState();
   const rev = current?.rev ?? 0;
   if (authStorageUnavailable()) return false;
+  if (kind === "signout") {
+    // Every sign-out, the SDK's own included, goes through the record, so
+    // every tab follows it. The app's own flow has already recorded it.
+    if (current?.state !== "signed-in") return accountSignal();
+    const pending = await transition(rev, {
+      state: "signing-out",
+      token: current.token,
+    });
+    if (!pending.ok || readAuthState()?.nonce !== pending.current.nonce)
+      return false;
+    sdkSignOut = pending.current.nonce;
+    return accountSignal();
+  }
 
   if (kind === "outbound") {
     // A sign-out in progress finishes first: recording over it would strand it.
@@ -205,6 +221,13 @@ export async function persistKovaToken(
   return true;
 }
 
+/** The SDK cleared its bearer: the end of a sign-out it started. */
+export function noteKovaTokenChange(token: string | null): void {
+  const current = readAuthState();
+  if (token !== null || !current || current.nonce !== sdkSignOut) return;
+  void transition(current.rev, { state: "signed-out", cause: "signed-out" });
+}
+
 export function beginAuthCodeExchangeForTests(): void {
   clearTimeout(timer);
   setExchange("pending");
@@ -214,6 +237,7 @@ export function beginAuthCodeExchangeForTests(): void {
 export function resetAuthCodeExchangeForTests(): void {
   clearTimeout(timer);
   exchangeRev = undefined;
+  sdkSignOut = undefined;
   setExchange("idle");
   listeners.clear();
 }
