@@ -124,3 +124,22 @@ it("still counts a write in flight after an earlier overlapping one ends", async
   await second;
   expect(hasHeldThemeWrite()).toBe(false);
 });
+
+it("a reset mid-write never miscounts the writes still in flight", async () => {
+  const verified = {
+    signal: new AbortController().signal,
+  } as unknown as VerifiedBootstrapSession;
+  void sendThemeWrite(write("dark"), verified);
+  resetThemeWriteQueueForTests();
+  void sendThemeWrite(write("light"), verified);
+  expect(hasHeldThemeWrite()).toBe(true);
+
+  // The write from before the reset ends: the later one is still in flight.
+  mocks.patches[0]?.();
+  for (let step = 0; step < 4; step += 1) await Promise.resolve();
+  expect(hasHeldThemeWrite()).toBe(true);
+
+  mocks.patches[1]?.();
+  for (let step = 0; step < 4; step += 1) await Promise.resolve();
+  expect(hasHeldThemeWrite()).toBe(false);
+});

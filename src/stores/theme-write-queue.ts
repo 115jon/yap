@@ -18,8 +18,11 @@ export const THEME_REVERIFY_RETRY_MS = 1_500;
 const REVERIFY_RETRY_MAX_MS = 30_000;
 
 let pending: ThemeWrite | null = null;
-/** Writes in flight: they can overlap, so not a flag the first one clears. */
-let writing = 0;
+/**
+ * Writes in flight: they can overlap, so not a flag the first one clears.
+ * One entry per write, so a reset mid-write can't leave a count below zero.
+ */
+const writing = new Set<object>();
 let stopWaiting: (() => void) | null = null;
 /**
  * Moves whenever a wait ends. A reverify that resolves after its wait ended
@@ -34,14 +37,15 @@ function actions() {
 
 /** A choice is waiting for its session, or is being sent. */
 export function hasHeldThemeWrite(): boolean {
-  return pending !== null || writing > 0;
+  return pending !== null || writing.size > 0;
 }
 
 export async function sendThemeWrite(
   write: ThemeWrite,
   verified: VerifiedBootstrapSession,
 ): Promise<void> {
-  writing += 1;
+  const inFlight = {};
+  writing.add(inFlight);
   try {
     await apiPatch(
       "/api/update-profile",
@@ -55,7 +59,7 @@ export async function sendThemeWrite(
     if (actions().getVerifiedBootstrapSession(write.userId) === verified)
       void actions().loadCurrentUser();
   } finally {
-    writing -= 1;
+    writing.delete(inFlight);
   }
 }
 
@@ -141,5 +145,5 @@ export function holdThemeWrite(write: ThemeWrite): void {
 
 export function resetThemeWriteQueueForTests(): void {
   dropThemeWrite();
-  writing = 0;
+  writing.clear();
 }
