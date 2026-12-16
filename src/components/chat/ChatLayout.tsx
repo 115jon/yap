@@ -85,7 +85,13 @@ export function ChatLayout({ userId }: { userId: string }) {
 }
 
 /** The account this view has shown, as far as the auth record has named it. */
-type ShownAccount = { epoch?: number; userId?: string; changed?: boolean };
+type ShownAccount = {
+  epoch?: number;
+  userId?: string;
+  changed?: boolean;
+  /** Changed, from an account this view never learned the name of. */
+  unnamed?: boolean;
+};
 type AccountVerdict = "same" | "changed" | "unknown";
 
 /**
@@ -110,7 +116,7 @@ function shownAccountVerdict(
     // A view that never learned its account's name can't tell a new
     // generation's account from its own.
     if (!shown.userId && shown.epoch !== undefined && shown.epoch !== epoch)
-      return [{ ...shown, changed: true }, "changed"];
+      return [{ ...shown, changed: true, unnamed: true }, "changed"];
     return [
       shown.epoch === epoch && shown.userId === record.userId
         ? shown
@@ -273,6 +279,7 @@ function ChatSessionView({ userId }: { userId: string }) {
             <SessionBlockedPanel
               session={session}
               accountChanged={accountChanged}
+              accountUnnamed={!!shown.unnamed}
               suspended={suspended}
               reloadable={reloadable}
               checkFailed={identifyFailed}

@@ -7,6 +7,7 @@ import { signInFromHere } from "@/lib/sign-in-here";
 export default function SessionBlockedPanel({
   session,
   accountChanged,
+  accountUnnamed = false,
   suspended,
   reloadable,
   checkFailed = false,
@@ -14,6 +15,11 @@ export default function SessionBlockedPanel({
 }: {
   session: AppSessionState;
   accountChanged: boolean;
+  /**
+   * The view never learned whose account it showed, so it can't say another
+   * account signed in: only that the session changed.
+   */
+  accountUnnamed?: boolean;
   suspended: boolean;
   reloadable: boolean;
   /** The server could not say whose account this is: offer a reload too. */
@@ -42,7 +48,9 @@ export default function SessionBlockedPanel({
           : session === "signed-out"
             ? "Signed out"
             : accountChanged
-              ? "Signed in as someone else"
+              ? accountUnnamed
+                ? "Your session changed"
+                : "Signed in as someone else"
               : suspended
                 ? "Sign-in is unavailable"
                 : checkFailed
@@ -52,11 +60,13 @@ export default function SessionBlockedPanel({
       description={
         session === "signed-out"
           ? "Sign in again to pick up where you left off."
-          : suspended
-            ? "Yap can't confirm your session right now. Reload to try again later."
-            : checkFailed
-              ? "Try again, or reload the page."
-              : undefined
+          : accountChanged && accountUnnamed
+            ? "Reload to continue."
+            : suspended
+              ? "Yap can't confirm your session right now. Reload to try again later."
+              : checkFailed
+                ? "Try again, or reload the page."
+                : undefined
       }
       action={
         session === "signed-out" ? (

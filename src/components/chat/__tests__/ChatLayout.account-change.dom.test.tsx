@@ -229,9 +229,10 @@ it("refuses a web view's chat when a new generation names an account the view ne
 
   writeFromAnotherTab({ state: "signed-in", token: "tok_b", userId: "user-b" });
 
-  expect(
-    await screen.findByText("Signed in as someone else"),
-  ).toBeInTheDocument();
+  // It can't say who signed in: only that the session changed.
+  expect(await screen.findByText("Your session changed")).toBeInTheDocument();
+  expect(screen.queryByText("Signed in as someone else")).toBeNull();
+  expect(screen.getByRole("button", { name: "Reload" })).toBeInTheDocument();
   expectFirstAccountChatGone();
 });
 
