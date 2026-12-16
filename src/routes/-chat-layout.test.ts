@@ -33,7 +33,7 @@ describe("chat layout ownership", () => {
   it("keeps ChatPageClient under one stable route owner", () => {
     expect(routeSource).not.toContain("<Outlet />");
     expect(layoutSource).not.toContain("<Outlet />");
-    expect(layoutSource.match(/<ChatPageClient\s*\/>/g)).toHaveLength(1);
+    expect(layoutSource.match(/<ChatPageClient\b[^>]*\/>/g)).toHaveLength(1);
   });
 
   it("renders the signed-in shell in the browser only", () => {

@@ -10,9 +10,17 @@
 
 import { act, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
-// The first test loads the real dialogs.
+// Each test loads the real dialogs afresh.
 vi.setConfig({ testTimeout: 30_000 });
 
 vi.mock("@/lib/kova-auth-config", () => ({
@@ -49,6 +57,13 @@ vi.mock("@kova/react", async (importOriginal) => ({
   useLinkedAccounts: () => ({ accounts: [], isLoaded: true, error: null }),
   useKovaAuth: () => ({ isLoaded: true }),
 }));
+
+beforeAll(async () => {
+  // Compile the real dialogs once, before any test's clock starts: cold, in
+  // a long run, it can take most of a test's time.
+  await import("../ChatLayout");
+  await import("@/components/chat/SettingsModal");
+}, 180_000);
 
 beforeEach(() => {
   // jsdom lacks it; the quick switcher's list scrolls its selection into view.
