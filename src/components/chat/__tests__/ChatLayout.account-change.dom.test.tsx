@@ -21,11 +21,13 @@ vi.mock("@tanstack/react-router", () => ({
 vi.mock("@/components/CommandMenu", () => ({ default: () => null }));
 vi.mock("@/components/chat/ChatGateway", () => ({ ChatGateway: () => null }));
 vi.mock("@/components/chat/ChatPageClient", () => ({
-  default: () => (
-    <ul aria-label="Messages">
-      <li>A message only the first account may read</li>
-    </ul>
-  ),
+  // The real one draws nothing while it is concealed.
+  default: ({ concealed }: { concealed?: boolean }) =>
+    concealed ? null : (
+      <ul aria-label="Messages">
+        <li>A message only the first account may read</li>
+      </ul>
+    ),
 }));
 vi.mock("@/components/chat/ConnectionReturn", () => ({
   ConnectionReturn: () => null,

@@ -20,7 +20,10 @@ vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => vi.fn(),
 }));
 vi.mock("@/components/chat/ChatGateway", () => ({ ChatGateway: () => null }));
-vi.mock("@/components/chat/ChatPageClient", () => ({ default: () => null }));
+vi.mock("@/components/chat/ChatPageClient", () => ({
+  default: ({ concealed }: { concealed?: boolean }) =>
+    concealed ? null : <p>The first account's chat</p>,
+}));
 vi.mock("@/components/chat/ConnectionReturn", () => ({
   ConnectionReturn: () => null,
 }));
@@ -107,4 +110,116 @@ it("closes the first account's quick switcher when another account signs in", as
   expect(
     screen.queryByPlaceholderText("Jump to a channel, person or server"),
   ).toBeNull();
+});
+
+/** Another tab's write to the record. A new account generation unless `sameAccount`. */
+function writeFromAnotherTab(
+  next: {
+    state: "signed-in" | "signed-out";
+    token?: string;
+    userId?: string;
+    expiresAt?: number;
+  },
+  sameAccount = false,
+) {
+  const current = JSON.parse(localStorage.getItem("yap:auth")!) as {
+    rev: number;
+    epoch?: number;
+  };
+  const rev = current.rev + 1;
+  const newValue = JSON.stringify({
+    ...next,
+    rev,
+    nonce: crypto.randomUUID(),
+    epoch: sameAccount ? (current.epoch ?? current.rev) : rev,
+  });
+  act(() => {
+    localStorage.setItem("yap:auth", newValue);
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: "yap:auth",
+        newValue,
+        storageArea: localStorage,
+      }),
+    );
+  });
+}
+
+async function openFirstAccountDialogs() {
+  const { useImageViewerStore } = await import("@/stores/useImageViewerStore");
+  act(() => {
+    useImageViewerStore.getState().actions.open([
+      {
+        id: "attachment-a",
+        filename: "first-account-photo.png",
+        file_key: "first-account-photo.png",
+        content_type: "image/png",
+        size_bytes: 1,
+        url: "https://media.test/first-account-photo.png",
+      },
+    ]);
+  });
+  expect(await screen.findByRole("dialog")).toBeInTheDocument();
+  act(() => {
+    window.dispatchEvent(new Event("open-command-menu"));
+  });
+  expect(
+    await screen.findByPlaceholderText("Jump to a channel, person or server"),
+  ).toBeInTheDocument();
+}
+
+function pageTransition(type: "pagehide" | "pageshow") {
+  act(() => {
+    window.dispatchEvent(new PageTransitionEvent(type, { persisted: true }));
+  });
+}
+
+function expectNothingOfTheFirstAccount() {
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(
+    screen.queryByPlaceholderText("Jump to a channel, person or server"),
+  ).toBeNull();
+  expect(screen.queryByText("The first account's chat")).toBeNull();
+  expect(document.body.textContent).not.toContain("first-account-photo");
+  expect(document.querySelector('img[src*="first-account-photo"]')).toBeNull();
+}
+
+it("draws none of the first account's dialogs while a new account is checked after the back/forward cache, and brings the chat back for the same user", async () => {
+  await firstAccountChat();
+  await openFirstAccountDialogs();
+
+  pageTransition("pagehide");
+  writeFromAnotherTab({ state: "signed-in", token: "tok_c" });
+  pageTransition("pageshow");
+
+  expect(await screen.findByText("Checking your session…")).toBeInTheDocument();
+  expectNothingOfTheFirstAccount();
+
+  writeFromAnotherTab(
+    { state: "signed-in", token: "tok_c", userId: "user-a" },
+    true,
+  );
+
+  expect(await screen.findByText("The first account's chat")).toBeVisible();
+  expect(screen.queryByText("Checking your session…")).toBeNull();
+});
+
+it("draws none of the first account's dialogs while a session that came back from the back/forward cache is restored", async () => {
+  await firstAccountChat();
+  await openFirstAccountDialogs();
+
+  pageTransition("pagehide");
+  writeFromAnotherTab(
+    {
+      state: "signed-in",
+      token: "tok_a",
+      userId: "user-a",
+      expiresAt: Date.now() - 1,
+    },
+    true,
+  );
+  pageTransition("pageshow");
+
+  expect(await screen.findByText("Checking your session…")).toBeInTheDocument();
+  expectNothingOfTheFirstAccount();
 });

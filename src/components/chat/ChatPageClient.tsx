@@ -140,7 +140,17 @@ function collectUnreadNotificationIds<
   return notificationIds;
 }
 
-export default function ChatPage() {
+/**
+ * `concealed`: the account behind the chat is being checked. Nothing of the
+ * chat is drawn (no view, no dialog), but its state and an ongoing call or
+ * voice session stay, so the same account gets them back without a reconnect.
+ */
+export default function ChatPage({
+  concealed = false,
+}: { concealed?: boolean } = {}) {
+  // The joined voice view draws here; the session itself lives outside the
+  // drawn chat, so concealing the chat leaves the call running.
+  const [voiceSlot, setVoiceSlot] = useState<HTMLDivElement | null>(null);
   const {
     servers,
     activeServerId,
@@ -1069,7 +1079,7 @@ export default function ChatPage() {
     true, // Always register this base handler
   );
 
-  return (
+  const chat = concealed ? null : (
     <div
       className="flex h-full flex-col overflow-hidden bg-ply-0"
       data-app-layout="true"
@@ -1314,28 +1324,7 @@ export default function ChatPage() {
                 !showVoiceAsMain && "hidden",
               )}
             >
-              <Suspense fallback={null}>
-                <VoiceChannelView
-                  key={persistentVoiceViewIdentity.key}
-                  channelId={persistentVoiceViewIdentity.channelId!}
-                  channelName={
-                    showVoiceAsMain ? channelDisplayName : voiceChannelName
-                  }
-                  serverId={persistentVoiceViewIdentity.serverId!}
-                  onToggleTextChat={handleToggleVoiceTextChat}
-                  showTextChat={showVoiceTextChat}
-                  onOpenActivities={() => setVoiceAppsModal("activities")}
-                  onJoined={onVoiceJoin}
-                  onLeft={onVoiceLeave}
-                  onStreamStateUpdate={setLocalStreamState}
-                  autoJoin={shouldAutoJoinVoice}
-                  onOpenProfileUser={handleOpenVoiceProfile}
-                  onOpenMessageUser={handleOpenVoiceMessage}
-                  onMenuClick={() =>
-                    uiDispatch({ type: "SET_SIDEBAR", open: true })
-                  }
-                />
-              </Suspense>
+              <div ref={setVoiceSlot} className="contents" />
               {showVoiceAsMain && activeChannelId ? (
                 <SidePanel
                   open={voiceTextChatVisible}
@@ -1637,9 +1626,8 @@ export default function ChatPage() {
           />
         </Suspense>
 
-        {/* Call Modals + SFU Manager */}
+        {/* Call Modals */}
         <Suspense fallback={null}>
-          <CallVoiceManager />
           <IncomingCallModal />
         </Suspense>
 
@@ -1680,5 +1668,38 @@ export default function ChatPage() {
         </Suspense>
       </div>
     </div>
+  );
+
+  return (
+    <>
+      {chat}
+      {(voiceState.joined || (!concealed && showVoiceAsMain)) && (
+        <Suspense fallback={null}>
+          <VoiceChannelView
+            key={persistentVoiceViewIdentity.key}
+            channelId={persistentVoiceViewIdentity.channelId!}
+            channelName={
+              showVoiceAsMain ? channelDisplayName : voiceChannelName
+            }
+            serverId={persistentVoiceViewIdentity.serverId!}
+            onToggleTextChat={handleToggleVoiceTextChat}
+            showTextChat={showVoiceTextChat}
+            onOpenActivities={() => setVoiceAppsModal("activities")}
+            onJoined={onVoiceJoin}
+            onLeft={onVoiceLeave}
+            onStreamStateUpdate={setLocalStreamState}
+            autoJoin={!concealed && shouldAutoJoinVoice}
+            onOpenProfileUser={handleOpenVoiceProfile}
+            onOpenMessageUser={handleOpenVoiceMessage}
+            uiContainer={concealed ? null : voiceSlot}
+            onMenuClick={() => uiDispatch({ type: "SET_SIDEBAR", open: true })}
+          />
+        </Suspense>
+      )}
+      {/* The call's SFU session (it draws nothing) */}
+      <Suspense fallback={null}>
+        <CallVoiceManager />
+      </Suspense>
+    </>
   );
 }

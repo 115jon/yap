@@ -15,7 +15,9 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import { EmptyState } from "@/components/ui/empty-state";
 import { VoiceControls } from "../voice/VoiceControls";
 import { VoiceGrid } from "../voice/VoiceGrid";
@@ -105,6 +107,12 @@ interface VoiceChannelViewProps {
    * when ready (e.g. after a confirmation modal).
    */
   onBeforeJoin?: (doJoin: () => void) => void;
+  /**
+   * Where the view draws, when the session must outlive it: the view renders
+   * into this element, or (null) draws nothing while the call goes on. The
+   * default draws in place.
+   */
+  uiContainer?: HTMLElement | null;
 }
 
 export default function VoiceChannelView({
@@ -122,6 +130,7 @@ export default function VoiceChannelView({
   onOpenProfileUser,
   onOpenMessageUser,
   onBeforeJoin,
+  uiContainer,
 }: VoiceChannelViewProps) {
   const {
     joined,
@@ -596,9 +605,16 @@ export default function VoiceChannelView({
     [serverId, channelId, roomSlug, voiceSessionId, localUserId],
   );
 
+  const present = (ui: ReactNode) =>
+    uiContainer === undefined
+      ? ui
+      : uiContainer
+        ? createPortal(ui, uiContainer)
+        : null;
+
   // ── Not-connected landing page ──
   if (!joined) {
-    return (
+    return present(
       <VoiceLanding
         channelName={channelName}
         vcMembers={vcMembers}
@@ -607,12 +623,12 @@ export default function VoiceChannelView({
         showTextChat={showTextChat}
         onToggleTextChat={onToggleTextChat}
         onMenuClick={onMenuClick}
-      />
+      />,
     );
   }
 
   // ── Connected state ──
-  return (
+  return present(
     <VoiceStage
       ref={containerRef}
       header={
@@ -728,6 +744,6 @@ export default function VoiceChannelView({
           availableQualities={availableQualities}
         />
       </Suspense>
-    </VoiceStage>
+    </VoiceStage>,
   );
 }

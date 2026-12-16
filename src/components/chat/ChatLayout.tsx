@@ -136,10 +136,13 @@ function ChatSessionView({ userId }: { userId: string }) {
   const suspended = useAppSuspended();
   const reloadable =
     session === "storage-unavailable" || accountChanged || suspended;
-  // While the record's account is another or not yet known, the chat and the
-  // dialogs it renders into the body go.
-  const concealed = reloadable || verdict === "unknown";
-  const blocked = restoring || concealed;
+  // While the account behind the record is checked (a new generation not
+  // identified yet, or a session restored after the page came back), nothing
+  // of the chat is drawn: no view, no dialog in the body. Its state and a call
+  // stay, so the same account gets them back without a reconnect. Once only a
+  // reload helps, the chat goes entirely, a call with it.
+  const checking = !reloadable && (restoring || verdict === "unknown");
+  const blocked = reloadable || checking;
   const check = useCallback(async () => {
     if (await recheckAppSession()) setRestoring(false);
   }, []);
@@ -200,18 +203,22 @@ function ChatSessionView({ userId }: { userId: string }) {
           </Suspense>
         </section>
       ) : null}
-      {concealed ? null : (
+      {reloadable ? null : (
         <div ref={cachedChat} hidden={blocked} inert={blocked}>
           {/* An account waiting for deletion gets the restore screen instead. */}
-          <PendingDeletionGate>
+          <PendingDeletionGate concealed={checking}>
             {blocked ? null : <ChatGateway authenticatedUserId={userId} />}
             {/* The app is inert while the cold-load screen covers it. */}
             <ConnectionOverlay>
-              <ChatPageClient />
-              <ImageViewerModal />
-              <SettingsHost />
-              <ConnectionReturn />
-              <CommandMenu />
+              <ChatPageClient concealed={checking} />
+              {checking ? null : (
+                <>
+                  <ImageViewerModal />
+                  <SettingsHost />
+                  <ConnectionReturn />
+                  <CommandMenu />
+                </>
+              )}
             </ConnectionOverlay>
           </PendingDeletionGate>
         </div>
