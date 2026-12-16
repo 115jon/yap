@@ -1,6 +1,6 @@
 // ── egress-proxy ────────────────────────────────────────────────────────────
-// Client for the house egress proxy, a signed relay on a US server. From Cloudflare's shared IP ranges TikTok's player API
-// sometimes answers 404 and tikwm answers "Free Api Limit" for everyone, so
+// Client for the house egress proxy, a signed relay. From shared Worker IP
+// ranges TikTok's player API sometimes answers 404 and tikwm answers "Free Api Limit" for everyone, so
 // the TikTok chain in `share-preview-proxy` asks the proxy instead.
 //
 // Wire contract (see docs/deploy.md):
