@@ -32,7 +32,9 @@
  *     would start a second copy of the app, so nothing is ever re-imported.
  *     Reloads follow a budget of 3 minutes from the first failure, waiting 1,
  *     2, 4 and 8 s, then 15 s between tries; each try is a fresh request that
- *     can reach the new build. Meanwhile the page is covered with "Yap was just
+ *     can reach the new build. While the browser is offline a due reload
+ *     waits for it to come back online, then goes ahead within the same
+ *     budget. Meanwhile the page is covered with "Yap was just
  *     updated, loading…". When the budget is spent it says Yap could not load
  *     and offers a Reload button, which starts a new budget.
  *   - During a voice call it never reloads by itself: when the voice code has
@@ -111,7 +113,10 @@ const SCRIPT =
   `if(now-v.f>=18e4)throw 0;sessionStorage.setItem(K,JSON.stringify({f:v.f,n:v.n+1,l:now}))}` +
   `catch(e){(v||pre)&&show("Yap could not load.",1);return 0}` +
   `show("Yap was just updated, loading\\u2026");` +
-  `timer=setTimeout(function(){timer=0;pre&&W.__yapBooted||held()||R()},wait(v.n));return 1},` +
+  // Offline, a reload would only fail: wait for the connection first.
+  `var go=function(){if(pre&&W.__yapBooted)return timer=0;` +
+  `if(navigator.onLine===!1)return addEventListener("online",go,{once:!0});` +
+  `timer=0;held()||R()};timer=setTimeout(go,wait(v.n));return 1},` +
   // A stylesheet failed: load it again in place.
   `css=function(t){var r=t._yr||{f:Date.now(),n:0};Date.now()-r.f<18e4&&setTimeout(function(){` +
   `var c=t.cloneNode();c._yr={f:r.f,n:++r.n};c.href=t.href.split("?")[0]+"?retry="+r.n;t.replaceWith(c)},wait(r.n))};` +

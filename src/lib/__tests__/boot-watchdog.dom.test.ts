@@ -332,6 +332,56 @@ describe("deploy recovery script", () => {
   });
 });
 
+describe("offline", () => {
+  let online = true;
+  beforeEach(() => {
+    online = true;
+    Object.defineProperty(navigator, "onLine", {
+      configurable: true,
+      get: () => online,
+    });
+  });
+  afterEach(() => {
+    delete (navigator as { onLine?: boolean }).onLine;
+  });
+
+  it("waits for the connection, then reloads within the same budget", () => {
+    online = false;
+    start();
+    window.__yapBooted = 1;
+    preloadError();
+    vi.advanceTimersByTime(60_000);
+    expect(reload).not.toHaveBeenCalled();
+    expect(alertEl().hidden).toBe(false);
+    // Still one reload waiting, not a new one per failure.
+    preloadError();
+    expect(budget()).toMatchObject({ n: 1 });
+
+    online = true;
+    window.dispatchEvent(new Event("online"));
+    expect(reload).toHaveBeenCalledTimes(1);
+    window.dispatchEvent(new Event("online"));
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks a call that started while offline before reloading", () => {
+    const session = fakeSession("idle");
+    holdReloadDuringCall(session);
+    online = false;
+    start();
+    window.__yapBooted = 1;
+    preloadError();
+    vi.advanceTimersByTime(1_000);
+    session.move("joined");
+    online = true;
+    window.dispatchEvent(new Event("online"));
+    expect(reload).not.toHaveBeenCalled();
+    expect(document.getElementById(CALL_RELOAD_NOTICE_ID)).not.toBeNull();
+    session.move("idle");
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("stylesheet recovery", () => {
   function stylesheet(href = "/assets/app-abc.css") {
     const link = document.createElement("link");
