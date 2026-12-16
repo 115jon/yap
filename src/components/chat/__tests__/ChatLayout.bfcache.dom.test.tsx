@@ -177,3 +177,23 @@ it("says sign-in is unavailable when the account service turns the app away, and
     token: "tok_live",
   });
 });
+
+it("treats a 403 without the suspension answer as an unconfirmed session and asks again later", async () => {
+  mint = () => Response.json({ error: "Forbidden" }, { status: 403 });
+  const { chat, state } = await restoreAfterExpiry();
+
+  expect(
+    await screen.findByRole("button", { name: "Retry" }),
+  ).toBeInTheDocument();
+  expect(screen.queryByText("Sign-in is unavailable")).toBeNull();
+  expect(chat.hidden).toBe(true);
+  // Past the recovery cooldown, a check asks the mint again.
+  vi.setSystemTime(Date.now() + 60_000);
+  const recovery = await import("@/lib/app-session-recovery");
+  await recovery.recheckAppSession();
+  expect(mintCalls()).toHaveLength(2);
+  expect(state.readAuthState()).toMatchObject({
+    state: "signed-in",
+    token: "tok_live",
+  });
+});

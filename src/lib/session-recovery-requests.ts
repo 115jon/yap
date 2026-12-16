@@ -88,9 +88,9 @@ async function mintOwned(
       owner,
     );
     if (!accountIsCurrent(owner)) return null;
-    // A first-party app's only refusal is a suspension: asking again before
-    // a reload or a new sign-in won't change it.
-    if (status === 403) {
+    // A suspended app: asking again before a reload or a new sign-in won't
+    // change it. Any other refusal is just unverified.
+    if (status === 403 && data?.error === "Application suspended") {
       unverified(rev, true);
       return null;
     }
