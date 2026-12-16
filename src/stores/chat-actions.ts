@@ -198,6 +198,7 @@ export interface ChatRestActions extends NotificationSettingsActions {
   getVerifiedBootstrapSession: (
     userId: string,
   ) => VerifiedBootstrapSession | undefined;
+  reverifyThemeSession: (userId: string) => Promise<void>;
   markNotificationsRead: (ids?: string[]) => Promise<void>;
   clearNotifications: () => Promise<void>;
   reorderChannels: (
@@ -1790,9 +1791,12 @@ export function createChatActions(
     openDm,
     loadNotifications,
     bootstrapChat,
+    reverifyThemeSession: async (userId) => {
+      if (getStore().user?.id === userId) await loadCurrentUser(userId, true);
+    },
     getVerifiedBootstrapSession: (userId) => {
       const verified = verifiedBootstrap;
-      if (verified?.userId !== userId || userId !== get().user?.id) return;
+      if (verified?.userId !== userId || userId !== getStore().user?.id) return;
       if (!isActiveSessionProof(verified)) {
         clearVerifiedBootstrap();
         return;

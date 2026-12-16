@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import type { PropsWithChildren } from "react";
 import { StrictMode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,7 +18,10 @@ const mocks = vi.hoisted(() => {
 
   const actions = {
     bootstrapChat: vi.fn().mockResolvedValue(undefined),
-    getVerifiedBootstrapSession: vi.fn(() => undefined),
+    getVerifiedBootstrapSession: vi.fn<() => object | undefined>(
+      () => undefined,
+    ),
+    reverifyThemeSession: vi.fn().mockResolvedValue(undefined),
     loadChannels: vi.fn(),
     loadMembers: vi.fn(),
     subscribeChannel: vi.fn(),
@@ -58,7 +61,11 @@ vi.mock("@kova/react", () => ({
 
 describe("useChatPageLogic bootstrap", () => {
   beforeEach(() => {
-    mocks.actions.bootstrapChat.mockClear();
+    mocks.actions.bootstrapChat.mockReset().mockResolvedValue(undefined);
+    mocks.actions.getVerifiedBootstrapSession
+      .mockReset()
+      .mockReturnValue(undefined);
+    mocks.actions.reverifyThemeSession.mockClear();
     window.history.replaceState(null, "", "/chat");
   });
 
@@ -72,6 +79,33 @@ describe("useChatPageLogic bootstrap", () => {
     await waitFor(() => {
       expect(mocks.actions.bootstrapChat).toHaveBeenCalledOnce();
     });
+  });
+
+  it("re-verifies the same profile only when the stored token rotates", async () => {
+    const auth = await import("@/lib/desktop-auth");
+    const listeners: Array<(token: string | null) => void> = [];
+    vi.mocked(auth.getDesktopAuthHandoffToken).mockReturnValue("test-token");
+    vi.mocked(auth.subscribeDesktopTokenChanges).mockImplementation(
+      (listener) => {
+        listeners.push(listener);
+        return () => undefined;
+      },
+    );
+    renderHook(() => useChatPageLogic());
+    await waitFor(() =>
+      expect(mocks.actions.bootstrapChat).toHaveBeenCalledOnce(),
+    );
+    expect(mocks.actions.reverifyThemeSession).not.toHaveBeenCalled();
+    act(() => listeners.forEach((listener) => listener("test-token")));
+    expect(mocks.actions.reverifyThemeSession).not.toHaveBeenCalled();
+
+    vi.mocked(auth.getDesktopAuthHandoffToken).mockReturnValue("rotated-token");
+    act(() => listeners.forEach((listener) => listener("rotated-token")));
+    await waitFor(() =>
+      expect(mocks.actions.reverifyThemeSession).toHaveBeenCalledWith("user-1"),
+    );
+    expect(mocks.actions.bootstrapChat).toHaveBeenCalledOnce();
+    vi.mocked(auth.getDesktopAuthHandoffToken).mockReturnValue("test-token");
   });
 
   it("opens a URL with malformed percent-encoding with the generic bootstrap", async () => {

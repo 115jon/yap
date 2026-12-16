@@ -53,6 +53,8 @@ const fetchMock = vi.fn(
   async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url === "/api/bootstrap") return bootstrapResponse;
+    if (url === "/api/users/me")
+      return Response.json(bootstrapBody(oldUser.id).me);
     if (url === "/api/pub/apps/pk_theme/session-token")
       return new Response(null, { status: 503 });
     if (url === "/api/pub/apps/pk_theme/token" && jwtResponse)
@@ -226,6 +228,28 @@ it("aborts the bootstrap proof synchronously on a same-tab token change", async 
   setDesktopAuthSession("new-token");
   expect(proof?.aborted).toBe(true);
   expect(actions.getVerifiedBootstrapSession(oldUser.id)).toBeUndefined();
+});
+
+it("persists the theme after the rotated token re-verifies the same profile", async () => {
+  await bootstrap();
+  setDesktopAuthSession("new-token");
+  const actions = useChatStore.getState().actions;
+  const { result } = renderHook(() => useAppearanceTheme());
+  await act(async () => result.current.setAppearanceTheme("light"));
+  expect(patchRequests()).toEqual([]);
+  await act(async () => actions.reverifyThemeSession(oldUser.id));
+  await act(async () => result.current.setAppearanceTheme("light"));
+  expect(patchRequests()).toEqual([
+    {
+      bearer: "Bearer new-token",
+      body: { themePreference: "light", themeSyncEnabled: true },
+    },
+  ]);
+  expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+    "/api/bootstrap",
+    "/api/users/me",
+    "/api/update-profile",
+  ]);
 });
 
 it("does not retry a rejected theme PATCH under a replacement token", async () => {

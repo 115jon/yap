@@ -179,6 +179,7 @@ export function useChatPageLogic() {
   const {
     bootstrapChat,
     getVerifiedBootstrapSession,
+    reverifyThemeSession,
     loadChannels,
     loadMembers,
     subscribeChannel,
@@ -264,9 +265,10 @@ export function useChatPageLogic() {
     uiRef.current = ui;
   }, [ui]);
 
-  const [authReady, setAuthReady] = useState(
-    () => !!getDesktopAuthHandoffToken(),
-  );
+  const [authToken, setAuthToken] = useState(getDesktopAuthHandoffToken);
+  const authReady = !!authToken;
+  const previousThemeToken = useRef(authToken);
+  const themeUserId = user?.id ?? chatUser?.id;
 
   const getRestorableChannelId = useCallback(
     (serverId: string, candidateId: string | null) => {
@@ -291,35 +293,6 @@ export function useChatPageLogic() {
   }, [authReady]);
 
   useEffect(() => {
-    if (authReady) return;
-
-    const check = () => {
-      if (getDesktopAuthHandoffToken()) {
-        setAuthReady(true);
-        return true;
-      }
-      return false;
-    };
-    if (check()) return;
-    // Every token write announces itself (subscribeDesktopTokenChanges),
-    // including the Kova SDK's own pk-scoped write: the SDK reports each one
-    // through onSessionTokenChange, and rememberKovaSessionToken re-announces
-    // it even when the slot is already filled. No poll. A token another tab
-    // wrote arrives as a storage event; focus and visibility re-check too.
-    const unsubscribe = subscribeDesktopTokenChanges(check);
-    const onReturn = () => void check();
-    window.addEventListener("storage", onReturn);
-    window.addEventListener("focus", onReturn);
-    document.addEventListener("visibilitychange", onReturn);
-    return () => {
-      unsubscribe();
-      window.removeEventListener("storage", onReturn);
-      window.removeEventListener("focus", onReturn);
-      document.removeEventListener("visibilitychange", onReturn);
-    };
-  }, [authReady]);
-
-  useEffect(() => {
     if (!authReady) return;
     bootstrapChat({
       expectedUserId: user?.id,
@@ -329,6 +302,28 @@ export function useChatPageLogic() {
       setDmChannelsLoaded(true);
     });
   }, [authReady, bootstrapChat, slug, user?.id]);
+
+  useEffect(() => {
+    const check = () => setAuthToken(getDesktopAuthHandoffToken());
+    const unsubscribe = subscribeDesktopTokenChanges(check);
+    window.addEventListener("storage", check);
+    window.addEventListener("focus", check);
+    document.addEventListener("visibilitychange", check);
+    check();
+    return () => {
+      unsubscribe();
+      window.removeEventListener("storage", check);
+      window.removeEventListener("focus", check);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, []);
+
+  useEffect(() => {
+    const previous = previousThemeToken.current;
+    previousThemeToken.current = authToken;
+    if (previous && authToken && previous !== authToken && themeUserId)
+      void reverifyThemeSession(themeUserId);
+  }, [authToken, reverifyThemeSession, themeUserId]);
 
   useEffect(() => {
     resetReadStateTracking(user?.id ?? chatUser?.id ?? null);
@@ -569,7 +564,6 @@ export function useChatPageLogic() {
   }, [activeServerId, activeChannelId, navigate, ui.pendingJump]);
 
   const isDmMode = activeServerId === "@me" || activeServerId === "%40me";
-  const themeUserId = user?.id ?? chatUser?.id;
 
   // Subscribe to all servers for message delivery (Op 35)
   // This runs when the server list changes (e.g. after initial load or joining a new server)
