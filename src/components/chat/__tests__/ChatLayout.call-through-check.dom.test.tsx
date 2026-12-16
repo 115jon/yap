@@ -13,7 +13,7 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 // The first test loads the real chat shell.
-vi.setConfig({ testTimeout: 20_000 });
+vi.setConfig({ testTimeout: 30_000 });
 
 const voice = vi.hoisted(() => ({
   connections: [] as { left: boolean; tracks: { stopped: boolean }[] }[],
@@ -62,7 +62,22 @@ vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => vi.fn(),
 }));
 vi.mock("@/components/CommandMenu", () => ({ default: () => null }));
-vi.mock("@/components/chat/ChatGateway", () => ({ ChatGateway: () => null }));
+const gateway = vi.hoisted(() => ({ mounts: 0, unmounts: 0, held: false }));
+vi.mock("@/components/chat/ChatGateway", async () => {
+  const React = await import("react");
+  return {
+    ChatGateway: ({ hold }: { hold?: boolean }) => {
+      if (hold) gateway.held = true;
+      React.useEffect(() => {
+        gateway.mounts++;
+        return () => {
+          gateway.unmounts++;
+        };
+      }, []);
+      return null;
+    },
+  };
+});
 vi.mock("@/components/chat/ConnectionReturn", () => ({
   ConnectionReturn: () => null,
 }));
@@ -78,6 +93,7 @@ vi.mock("@/components/chat/SettingsHost", () => ({
 
 beforeEach(() => {
   voice.connections.length = 0;
+  Object.assign(gateway, { mounts: 0, unmounts: 0, held: false });
   localStorage.clear();
   sessionStorage.clear();
   vi.stubGlobal(
@@ -164,6 +180,8 @@ it("keeps a call's room connection through a check that ends as the same user", 
   expect(voice.connections).toEqual([call]);
   expect(call.left).toBe(false);
   expect(call.tracks.every((track) => !track.stopped)).toBe(true);
+  // The chat socket was held through the check, never dropped.
+  expect(gateway).toEqual({ mounts: 1, unmounts: 0, held: true });
 });
 
 it("leaves the call and stops its tracks when the check finds another account", async () => {
@@ -188,6 +206,11 @@ it("leaves the call and stops its tracks when the check finds another account", 
 
 it("leaves the call and stops its tracks at once when another account signs in", async () => {
   const { desktop, call } = await firstAccountInACall();
+  const { useChatStore } = await import("@/stores/chat-store");
+  const disconnect = vi.spyOn(
+    useChatStore.getState().gateway,
+    "disconnectGateway",
+  );
 
   await act(async () => {
     expect(await desktop.acceptExplicitSignIn("tok_b", "user-b")).toBe(true);
@@ -198,4 +221,6 @@ it("leaves the call and stops its tracks at once when another account signs in",
   ).toBeInTheDocument();
   expect(call.left).toBe(true);
   expect(call.tracks.every((track) => track.stopped)).toBe(true);
+  // Its chat socket goes now, not after an unmount's grace.
+  expect(disconnect).toHaveBeenCalled();
 });

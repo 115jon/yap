@@ -1,4 +1,8 @@
-import { readAuthState, subscribeAuthState } from "@/lib/auth-state";
+import {
+  ACCOUNT_CHECK_LIMIT_MS,
+  readAuthState,
+  subscribeAuthState,
+} from "@/lib/auth-state";
 import { useAppSessionState } from "@/lib/app-session-recovery";
 import { getDesktopAuthHandoffToken } from "@/lib/desktop-auth";
 import { noteSignedInUser } from "@/lib/identity-switch";
@@ -29,9 +33,18 @@ let pendingDisconnect: ReturnType<typeof setTimeout> | null = null;
 
 type ChatGatewayProps = {
   authenticatedUserId?: string | null;
+  /**
+   * The account behind the chat is being checked: keep the socket as it is
+   * (the same account keeps it without a reconnect) until the check settles,
+   * for at most ACCOUNT_CHECK_LIMIT_MS. A sign-out still ends it at once.
+   */
+  hold?: boolean;
 };
 
-export function ChatGateway({ authenticatedUserId }: ChatGatewayProps) {
+export function ChatGateway({
+  authenticatedUserId,
+  hold = false,
+}: ChatGatewayProps) {
   const { userId, isLoaded } = useAuth();
   const initGateway = useChatStore((s) => s.gateway.initGateway);
   const disconnectGateway = useChatStore((s) => s.gateway.disconnectGateway);
@@ -63,8 +76,33 @@ export function ChatGateway({ authenticatedUserId }: ChatGatewayProps) {
       : (knownUserId ?? keptUserId);
   if (gatewayUserId !== keptUserId) setKeptUserId(gatewayUserId);
 
+  // The connection as it stood when a hold began: neither a new user id nor a
+  // new record moves it until the hold ends.
+  const live = { userId: gatewayUserId, nonce: account?.nonce };
+  const [held, setHeld] = useState(live);
+  if (!hold && (held.userId !== live.userId || held.nonce !== live.nonce))
+    setHeld(live);
+  const [holdExpired, setHoldExpired] = useState(false);
+  if (!hold && holdExpired) setHoldExpired(false);
   useEffect(() => {
-    if (!gatewayUserId) return;
+    if (!hold) return;
+    const timer = setTimeout(
+      () => setHoldExpired(true),
+      ACCOUNT_CHECK_LIMIT_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [hold]);
+  const socket = !hold
+    ? live
+    : // A sign-out, or a check that never settled, lets the socket go.
+      {
+        userId: live.userId && !holdExpired ? held.userId : null,
+        nonce: held.nonce,
+      };
+  const socketUserId = socket.userId;
+
+  useEffect(() => {
+    if (!socketUserId) return;
 
     // If a previous instance's unmount left a disconnect pending, cancel it.
     if (pendingDisconnect) {
@@ -72,8 +110,8 @@ export function ChatGateway({ authenticatedUserId }: ChatGatewayProps) {
       pendingDisconnect = null;
     }
 
-    useChatStore.getState().gateway.setGatewayUserId(gatewayUserId);
-    initGateway(gatewayUserId);
+    useChatStore.getState().gateway.setGatewayUserId(socketUserId);
+    initGateway(socketUserId);
 
     return () => {
       // Components unmount and remount at once in strict mode, and when the
@@ -86,14 +124,14 @@ export function ChatGateway({ authenticatedUserId }: ChatGatewayProps) {
         disconnectGateway();
       }, DISCONNECT_GRACE_MS);
     };
-  }, [initGateway, disconnectGateway, gatewayUserId, account?.nonce]);
+  }, [initGateway, disconnectGateway, socketUserId, socket.nonce]);
 
   useEffect(() => {
     // Another user replacing the one on screen: start clean as them (the
     // gateway still switches, in case the reload does not happen).
-    noteSignedInUser(gatewayUserId);
-    useChatStore.getState().gateway.setGatewayUserId(gatewayUserId);
-  }, [gatewayUserId]);
+    noteSignedInUser(socketUserId);
+    useChatStore.getState().gateway.setGatewayUserId(socketUserId);
+  }, [socketUserId]);
 
   // A backgrounded tab or a sleeping phone throttles or freezes timers, so a
   // pending retry can sit for its whole backoff (up to 30s) after the user is

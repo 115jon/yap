@@ -2,7 +2,11 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initialState, type ChatState } from "@/lib/chat-reducer";
-import { resetAuthStateForTests } from "@/lib/auth-state";
+import {
+  ACCOUNT_CHECK_LIMIT_MS,
+  readAuthState,
+  resetAuthStateForTests,
+} from "@/lib/auth-state";
 import { acceptExplicitSignIn } from "@/lib/desktop-auth";
 import type { ChatRestActions } from "./chat-actions";
 
@@ -1507,6 +1511,88 @@ describe("chat gateway user id going missing", () => {
     gateway.initGateway("user-2");
     await vi.advanceTimersByTimeAsync(0);
     expect(FakeWebSocket.instances).toHaveLength(2);
+    gateway.disconnectGateway();
+  });
+});
+
+describe("chat gateway through an account check", () => {
+  beforeEach(() => {
+    FakeWebSocket.instances = [];
+    mocks.fetchSocketProtocols.mockResolvedValue([]);
+    mocks.bootstrapChat.mockResolvedValue(undefined);
+    vi.stubGlobal("WebSocket", FakeWebSocket);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function connectedAsUser1() {
+    const { gateway } = createFixture();
+    gateway.initGateway("user-1");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const socket = FakeWebSocket.instances[0]!;
+    socket.open();
+    return { gateway, socket };
+  }
+
+  /** Another tab's write to the record, as this tab reads it. */
+  function writeRecord(
+    next: { token: string; userId?: string },
+    sameAccount: boolean,
+  ) {
+    const current = JSON.parse(localStorage.getItem("yap:auth")!) as {
+      rev: number;
+      epoch?: number;
+    };
+    const rev = current.rev + 1;
+    localStorage.setItem(
+      "yap:auth",
+      JSON.stringify({
+        ...next,
+        state: "signed-in",
+        rev,
+        nonce: crypto.randomUUID(),
+        epoch: sameAccount ? (current.epoch ?? current.rev) : rev,
+      }),
+    );
+    readAuthState();
+  }
+
+  it("keeps the socket while a new account generation is identified, and binds it again for the same user", async () => {
+    const { gateway, socket } = await connectedAsUser1();
+
+    writeRecord({ token: "token-new" }, false);
+    expect(socket.readyState).toBe(FakeWebSocket.OPEN);
+
+    writeRecord({ token: "token-new", userId: "user-1" }, true);
+    gateway.initGateway("user-1");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(socket.readyState).toBe(FakeWebSocket.OPEN);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    gateway.disconnectGateway();
+  });
+
+  it("lets a held socket go when the check never settles", async () => {
+    const { gateway, socket } = await connectedAsUser1();
+    vi.useFakeTimers();
+
+    writeRecord({ token: "token-new" }, false);
+    vi.advanceTimersByTime(ACCOUNT_CHECK_LIMIT_MS - 1);
+    expect(socket.readyState).toBe(FakeWebSocket.OPEN);
+
+    vi.advanceTimersByTime(1);
+    expect(socket.readyState).toBe(FakeWebSocket.CLOSED);
+    gateway.disconnectGateway();
+  });
+
+  it("ends the socket at once when a new generation names another account", async () => {
+    const { gateway, socket } = await connectedAsUser1();
+
+    writeRecord({ token: "token-user-2", userId: "user-2" }, false);
+
+    expect(socket.readyState).toBe(FakeWebSocket.CLOSED);
     gateway.disconnectGateway();
   });
 });

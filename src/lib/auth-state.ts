@@ -57,6 +57,13 @@ function publish(value: string, record: AuthState) {
   else invalidateAccount();
 }
 
+/**
+ * How long a view waits on a check of the account behind it (a new account
+ * generation being identified, a session being restored) before it treats
+ * the check as failed: what it held for the account (a socket) goes.
+ */
+export const ACCOUNT_CHECK_LIMIT_MS = 15_000;
+
 /** How long any tab lets a sign-out run before it finishes it itself. */
 export const SIGN_OUT_DEADLINE_MS = 12_000;
 const SIGN_OUT_RETRY_MS = 1_000;

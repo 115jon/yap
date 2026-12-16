@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { render } from "@testing-library/react";
+import { act, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -167,6 +167,48 @@ describe("ChatGateway user id going missing", () => {
     view.rerender(<ChatGateway authenticatedUserId="web" />);
     expect(mocks.initGateway).toHaveBeenLastCalledWith("user-2");
     expect(mocks.setGatewayUserId).toHaveBeenLastCalledWith("user-2");
+    view.unmount();
+  });
+});
+
+describe("ChatGateway held while the account is checked", () => {
+  it("keeps the socket as it was through the check, then follows the account it settles on", () => {
+    const view = render(<ChatGateway authenticatedUserId="web" />);
+    expect(mocks.initGateway).toHaveBeenCalledWith("user-1");
+
+    view.rerender(<ChatGateway authenticatedUserId="web" hold />);
+    mocks.auth = { userId: "user-2", isLoaded: true };
+    view.rerender(<ChatGateway authenticatedUserId="web" hold />);
+    vi.advanceTimersByTime(10_000);
+    expect(mocks.initGateway).toHaveBeenCalledOnce();
+    expect(mocks.disconnectGateway).not.toHaveBeenCalled();
+    expect(mocks.setGatewayUserId).not.toHaveBeenCalledWith("user-2");
+
+    view.rerender(<ChatGateway authenticatedUserId="web" />);
+    expect(mocks.initGateway).toHaveBeenLastCalledWith("user-2");
+    view.unmount();
+  });
+
+  it("lets the socket go when the check outlasts its limit", () => {
+    const view = render(<ChatGateway authenticatedUserId="web" hold />);
+    view.rerender(<ChatGateway authenticatedUserId="web" hold />);
+    vi.advanceTimersByTime(15_000 - 1);
+    expect(mocks.disconnectGateway).not.toHaveBeenCalled();
+
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    vi.advanceTimersByTime(500);
+    expect(mocks.disconnectGateway).toHaveBeenCalledOnce();
+    view.unmount();
+  });
+
+  it("ends a held socket on a sign-out", () => {
+    const view = render(<ChatGateway authenticatedUserId="web" hold />);
+    mocks.sessionState = "signed-out";
+    view.rerender(<ChatGateway authenticatedUserId="web" hold />);
+    vi.advanceTimersByTime(500);
+    expect(mocks.disconnectGateway).toHaveBeenCalledOnce();
     view.unmount();
   });
 });

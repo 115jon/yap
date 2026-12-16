@@ -21,6 +21,7 @@ import { PendingDeletionGate } from "@/components/chat/PendingDeletionGate";
 import { SettingsHost } from "@/components/chat/SettingsHost";
 import { getStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
 import { useAuthExchangeStatus } from "@/lib/auth-code-exchange";
+import { useChatStore } from "@/stores/chat-store";
 import { Navigate, useNavigate } from "@tanstack/react-router";
 import {
   Suspense,
@@ -184,6 +185,11 @@ function ChatSessionView({ userId }: { userId: string }) {
   useEffect(() => {
     void loadBlockedPanel().catch(() => {});
   }, []);
+  useEffect(() => {
+    // Another account: the first one's socket goes now, not after the grace
+    // an unmount leaves for a remount.
+    if (accountChanged) useChatStore.getState().gateway.disconnectGateway();
+  }, [accountChanged]);
 
   return (
     <>
@@ -207,7 +213,9 @@ function ChatSessionView({ userId }: { userId: string }) {
         <div ref={cachedChat} hidden={blocked} inert={blocked}>
           {/* An account waiting for deletion gets the restore screen instead. */}
           <PendingDeletionGate concealed={checking}>
-            {blocked ? null : <ChatGateway authenticatedUserId={userId} />}
+            {/* Held while the account is checked: the same account keeps the
+                socket without a reconnect. */}
+            <ChatGateway authenticatedUserId={userId} hold={checking} />
             {/* The app is inert while the cold-load screen covers it. */}
             <ConnectionOverlay>
               <ChatPageClient concealed={checking} />

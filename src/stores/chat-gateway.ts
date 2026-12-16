@@ -1,4 +1,5 @@
 import {
+  ACCOUNT_CHECK_LIMIT_MS,
   accountIsCurrent,
   accountSignal,
   readAuthState,
@@ -152,6 +153,8 @@ export function createChatGateway(
   /** Identify was sent on the current socket. */
   let identified = false;
   let gatewayOwner: AbortSignal | undefined;
+  /** Ends a socket kept through an account check that never settled. */
+  let checkHold: ReturnType<typeof setTimeout> | undefined;
   let appUserId: string | null | undefined = null;
   /** The last user id the gateway had (survives the id going null). */
   let lastUserId: string | null = null;
@@ -1085,6 +1088,7 @@ export function createChatGateway(
   };
 
   const disconnectGateway = () => {
+    clearTimeout(checkHold);
     // stop() clears the send queue, a queued op 36 included.
     socket.stop();
     initiatingChannelId = null;
@@ -1136,11 +1140,24 @@ export function createChatGateway(
       return;
     const owner = accountSignal();
     if (gatewayOwner !== owner) {
+      clearTimeout(checkHold);
       gatewayOwner = owner;
       owner.addEventListener(
         "abort",
         () => {
           if (gatewayOwner !== owner) return;
+          const next = readAuthState();
+          if (next?.state === "signed-in" && !next.userId) {
+            // A new account generation that is not identified yet: keep the
+            // socket while the chat checks it. The same account binds it
+            // again (initGateway); another account or a sign-out ends it,
+            // and so does a check that never settles.
+            clearTimeout(checkHold);
+            checkHold = setTimeout(() => {
+              if (gatewayOwner === owner) disconnectGateway();
+            }, ACCOUNT_CHECK_LIMIT_MS);
+            return;
+          }
           disconnectGateway();
           // A confirmed sign-out ends the socket: say so, as a refusal would.
           if (getAppSessionState() === "signed-out" && !authFailureShown) {
