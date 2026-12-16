@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render } from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { DeferredToaster } from "@/components/DeferredToaster";
@@ -24,6 +24,6 @@ it("renders nothing and hands the failure to recovery when the toaster cannot lo
   window.__yapRecover = recover;
   const { container } = render(<DeferredToaster />);
   await vi.waitFor(() => expect(recover).toHaveBeenCalledTimes(1));
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
   expect(container.innerHTML).toBe("");
 });

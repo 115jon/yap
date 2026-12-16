@@ -23,6 +23,7 @@ import { lazy } from "@/lib/recoverable-lazy";
 type Listener = Parameters<typeof globalThis.addEventListener>;
 let listeners: Listener[] = [];
 let reload: ReturnType<typeof vi.fn>;
+let timers: { mock: { results: { type: string; value: unknown }[] } };
 
 /** The recovery script, as the browser runs it, with a stand-in location. */
 function startRecovery() {
@@ -72,6 +73,9 @@ function CallTree({
 }
 
 beforeEach(() => {
+  // The recovery script's timers (its 15 s boot check, a waiting reload) must
+  // not fire into a later test.
+  timers = vi.spyOn(globalThis, "setTimeout");
   window.sessionStorage.clear();
   delete window.__yapBooted;
   delete window.__yapCallHold;
@@ -89,6 +93,11 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  for (const result of timers.mock.results) {
+    if (result.type === "return") {
+      clearTimeout(result.value as ReturnType<typeof setTimeout>);
+    }
+  }
   vi.restoreAllMocks();
   for (const args of listeners) globalThis.removeEventListener(...args);
   document.getElementById(CALL_RELOAD_NOTICE_ID)?.remove();
