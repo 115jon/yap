@@ -1,3 +1,10 @@
+import {
+  accountIsCurrent,
+  accountSignal,
+  readAuthState,
+} from "@/lib/auth-state";
+import { withAuthDeadline } from "@/lib/auth-deadline";
+import { noteVerifiedAppSession } from "@/lib/app-session-recovery";
 /**
  * The client's media grant (lib/media-capability): fetched with the session
  * (`POST /api/media/grant`), kept in memory and localStorage, and used to
@@ -56,6 +63,7 @@ interface SignedUrl {
 let current: StoredGrant | null = null;
 let loaded = false;
 let inflight: Promise<MediaGrant | null> | null = null;
+let grantOwner: AbortSignal | undefined;
 let lastFailureAt = 0;
 let lastForcedAt = 0;
 let lastTagToken: string | null = null;
@@ -188,6 +196,13 @@ export function getMediaGrant(now: number = Date.now()): MediaGrant | null {
 export function ensureMediaGrant(
   options: { force?: boolean } = {},
 ): Promise<MediaGrant | null> {
+  const owner = accountSignal();
+  if (grantOwner !== owner) {
+    grantOwner = owner;
+    inflight = null;
+    lastFailureAt = 0;
+    lastForcedAt = 0;
+  }
   if (inflight) return inflight;
   const token = sessionToken();
   if (!token || typeof window === "undefined") return Promise.resolve(null);
@@ -205,14 +220,21 @@ export function ensureMediaGrant(
   inflight = (async () => {
     try {
       const { apiPost } = await import("@/lib/api-client");
-      const grant = await apiPost<unknown>("/api/media/grant", {});
+      if (!accountIsCurrent(owner)) return null;
+      const grant = await withAuthDeadline(
+        8_000,
+        (signal) => apiPost<unknown>("/api/media/grant", {}, { signal }),
+        owner,
+      );
       if (!isGrant(grant)) throw new Error("Malformed media grant");
       const issuedAt = (grant as { issuedAt?: unknown }).issuedAt;
       const lifetime = isFiniteNumber(issuedAt)
         ? grant.expiresAt - issuedAt
         : grant.expiresAt - Date.now();
       // The session may have changed while the request was out.
-      if (sessionToken() !== token) return null;
+      if (!accountIsCurrent(owner) || sessionToken() !== token) return null;
+      const verified = readAuthState()?.userId;
+      if (verified && verified !== grant.userId) return null;
       store({
         userId: grant.userId,
         expiresAt: grant.expiresAt,
@@ -220,15 +242,16 @@ export function ensureMediaGrant(
         session: sessionTag(token),
         localExpiresAt: Date.now() + lifetime,
       });
+      if (!verified) void noteVerifiedAppSession(token, grant.userId);
       return current;
     } catch (error) {
-      lastFailureAt = Date.now();
+      if (accountIsCurrent(owner)) lastFailureAt = Date.now();
       log.warn("Could not fetch a media grant", {
         message: error instanceof Error ? error.message : String(error),
       });
       return null;
     } finally {
-      inflight = null;
+      if (grantOwner === owner) inflight = null;
     }
   })();
   return inflight;

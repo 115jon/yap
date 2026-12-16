@@ -113,6 +113,7 @@ export class RoomGateway extends BaseGateway<
   }
 
   public connectRoom(options: ConnectOptions) {
+    if (!this.bindAccount()) return;
     this.options = options;
     if (options.roomSlug !== "global-gateway") {
       // One admission for this join's room and voice tickets.

@@ -1,3 +1,11 @@
+import {
+  accountIsCurrent,
+  accountSignal,
+  readAuthState,
+  subscribeAuthState,
+} from "@/lib/auth-state";
+import { withAuthDeadline } from "@/lib/auth-deadline";
+import { UnverifiedSessionError } from "@/lib/auth-verdict";
 // The call sockets' admission: one POST /api/voice/admission per join proves
 // the user once and returns the room ticket, the voice ticket and the
 // participant's voice token and TURN (realtime/ADMISSION.md). RoomGateway
@@ -85,16 +93,45 @@ export async function requestVoiceAdmission(
     ...(options.participantId ? { participantId: options.participantId } : {}),
     ...(moveGrant ? { moveGrant } : {}),
   };
+  const owner = accountSignal();
+  const current = readAuthState();
+  if (current?.state === "signing-out" || current?.state === "signed-out") {
+    throw new SocketTicketError(401);
+  }
+  if (!accountIsCurrent(owner)) throw new UnverifiedSessionError();
   const token = getStoredKovaAuthSessionToken();
-  let response = await postAdmission(body, token, signal);
+  let response = await withAuthDeadline(
+    8_000,
+    (deadline) => postAdmission(body, token, deadline),
+    signal ? AbortSignal.any([owner, signal]) : owner,
+  );
+  if (!accountIsCurrent(owner)) throw new UnverifiedSessionError();
+  let resultOwner = owner;
   if (response.status === 401) {
     const freshToken = await recoverAppSession(token);
-    if (freshToken && freshToken !== token) {
-      response = await postAdmission(body, freshToken, signal);
+    const accepted = readAuthState();
+    if (
+      freshToken &&
+      current?.userId &&
+      accepted?.userId === current.userId &&
+      accepted.token === freshToken
+    ) {
+      resultOwner = accountSignal();
+      response = await withAuthDeadline(
+        8_000,
+        (deadline) => postAdmission(body, freshToken, deadline),
+        signal ? AbortSignal.any([resultOwner, signal]) : resultOwner,
+      );
+    } else if (accepted?.state !== "signed-out") {
+      throw new UnverifiedSessionError();
     }
   }
+  if (response.status === 401 && readAuthState()?.state !== "signed-out")
+    throw new UnverifiedSessionError();
   if (!response.ok) throw new SocketTicketError(response.status);
-  return parseAdmission(await response.json(), options);
+  const admission = parseAdmission(await response.json(), options);
+  if (!accountIsCurrent(resultOwner)) throw new UnverifiedSessionError();
+  return admission;
 }
 
 function parseAdmission(
@@ -186,7 +223,11 @@ function parseIceServers(value: unknown): IceServer[] {
  */
 export const PREFETCH_MAX_AGE_MS = 40_000;
 
-type Pending = { promise: Promise<VoiceAdmission>; fetchedAt: number };
+type Pending = {
+  promise: Promise<VoiceAdmission>;
+  fetchedAt: number;
+  owner: AbortSignal;
+};
 
 const prefetched = new Map<string, Pending>();
 
@@ -222,12 +263,17 @@ export function prefetchVoiceChannelJoin(target: {
 }
 
 export function prefetchVoiceAdmission(target: CallAdmissionTarget): void {
+  const owner = accountSignal();
   const key = targetKey(target);
   const now = Date.now();
   const existing = prefetched.get(key);
   if (existing && now - existing.fetchedAt < PREFETCH_MAX_AGE_MS) return;
   const promise = requestVoiceAdmission(target, JOIN);
-  prefetched.set(key, { promise, fetchedAt: now });
+  const entry = { promise, fetchedAt: now, owner };
+  prefetched.set(key, entry);
+  setTimeout(() => {
+    if (prefetched.get(key) === entry) prefetched.delete(key);
+  }, PREFETCH_MAX_AGE_MS);
   // A failed prefetch (no CONNECT, 429, 401) stays cached until it ages out,
   // so hovering again does not repeat it; the join falls back to a fresh
   // request.
@@ -238,12 +284,20 @@ export function prefetchVoiceAdmission(target: CallAdmissionTarget): void {
 function takePrefetched(target: CallAdmissionTarget): Pending | null {
   const key = targetKey(target);
   const entry = prefetched.get(key);
-  if (!entry) return null;
+  if (!entry || !accountIsCurrent(entry.owner)) return null;
   prefetched.delete(key);
   if (Date.now() - entry.fetchedAt >= PREFETCH_MAX_AGE_MS) return null;
   // A failed prefetch falls back to the join's own request.
   return {
-    promise: entry.promise.catch(() => requestVoiceAdmission(target, MOVED)),
+    owner: entry.owner,
+    promise: entry.promise.catch((error) => {
+      if (
+        !accountIsCurrent(entry.owner) ||
+        Date.now() - entry.fetchedAt >= PREFETCH_MAX_AGE_MS
+      )
+        throw error;
+      return requestVoiceAdmission(target, MOVED);
+    }),
     fetchedAt: entry.fetchedAt,
   };
 }
@@ -256,7 +310,7 @@ const MOVED: AdmissionOptions = { ...JOIN, withMoveGrant: true };
 type Join = {
   key: string;
   target: CallAdmissionTarget;
-  startedAt: number;
+  owner: AbortSignal;
   pending: Pending | null;
   taken: Set<CallSocket>;
 };
@@ -268,13 +322,17 @@ const joins = new Map<string, Join>();
  * for `target` come from one admission (prefetched if there is one).
  */
 export function beginCallAdmission(target: CallAdmissionTarget): void {
-  joins.set(target.roomSlug, {
+  const join: Join = {
     key: targetKey(target),
     target,
-    startedAt: Date.now(),
+    owner: accountSignal(),
     pending: null,
     taken: new Set(),
-  });
+  };
+  joins.set(target.roomSlug, join);
+  setTimeout(() => {
+    if (joins.get(target.roomSlug) === join) joins.delete(target.roomSlug);
+  }, PREFETCH_MAX_AGE_MS);
 }
 
 /** This target's join admission while `socket`'s half is fresh and untaken. */
@@ -283,10 +341,16 @@ function openJoin(
   socket: CallSocket,
 ): Pending | null {
   const join = joins.get(target.roomSlug);
-  if (!join || join.key !== targetKey(target) || join.taken.has(socket)) {
+  if (
+    !join ||
+    !accountIsCurrent(join.owner) ||
+    join.key !== targetKey(target) ||
+    join.taken.has(socket)
+  ) {
     return null;
   }
   join.pending ??= takePrefetched(target) ?? {
+    owner: join.owner,
     promise: requestVoiceAdmission(target, MOVED),
     fetchedAt: Date.now(),
   };
@@ -374,6 +438,8 @@ function requireTicket(ticket: string | undefined): string {
   if (!ticket) throw new Error("Voice admission response was invalid");
   return ticket;
 }
+
+subscribeAuthState(clearVoiceAdmissionsForTests);
 
 export function clearVoiceAdmissionsForTests(): void {
   prefetched.clear();

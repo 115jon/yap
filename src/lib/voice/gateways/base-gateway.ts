@@ -1,3 +1,8 @@
+import {
+  accountIsCurrent,
+  accountSignal,
+  readAuthState,
+} from "@/lib/auth-state";
 import { clog, ScopedLogger } from "@/lib/console-logger";
 import { TypedEventEmitter } from "@/lib/event-emitter";
 import type { GatewayFrame, PayloadDecodeResult } from "@/lib/gateway-protocol";
@@ -37,6 +42,7 @@ export abstract class BaseGateway<
   Message extends ServerMessage = ServerMessage,
   Ticket extends SocketTicket = SocketTicket,
 > extends TypedEventEmitter<EventMap & BaseGatewayEvents> {
+  private accountOwner: AbortSignal | undefined;
   protected readonly log: ScopedLogger;
   protected readonly socket: RealtimeSocket<Message, Ticket>;
 
@@ -55,6 +61,7 @@ export abstract class BaseGateway<
       policy: CALL_SOCKET_POLICY,
       decode: decodeFrame,
       acquireTicket: (signal) => this.acquireTicket(signal),
+      shouldRetry: () => this.canUseAccount(),
       hooks: {
         ticketReady: (ticket) => this.onTicket(ticket),
         ticketFailed: (error) => this.onTicketFailed(error),
@@ -130,6 +137,32 @@ export abstract class BaseGateway<
     return { label: this.label, ...this.socket.debugState() };
   }
 
+  protected bindAccount() {
+    const owner = accountSignal();
+    if (owner !== this.accountOwner) {
+      this.socket.stop();
+      this.accountOwner = owner;
+      owner.addEventListener(
+        "abort",
+        () => {
+          if (this.accountOwner === owner) this.socket.stop();
+        },
+        { once: true },
+      );
+    }
+    return this.canUseAccount();
+  }
+
+  protected canUseAccount() {
+    const state = readAuthState()?.state;
+    return (
+      !!this.accountOwner &&
+      accountIsCurrent(this.accountOwner) &&
+      state !== "signed-out" &&
+      state !== "signing-out"
+    );
+  }
+
   /** Leave: close the socket, drop queued messages, no reconnect. */
   public disconnect() {
     this.socket.stop();
@@ -137,11 +170,11 @@ export abstract class BaseGateway<
 
   /** Drop the socket (or the attempt in flight) and connect again now. */
   public forceReconnect() {
-    this.socket.reconnectNow();
+    if (this.canUseAccount()) this.socket.reconnectNow();
   }
 
   /** The page is back: retry now if waiting, else probe the open socket. */
   public wake() {
-    this.socket.wake();
+    if (this.canUseAccount()) this.socket.wake();
   }
 }

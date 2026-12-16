@@ -1,3 +1,4 @@
+import { accountIsCurrent, accountSignal } from "@/lib/auth-state";
 import { toast } from "@/components/ui/toast";
 import { apiGet, apiPost, apiUpload } from "@/lib/api-client";
 import {
@@ -75,6 +76,7 @@ export interface UploadedFile {
 }
 
 export interface PendingUpload {
+  owner?: AbortSignal;
   tempId: string;
   file: File;
   /**
@@ -696,7 +698,7 @@ export function useMessageInput({
   );
 
   const handleFileUpload = useCallback(
-    async (files: FileList | File[]) => {
+    async (files: FileList | File[], owner = accountSignal()) => {
       // Files over the limit never upload: they stay in the tray as a card
       // (the toobig spec). The rest of the same drop still goes up.
       const { fits, tooBig } = partitionBySize(
@@ -721,15 +723,19 @@ export function useMessageInput({
 
       for (const original of fits) {
         // A JPEG or PNG over 2 MB goes up re-encoded, at most 2560 px.
+        if (!accountIsCurrent(owner)) return;
         const file = await compressImageForUpload(original);
+        if (!accountIsCurrent(owner)) return;
         const tempId = crypto.randomUUID();
         const previewUrl =
           file.type.startsWith("image/") || file.type.startsWith("video/")
             ? URL.createObjectURL(file)
             : undefined;
         const abortController = new AbortController();
+        const signal = AbortSignal.any([abortController.signal, owner]);
 
         const pending: PendingUpload = {
+          owner,
           tempId,
           file,
           progress: 0,
@@ -758,7 +764,7 @@ export function useMessageInput({
               transport: createApiMultipartTransport(channelId),
               resumeKey: multipartResumeKey(channelId, file),
               store: chunkedUploadResumeStore,
-              signal: abortController.signal,
+              signal,
               onProgress: ({ loaded, total }) => {
                 const now = Date.now();
                 if (
@@ -787,10 +793,12 @@ export function useMessageInput({
             data = await apiUpload<UploadResponse>(
               `/api/channels/${channelId}/messages/upload`,
               formData,
-              { signal: abortController.signal },
+              { signal },
             );
           }
 
+          if (!accountIsCurrent(owner))
+            throw new DOMException("Account changed", "AbortError");
           setLocalState((prev: { uploadedFiles: UploadedFile[] }) => ({
             uploadedFiles: [
               ...prev.uploadedFiles,
@@ -805,7 +813,11 @@ export function useMessageInput({
             ],
           }));
         } catch (err) {
-          if ((err as Error).name === "AbortError") {
+          if (
+            signal.aborted ||
+            !accountIsCurrent(owner) ||
+            (err as Error).name === "AbortError"
+          ) {
             if (previewUrl) URL.revokeObjectURL(previewUrl);
           } else {
             // Keep the tile (and its preview) so the file can be retried.
@@ -906,7 +918,8 @@ export function useMessageInput({
       setLocalState((prev: { pendingUploads: PendingUpload[] }) => ({
         pendingUploads: prev.pendingUploads.filter((p) => p.tempId !== tempId),
       }));
-      void handleFileUpload([failed.file]);
+      if (failed.owner && accountIsCurrent(failed.owner))
+        void handleFileUpload([failed.file], failed.owner);
     },
     [handleFileUpload],
   );

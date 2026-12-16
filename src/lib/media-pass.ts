@@ -1,3 +1,9 @@
+import {
+  accountIsCurrent,
+  accountSignal,
+  readAuthState,
+} from "@/lib/auth-state";
+import { withAuthDeadline } from "@/lib/auth-deadline";
 // The media pass: an HttpOnly cookie, scoped to /api/proxy-media, that lets
 // this signed-in browser load third-party images and videos through our
 // media proxy (`getAuthAssetUrl` builds unsigned proxy URLs for them). The
@@ -31,18 +37,24 @@ function currentToken(): string | null {
   }
 }
 
-function readExpiry(): number {
+function readExpiry(nonce: string | undefined): number {
   try {
-    return Number(localStorage.getItem(EXPIRY_STORAGE_KEY)) || 0;
+    const entry = JSON.parse(
+      localStorage.getItem(EXPIRY_STORAGE_KEY) ?? "null",
+    ) as { nonce?: string; expiry?: number } | null;
+    return entry?.nonce === nonce ? (entry?.expiry ?? 0) : 0;
   } catch {
     return 0;
   }
 }
 
-function writeExpiry(expiresAtMs: number | null): void {
+function writeExpiry(expiresAtMs: number | null, nonce?: string): void {
   try {
     if (expiresAtMs) {
-      localStorage.setItem(EXPIRY_STORAGE_KEY, String(expiresAtMs));
+      localStorage.setItem(
+        EXPIRY_STORAGE_KEY,
+        JSON.stringify({ nonce, expiry: expiresAtMs }),
+      );
     } else {
       localStorage.removeItem(EXPIRY_STORAGE_KEY);
     }
@@ -57,7 +69,7 @@ function requestHeaders(token: string | null): Headers {
   return headers;
 }
 
-let inflight: Promise<void> | null = null;
+let inflight: { owner: AbortSignal; result: Promise<void> } | null = null;
 
 /**
  * When a pass answered at `nowMs` expires, in this device's clock: now plus
@@ -79,30 +91,40 @@ export function localPassExpiry(
 export function ensureMediaPass(force = false): Promise<void> {
   const token = currentToken();
   if (!token) return Promise.resolve();
-  if (!force && readExpiry() - Date.now() > RENEW_MARGIN_MS) {
+  const owner = accountSignal();
+  const nonce = readAuthState()?.nonce;
+  if (!force && readExpiry(nonce) - Date.now() > RENEW_MARGIN_MS) {
     return Promise.resolve();
   }
-  inflight ??= fetch(`${getApiBaseUrl()}/api/proxy-media`, {
-    method: "POST",
-    credentials: "include",
-    headers: requestHeaders(token),
-  })
+  if (inflight?.owner === owner) return inflight.result;
+  const result = withAuthDeadline(
+    8_000,
+    (signal) =>
+      fetch(`${getApiBaseUrl()}/api/proxy-media`, {
+        method: "POST",
+        credentials: "include",
+        headers: requestHeaders(token),
+        signal,
+      }),
+    owner,
+  )
     .then(async (response) => {
       if (!response.ok) return;
       const body = (await response.json().catch(() => null)) as {
         expiresIn?: number;
       } | null;
       // Without a TTL the next check asks again (no expiry stored).
-      writeExpiry(localPassExpiry(body));
+      if (accountIsCurrent(owner)) writeExpiry(localPassExpiry(body), nonce);
     })
     .catch(() => {
       // Offline or refused: images fall back to signed URLs where the
       // server sent them, and the next check asks again.
     })
     .finally(() => {
-      inflight = null;
+      if (inflight?.result === result) inflight = null;
     });
-  return inflight;
+  inflight = { owner, result };
+  return result;
 }
 
 /** Drops the pass (sign-out). */

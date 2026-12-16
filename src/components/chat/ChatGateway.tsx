@@ -1,10 +1,11 @@
+import { readAuthState, subscribeAuthState } from "@/lib/auth-state";
 import { useAppSessionState } from "@/lib/app-session-recovery";
 import { getDesktopAuthHandoffToken } from "@/lib/desktop-auth";
 import { noteSignedInUser } from "@/lib/identity-switch";
 import { onPageWake } from "@/lib/realtime-socket/page-wake";
 import { useChatStore } from "@/stores/chat-store";
 import { useAuth } from "@kova/react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
 /**
  * Headless component that initializes and manages the
@@ -36,6 +37,11 @@ export function ChatGateway({ authenticatedUserId }: ChatGatewayProps) {
   const disconnectGateway = useChatStore((s) => s.gateway.disconnectGateway);
 
   const sessionState = useAppSessionState();
+  const account = useSyncExternalStore(
+    subscribeAuthState,
+    readAuthState,
+    () => null,
+  );
   const tokenReady = isLoaded || !!getDesktopAuthHandoffToken();
   const routeUserId =
     authenticatedUserId === "web" || authenticatedUserId === "oauth-callback"
@@ -43,7 +49,8 @@ export function ChatGateway({ authenticatedUserId }: ChatGatewayProps) {
       : authenticatedUserId;
   // Wait for auth to settle before the first connect: the DO needs a real
   // Kova user id for Identify.
-  const knownUserId = tokenReady ? (userId ?? routeUserId ?? null) : null;
+  const knownUserId =
+    account?.userId ?? (tokenReady ? (userId ?? routeUserId ?? null) : null);
   // Once connected, the id going missing (the SDK loading or refetching, the
   // route rerunning on the client as "web") keeps the socket. Only a session
   // that is really gone lets it go.
@@ -51,7 +58,9 @@ export function ChatGateway({ authenticatedUserId }: ChatGatewayProps) {
   // A signed-out session ends the socket even while the SDK still reports
   // the user it had (it does not hear of a sign-out in another tab).
   const gatewayUserId =
-    sessionState === "signed-out" ? null : (knownUserId ?? keptUserId);
+    sessionState === "signed-out" || sessionState === "storage-unavailable"
+      ? null
+      : (knownUserId ?? keptUserId);
   if (gatewayUserId !== keptUserId) setKeptUserId(gatewayUserId);
 
   useEffect(() => {
@@ -63,6 +72,7 @@ export function ChatGateway({ authenticatedUserId }: ChatGatewayProps) {
       pendingDisconnect = null;
     }
 
+    useChatStore.getState().gateway.setGatewayUserId(gatewayUserId);
     initGateway(gatewayUserId);
 
     return () => {
@@ -76,7 +86,7 @@ export function ChatGateway({ authenticatedUserId }: ChatGatewayProps) {
         disconnectGateway();
       }, DISCONNECT_GRACE_MS);
     };
-  }, [initGateway, disconnectGateway, gatewayUserId]);
+  }, [initGateway, disconnectGateway, gatewayUserId, account?.nonce]);
 
   useEffect(() => {
     // Another user replacing the one on screen: start clean as them (the

@@ -74,6 +74,7 @@ export class VoiceGateway extends BaseGateway<
     wsUrlGenerator: (path: string) => string,
     ticketContext: { channelId?: string; serverId?: string },
   ) {
+    if (!this.bindAccount()) return;
     if (this.clearCredentialsOnNextPrepare) {
       this.participantId = null;
       this.voiceToken = null;
@@ -90,6 +91,12 @@ export class VoiceGateway extends BaseGateway<
     wsUrlGenerator: (path: string) => string,
     ticketContext: { channelId?: string; serverId?: string },
   ) {
+    if (
+      this.target
+        ? !this.canUseAccount() || this.target.roomSlug !== roomSlug
+        : !this.bindAccount()
+    )
+      return;
     this.clearCredentialsOnNextPrepare = false;
     // Only a new participant needs a new socket. A fresh token for the
     // participant this socket already identified (the room's Ready after the

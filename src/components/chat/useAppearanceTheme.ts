@@ -1,3 +1,9 @@
+import {
+  accountIsCurrent,
+  accountSignal,
+  readAuthState,
+  subscribeAuthState,
+} from "@/lib/auth-state";
 import { apiPatch } from "@/lib/api-client";
 import {
   getThemePreferenceSeed,
@@ -9,7 +15,13 @@ import {
 } from "@/lib/theme-preferences";
 import { useChatStore } from "@/stores/chat-store";
 import { useTheme } from "next-themes";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+} from "react";
 
 type UpdateOptions = {
   syncEnabled?: boolean;
@@ -23,6 +35,11 @@ type AppearanceThemeHookOptions = {
 export function useAppearanceTheme(options?: AppearanceThemeHookOptions) {
   const user = useChatStore((s) => s.user);
   const userId = user?.id;
+  const auth = useSyncExternalStore(
+    subscribeAuthState,
+    readAuthState,
+    () => null,
+  );
   const dispatch = useChatStore((s) => s.dispatch);
   const { theme, setTheme } = useTheme();
   const seededSyncRef = useRef(false);
@@ -36,7 +53,8 @@ export function useAppearanceTheme(options?: AppearanceThemeHookOptions) {
   useEffect(() => {
     if (!enableBootstrap) return;
     if (!theme) return;
-    if (!user?.id) return;
+    if (!user?.id || auth?.userId !== user.id) return;
+    const owner = accountSignal();
 
     if (shouldApplySyncedTheme(theme, preferences)) {
       setTheme(preferences.themePreference);
@@ -46,11 +64,16 @@ export function useAppearanceTheme(options?: AppearanceThemeHookOptions) {
     const seedTheme = getThemePreferenceSeed(preferences, theme);
     if (!seededSyncRef.current && seedTheme) {
       seededSyncRef.current = true;
-      void apiPatch("/api/update-profile", {
-        themePreference: seedTheme,
-        themeSyncEnabled: true,
-      })
+      void apiPatch(
+        "/api/update-profile",
+        {
+          themePreference: seedTheme,
+          themeSyncEnabled: true,
+        },
+        { signal: owner },
+      )
         .then(() => {
+          if (!accountIsCurrent(owner)) return;
           dispatch({
             type: "UPDATE_MEMBER_PROFILE",
             userId: user.id,
@@ -62,11 +85,12 @@ export function useAppearanceTheme(options?: AppearanceThemeHookOptions) {
           seededSyncRef.current = false;
         });
     }
-  }, [dispatch, enableBootstrap, preferences, setTheme, theme, user?.id]);
+  }, [auth, dispatch, enableBootstrap, preferences, setTheme, theme, user?.id]);
 
   const persistAppearance = useCallback(
     async (nextTheme: AppTheme | null, syncEnabled: boolean) => {
-      if (!userId) return;
+      if (!userId || readAuthState()?.userId !== userId) return;
+      const owner = accountSignal();
 
       dispatch({
         type: "UPDATE_MEMBER_PROFILE",
@@ -76,12 +100,17 @@ export function useAppearanceTheme(options?: AppearanceThemeHookOptions) {
       });
 
       try {
-        await apiPatch("/api/update-profile", {
-          themePreference: nextTheme,
-          themeSyncEnabled: syncEnabled,
-        });
+        await apiPatch(
+          "/api/update-profile",
+          {
+            themePreference: nextTheme,
+            themeSyncEnabled: syncEnabled,
+          },
+          { signal: owner },
+        );
       } catch {
-        void useChatStore.getState().actions.loadCurrentUser();
+        if (accountIsCurrent(owner))
+          void useChatStore.getState().actions.loadCurrentUser();
       }
     },
     [dispatch, userId],
