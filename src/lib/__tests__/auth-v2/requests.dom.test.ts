@@ -6,10 +6,10 @@ import { initialState } from "../../chat-reducer";
 import { deferred, installTwoTabs } from "./two-tabs";
 import {
   firstToken,
-  hasLegacyRevision,
   inspectFetch,
   loadAuthTab,
   publishableKey,
+  readAuthRecord,
   secondToken,
 } from "./legacy-baseline";
 
@@ -39,7 +39,7 @@ async function signedInTabs<T>(loadFeatures: () => Promise<T>) {
   const first = await loadAuthTab(harness, "first", loadFeatures);
   const second = await loadAuthTab(harness, "second");
   expect(
-    harness.run("first", () => first.signIn(firstToken, "user-first")),
+    await harness.run("first", () => first.signIn(firstToken, "user-first")),
   ).toBe(true);
   return { harness, first, second };
 }
@@ -80,7 +80,9 @@ it("B4 drops a queued sound-settings patch when its author is replaced", async (
     },
   ]);
   expect(
-    harness.run("second", () => second.signIn(secondToken, "user-second")),
+    await harness.run("second", () =>
+      second.signIn(secondToken, "user-second"),
+    ),
   ).toBe(true);
   harness.run("first", () => first.verify(secondToken, "user-second"));
   response.resolve(Response.json({}));
@@ -143,11 +145,12 @@ it("B5 ignores late room credentials instead of admitting the old voice particip
     });
 
     expect(
-      harness.run("second", () => second.signIn(secondToken, "user-second")),
+      await harness.run("second", () =>
+        second.signIn(secondToken, "user-second"),
+      ),
     ).toBe(true);
     harness.run("first", () => voice.forceReconnect());
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
-    if (hasLegacyRevision) expect(requests).toHaveLength(1);
 
     // This is the public callback target used when Ready/MediaReady supplies
     // the credentials of the original room after the account has changed.
@@ -294,53 +297,70 @@ it("B7 keeps realtime reconnecting after a mint outage instead of reporting sign
   }
 });
 
-it.runIf(hasLegacyRevision)(
-  "suspends gateway and voice tickets during a pending logout",
-  async () => {
-    const { harness, first } = await signedInTabs(async () => ({
-      ...(await import("@/stores/chat-gateway")),
-      ...(await import("@/stores/chat-actions")),
-      ...(await import("../../voice/gateways/voice-gateway")),
-    }));
-    const requests: ReturnType<typeof inspectFetch>[] = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn<typeof fetch>(async (input, init) => {
-        requests.push(inspectFetch(input, init));
-        return Response.json(null, { status: 503 });
-      }),
-    );
-    const { createChatActions, createChatGateway, VoiceGateway } =
-      first.features!;
-    const read = () => initialState;
-    const dispatch = () => {};
-    const chat = createChatGateway(
-      read,
-      dispatch,
-      createChatActions(read, dispatch),
-    );
-    const voice = new VoiceGateway();
-    const logout = harness.run("first", () =>
-      first.desktop.suspendDesktopSessionForSignOut!(),
-    );
-    try {
-      harness.run("first", () => {
-        chat.initGateway("user-first");
-        voice.prepareVoice(
-          "voice-room",
-          (path) => `ws://${window.location.host}${path}`,
-          {},
-        );
-      });
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
-      expect(requests).toEqual([]);
-    } finally {
-      chat.disconnectGateway();
-      voice.disconnect();
-      harness.run("first", () => logout.finish());
-    }
-  },
-);
+it("suspends gateway and voice tickets during a pending logout", async () => {
+  const { harness, first, second } = await signedInTabs(async () => ({}));
+  const response = deferred<Response>();
+  const started = deferred<void>();
+  const requests: ReturnType<typeof inspectFetch>[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn<typeof fetch>(async (input, init) => {
+      const request = inspectFetch(input, init);
+      requests.push(request);
+      if (request.path === "/api/auth/sign-out") {
+        started.resolve();
+        return response.promise;
+      }
+      return Response.json(null, { status: 503 });
+    }),
+  );
+  const features = await harness.run("second", async () => ({
+    ...(await import("@/stores/chat-gateway")),
+    ...(await import("@/stores/chat-actions")),
+    ...(await import("../../voice/gateways/voice-gateway")),
+    ...(await import("../../voice/socket-ticket-client")),
+    ...(await import("../../voice/voice-admission-client")),
+  }));
+  const { createChatActions, createChatGateway, VoiceGateway } = features;
+  const read = () => initialState;
+  const dispatch = () => {};
+  const chat = createChatGateway(
+    read,
+    dispatch,
+    createChatActions(read, dispatch),
+  );
+  const voice = new VoiceGateway();
+  const logout = harness.run("first", () => first.signOut());
+  try {
+    await started.promise;
+    harness.run("second", () => {
+      chat.initGateway("user-first");
+      voice.prepareVoice(
+        "voice-room",
+        (path) => `ws://${window.location.host}${path}`,
+        {},
+      );
+    });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(requests.map(({ path, bearer }) => ({ path, bearer }))).toEqual([
+      { path: "/api/auth/sign-out", bearer: firstToken },
+    ]);
+    expect(
+      harness.run("second", () =>
+        second.desktop.getStoredKovaAuthSessionToken(),
+      ),
+    ).toBeNull();
+    expect(readAuthRecord()).toMatchObject({
+      state: "signing-out",
+      token: firstToken,
+    });
+  } finally {
+    chat.disconnectGateway();
+    voice.disconnect();
+    response.resolve(Response.json({}));
+    await logout;
+  }
+});
 
 it("discards a late media pass and renews it for the replacement account", async () => {
   const { harness, first, second } = await signedInTabs(
@@ -363,7 +383,9 @@ it("discards a late media pass and renews it for the replacement account", async
   const oldPass = harness.run("first", () => ensureMediaPass());
   expect(bearers).toEqual([firstToken]);
   expect(
-    harness.run("second", () => second.signIn(secondToken, "user-second")),
+    await harness.run("second", () =>
+      second.signIn(secondToken, "user-second"),
+    ),
   ).toBe(true);
   response.resolve(Response.json({ expiresIn: 3600 }));
   await oldPass;

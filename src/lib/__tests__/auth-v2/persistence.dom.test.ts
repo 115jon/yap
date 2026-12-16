@@ -4,12 +4,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { deferred, installTwoTabs } from "./two-tabs";
 import {
   firstToken,
-  hasLegacyRevision,
+  authKey,
+  authWriteKey,
   loadAuthTab,
   publishableKey,
-  revisionKey,
+  readAuthRecord,
   secondToken,
-  tokenKey,
 } from "./legacy-baseline";
 
 vi.mock("@/lib/kova-auth-config", () => ({
@@ -110,239 +110,205 @@ it("can abort a queued lock waiter without releasing the current lock owner", as
   expect(next).toHaveBeenCalledOnce();
 });
 
-// These scenarios drive the old stack's public acceptance API, so red can
-// be verified even before the new transition entry point exists on main.
-describe.runIf(hasLegacyRevision)(
-  "auth v2 durability against the assembled baseline",
-  () => {
-    async function signedInTabs() {
-      const harness = installTwoTabs();
-      const first = await loadAuthTab(harness, "first");
-      const second = await loadAuthTab(harness, "second");
-      expect(first.desktop).not.toBe(second.desktop);
-      expect(
-        harness.run("first", () => first.signIn(firstToken, "user-first")),
-      ).toBe(true);
-      return { harness, first, second };
+async function signedInTabs(options?: { locks?: boolean }) {
+  const harness = installTwoTabs(options);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json({})),
+  );
+  const first = await loadAuthTab(harness, "first");
+  const second = await loadAuthTab(harness, "second");
+  expect(first.desktop).not.toBe(second.desktop);
+  expect(
+    await harness.run("first", () => first.signIn(firstToken, "user-first")),
+  ).toBe(true);
+  return { harness, first, second };
+}
+
+async function readFromFreshTab(harness: ReturnType<typeof installTwoTabs>) {
+  const fresh = await loadAuthTab(harness, "third");
+  return harness.run("third", () => ({
+    record: readAuthRecord(),
+    bearer: fresh.desktop.getStoredKovaAuthSessionToken(),
+    state: fresh.recovery.getAppSessionState(),
+  }));
+}
+
+describe("durable authentication", () => {
+  it("B1 serializes competing sign-in and sign-out and preserves the winning credential", async () => {
+    const { harness, first, second } = await signedInTabs();
+    const original = readAuthRecord();
+    const release = harness.holdLock(authKey);
+    const accepted = harness.run("second", () =>
+      second.signIn(secondToken, "user-second"),
+    );
+    const obsolete = harness.run("first", () => first.signOut());
+    const whileWaiting = readAuthRecord();
+    release();
+
+    expect(await accepted).toBe(true);
+    expect(await obsolete).toBe(false);
+    expect(whileWaiting).toEqual(original);
+    const fresh = await readFromFreshTab(harness);
+    expect(fresh).toMatchObject({
+      bearer: secondToken,
+      state: "active",
+      record: { state: "signed-in", token: secondToken, userId: "user-second" },
+    });
+    expect(fresh.record!.rev).toBeGreaterThan(original!.rev);
+    expect(fresh.record!.nonce).not.toBe(original!.nonce);
+  });
+
+  it("B1 does not clear a newer sign-in when an older sign-out finishes", async () => {
+    const { harness, first, second } = await signedInTabs();
+    const started = deferred<void>();
+    const response = deferred<Response>();
+    const request = vi.fn<typeof fetch>(async () => {
+      started.resolve();
+      return response.promise;
+    });
+    vi.stubGlobal("fetch", request);
+
+    const logout = harness.run("first", () => first.signOut());
+    try {
+      await started.promise;
+      const pending = harness.run("second", () => ({
+        record: readAuthRecord(),
+        bearer: second.desktop.getStoredKovaAuthSessionToken(),
+      }));
+      const accepted = await harness.run("second", () =>
+        second.signIn(secondToken, "user-second"),
+      );
+      expect(accepted).toBe(true);
+      expect(pending.bearer).toBeNull();
+      expect(pending.record).toMatchObject({
+        state: "signing-out",
+        token: firstToken,
+      });
+    } finally {
+      response.resolve(Response.json({}));
+      await logout;
     }
 
-    it("B1 gives competing sign-in and sign-out distinct revisions and preserves the accepted credential", async () => {
-      vi.useFakeTimers({ toFake: ["Date"] });
-      vi.setSystemTime(10_000);
-      const { harness, first, second } = await signedInTabs();
-      const committedDuringPause: number[] = [];
-      harness.pauseAt(
-        {
-          tab: "first",
-          area: "local",
-          operation: "setItem",
-          key: revisionKey,
-          edge: "before",
-        },
-        () =>
-          harness.run("second", () => {
-            expect(second.signIn(secondToken, "user-second")).toBe(true);
-            committedDuringPause.push(second.revision!.capture());
-          }),
-      );
-      harness.run("first", () => first.desktop.markAuthLogoutIntent());
-
-      expect(committedDuringPause).toHaveLength(1);
-      expect(
-        harness.run("second", () => second.revision!.readRev()),
-      ).toMatchObject({
-        rev: committedDuringPause[0],
-        kind: "signin",
-      });
-      expect(
-        harness.run("second", () =>
-          second.desktop.getStoredKovaAuthSessionToken(),
-        ),
-      ).toBe(secondToken);
+    expect(await readFromFreshTab(harness)).toMatchObject({
+      state: "active",
+      bearer: secondToken,
+      record: { state: "signed-in", token: secondToken, userId: "user-second" },
     });
+  });
 
-    it("B1 rejects an older revision write after a newer revision is published during its pause", async () => {
-      vi.useFakeTimers({ toFake: ["Date"] });
-      vi.setSystemTime(10_000);
-      const { harness, first, second } = await signedInTabs();
-      let newerRevision = 0;
-      harness.pauseAt(
-        {
-          tab: "first",
-          area: "local",
-          operation: "setItem",
-          key: revisionKey,
-          edge: "before",
-        },
-        () =>
-          harness.run("second", () => {
-            vi.setSystemTime(11_000);
-            expect(second.signIn(secondToken, "user-second")).toBe(true);
-            newerRevision = second.revision!.capture();
-          }),
-      );
-      harness.run("first", () => first.desktop.markAuthLogoutIntent());
-
-      expect(newerRevision).toBeGreaterThan(10_000);
-      expect(harness.run("second", () => second.revision!.capture())).toBe(
-        newerRevision,
-      );
-    });
-
-    it("B1 prevents a stale terminal verdict from clearing another tab's newer credential", async () => {
-      const { harness, first, second } = await signedInTabs();
-      harness.pauseAt(
-        {
-          tab: "first",
-          area: "local",
-          operation: "removeItem",
-          key: tokenKey,
-          edge: "before",
-        },
-        () =>
-          harness.run("second", () => {
-            expect(
-              second.signIn(secondToken, "user-second", Date.now() + 1),
-            ).toBe(true);
-          }),
-      );
-      harness.run("first", () => first.desktop.markAuthLogoutIntent());
-
-      expect(
-        harness.run("second", () =>
-          second.desktop.getStoredKovaAuthSessionToken(),
-        ),
-      ).toBe(secondToken);
-    });
-
-    it("B1 cannot publish a bearer after another tab wins the revision read-back race", async () => {
-      const { harness, first, second } = await signedInTabs();
-      harness.pauseAt(
-        {
-          tab: "first",
-          area: "local",
-          operation: "setItem",
-          key: revisionKey,
-          edge: "after",
-        },
-        () =>
-          harness.run("second", () => {
-            expect(
-              second.signIn(secondToken, "user-second", Date.now() + 1),
-            ).toBe(true);
-          }),
-      );
-      harness.run("first", () =>
-        first.desktop.acceptDesktopSignIn!(
-          "obsolete-credential",
-          Date.now() + 1,
-        ),
-      );
-
-      expect(
-        harness.run("second", () =>
-          second.desktop.getStoredKovaAuthSessionToken(),
-        ),
-      ).toBe(secondToken);
-    });
-
-    it("B2 keeps the terminal barrier when a revision write fails and storage remains readable", async () => {
-      const { harness, first } = await signedInTabs();
-      harness.failNext({
+  it("B1 rejects a sign-in whose snapshot loses the read-back race without Web Locks", async () => {
+    const { harness, first, second } = await signedInTabs({ locks: false });
+    let winner: Promise<boolean> | undefined;
+    harness.pauseAt(
+      {
         tab: "first",
         area: "local",
         operation: "setItem",
-        key: revisionKey,
-      });
-      harness.run("first", () => first.desktop.markAuthLogoutIntent());
+        key: authWriteKey(),
+        edge: "after",
+      },
+      () => {
+        winner = harness.run("second", () =>
+          second.signIn(secondToken, "user-second"),
+        );
+      },
+    );
 
-      expect(
-        harness.run("first", () =>
-          first.desktop.getStoredKovaAuthSessionToken(),
-        ),
-      ).toBeNull();
-      expect(
-        harness.run("first", () => first.recovery.getAppSessionState()),
-      ).toBe("storage-unavailable");
+    const lost = await harness.run("first", () =>
+      first.signIn("obsolete-credential", "user-first"),
+    );
+    expect(await winner).toBe(true);
+    expect(lost).toBe(false);
+    expect(await readFromFreshTab(harness)).toMatchObject({
+      bearer: secondToken,
+      state: "active",
+      record: { state: "signed-in", token: secondToken },
     });
+  });
 
-    it("B2 fails closed when credential persistence fails after the revision changes", async () => {
-      const { harness, first } = await signedInTabs();
-      harness.failNext({
-        tab: "first",
-        area: "local",
-        operation: "setItem",
-        key: tokenKey,
-      });
-      const accepted = await Promise.resolve()
-        .then(() =>
-          harness.run("first", () => first.signIn(secondToken, "user-second")),
-        )
-        .catch(() => false);
-
-      expect(accepted).toBe(false);
-      expect(
-        harness.run("first", () =>
-          first.desktop.getStoredKovaAuthSessionToken(),
-        ),
-      ).toBeNull();
+  it("B2 fails closed when the durable sign-out write fails and storage remains readable", async () => {
+    const { harness, first } = await signedInTabs();
+    harness.failNext({
+      tab: "first",
+      area: "local",
+      operation: "setItem",
+      key: authWriteKey(),
     });
+    const accepted = await harness
+      .run("first", () => first.signOut())
+      .catch(() => false);
+    expect(accepted).toBe(false);
+    expect(
+      harness.run("first", () => first.desktop.getStoredKovaAuthSessionToken()),
+    ).toBeNull();
+    expect(
+      harness.run("first", () => first.recovery.getAppSessionState()),
+    ).toBe("storage-unavailable");
+  });
 
-    it("B2 does not report sign-in acceptance when its durable revision write fails", async () => {
-      const { harness, first } = await signedInTabs();
-      harness.run("first", () => first.desktop.markAuthLogoutIntent());
-      harness.failNext({
-        tab: "first",
-        area: "local",
-        operation: "setItem",
-        key: revisionKey,
-      });
-      const accepted = harness.run("first", () =>
-        first.desktop.acceptDesktopSignIn!(secondToken, Date.now() + 1),
-      );
-
-      expect(accepted).toBe(false);
-      expect(
-        harness.run("first", () =>
-          first.desktop.getStoredKovaAuthSessionToken(),
-        ),
-      ).toBeNull();
+  it("B2 fails closed when credential persistence fails during account replacement", async () => {
+    const { harness, first } = await signedInTabs();
+    harness.failNext({
+      tab: "first",
+      area: "local",
+      operation: "setItem",
+      key: authWriteKey("credential"),
     });
+    const accepted = await harness
+      .run("first", () => first.signIn(secondToken, "user-second"))
+      .catch(() => false);
+    expect(accepted).toBe(false);
+    expect(
+      harness.run("first", () => first.desktop.getStoredKovaAuthSessionToken()),
+    ).toBeNull();
+    expect(
+      harness.run("first", () => first.recovery.getAppSessionState()),
+    ).toBe("storage-unavailable");
+  });
 
-    it("B2 still finishes sign-out when session storage refuses the intent write", async () => {
-      const { harness, first } = await signedInTabs();
-      harness.failNext({
-        tab: "first",
-        area: "session",
-        operation: "setItem",
-        key: "yap:logout-intent",
-      });
-      const logout = vi.fn(async () => {});
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(async () => Response.json({})),
-      );
-      const signOutModule: {
-        finishDesktopSignOut?: (
-          signOut: () => Promise<void>,
-          target: string,
-        ) => Promise<boolean>;
-      } & typeof import("../../sign-out-to-sign-in") = await harness.run(
-        "first",
-        () => import("../../sign-out-to-sign-in"),
-      );
-
-      await expect(
-        harness.run("first", () =>
-          signOutModule.finishDesktopSignOut!(logout, "/sign-in"),
-        ),
-      ).resolves.toBe(true);
-      expect(logout).toHaveBeenCalledOnce();
-      expect(
-        harness.run("first", () =>
-          first.desktop.getStoredKovaAuthSessionToken(),
-        ),
-      ).toBeNull();
+  it("B2 refuses sign-in acceptance when the terminal snapshot cannot be replaced", async () => {
+    const { harness, first } = await signedInTabs();
+    await harness.run("first", () => first.signOut());
+    harness.failNext({
+      tab: "first",
+      area: "local",
+      operation: "setItem",
+      key: authWriteKey(),
     });
-  },
-);
+    const accepted = await harness
+      .run("first", () => first.signIn(secondToken, "user-second"))
+      .catch(() => false);
+    expect(accepted).toBe(false);
+    expect(
+      harness.run("first", () => first.desktop.getStoredKovaAuthSessionToken()),
+    ).toBeNull();
+    expect(await readFromFreshTab(harness)).toMatchObject({
+      state: "signed-out",
+      bearer: null,
+      record: { state: "signed-out" },
+    });
+  });
+
+  it("B2 completes durable sign-out when session storage refuses the intent write", async () => {
+    const { harness, first } = await signedInTabs();
+    harness.failNext({
+      tab: "first",
+      area: "session",
+      operation: "setItem",
+      key: "yap:logout-intent",
+    });
+    const sdkLogout = vi.fn(async () => {});
+    await expect(
+      harness.run("first", () => first.signOut(sdkLogout)),
+    ).resolves.toBe(true);
+    expect(sdkLogout).toHaveBeenCalledOnce();
+    const fresh = await readFromFreshTab(harness);
+    expect(fresh).toMatchObject({
+      bearer: null,
+      state: "signed-out",
+      record: { state: "signed-out" },
+    });
+    expect(fresh.record).not.toHaveProperty("token");
+  });
+});

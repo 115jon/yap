@@ -11,7 +11,7 @@ export function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-type TabId = "first" | "second";
+export type TabId = "first" | "second" | "third";
 type Area = "local" | "session";
 type Operation = "getItem" | "setItem" | "removeItem";
 type Access = {
@@ -33,14 +33,19 @@ type StorageDelivery = {
  * subsequent promise callbacks in the tab that started them. Reads of the
  * shared store are immediate; the tests decide when its events are delivered.
  */
-export function installTwoTabs() {
+export function installTwoTabs(options: { locks?: boolean } = {}) {
   const context = new AsyncLocalStorage<TabId>();
   const shared = new Map<string, string>();
   const sessions = {
     first: new Map<string, string>(),
     second: new Map<string, string>(),
+    third: new Map<string, string>(),
   };
-  const events = { first: new EventTarget(), second: new EventTarget() };
+  const events = {
+    first: new EventTarget(),
+    second: new EventTarget(),
+    third: new EventTarget(),
+  };
   const deliveries: StorageDelivery[] = [];
   const accessLog: Access[] = [];
   const breakpoints: Array<{ match: Partial<Access>; pause: () => void }> = [];
@@ -71,8 +76,10 @@ export function installTwoTabs() {
     oldValue: string | null,
     newValue: string | null,
   ) {
-    const target = current() === "first" ? "second" : "first";
-    deliveries.push({ target, key, oldValue, newValue });
+    for (const target of ["first", "second", "third"] as const) {
+      if (target !== current())
+        deliveries.push({ target, key, oldValue, newValue });
+    }
   }
 
   function storage(area: Area): Storage {
@@ -118,7 +125,7 @@ export function installTwoTabs() {
   vi.stubGlobal("sessionStorage", storage("session"));
 
   const isolated = (type: string) =>
-    type === "storage" || type === "yap:session-token-change";
+    type === "storage" || type.startsWith("yap:");
   const listen = window.addEventListener.bind(window);
   const unlisten = window.removeEventListener.bind(window);
   const dispatch = window.dispatchEvent.bind(window);
@@ -172,7 +179,7 @@ export function installTwoTabs() {
   vi.spyOn(window, "navigator", "get").mockReturnValue(
     new Proxy(window.navigator, {
       get(target, key) {
-        if (key === "locks") return locks;
+        if (key === "locks") return options.locks === false ? undefined : locks;
         const value: unknown = Reflect.get(target, key, target);
         return typeof value === "function" ? value.bind(target) : value;
       },

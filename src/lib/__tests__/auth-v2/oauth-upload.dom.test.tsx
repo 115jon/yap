@@ -75,7 +75,7 @@ it("B3 rejects a real OAuth return when logout and the outbound attempt share a 
   const outbound = await loadAuthTab(harness, "first");
   const other = await loadAuthTab(harness, "second");
   expect(
-    harness.run("first", () => outbound.signIn(firstToken, "user-first")),
+    await harness.run("first", () => outbound.signIn(firstToken, "user-first")),
   ).toBe(true);
   const returned = deferred<Response>();
   const exchangeStarted = vi.fn();
@@ -169,7 +169,7 @@ it("B4 drops an attachment prepared by the old account while compression is pend
   );
   const second = await loadAuthTab(harness, "second");
   expect(
-    harness.run("first", () => first.signIn(firstToken, "user-first")),
+    await harness.run("first", () => first.signIn(firstToken, "user-first")),
   ).toBe(true);
   const file = new File(["attachment"], "note.txt", { type: "text/plain" });
   const compressed = deferred<File>();
@@ -206,7 +206,9 @@ it("B4 drops an attachment prepared by the old account while compression is pend
   );
   expect(compression.run).toHaveBeenCalledExactlyOnceWith(file);
   expect(
-    harness.run("second", () => second.signIn(secondToken, "user-second")),
+    await harness.run("second", () =>
+      second.signIn(secondToken, "user-second"),
+    ),
   ).toBe(true);
   harness.run("first", () => first.verify(secondToken, "user-second"));
   await harness.run("first", () =>
@@ -241,7 +243,7 @@ it("drops the SDK cookie sign-out step when bearer revocation finishes under a n
   const first = await loadAuthTab(harness, "first");
   const second = await loadAuthTab(harness, "second");
   expect(
-    harness.run("first", () => first.signIn(firstToken, "user-first")),
+    await harness.run("first", () => first.signIn(firstToken, "user-first")),
   ).toBe(true);
   const revoke = deferred<Response>();
   const started = vi.fn<(pending: Promise<void>) => void>();
@@ -288,7 +290,9 @@ it("drops the SDK cookie sign-out step when bearer revocation finishes under a n
     ).toBe(true),
   );
   expect(
-    harness.run("second", () => second.signIn(secondToken, "user-second")),
+    await harness.run("second", () =>
+      second.signIn(secondToken, "user-second"),
+    ),
   ).toBe(true);
 
   await harness.run("first", () =>

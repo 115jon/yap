@@ -1,13 +1,35 @@
-import { installTwoTabs } from "./two-tabs";
+import { deferred, type installTwoTabs, type TabId } from "./two-tabs";
 
 export const publishableKey = "pk_test_auth";
-export const tokenKey = `kova-auth:${publishableKey}:session-token`;
-export const revisionKey = "yap:auth-revision";
 export const firstToken = "credential-first";
 export const secondToken = "credential-second";
 
-type Revision = { rev: number; kind: "signin" | "signout" };
-type RevisionApi = { capture(): number; readRev(): Revision };
+export type AuthRecord = {
+  rev: number;
+  nonce: string;
+  state: "signed-in" | "signing-out" | "signed-out";
+  token?: string;
+  userId?: string;
+};
+
+export const authKey = "yap:auth";
+const legacyTokenKey = `kova-auth:${publishableKey}:session-token`;
+const legacyRevisionKey = "yap:auth-revision";
+const hasRevision = !!Object.keys(import.meta.glob("../../auth-revision.ts"))
+  .length;
+const hasAuthRecord = !!Object.keys(import.meta.glob("../../auth-state.ts"))
+  .length;
+
+export function readAuthRecord(): AuthRecord | null {
+  const value = localStorage.getItem(authKey);
+  return value ? (JSON.parse(value) as AuthRecord) : null;
+}
+
+export function authWriteKey(kind: "record" | "credential" = "record") {
+  if (hasAuthRecord) return authKey;
+  return kind === "record" && hasRevision ? legacyRevisionKey : legacyTokenKey;
+}
+
 type AccountApi = {
   noteVerifiedAccountSession(token: string, userId: string): void;
 };
@@ -15,51 +37,66 @@ type DesktopApi = typeof import("../../desktop-auth") & {
   acceptDesktopSignIn?(
     token: string,
     startedAt: number,
-    revision?: number,
-  ): boolean;
-  suspendDesktopSessionForSignOut?(): { finish(): boolean };
+  ): boolean | Promise<boolean>;
+  acceptExplicitSignIn?(token: string, userId: string): Promise<boolean>;
+};
+type SignOutApi = typeof import("../../sign-out-to-sign-in") & {
+  finishDesktopSignOut?(
+    signOut: () => Promise<void>,
+    target: string,
+  ): Promise<boolean>;
 };
 
-// The reference stack has these modules, but main does not. Keep the imports
-// optional so this suite can also exercise entry points that exist on main.
-const revisionModules = import.meta.glob<RevisionApi>("../../auth-revision.ts");
 const accountModules = import.meta.glob<AccountApi>("../../account-session.ts");
-export const hasLegacyRevision = Boolean(
-  revisionModules["../../auth-revision.ts"],
-);
 
 export async function loadAuthTab<T = undefined>(
   harness: ReturnType<typeof installTwoTabs>,
-  tab: "first" | "second",
+  tab: TabId,
   loadFeatures?: () => Promise<T>,
 ) {
   return harness.load(tab, async () => {
     const desktop: DesktopApi = await import("../../desktop-auth");
     const recovery = await import("../../app-session-recovery");
-    const revision = await revisionModules["../../auth-revision.ts"]?.();
+    const signOut: SignOutApi = await import("../../sign-out-to-sign-in");
     const account = await accountModules["../../account-session.ts"]?.();
     const features = await loadFeatures?.();
     return {
       desktop,
       recovery,
-      revision,
       features,
       verify(token: string, userId: string) {
         account?.noteVerifiedAccountSession(token, userId);
       },
-      signIn(token: string, userId: string, startedAt = Date.now()) {
+      async signIn(token: string, userId: string, startedAt = Date.now() + 1) {
+        if (desktop.acceptExplicitSignIn) {
+          return desktop.acceptExplicitSignIn(token, userId);
+        }
         if (desktop.acceptDesktopSignIn) {
-          if (!desktop.acceptDesktopSignIn(token, startedAt)) return false;
+          if (!(await desktop.acceptDesktopSignIn(token, startedAt)))
+            return false;
         } else {
           desktop.setDesktopAuthSession(token);
         }
         account?.noteVerifiedAccountSession(token, userId);
         return desktop.getStoredKovaAuthSessionToken() === token;
       },
+      signOut(after = async () => {}) {
+        if (signOut.finishDesktopSignOut) {
+          return signOut.finishDesktopSignOut(after, "/sign-in");
+        }
+        const finished = deferred<boolean>();
+        signOut.signOutToSignIn(async () => {
+          try {
+            await after();
+          } finally {
+            finished.resolve(!desktop.getStoredKovaAuthSessionToken());
+          }
+        });
+        return finished.promise;
+      },
     };
   });
 }
-
 type TransportRequest = {
   path: string;
   method: string;

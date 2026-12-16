@@ -41,7 +41,9 @@ it("healthy boot, bootstrap, send, grant and reconnect use the baseline request 
     ...(await import("../../media-grant")),
     ...(await import("../../voice/socket-ticket-client")),
   }));
-  expect(harness.run("first", () => tab.signIn(firstToken, userId))).toBe(true);
+  expect(await harness.run("first", () => tab.signIn(firstToken, userId))).toBe(
+    true,
+  );
   const requests: ReturnType<typeof inspectFetch>[] = [];
   vi.stubGlobal(
     "fetch",
