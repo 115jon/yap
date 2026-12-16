@@ -1,6 +1,6 @@
 import { markBooted } from "@/lib/boot-watchdog";
 import { afterLoadIdle } from "@/lib/idle";
-import { loadChunk } from "@/lib/load-chunk";
+import { ignoreChunkLoadError, loadChunk } from "@/lib/load-chunk";
 
 // A lazy chunk that a deploy removed is recovered by the inline script in the
 // document head (lib/boot-watchdog), from before this entry runs.
@@ -23,9 +23,10 @@ async function bootstrap() {
   // The path is checked here so other pages never fetch the chunk.
   const { pathname } = window.location;
   if (pathname === "/chat" || pathname.startsWith("/chat/")) {
-    void loadChunk(() => import("@/lib/chat-entry")).then((mod) =>
-      mod.primeChatEntryEarly(window.location),
-    );
+    // A missing chunk already reached the recovery script.
+    void loadChunk(() => import("@/lib/chat-entry"))
+      .then((mod) => mod.primeChatEntryEarly(window.location))
+      .catch(ignoreChunkLoadError);
   }
 
   const [{ StartClient }, { hydrateRoot }] = await Promise.all([
@@ -40,9 +41,9 @@ async function bootstrap() {
   // Once the page has loaded and the browser is idle, download (not run) the
   // chunks this visitor will probably need next.
   afterLoadIdle(() => {
-    void loadChunk(() => import("@/lib/prefetch")).then((mod) =>
-      mod.prefetchLikelyNext(),
-    );
+    void loadChunk(() => import("@/lib/prefetch"))
+      .then((mod) => mod.prefetchLikelyNext())
+      .catch(ignoreChunkLoadError);
   });
 }
 
