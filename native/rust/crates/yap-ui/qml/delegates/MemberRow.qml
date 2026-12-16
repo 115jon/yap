@@ -51,12 +51,16 @@ Item {
 
     // A click opens their profile card beside the row (the member list's
     // popout), a right click their call menu: ours too (PeerMenu's own
-    // rows: Profile, Mute, Deafen, Leave call). The phone's drawer keeps
-    // its long press for the sheet and has no popout.
+    // rows: Profile, Mute, Deafen, Leave call). The phone's drawer has no
+    // popout: a tap asks for the full profile (its own page) and a long
+    // press for the sheet.
     readonly property bool canOpen: root.userId.length > 0 && !Theme.touch
     function openProfile() {
         streamCard.item?.close()
-        ShellState.showProfile(root.userId, root, "right")
+        if (Theme.touch)
+            ShellState.showFullProfile(root.userId, root)
+        else
+            ShellState.showProfile(root.userId, root, "right")
     }
     function openMenu(at) {
         streamCard.item?.close()
@@ -65,7 +69,7 @@ Item {
     // The keyboard's click and right click (the tree's roving focus).
     function activate() { if (root.canOpen) root.openProfile() }
     function openMenuAt() { if (root.canOpen) root.openMenu(Qt.point(0, root.height / 2)) }
-    Accessible.onPressAction: if (root.canOpen) root.openProfile()
+    Accessible.onPressAction: if (root.userId.length > 0) root.openProfile()
     TapHandler {
         enabled: root.canOpen
         acceptedButtons: Qt.LeftButton
@@ -80,11 +84,14 @@ Item {
         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad | PointerDevice.Stylus
         onTapped: eventPoint => root.openMenu(eventPoint.position)
     }
-    // A finger's right click: a long press (the phone's drawer opens its
-    // sheet on ShellState.peerMenuRequested).
+    // A finger: a tap opens their profile (ours too); a long press is its
+    // right click, for others only (the phone's drawer opens its sheet on
+    // ShellState.peerMenuRequested).
     TapHandler {
-        enabled: Theme.touch && !root.me && root.userId.length > 0
-        onLongPressed: ShellState.showPeerMenu(root.userId, root.name, root, point.position, root.channelId)
+        enabled: Theme.touch && root.userId.length > 0
+        onTapped: root.openProfile()
+        onLongPressed: if (!root.me)
+            ShellState.showPeerMenu(root.userId, root.name, root, point.position, root.channelId)
     }
 
     // Guides: up, tick, down.

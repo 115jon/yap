@@ -922,6 +922,10 @@ Window {
         function onVoiceStatusRequested(channelId, name, media, text) {
             voiceStatusSheet.openFor(channelId, name, media, text)
         }
+        // A tap on someone in the drawer's voice rows (MemberRow).
+        function onFullProfileRequested(userId, anchor) {
+            window.openProfile(userId)
+        }
     }
 
     // The microphone was refused: say what it is for, and where to allow it
