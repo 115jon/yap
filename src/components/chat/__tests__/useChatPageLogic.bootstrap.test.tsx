@@ -154,4 +154,19 @@ describe("useChatPageLogic bootstrap", () => {
       expect(mocks.actions.bootstrapChat).toHaveBeenCalledOnce();
     });
   });
+
+  it("readies the DM theme at profile seed while the inbox is pending", async () => {
+    window.history.replaceState(null, "", "/chat/@me");
+    const inbox = Promise.withResolvers<void>();
+    mocks.actions.bootstrapChat.mockReturnValue(inbox.promise);
+    const { result, rerender } = renderHook(() => useChatPageLogic());
+    try {
+      expect(result.current.shouldSyncTheme).toBe(false);
+      mocks.actions.getVerifiedBootstrapSession.mockReturnValue({});
+      rerender();
+      expect(result.current.shouldSyncTheme).toBe(true);
+    } finally {
+      await act(async () => inbox.resolve());
+    }
+  });
 });

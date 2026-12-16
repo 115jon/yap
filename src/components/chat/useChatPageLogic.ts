@@ -744,9 +744,7 @@ export function useChatPageLogic() {
     onVoiceLeave,
     isDmMode,
     shouldSyncTheme:
-      dmChannelsLoaded &&
-      !!themeUserId &&
-      !!getVerifiedBootstrapSession(themeUserId),
+      !!themeUserId && !!getVerifiedBootstrapSession(themeUserId),
     setProfileUser,
   };
 }
