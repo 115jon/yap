@@ -24,6 +24,11 @@ import {
   X_QUOTE_BODY,
   X_QUOTE_FRAME,
 } from "./embed-layout";
+import { isLinkEmbedLoaded, markLinkEmbedLoaded } from "./link-embed-loaded";
+import {
+  MESSAGE_SCROLLER_ATTRIBUTE,
+  VIRTUALIZER_BUFFER_PX,
+} from "./message-list-buffer";
 
 function mediaRatio(item?: { width?: number | null; height?: number | null }) {
   if (item?.width && item.height) return item.width / item.height;
@@ -32,6 +37,14 @@ function mediaRatio(item?: { width?: number | null; height?: number | null }) {
 const LinkEmbed = lazy(() =>
   import("./LinkEmbed").then((module) => ({ default: module.LinkEmbed })),
 );
+
+/** Commits only once the chunk has resolved, so it can note that it did. */
+function LoadedLinkEmbed(props: ComponentProps<typeof LinkEmbed>) {
+  useEffect(() => {
+    markLinkEmbedLoaded();
+  }, []);
+  return <LinkEmbed {...props} />;
+}
 
 function getPlaceholderLayout(
   embed: EmbedInfo,
@@ -270,22 +283,30 @@ function EmbedPlaceholder({
 
 export function LazyLinkEmbed(props: ComponentProps<typeof LinkEmbed>) {
   const placeholderRef = useRef<HTMLDivElement>(null);
-  const [visible, setVisible] = useState(false);
+  const [visible, setVisible] = useState(isLinkEmbedLoaded);
   useEffect(() => {
     const target = placeholderRef.current;
-    if (!target) return;
+    if (visible || !target) return;
     if (typeof IntersectionObserver === "undefined") {
       queueMicrotask(() => setVisible(true));
       return;
     }
-    const observer = new IntersectionObserver(([entry]) => {
-      if (!entry?.isIntersecting) return;
-      observer.disconnect();
-      setVisible(true);
-    });
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (!entry?.isIntersecting) return;
+        observer.disconnect();
+        setVisible(true);
+      },
+      {
+        // A scroll container clips its rows, so the margin only reaches the
+        // buffer when the list itself is the root.
+        root: target.closest(`[${MESSAGE_SCROLLER_ATTRIBUTE}]`),
+        rootMargin: `${VIRTUALIZER_BUFFER_PX}px 0px`,
+      },
+    );
     observer.observe(target);
     return () => observer.disconnect();
-  }, []);
+  }, [visible]);
 
   const placeholder = (
     <EmbedPlaceholder embed={props.embed} placeholderRef={placeholderRef} />
@@ -293,7 +314,7 @@ export function LazyLinkEmbed(props: ComponentProps<typeof LinkEmbed>) {
   if (!visible) return placeholder;
   return (
     <Suspense fallback={placeholder}>
-      <LinkEmbed {...props} />
+      <LoadedLinkEmbed {...props} />
     </Suspense>
   );
 }

@@ -25,6 +25,7 @@ import {
   type ReactNode,
 } from "react";
 import { Virtualizer, type VirtualizerHandle } from "virtua";
+import { VIRTUALIZER_BUFFER_PX } from "./message-list-buffer";
 import { clog } from "@/lib/console-logger";
 import MessageItem from "./MessageItem";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -47,7 +48,6 @@ const log = clog("VirtualMessageList");
 type ScrollBehavior = "auto" | "smooth";
 
 const BOTTOM_LOCK_THRESHOLD_PX = 12;
-const VIRTUALIZER_BUFFER_PX = 800;
 const HISTORY_FETCH_PX = 800;
 /** A tail append keeps its list-enter class this long, then never again. */
 const ENTERING_MS = 600;
@@ -1085,6 +1085,7 @@ const VirtualMessageList = memo(
           <div
             key={mountKey}
             ref={scrollContainerRef}
+            data-message-scroller
             data-animate-enter={animateEnter || undefined}
             className={cn(
               "flex-1 overscroll-contain custom-scrollbar pb-2",
