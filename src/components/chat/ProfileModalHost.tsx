@@ -1,4 +1,5 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
+import { lazy } from "@/lib/recoverable-lazy";
 
 import type { User } from "@/lib/types";
 import { useChatActions, useChatStore } from "@/stores/chat-store";

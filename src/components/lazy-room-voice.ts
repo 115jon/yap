@@ -1,4 +1,4 @@
-import { lazy } from "react";
+import { lazy } from "@/lib/recoverable-lazy";
 
 // The joined room (voice stack, grid, chat panel) is a chunk of its own: the
 // name prompt is all a guest needs to see, so the call code is fetched once

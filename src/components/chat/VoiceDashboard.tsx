@@ -43,7 +43,8 @@ import {
 import { handleVoiceCameraToggle } from "@/lib/voice/camera-toggle";
 import type { SharedSpatialAudioState } from "@/lib/voice/spatial-audio";
 import { useVoiceSettingsStore } from "@/stores/useVoiceSettingsStore";
-import { memo, useMemo, useRef, useState, lazy, Suspense } from "react";
+import { memo, useMemo, useRef, useState, Suspense } from "react";
+import { lazy } from "@/lib/recoverable-lazy";
 import { FloatingListenTogetherPlayer } from "./FloatingListenTogetherPlayer";
 import { FloatingSoundboardManager } from "./FloatingSoundboardManager";
 import { Icon } from "@/components/ui/icon";

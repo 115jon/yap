@@ -90,7 +90,6 @@ import { getChannelIcon } from "@/lib/channel-icon";
 
 import {
   createContext,
-  lazy,
   memo,
   Suspense,
   useCallback,
@@ -101,6 +100,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { lazy } from "@/lib/recoverable-lazy";
 import ChannelInviteModal from "./ChannelInviteModal";
 import { LazyChannelSettingsModal } from "./lazy-panels";
 import ContextMenu from "./ContextMenu";

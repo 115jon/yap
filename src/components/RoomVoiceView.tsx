@@ -24,7 +24,6 @@ import { cn } from "@/lib/utils";
 import { useStreamQualities } from "@/hooks/useEntitlement";
 import { Icon } from "@/components/ui/icon";
 import {
-  lazy,
   Suspense,
   useEffect,
   useMemo,
@@ -32,6 +31,7 @@ import {
   useState,
   type DragEvent,
 } from "react";
+import { lazy } from "@/lib/recoverable-lazy";
 
 /**
  * The joined room: the voice stage, header and dock, with the call stack

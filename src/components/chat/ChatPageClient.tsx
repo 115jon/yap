@@ -44,7 +44,6 @@ import { warmLazyPanels } from "./lazy-panels";
 import { getPersistentVoiceViewIdentity } from "./voice-session-view";
 import { VoiceSurface } from "./VoiceSurface";
 import {
-  lazy,
   Suspense,
   useCallback,
   useEffect,
@@ -56,6 +55,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
+import { lazy } from "@/lib/recoverable-lazy";
 import { useShallow } from "zustand/shallow";
 
 const AudioInteractionModal = lazy(() =>

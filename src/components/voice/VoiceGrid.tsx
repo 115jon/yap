@@ -5,7 +5,6 @@ import { cn } from "@/lib/utils";
 import { HIT, PRESS } from "@/components/ui/interaction";
 import { Icon } from "@/components/ui/icon";
 import React, {
-  lazy,
   Suspense,
   useEffect,
   useLayoutEffect,
@@ -13,6 +12,7 @@ import React, {
   useState,
   type CSSProperties,
 } from "react";
+import { lazy } from "@/lib/recoverable-lazy";
 import { flushSync } from "react-dom";
 import { ParticipantCard } from "./ParticipantCard";
 import { StagePersonCard } from "./StagePersonCard";

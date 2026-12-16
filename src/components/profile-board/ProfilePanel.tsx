@@ -16,7 +16,8 @@
  * in the board column beside the profile card.
  */
 
-import { lazy, Suspense, useId, useState, type ReactNode } from "react";
+import { Suspense, useId, useState, type ReactNode } from "react";
+import { lazy } from "@/lib/recoverable-lazy";
 
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";

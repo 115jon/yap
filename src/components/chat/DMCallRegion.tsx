@@ -20,7 +20,6 @@ import { useCallStore } from "@/stores/useCallStore";
 import { useCallVoiceStore } from "@/stores/useCallVoiceStore";
 import { useVoiceSettingsStore } from "@/stores/useVoiceSettingsStore";
 import {
-  lazy,
   Suspense,
   useEffect,
   useMemo,
@@ -28,6 +27,7 @@ import {
   useState,
   type MouseEvent,
 } from "react";
+import { lazy } from "@/lib/recoverable-lazy";
 import { TileAvatar, TileNameplate } from "@/components/voice/TileParts";
 import {
   ROW_TILE_AVATAR_BOX,

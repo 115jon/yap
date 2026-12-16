@@ -45,7 +45,6 @@ import { useCallVoiceStore } from "@/stores/useCallVoiceStore";
 import { useVoiceSettingsStore } from "@/stores/useVoiceSettingsStore";
 
 import {
-  lazy,
   Suspense,
   useCallback,
   useEffect,
@@ -53,6 +52,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { lazy } from "@/lib/recoverable-lazy";
 import { useShallow } from "zustand/shallow";
 import { UserDisplayName } from "./UserDisplayName";
 import { UserNameplateLayer } from "./UserNameplateLayer";

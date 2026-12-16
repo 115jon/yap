@@ -21,7 +21,10 @@
  *     15 s after the script started, or 5 s after the load event when the page
  *     was still loading at 15 s. A slow network keeps loading, so time alone
  *     never reloads a page that is still making progress;
- *   - a `<link rel=stylesheet>` under /assets/ that fails to load.
+ *   - a `<link rel=stylesheet>` under /assets/ that fails to load;
+ *   - a lazy surface that could not load (lib/recoverable-lazy calls
+ *     `window.__yapRecover`; a plain dynamic import may fail without any
+ *     event).
  *
  * What it does:
  *   - Scripts recover only by reloading the page. A failed module fetch stays
@@ -58,6 +61,11 @@ declare global {
      * when a script failed; returns true when a call is up and it took over.
      */
     __yapCallHold?: (reload: () => void) => boolean;
+    /**
+     * Set by the script: reports a script that failed to load. Returns 1 when
+     * a reload is on its way, 2 when a call took it, 0 when nothing reloads.
+     */
+    __yapRecover?: () => number;
   }
 }
 
@@ -101,7 +109,7 @@ const SCRIPT =
   // A stylesheet failed: load it again in place.
   `css=function(t){var r=t._yr||{f:Date.now(),n:0};Date.now()-r.f<18e4&&setTimeout(function(){` +
   `var c=t.cloneNode();c._yr={f:r.f,n:++r.n};c.href=t.href.split("?")[0]+"?retry="+r.n;t.replaceWith(c)},wait(r.n))};` +
-  `addEventListener("error",function(e){var t=e.target,u=t&&(t.src||t.href);` +
+  `W.__yapRecover=fail;addEventListener("error",function(e){var t=e.target,u=t&&(t.src||t.href);` +
   `u&&/\\/assets\\//.test(u)&&(t.rel=="stylesheet"?css(t):/module/.test(t.type+t.rel)&&fail())},!0);` +
   `addEventListener("unhandledrejection",function(e){W.__yapBooted||/import/i.test((e.reason||0).message)&&fail()});` +
   `addEventListener("vite:preloadError",function(e){(/ CSS /.test((e.payload||0).message)||fail()==1)&&e.preventDefault()});` +

@@ -3,7 +3,6 @@ import { useBackButton } from "@/hooks/useBackButton";
 import { cn } from "@/lib/utils";
 import type { Channel } from "@/lib/types";
 import {
-  lazy,
   memo,
   Suspense,
   useCallback,
@@ -11,6 +10,7 @@ import {
   useMemo,
   useState,
 } from "react";
+import { lazy } from "@/lib/recoverable-lazy";
 import { LazyChannelSettingsModal, LazySearchPanel } from "./lazy-panels";
 import MemberList from "./MemberList";
 import MessageInput, { ComposerReadOnly } from "./MessageInput";

@@ -1,5 +1,4 @@
 import {
-  lazy,
   Suspense,
   useEffect,
   useRef,
@@ -8,6 +7,7 @@ import {
   type CSSProperties,
   type Ref,
 } from "react";
+import { lazy } from "@/lib/recoverable-lazy";
 import type { EmbedInfo, EmbedMedia } from "@/lib/types";
 import { EmbedFrame } from "./EmbedFrame";
 import {

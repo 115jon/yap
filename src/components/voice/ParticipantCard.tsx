@@ -8,7 +8,6 @@ import { cn } from "@/lib/utils";
 import { Icon } from "@/components/ui/icon";
 import { LedLabel } from "@/components/ui/led";
 import {
-  lazy,
   memo,
   Suspense,
   useCallback,
@@ -16,6 +15,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { lazy } from "@/lib/recoverable-lazy";
 import InlineEmojiText from "@/components/chat/InlineEmojiText";
 import { QualityMonitor } from "./QualityMonitor";
 import { StreamWatcherList } from "./StreamWatcherList";

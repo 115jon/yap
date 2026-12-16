@@ -9,7 +9,6 @@ import { isActivityType, useActivityStore } from "@/stores/useActivityStore";
 import { useOccupiedVoiceStandby } from "@/lib/voice/voice-standby";
 
 import {
-  lazy,
   Suspense,
   useCallback,
   useEffect,
@@ -17,6 +16,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { lazy } from "@/lib/recoverable-lazy";
 import { EmptyState } from "@/components/ui/empty-state";
 import { VoiceControls } from "../voice/VoiceControls";
 import { VoiceGrid } from "../voice/VoiceGrid";

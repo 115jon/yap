@@ -1,0 +1,224 @@
+// @vitest-environment jsdom
+
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { Suspense, useEffect, type ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  BOOT_ALERT_HTML,
+  BOOT_ALERT_ID,
+  bootWatchdogScript,
+} from "@/lib/boot-watchdog";
+import {
+  CALL_RELOAD_NOTICE_ID,
+  holdReloadDuringCall,
+  type CallPhaseSource,
+} from "@/lib/call-reload";
+import { lazy } from "@/lib/recoverable-lazy";
+
+type Listener = Parameters<typeof globalThis.addEventListener>;
+let listeners: Listener[] = [];
+let reload: ReturnType<typeof vi.fn>;
+
+/** The recovery script, as the browser runs it, with a stand-in location. */
+function startRecovery() {
+  reload = vi.fn();
+  new Function("location", "sessionStorage", bootWatchdogScript())(
+    { reload },
+    window.sessionStorage,
+  );
+  window.__yapBooted = 1;
+}
+
+function fakeSession(phase: string) {
+  const subscribers = new Set<(phase: string) => void>();
+  const session: CallPhaseSource & { phase: string; move(next: string): void } =
+    {
+      phase,
+      subscribe(listener) {
+        subscribers.add(listener);
+        return () => subscribers.delete(listener);
+      },
+      move(next) {
+        session.phase = next;
+        for (const listener of subscribers) listener(next);
+      },
+    };
+  return session;
+}
+
+/** A chunk a deploy removed: the import rejects, as the browser's would. */
+const missingChunk = () =>
+  Promise.reject(
+    new TypeError(
+      "Failed to fetch dynamically imported module: /assets/Gone-Ab12Cd34.js",
+    ),
+  );
+
+/** Stands in for the chat tree: ends the call when it unmounts. */
+function CallTree({
+  session,
+  children,
+}: {
+  session: ReturnType<typeof fakeSession>;
+  children: ReactNode;
+}) {
+  useEffect(() => () => session.move("idle"), [session]);
+  return <Suspense fallback={<p>loading</p>}>{children}</Suspense>;
+}
+
+beforeEach(() => {
+  window.sessionStorage.clear();
+  delete window.__yapBooted;
+  delete window.__yapCallHold;
+  delete window.__yapRecover;
+  document.body.innerHTML = `<div id="${BOOT_ALERT_ID}" hidden>${BOOT_ALERT_HTML}</div>`;
+  listeners = [];
+  const add = globalThis.addEventListener.bind(globalThis);
+  vi.spyOn(globalThis, "addEventListener").mockImplementation(((
+    ...args: Listener
+  ) => {
+    listeners.push(args);
+    add(...args);
+  }) as typeof globalThis.addEventListener);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  for (const args of listeners) globalThis.removeEventListener(...args);
+  document.getElementById(CALL_RELOAD_NOTICE_ID)?.remove();
+});
+
+describe("a lazy surface whose chunk is gone", () => {
+  it("keeps a call up: no teardown, no reload, the notice and a placeholder", async () => {
+    const session = fakeSession("joined");
+    holdReloadDuringCall(session);
+    startRecovery();
+    const teardown = vi.spyOn(session, "move");
+    const Broken = lazy(missingChunk);
+
+    render(
+      <CallTree session={session}>
+        <p>chat</p>
+        <Broken />
+      </CallTree>,
+    );
+
+    expect(
+      await screen.findByRole("button", { name: "Reload to finish loading" }),
+    ).toBeTruthy();
+    expect(screen.getByText("chat")).toBeTruthy();
+    expect(teardown).not.toHaveBeenCalled();
+    expect(session.phase).toBe("joined");
+    const notice = document.getElementById(CALL_RELOAD_NOTICE_ID);
+    expect(notice?.textContent).toContain("drops your call");
+    await act(() => new Promise((resolve) => setTimeout(resolve, 1_200)));
+    expect(reload).not.toHaveBeenCalled();
+    expect(document.getElementById(BOOT_ALERT_ID)?.hidden).toBe(true);
+
+    // The placeholder asks again rather than dropping the call.
+    notice?.remove();
+    screen.getByRole("button", { name: "Reload to finish loading" }).click();
+    expect(document.getElementById(CALL_RELOAD_NOTICE_ID)).not.toBeNull();
+    expect(reload).not.toHaveBeenCalled();
+
+    // The page reloads once the call has ended.
+    session.move("idle");
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("outside a call, reloads within the budget behind the overlay", async () => {
+    startRecovery();
+    const Broken = lazy(missingChunk);
+    render(
+      <Suspense fallback={null}>
+        <Broken />
+      </Suspense>,
+    );
+    expect(
+      await screen.findByRole("button", { name: "Reload to finish loading" }),
+    ).toBeTruthy();
+    const overlay = document.getElementById(BOOT_ALERT_ID)!;
+    expect(overlay.hidden).toBe(false);
+    expect(overlay.textContent).toContain("Yap was just updated");
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1), {
+      timeout: 3_000,
+    });
+  });
+
+  it("treats a module Vite resolved to nothing as a failure", async () => {
+    startRecovery();
+    const Broken = lazy(
+      () =>
+        Promise.resolve(undefined) as unknown as Promise<{
+          default: () => null;
+        }>,
+    );
+    render(
+      <Suspense fallback={null}>
+        <Broken />
+      </Suspense>,
+    );
+    expect(
+      await screen.findByRole("button", { name: "Reload to finish loading" }),
+    ).toBeTruthy();
+    expect(document.getElementById(BOOT_ALERT_ID)?.hidden).toBe(false);
+  });
+
+  it("renders the surface when its chunk loads", async () => {
+    startRecovery();
+    const Fine = lazy(async () => ({ default: () => <p>surface</p> }));
+    render(
+      <Suspense fallback={null}>
+        <Fine />
+      </Suspense>,
+    );
+    expect(await screen.findByText("surface")).toBeTruthy();
+    expect(document.getElementById(BOOT_ALERT_ID)?.hidden).toBe(true);
+  });
+});
+
+describe("lazy surfaces", () => {
+  // Dev-only fixture pages may use React's lazy directly.
+  const ALLOWED = new Set([
+    "src/lib/recoverable-lazy.tsx",
+    "src/routes/ui-fixtures.tsx",
+  ]);
+  const ALLOWED_DIRS = ["src/components/dev/"];
+  const root = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    "../../..",
+  );
+
+  function sources(dir: string): string[] {
+    return readdirSync(path.join(root, dir), { withFileTypes: true }).flatMap(
+      (entry) => {
+        const rel = `${dir}/${entry.name}`;
+        if (entry.isDirectory()) return sources(rel);
+        return /\.(ts|tsx)$/.test(entry.name) &&
+          !/\.test\.tsx?$/.test(entry.name)
+          ? [rel]
+          : [];
+      },
+    );
+  }
+
+  it("all go through lib/recoverable-lazy, never React's lazy", () => {
+    const bare = sources("src").filter((file) => {
+      if (ALLOWED.has(file) || ALLOWED_DIRS.some((d) => file.startsWith(d))) {
+        return false;
+      }
+      const text = readFileSync(path.join(root, file), "utf8");
+      const fromReact = [
+        ...text.matchAll(/import\s+[^;]*?\{([^}]*)\}\s*from\s*["']react["']/g),
+      ].some((match) => /(^|[\s,])lazy([\s,]|$)/.test(match[1] ?? ""));
+      return fromReact || /\bReact\s*\.\s*lazy\b/.test(text);
+    });
+    expect(bare).toEqual([]);
+  });
+});

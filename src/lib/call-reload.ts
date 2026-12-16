@@ -62,6 +62,19 @@ export function holdReloadDuringCall(session: CallPhaseSource): void {
   session.subscribe(sync);
 }
 
+/**
+ * The user asked to reload (lib/recoverable-lazy's button): in a call, ask
+ * first, as for any failure; otherwise reload now.
+ */
+export function requestReload(): void {
+  if (live.size === 0) {
+    window.location.reload();
+    return;
+  }
+  heldReload ??= () => window.location.reload();
+  showNotice();
+}
+
 function hold(reload: () => void): boolean {
   if (live.size === 0) return false;
   if (!heldReload) showNotice();

@@ -1,4 +1,4 @@
-import { lazy } from "react";
+import { lazy } from "@/lib/recoverable-lazy";
 
 import { afterLoadIdle } from "@/lib/idle";
 
