@@ -410,6 +410,7 @@ vi.mock("@/stores/useSoundSettingsStore", () => ({
 
 import { mergeVoiceState, useVoiceChannel } from "@/hooks/useVoiceChannel";
 import { resetVoiceStandbyForTests } from "@/lib/voice/voice-standby";
+import { noteStandbyInteraction } from "@/lib/voice/standby-gate";
 import { playAutomaticSoundboardTrigger } from "@/lib/voice/auto-soundboard";
 import {
   playDisconnect,
@@ -534,6 +535,8 @@ describe("useVoiceChannel SFU lifecycle", () => {
     // every timer the hook starts belongs to this test and can be drained.
     vi.useFakeTimers({ shouldAdvanceTime: true });
     resetVoiceStandbyForTests();
+    // Standby warms only for a page in use.
+    noteStandbyInteraction();
     vi.clearAllMocks();
     vi.mocked(resolveLocalAudioPublicationMode).mockReset();
     vi.mocked(resolveLocalAudioPublicationMode).mockReturnValue("passthrough");

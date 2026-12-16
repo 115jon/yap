@@ -1,7 +1,46 @@
 import type { VoiceChannelMember } from "@/lib/chat-reducer";
 import type { User } from "@/lib/types";
 
-export const MAX_STANDBY_CHANNELS = 2;
+/** One warm session per tab, for the channel most likely to be joined. */
+export const MAX_STANDBY_CHANNELS = 1;
+
+const LAST_JOINED_STORAGE_PREFIX = "ralph:last-voice-channel:";
+const lastJoined = new Map<string, string | null>();
+
+function readLastJoined(serverId: string): string | null {
+  if (lastJoined.has(serverId)) return lastJoined.get(serverId) ?? null;
+  let channelId: string | null = null;
+  try {
+    channelId =
+      globalThis.localStorage?.getItem(LAST_JOINED_STORAGE_PREFIX + serverId) ??
+      null;
+  } catch {
+    channelId = null;
+  }
+  lastJoined.set(serverId, channelId);
+  return channelId;
+}
+
+/** Remembers the voice channel this browser last joined in a server. */
+export function rememberJoinedVoiceChannel(
+  serverId: string,
+  channelId: string,
+): void {
+  if (readLastJoined(serverId) === channelId) return;
+  lastJoined.set(serverId, channelId);
+  try {
+    globalThis.localStorage?.setItem(
+      LAST_JOINED_STORAGE_PREFIX + serverId,
+      channelId,
+    );
+  } catch {
+    // Storage full or blocked: the in-memory choice still holds.
+  }
+}
+
+export function clearLastJoinedVoiceChannelsForTests(): void {
+  lastJoined.clear();
+}
 
 export interface OccupiedVoiceStandbyInput {
   serverId: string | null;
@@ -30,7 +69,8 @@ function isOccupiedBySomeoneElse(
 
 /**
  * The occupied voice channels of the active server a standby should warm:
- * the active one first, then by id, at most {@link MAX_STANDBY_CHANNELS}.
+ * the active one first, then the one last joined here, then by id, at most
+ * {@link MAX_STANDBY_CHANNELS}.
  * Light on purpose: the shell reads it on every route to decide whether the
  * voice code needs to load at all.
  */
@@ -53,9 +93,17 @@ export function selectStandbyChannelIds(
         occupiedIds.push(channel.id);
       }
     }
+    const lastJoinedId =
+      occupiedIds.length > 1 ? readLastJoined(input.serverId) : null;
+    const rank = (channelId: string) =>
+      channelId === input.activeChannelId
+        ? 0
+        : channelId === lastJoinedId
+          ? 1
+          : 2;
     occupiedIds.sort((left, right) => {
-      if (left === input.activeChannelId) return -1;
-      if (right === input.activeChannelId) return 1;
+      const byRank = rank(left) - rank(right);
+      if (byRank !== 0) return byRank;
       return left < right ? -1 : left > right ? 1 : 0;
     });
   }

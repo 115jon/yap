@@ -1,3 +1,4 @@
+import { noteStandbyInteraction } from "@/lib/voice/standby-gate";
 import { isStandbyWarm } from "@/lib/voice/standby-registry";
 import { prefetchVoiceChannelJoin } from "@/lib/voice/voice-admission-client";
 import { prewarmWebRtc } from "@/lib/voice/webrtc-prewarm";
@@ -14,6 +15,9 @@ export function startVoiceJoinIntent(target: {
   serverId: string;
   channelId: string;
 }): void {
+  // Hover and focus count as use of the page, so an untouched tab's
+  // standby comes back (still on an idle moment) for the channel in reach.
+  noteStandbyInteraction();
   void loadVoiceChannelView();
   if (isStandbyWarm(target.channelId, target.serverId)) return;
   prewarmWebRtc();

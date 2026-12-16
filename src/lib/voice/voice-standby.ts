@@ -1,4 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
+import {
+  getAppSessionState,
+  subscribeAppSessionState,
+} from "@/lib/app-session-recovery";
 import { clog } from "@/lib/console-logger";
 import {
   createLocalMediaOwner,
@@ -10,6 +14,10 @@ import {
   clearStandbyRegistryForTests,
   setStandbyWarm,
 } from "@/lib/voice/standby-registry";
+import {
+  isStandbyGateOpen,
+  subscribeStandbyGate,
+} from "@/lib/voice/standby-gate";
 import {
   selectStandbyChannelIds,
   type OccupiedVoiceStandbyInput,
@@ -48,6 +56,8 @@ interface StandbyRecord extends VoiceStandbySession {
   readonly key: string;
   readonly channelId: string;
   readonly serverId: string;
+  /** The account the session was opened for. */
+  readonly userId: string;
   holds: number;
   claimed: boolean;
   disposed: boolean;
@@ -108,6 +118,7 @@ function createRecord(profile: VoiceStandbyProfile): StandbyRecord {
     key: sessionKey(profile.channelId, profile.serverId),
     channelId: profile.channelId,
     serverId: profile.serverId,
+    userId: profile.userId,
     sfu: new SFUClient(profile.roomSlug),
     mediaOwner: createLocalMediaOwner(),
     silence,
@@ -145,6 +156,8 @@ async function warm(
       standby: true,
     },
   );
+  // Warm (so a join intent skips fetching tickets of its own) only once the
+  // session is negotiated; one that never gets there must not claim to be.
   if (!record.silence) return;
   const published = await record.sfu
     .publishTracksIf(record.silence.stream, "cam", () => !record.disposed)
@@ -152,6 +165,11 @@ async function warm(
       standbyLog.warn("Standby publish failed", error);
       return false;
     });
+  if (published && !record.disposed) {
+    setStandbyWarm(record.channelId, record.serverId, true);
+  } else if (!record.disposed) {
+    setStandbyWarm(record.channelId, record.serverId, false);
+  }
   if (!published || record.disposed) {
     if (!record.claimed) {
       record.silence?.stop();
@@ -167,24 +185,51 @@ async function warm(
   }
 }
 
+function disposeUnclaimed(): void {
+  for (const record of [...sessions.values()]) dispose(record);
+}
+
+let watchingSession = false;
+
+/** A session that stops being active drops every unclaimed standby at once. */
+function watchAppSession(): void {
+  if (watchingSession) return;
+  watchingSession = true;
+  subscribeAppSessionState(() => {
+    if (getAppSessionState() !== "active") disposeUnclaimed();
+  });
+}
+
 export function holdVoiceStandby(profile: VoiceStandbyProfile): {
   session: VoiceStandbySession | null;
   release: () => void;
 } {
   const key = sessionKey(profile.channelId, profile.serverId);
-  if (joining.has(key) || isVoiceStandbyDisabled()) {
-    return { session: null, release: () => undefined };
+  const none = { session: null, release: () => undefined };
+  if (
+    joining.has(key) ||
+    isVoiceStandbyDisabled() ||
+    getAppSessionState() !== "active"
+  ) {
+    return none;
   }
+  watchAppSession();
   const claimed = liveClaims.get(key);
   if (claimed && !claimed.disposed) {
+    // Another account's join is never handed to this one.
+    if (claimed.userId !== profile.userId) return none;
     return { session: claimed, release: () => undefined };
   }
 
   let record = sessions.get(key);
+  // A warm session carries its account's identity: one opened for another
+  // account is dropped, never shared.
+  if (record && !record.disposed && record.userId !== profile.userId) {
+    dispose(record);
+  }
   if (!record || record.disposed) {
     record = createRecord(profile);
     sessions.set(key, record);
-    setStandbyWarm(profile.channelId, profile.serverId, true);
     void warm(record, profile);
   }
   record.holds += 1;
@@ -305,51 +350,17 @@ export function resetVoiceStandbyForTests(): void {
   clearStandbyRegistryForTests();
 }
 
-/** How long a hidden tab keeps its standby sessions before dropping them. */
-export const STANDBY_HIDDEN_GRACE_MS = 15_000;
-
-function isPageActive(): boolean {
-  if (typeof document === "undefined") return false;
-  const online = typeof navigator === "undefined" || navigator.onLine !== false;
-  return document.visibilityState !== "hidden" && online;
-}
-
 /**
- * Whether standby sessions should exist right now: the tab is visible and
- * online. A hidden tab keeps them for {@link STANDBY_HIDDEN_GRACE_MS} (so an
- * alt-tab does not churn sessions); going offline drops them at once. Event
- * driven, no timers while visible.
+ * Whether standby sessions should exist right now: see `standby-gate`. The
+ * tab is visible, online and signed in, and was used in the last minute; a
+ * hidden tab or an untouched one drops its sessions at once.
  */
 export function useVoiceStandbyActive(): boolean {
-  const [active, setActive] = useState(isPageActive);
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const update = () => {
-      if (timer) clearTimeout(timer);
-      timer = null;
-      if (isPageActive()) {
-        setActive(true);
-      } else if (typeof navigator !== "undefined" && !navigator.onLine) {
-        setActive(false);
-      } else {
-        timer = setTimeout(() => {
-          timer = null;
-          setActive(isPageActive());
-        }, STANDBY_HIDDEN_GRACE_MS);
-      }
-    };
-    update();
-    document.addEventListener("visibilitychange", update);
-    window.addEventListener("online", update);
-    window.addEventListener("offline", update);
-    return () => {
-      if (timer) clearTimeout(timer);
-      document.removeEventListener("visibilitychange", update);
-      window.removeEventListener("online", update);
-      window.removeEventListener("offline", update);
-    };
-  }, []);
-  return active;
+  return useSyncExternalStore(
+    subscribeStandbyGate,
+    isStandbyGateOpen,
+    () => false,
+  );
 }
 
 export function useOccupiedVoiceStandby(

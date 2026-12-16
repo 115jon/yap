@@ -66,6 +66,12 @@ import {
   claimVoiceStandby,
   resetVoiceStandbyForTests,
 } from "@/lib/voice/voice-standby";
+import {
+  noteStandbyInteraction,
+  resetStandbyGateForTests,
+  STANDBY_INTERACTION_WINDOW_MS,
+} from "@/lib/voice/standby-gate";
+import { clearLastJoinedVoiceChannelsForTests } from "@/lib/voice/voice-standby-targets";
 
 const member = { user_id: "other", connected: true };
 const standby = {
@@ -99,6 +105,10 @@ beforeEach(() => {
   instances.length = 0;
   idle = [];
   verified.userId = "user-1";
+  localStorage.clear();
+  clearLastJoinedVoiceChannelsForTests();
+  resetStandbyGateForTests();
+  noteStandbyInteraction();
   vi.stubGlobal("requestIdleCallback", (callback: () => void) => {
     idle.push(callback);
     return idle.length;
@@ -177,4 +187,88 @@ it("warms nothing while no channel is occupied", async () => {
   await runIdle();
   expect(idle).toHaveLength(0);
   expect(instances).toHaveLength(0);
+});
+
+it("warms at most one session, for the channel open here", async () => {
+  render(
+    <VoiceStandbyLauncher
+      standby={{
+        ...standby,
+        activeChannelId: "voice-2",
+        channels: [
+          ...standby.channels,
+          { id: "voice-2", server_id: "server", channel_type: "voice" },
+        ],
+        voiceChannelStates: { "voice-1": [member], "voice-2": [member] },
+      }}
+      bootstrapSettled
+    />,
+  );
+  await runIdle();
+  await waitFor(() => expect(instances).toHaveLength(1));
+  await runIdle();
+  expect(instances).toHaveLength(1);
+  expect(instances[0]?.roomSlug).toBe("voice-server-voice-2");
+});
+
+it("warms nothing on a tab nobody has touched", async () => {
+  resetStandbyGateForTests();
+  render(<VoiceStandbyLauncher standby={standby} bootstrapSettled />);
+  await runIdle();
+  expect(instances).toHaveLength(0);
+
+  await act(async () => {
+    window.dispatchEvent(new Event("pointerdown"));
+  });
+  // Still on an idle moment, not on the touch itself.
+  expect(instances).toHaveLength(0);
+  await runIdle();
+  await waitFor(() => expect(instances).toHaveLength(1));
+});
+
+it("drops the warm session when the tab is hidden", async () => {
+  let visibility: DocumentVisibilityState = "visible";
+  vi.spyOn(document, "visibilityState", "get").mockImplementation(
+    () => visibility,
+  );
+  try {
+    render(<VoiceStandbyLauncher standby={standby} bootstrapSettled />);
+    await runIdle();
+    await waitFor(() => expect(instances).toHaveLength(1));
+
+    visibility = "hidden";
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+
+    expect(instances[0]?.disconnect).toHaveBeenCalledWith("component-unmount");
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
+it("drops the warm session after a minute untouched and rewarms on the next touch", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    noteStandbyInteraction();
+    render(<VoiceStandbyLauncher standby={standby} bootstrapSettled />);
+    await runIdle();
+    // The voice chunk loads behind Suspense.
+    await vi.waitFor(() => expect(instances).toHaveLength(1));
+
+    await act(async () => {
+      vi.advanceTimersByTime(STANDBY_INTERACTION_WINDOW_MS);
+    });
+    expect(instances[0]?.disconnect).toHaveBeenCalledWith("component-unmount");
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+    });
+    expect(instances).toHaveLength(1);
+    await runIdle();
+    await vi.waitFor(() => expect(instances).toHaveLength(2));
+    expect(instances[1]?.disconnect).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
 });
