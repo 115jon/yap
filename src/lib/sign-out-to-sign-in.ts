@@ -21,7 +21,7 @@ export async function finishDesktopSignOut(
   const { runSignOutSteps } = await import("./sign-out-steps");
   if (current())
     await runSignOutSteps(bearer, owner, current, () => signOut(false));
-  return (
+  if (
     current() &&
     (
       await transition(pending.current.rev, {
@@ -29,7 +29,10 @@ export async function finishDesktopSignOut(
         cause: "signed-out",
       })
     ).ok
-  );
+  )
+    return true;
+  // The sign-out deadline, or another tab, may have finished it meanwhile.
+  return readAuthState()?.state === "signed-out";
 }
 
 export function signOutToSignIn(

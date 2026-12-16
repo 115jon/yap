@@ -52,8 +52,29 @@ function publish(value: string, record: AuthState) {
   const previous = snapshot;
   serialized = value;
   snapshot = record;
+  watchSignOut(record);
   if (sameAccount(previous, record)) notify();
   else invalidateAccount();
+}
+
+/** How long any tab lets a sign-out run before it finishes it itself. */
+export const SIGN_OUT_DEADLINE_MS = 12_000;
+let signOutDeadline: ReturnType<typeof setTimeout> | undefined;
+let watchedSignOut: string | undefined;
+
+// Every tab that sees a sign-out start gives it a deadline, so a hung network
+// or a closed owner tab can't leave sign-ins refused until a reload. Ending it
+// aborts the owner's account signal, and with it the sign-out's requests.
+function watchSignOut(record: AuthState) {
+  if (record.state === "signing-out" && watchedSignOut === record.nonce) return;
+  clearTimeout(signOutDeadline);
+  watchedSignOut = undefined;
+  if (record.state !== "signing-out") return;
+  watchedSignOut = record.nonce;
+  signOutDeadline = setTimeout(() => {
+    if (readAuthState()?.nonce === record.nonce)
+      void transition(record.rev, { state: "signed-out", cause: "signed-out" });
+  }, SIGN_OUT_DEADLINE_MS);
 }
 
 function notify() {
@@ -206,6 +227,8 @@ if (typeof window !== "undefined") {
 }
 
 export function resetAuthStateForTests() {
+  clearTimeout(signOutDeadline);
+  watchedSignOut = undefined;
   snapshot = null;
   serialized = null;
   unavailable = false;
