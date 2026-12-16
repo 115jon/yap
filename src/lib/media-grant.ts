@@ -192,9 +192,11 @@ export function getMediaGrant(now: number = Date.now()): MediaGrant | null {
  * grant, or null when signed out or the server could not issue one.
  * `force`: fetch even though the current grant looks good (a URL signed
  * with it was refused), at most once a minute.
+ * `fresh`: ask the server now, whatever the last failure or forced fetch
+ * (the grant names the account: a check of it needs the server's answer).
  */
 export function ensureMediaGrant(
-  options: { force?: boolean } = {},
+  options: { force?: boolean; fresh?: boolean } = {},
 ): Promise<MediaGrant | null> {
   const owner = accountSignal();
   if (grantOwner !== owner) {
@@ -207,10 +209,11 @@ export function ensureMediaGrant(
   const token = sessionToken();
   if (!token || typeof window === "undefined") return Promise.resolve(null);
   const now = Date.now();
-  if (now - lastFailureAt < RETRY_AFTER_FAILURE_MS) {
+  if (!options.fresh && now - lastFailureAt < RETRY_AFTER_FAILURE_MS) {
     return Promise.resolve(sessionGrant());
   }
-  if (options.force) {
+  if (options.fresh) lastForcedAt = now;
+  else if (options.force) {
     if (now - lastForcedAt < FORCED_REFRESH_INTERVAL_MS) {
       return Promise.resolve(sessionGrant());
     }

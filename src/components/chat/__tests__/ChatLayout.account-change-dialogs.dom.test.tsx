@@ -11,6 +11,9 @@ import { act, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+// The first test loads the real dialogs.
+vi.setConfig({ testTimeout: 30_000 });
+
 vi.mock("@/lib/kova-auth-config", () => ({
   KOVA_AUTH_PUBLISHABLE_KEY: "pk_live_account_change",
   getKovaAuthUrl: () => "https://auth.test",
@@ -42,11 +45,18 @@ beforeEach(() => {
   Element.prototype.scrollIntoView = () => {};
   localStorage.clear();
   sessionStorage.clear();
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => Response.json(null, { status: 404 })),
-  );
+  vi.stubGlobal("fetch", vi.fn(unansweredGrants));
 });
+
+/**
+ * The server has not answered who a new account generation is (its media
+ * grant is still on the way); nothing else is served.
+ */
+function unansweredGrants(input: RequestInfo | URL): Promise<Response> {
+  const url = String(input instanceof Request ? input.url : input);
+  if (url.includes("/api/media/grant")) return new Promise(() => {});
+  return Promise.resolve(Response.json(null, { status: 404 }));
+}
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -209,6 +219,11 @@ it("draws none of the first account's dialogs while a session that came back fro
   await openFirstAccountDialogs();
 
   pageTransition("pagehide");
+  // The session check it starts stays on its way.
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() => new Promise<Response>(() => {})),
+  );
   writeFromAnotherTab(
     {
       state: "signed-in",

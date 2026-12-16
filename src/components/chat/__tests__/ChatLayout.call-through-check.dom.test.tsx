@@ -96,11 +96,18 @@ beforeEach(() => {
   Object.assign(gateway, { mounts: 0, unmounts: 0, held: false });
   localStorage.clear();
   sessionStorage.clear();
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => Response.json(null, { status: 404 })),
-  );
+  vi.stubGlobal("fetch", vi.fn(unansweredGrants));
 });
+
+/**
+ * The server has not answered who a new account generation is (its media
+ * grant is still on the way); nothing else is served.
+ */
+function unansweredGrants(input: RequestInfo | URL): Promise<Response> {
+  const url = String(input instanceof Request ? input.url : input);
+  if (url.includes("/api/media/grant")) return new Promise(() => {});
+  return Promise.resolve(Response.json(null, { status: 404 }));
+}
 
 afterEach(() => {
   vi.unstubAllGlobals();

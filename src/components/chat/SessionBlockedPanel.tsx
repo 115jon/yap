@@ -9,18 +9,33 @@ export default function SessionBlockedPanel({
   accountChanged,
   suspended,
   reloadable,
+  checkFailed = false,
   check,
 }: {
   session: AppSessionState;
   accountChanged: boolean;
   suspended: boolean;
   reloadable: boolean;
+  /** The server could not say whose account this is: offer a reload too. */
+  checkFailed?: boolean;
   check: () => Promise<void>;
 }) {
+  const reloadButton = (
+    <Button
+      // Remounted as Reload, so focus moves to it from the chat that went
+      // away.
+      key="reload"
+      autoFocus
+      variant={reloadable ? "secondary" : "default"}
+      onClick={() => window.location.reload()}
+    >
+      Reload
+    </Button>
+  );
   return (
     <EmptyState
       motif={session === "signed-out" ? "empty" : "mark"}
-      loading={session !== "signed-out" && !reloadable}
+      loading={session !== "signed-out" && !reloadable && !checkFailed}
       title={
         session === "storage-unavailable"
           ? "Session storage is unavailable"
@@ -30,31 +45,35 @@ export default function SessionBlockedPanel({
               ? "Signed in as someone else"
               : suspended
                 ? "Sign-in is unavailable"
-                : "Checking your session…"
+                : checkFailed
+                  ? "Yap couldn't check your session"
+                  : "Checking your session…"
       }
       description={
         session === "signed-out"
           ? "Sign in again to pick up where you left off."
           : suspended
             ? "Yap can't confirm your session right now. Reload to try again later."
-            : undefined
+            : checkFailed
+              ? "Try again, or reload the page."
+              : undefined
       }
       action={
         session === "signed-out" ? (
           <Button onClick={signInFromHere}>Sign in</Button>
+        ) : reloadable ? (
+          reloadButton
         ) : (
-          <Button
-            // Remounted as Reload, so focus moves to it from the chat that
-            // went away.
-            key={reloadable ? "reload" : "retry"}
-            autoFocus={reloadable}
-            variant="secondary"
-            onClick={() =>
-              reloadable ? window.location.reload() : void check()
-            }
-          >
-            {reloadable ? "Reload" : "Retry"}
-          </Button>
+          <>
+            <Button
+              key="retry"
+              variant="secondary"
+              onClick={() => void check()}
+            >
+              Retry
+            </Button>
+            {checkFailed ? reloadButton : null}
+          </>
         )
       }
     />

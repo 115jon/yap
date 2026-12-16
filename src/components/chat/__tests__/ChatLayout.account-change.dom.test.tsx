@@ -48,11 +48,18 @@ vi.mock("@/components/chat/SettingsHost", () => ({
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => Response.json(null, { status: 404 })),
-  );
+  vi.stubGlobal("fetch", vi.fn(unansweredGrants));
 });
+
+/**
+ * The server has not answered who a new account generation is (its media
+ * grant is still on the way); nothing else is served.
+ */
+function unansweredGrants(input: RequestInfo | URL): Promise<Response> {
+  const url = String(input instanceof Request ? input.url : input);
+  if (url.includes("/api/media/grant")) return new Promise(() => {});
+  return Promise.resolve(Response.json(null, { status: 404 }));
+}
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -259,4 +266,87 @@ it("refuses a named route's chat once the new account is identified as another u
     await screen.findByText("Signed in as someone else"),
   ).toBeInTheDocument();
   expectFirstAccountChatGone();
+});
+
+/** The server's media grant names the account behind the session. */
+function grantFor(userId: string) {
+  return Response.json({
+    userId,
+    key: "grant-key",
+    issuedAt: Date.now(),
+    expiresAt: Date.now() + 3_600_000,
+  });
+}
+
+function answerGrants(...answers: (() => Response)[]) {
+  const requests: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (!url.includes("/api/media/grant"))
+        return Response.json(null, { status: 404 });
+      requests.push(url);
+      return (
+        answers.shift() ?? (() => Response.json(null, { status: 503 }))
+      )();
+    }),
+  );
+  return requests;
+}
+
+it("asks the server who a new account generation is, and shows the chat again for the same user", async () => {
+  const { ChatLayout } = await signedInAs("user-a", "tok_a");
+  render(<ChatLayout userId="user-a" />);
+  const grants = answerGrants(() => grantFor("user-a"));
+
+  writeFromAnotherTab({ state: "signed-in", token: "tok_c" });
+
+  expect(
+    await screen.findByRole("list", { name: "Messages" }),
+  ).toBeInTheDocument();
+  expect(grants).toHaveLength(1);
+  expect(JSON.parse(localStorage.getItem("yap:auth")!)).toMatchObject({
+    token: "tok_c",
+    userId: "user-a",
+  });
+});
+
+it("refuses the chat when the server names another account for the new generation", async () => {
+  const { ChatLayout } = await signedInAs("user-a", "tok_a");
+  render(<ChatLayout userId="web" />);
+  answerGrants(() => grantFor("user-b"));
+
+  writeFromAnotherTab({ state: "signed-in", token: "tok_c" });
+
+  expect(
+    await screen.findByText("Signed in as someone else"),
+  ).toBeInTheDocument();
+  expectFirstAccountChatGone();
+});
+
+it("offers Reload when the server can't say who the new generation is, and Retry asks it again", async () => {
+  const { ChatLayout } = await signedInAs("user-a", "tok_a");
+  render(<ChatLayout userId="user-a" />);
+  const grants = answerGrants(
+    () => Response.json(null, { status: 503 }),
+    () => grantFor("user-a"),
+  );
+
+  writeFromAnotherTab({ state: "signed-in", token: "tok_c" });
+
+  const reload = await screen.findByRole("button", { name: "Reload" });
+  expect(document.activeElement).toBe(reload);
+  expect(screen.getByText("Yap couldn't check your session")).toBeVisible();
+  expectFirstAccountChatGone();
+
+  await act(async () => {
+    screen.getByRole("button", { name: "Retry" }).click();
+  });
+
+  expect(
+    await screen.findByRole("list", { name: "Messages" }),
+  ).toBeInTheDocument();
+  // A real request each time, not the failure backoff's cached answer.
+  expect(grants).toHaveLength(2);
 });

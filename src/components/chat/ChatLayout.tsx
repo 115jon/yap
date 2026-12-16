@@ -1,4 +1,5 @@
 import {
+  noteVerifiedAppSession,
   recheckAppSession,
   getAppSessionState,
   useAppSessionState,
@@ -20,6 +21,7 @@ import { ImageViewerModal } from "@/components/chat/ImageViewerModal";
 import { PendingDeletionGate } from "@/components/chat/PendingDeletionGate";
 import { SettingsHost } from "@/components/chat/SettingsHost";
 import { getStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
+import { ensureMediaGrant } from "@/lib/media-grant";
 import { useAuthExchangeStatus } from "@/lib/auth-code-exchange";
 import { useChatStore } from "@/stores/chat-store";
 import { Navigate, useNavigate } from "@tanstack/react-router";
@@ -147,6 +149,32 @@ function ChatSessionView({ userId }: { userId: string }) {
   const check = useCallback(async () => {
     if (await recheckAppSession()) setRestoring(false);
   }, []);
+  // A new generation is identified by asking the server who it is: a real
+  // grant request (the grant names the user), never a cached answer.
+  const unknown = !reloadable && verdict === "unknown";
+  const unknownEpoch = unknown && record ? epochOf(record) : null;
+  const [failedEpoch, setFailedEpoch] = useState<number | null>(null);
+  const identifyFailed = unknownEpoch !== null && failedEpoch === unknownEpoch;
+  /** Whether the server named the account of generation `epoch`. */
+  const identify = useCallback(async (epoch: number) => {
+    const token = getStoredKovaAuthSessionToken();
+    const grant = await ensureMediaGrant({ force: true, fresh: true });
+    if (grant && token) await noteVerifiedAppSession(token, grant.userId);
+    // Named now (as this account or another): the verdict follows the record.
+    const named = readAuthState();
+    return !named || epochOf(named) !== epoch || !!named.userId;
+  }, []);
+  useEffect(() => {
+    if (unknownEpoch === null) return;
+    void identify(unknownEpoch).then((named) => {
+      if (!named) setFailedEpoch(unknownEpoch);
+    });
+  }, [unknownEpoch, identify]);
+  const retry = useCallback(async () => {
+    if (unknownEpoch === null) return check();
+    setFailedEpoch(null);
+    if (!(await identify(unknownEpoch))) setFailedEpoch(unknownEpoch);
+  }, [check, identify, unknownEpoch]);
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const onHide = (event: PageTransitionEvent) => {
@@ -204,7 +232,8 @@ function ChatSessionView({ userId }: { userId: string }) {
               accountChanged={accountChanged}
               suspended={suspended}
               reloadable={reloadable}
-              check={check}
+              checkFailed={identifyFailed}
+              check={retry}
             />
           </Suspense>
         </section>
@@ -215,7 +244,9 @@ function ChatSessionView({ userId }: { userId: string }) {
           <PendingDeletionGate concealed={checking}>
             {/* Held while the account is checked: the same account keeps the
                 socket without a reconnect. */}
-            <ChatGateway authenticatedUserId={userId} hold={checking} />
+            {identifyFailed ? null : (
+              <ChatGateway authenticatedUserId={userId} hold={checking} />
+            )}
             {/* The app is inert while the cold-load screen covers it. */}
             <ConnectionOverlay>
               <ChatPageClient concealed={checking} />
