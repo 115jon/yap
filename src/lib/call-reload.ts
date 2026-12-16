@@ -52,6 +52,8 @@ let heldReload: (() => void) | null = null;
 export function holdReloadDuringCall(session: CallPhaseSource): void {
   if (tracked.has(session)) return;
   tracked.add(session);
+  // `??=` keeps the first copy: only a dev hot reload of this module makes a
+  // second one, whose functions the window then never sees.
   window.__yapCallHold ??= hold;
   window.__yapReloadRequest ??= requestReload;
   const sync = (phase: string) => {

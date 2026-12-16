@@ -443,6 +443,19 @@ describe("the overlay", () => {
     expect(document.activeElement).toBe(button);
     expect(alertEl().querySelector("p")!.id).toBe("yap-boot-text");
   });
+
+  it("keeps Tab in the dialog: the page under it is inert until it hides", () => {
+    const app = document.createElement("main");
+    document.body.appendChild(app);
+    start(null);
+    vi.advanceTimersByTime(15_000);
+    expect(alertEl().getAttribute("aria-modal")).toBe("true");
+    expect(app.inert).toBe(true);
+    expect(alertEl().inert).toBeFalsy();
+    markBooted();
+    expect(alertEl().hidden).toBe(true);
+    expect(app.inert).toBe(false);
+  });
 });
 
 describe("offline", () => {

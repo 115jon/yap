@@ -170,6 +170,24 @@ describe("a lazy surface whose chunk is gone", () => {
     expect(document.getElementById(BOOT_ALERT_ID)?.hidden).toBe(false);
   });
 
+  it("still shows the placeholder when recovery throws", async () => {
+    window.__yapRecover = vi.fn(() => {
+      throw new Error("recovery broke");
+    });
+    const Broken = lazy(missingChunk);
+    render(
+      <Suspense fallback={null}>
+        <p>chat</p>
+        <Broken />
+      </Suspense>,
+    );
+    expect(
+      await screen.findByRole("button", { name: "Reload to finish loading" }),
+    ).toBeTruthy();
+    expect(screen.getByText("chat")).toBeTruthy();
+    expect(window.__yapRecover).toHaveBeenCalledTimes(1);
+  });
+
   it("without the head script, only shows the placeholder", async () => {
     // A voice hold is set, but the recovery script never ran (a test page,
     // or the script was blocked): nothing reloads, nothing throws.
@@ -276,16 +294,64 @@ describe("lazy surfaces", () => {
     expect([...seen]).not.toContain("src/lib/call-reload.ts");
   });
 
+  /** Whether `text` reaches React's lazy by any route this test knows. */
+  function usesBareLazy(text: string): boolean {
+    const namedFromReact = [
+      ...text.matchAll(
+        /(?:import|export)\s+[^;]*?\{([^}]*)\}\s*from\s*["']react["']/g,
+      ),
+    ].some((match) => /(^|[\s,])lazy([\s,]|$)/.test(match[1] ?? ""));
+    return (
+      namedFromReact ||
+      // export * from "react" passes lazy on too.
+      /export\s*\*\s*from\s*["']react["']/.test(text) ||
+      // React.lazy, or lazy called on any namespace or object.
+      /\bReact\s*\.\s*lazy\b/.test(text) ||
+      /\.\s*lazy\s*\(/.test(text) ||
+      // const { lazy } = React (or any other object).
+      /\{[^{}]*\blazy\b[^{}]*\}\s*=[^=>]/.test(text)
+    );
+  }
+
+  it("catches every way to reach React's lazy", () => {
+    for (const text of [
+      'import { lazy } from "react";',
+      'import React, { Suspense, lazy as later } from "react";',
+      "const Panel = React.lazy(() => import('./Panel'));",
+      "const Panel = R.lazy(load);",
+      "const { Suspense, lazy } = React;",
+      'export { lazy } from "react";',
+      'export { lazy as reactLazy } from "react";',
+      'export * from "react";',
+    ]) {
+      expect(usesBareLazy(text), text).toBe(true);
+    }
+    for (const text of [
+      'import { lazy } from "@/lib/recoverable-lazy";',
+      "const lazyPanel = lazy(() => import('./Panel'));",
+      "if (a.lazyLoaded) run();",
+    ]) {
+      expect(usesBareLazy(text), text).toBe(false);
+    }
+  });
+
   it("all go through lib/recoverable-lazy, never React's lazy", () => {
-    const bare = sources("src").filter((file) => {
+    const dirs = [
+      "src",
+      ...readdirSync(path.join(root, "packages"), { withFileTypes: true })
+        .filter(
+          (entry) =>
+            entry.isDirectory() &&
+            existsSync(path.join(root, "packages", entry.name, "src")),
+        )
+        .map((entry) => `packages/${entry.name}/src`),
+    ];
+    expect(dirs.length).toBeGreaterThan(1);
+    const bare = dirs.flatMap(sources).filter((file) => {
       if (ALLOWED.has(file) || ALLOWED_DIRS.some((d) => file.startsWith(d))) {
         return false;
       }
-      const text = readFileSync(path.join(root, file), "utf8");
-      const fromReact = [
-        ...text.matchAll(/import\s+[^;]*?\{([^}]*)\}\s*from\s*["']react["']/g),
-      ].some((match) => /(^|[\s,])lazy([\s,]|$)/.test(match[1] ?? ""));
-      return fromReact || /\bReact\s*\.\s*lazy\b/.test(text);
+      return usesBareLazy(readFileSync(path.join(root, file), "utf8"));
     });
     expect(bare).toEqual([]);
   });

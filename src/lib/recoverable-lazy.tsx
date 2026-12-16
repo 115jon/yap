@@ -14,6 +14,14 @@
  * `__yapReloadRequest` from the voice code once loaded), never by import: this
  * module is in the entry chunk and the voice code is not (a test checks it).
  * Without the head script a failure only shows the button.
+ *
+ * Route components the router splits off load through the router's own lazy
+ * helper, not this one, and a failure there goes to the route's error page.
+ * A call runs only on /chat/$ and /room/$slug, whose route components have
+ * loaded by the time it is up, so a route chunk that fails to load cannot take
+ * down the page a call is on. The entry's toaster
+ * (components/DeferredToaster) also loads without this wrapper, to keep it out
+ * of the entry chunk.
  */
 import { lazy as reactLazy, type ComponentType } from "react";
 
@@ -50,7 +58,11 @@ function ReloadToFinish() {
 
 /** Hands the failure to the recovery script and stands in for the surface. */
 function failed<T>(): { default: T } {
-  if (typeof window !== "undefined") window.__yapRecover?.();
+  try {
+    if (typeof window !== "undefined") window.__yapRecover?.();
+  } catch {
+    // Recovery is best effort; the button still stands in for the surface.
+  }
   return { default: ReloadToFinish as unknown as T };
 }
 

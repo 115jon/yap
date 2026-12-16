@@ -90,7 +90,8 @@ export const RECOVERY_KEY = "yap:asset-recovery";
  * the message in the first child and the Reload button last; the script fills
  * in the text and wires the button. While loading it is a status; once only
  * the Reload button can help it is a modal alert dialog, named by its message,
- * with focus on the button. It sits above everything.
+ * with focus on the button, and the rest of the page is inert. It sits above
+ * everything, as a direct child of the body.
  */
 export const BOOT_ALERT_ID = "yap-boot";
 export const BOOT_ALERT_TEXT_ID = "yap-boot-text";
@@ -111,14 +112,17 @@ const SCRIPT =
   `!function(){var K="${RECOVERY_KEY}",W=window,D=document,timer=0,R=function(){location.reload()},` +
   // 1, 2, 4 and 8 s, then every 15 s.
   `wait=function(n){return n<4?1e3<<n:15e3},` +
+  // While the overlay is a modal dialog the page under it is inert, so Tab
+  // stays in the dialog.
+  `I=function(b,v){for(var c=D.body.children,i=c.length;i--;)c[i]!=b&&(c[i].inert=v)},` +
   `show=function(text,end){var b=D.getElementById("${BOOT_ALERT_ID}");` +
   `if(!b)return D.readyState=="loading"&&addEventListener("DOMContentLoaded",function(){W.__yapBooted||show(text,end)});` +
   `b.firstChild.textContent=text;b.lastChild.hidden=!end;b.setAttribute("role",end?"alertdialog":"status");` +
-  `end?b.setAttribute("aria-modal","true"):b.removeAttribute("aria-modal");b.hidden=!1;` +
+  `end?b.setAttribute("aria-modal","true"):b.removeAttribute("aria-modal");b.hidden=!1;I(b,!!end);` +
   // The Reload button starts a new budget; a call that came up meanwhile still
   // takes the reload and asks first.
   `b.lastChild.onclick=function(){try{sessionStorage.removeItem(K)}catch(e){}held()||R()};end&&b.lastChild.focus()},` +
-  `hide=function(){var b=D.getElementById("${BOOT_ALERT_ID}");b&&(b.hidden=!0)},` +
+  `hide=function(){var b=D.getElementById("${BOOT_ALERT_ID}");b&&!b.hidden&&(b.hidden=!0,I(b,!1))},` +
   // A call is up: it takes the reload and asks first.
   `held=function(){var h=W.__yapCallHold;if(h&&h(R))return hide(),1},` +
   // A script failed: hand it to a call, or reload within the budget.
@@ -156,7 +160,11 @@ export function bootWatchdogScript(): string {
  */
 export function hideBootAlert(): void {
   const alert = document.getElementById(BOOT_ALERT_ID);
-  if (alert) alert.hidden = true;
+  if (!alert || alert.hidden) return;
+  alert.hidden = true;
+  for (const child of document.body.children) {
+    if (child !== alert && child instanceof HTMLElement) child.inert = false;
+  }
 }
 
 /** How long the app must run without a failure to end the retry budget. */
