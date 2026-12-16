@@ -163,7 +163,23 @@ function followLegacySignOut(event: StorageEvent) {
   // account signed in is not about it.
   const sent = Number(event.newValue);
   if (record?.at && Number.isFinite(sent) && sent < record.at) return;
-  void signOutAccount(record);
+  void followOlderBuildSignOut(record);
+}
+
+/**
+ * Signs out after an older build's broadcast, then replaces it with this
+ * build's own: answered, it is not followed again by a tab that starts later.
+ */
+async function followOlderBuildSignOut(record: AuthState | null) {
+  if (!(await signOutAccount(record))) return;
+  try {
+    const stored = localStorage.getItem(LEGACY_LOGOUT_BROADCAST_KEY);
+    if (stored && !stored.endsWith(BROADCAST_TAG))
+      localStorage.setItem(
+        LEGACY_LOGOUT_BROADCAST_KEY,
+        `${Date.now()}${BROADCAST_TAG}`,
+      );
+  } catch {}
 }
 
 /**
@@ -171,19 +187,21 @@ function followLegacySignOut(event: StorageEvent) {
  * renewed expiry, a verified user) may land first: it tries again, a few
  * times, while the same account is still signed in.
  */
-async function signOutAccount(record: AuthState | null) {
-  if (record?.state !== "signed-in") return;
+async function signOutAccount(record: AuthState | null): Promise<boolean> {
+  if (record?.state !== "signed-in") return false;
   const epoch = epochOf(record);
   let current: AuthState | null = record;
   for (let tries = 0; tries < 3; tries++) {
-    if (current?.state !== "signed-in" || epochOf(current) !== epoch) return;
+    if (current?.state !== "signed-in" || epochOf(current) !== epoch)
+      return false;
     const result = await transition(current.rev, {
       state: "signed-out",
       cause: "signed-out",
     });
-    if (result.ok) return;
+    if (result.ok) return true;
     current = result.current;
   }
+  return false;
 }
 
 /**
@@ -242,7 +260,7 @@ export function initializeDesktopAuth() {
   const record = readAuthState();
   const token = record ? null : legacyToken();
   // The sign-out's write reconciles the slots as it lands.
-  if (signedOutByOlderBuild(record)) void signOutAccount(record);
+  if (signedOutByOlderBuild(record)) void followOlderBuildSignOut(record);
   else if (token)
     void transition(
       0,

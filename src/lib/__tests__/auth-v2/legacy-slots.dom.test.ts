@@ -275,6 +275,33 @@ it("signs out as it starts, without a mint, when an older build signed out while
   expect(localStorage.getItem(slot)).toBeNull();
 });
 
+it("answers an older build's sign-out broadcast with its own once it follows it", async () => {
+  const { harness, first, old } = await withOldBuildTab();
+
+  harness.run("third", () => {
+    old.desktop.markAuthLogoutIntent();
+    old.desktop.clearDesktopAuthSession();
+  });
+  harness.deliverStorage("first");
+  await vi.waitFor(() =>
+    expect(localStorage.getItem(broadcastKey)).toMatch(/:auth-record$/),
+  );
+  expect(readAuthRecord()).toMatchObject({ state: "signed-out" });
+
+  // A tab of this build that starts later finds nothing to follow, and
+  // leaves the next sign-in alone.
+  await harness.run("first", () =>
+    first.desktop.acceptExplicitSignIn(secondToken, "user-second"),
+  );
+  const next = await loadAuthTab(harness, "second");
+  harness.run("second", () => next.desktop.initializeDesktopAuth());
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(readAuthRecord()).toMatchObject({
+    state: "signed-in",
+    token: secondToken,
+  });
+});
+
 it("still signs this build's tab out when a renewed expiry lands first as it follows an older build's sign-out", async () => {
   const { harness, old, mints } = await withOldBuildTab();
   const second = await loadAuthTab(harness, "second");
