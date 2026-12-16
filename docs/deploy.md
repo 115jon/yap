@@ -172,12 +172,11 @@ Previews are public by default.
 
 - **Secrets.** Previews do not inherit production secrets. Until they are set,
   realtime admission, calls, TURN and GIF search fail in Previews, while pages
-  and plain API reads still work. To set one for all new Previews:
-  `pnpm exec wrangler preview base-config secret put <NAME>`. For an existing
-  Preview: `pnpm exec wrangler preview secret put <NAME> --name main`. The names
-  are listed at the top of `wrangler.toml`.
+  and plain API reads still work. Preview secrets are set separately from
+  production; the commands are in the private ops notes. The names are listed at
+  the top of `wrangler.toml`.
 - **Egress proxy.** TikTok lookups (`/api/tiktok-video`, link embeds) go
-  through the house egress proxy, `https://egress.115jon.com`, when the Worker
+  through the egress proxy (URL in configuration), when the Worker
   has `EGRESS_PROXY_SECRET`. Production has it; Previews do not, so a Preview
   fetches TikTok and tikwm directly, and age-gated posts do not get a playable
   video there. See [Egress proxy](#egress-proxy).
@@ -227,7 +226,7 @@ check fails.
 
 | Kind     | Name                    | Purpose                                                                                                                                   |
 | -------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| Secret   | `CLOUDFLARE_API_TOKEN`  | Workers Scripts, D1, KV, R2 and Queues edit; Account Settings, User Details and Memberships read.                                         |
+| Secret   | `CLOUDFLARE_API_TOKEN`  | Scoped to the deploy steps; scopes are in the private ops notes.                                                                          |
 | Variable | `CLOUDFLARE_ACCOUNT_ID` | The Cloudflare account.                                                                                                                   |
 | Variable | `WEB_DEPLOY_ENABLED`    | Kill switch. `true` enables production steps.                                                                                             |
 | Variable | `WEB_PRODUCTION_URL`    | Optional. Production base URL for the smoke test. Without it, the workflow uses `DEFAULT_PUBLIC_WEB_URL` from `src/lib/site-defaults.ts`. |
@@ -239,12 +238,12 @@ The token is passed only to the steps that call Cloudflare.
 From Cloudflare's shared IP ranges tikwm answers `Free Api Limit` for every
 caller and TikTok's player API sometimes answers 404, so an age-gated TikTok
 resolves to no video. `src/lib/egress-proxy.ts` sends those requests through a
-signed proxy on a US server instead.
+signed egress proxy instead.
 
 | Name                  | Kind   | Notes                                               |
 | --------------------- | ------ | --------------------------------------------------- |
 | `EGRESS_PROXY_SECRET` | Secret | HMAC key. Set in production. Unset: proxy disabled. |
-| `EGRESS_PROXY_URL`    | Var    | Optional. Defaults to `https://egress.115jon.com`.  |
+| `EGRESS_PROXY_URL`    | Var    | Optional. The default is set in the code's config.  |
 
 - Each call is `POST /fetch` (or `/resolve` for short links) with a JSON body
   and `X-Egress-Timestamp` / `X-Egress-Signature` headers
@@ -260,8 +259,8 @@ signed proxy on a US server instead.
   answers count as soft failures; 400, 401, 403 and 413 are logged once as
   `The egress proxy refused a request` and pause the proxy for ten minutes.
   Direct and proxy requests have separate circuits (`<provider>@egress`).
-- To rotate the key, change it on the proxy and run
-  `pnpm exec wrangler secret put EGRESS_PROXY_SECRET` together.
+- To rotate the key, rotate it on both sides together; the steps are in the
+  private ops notes.
 
 ## Site admin
 
