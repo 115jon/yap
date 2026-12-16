@@ -4,7 +4,12 @@ import {
   useAppSessionState,
   useAppSuspended,
 } from "@/lib/app-session-recovery";
-import { readAuthState, subscribeAuthState } from "@/lib/auth-state";
+import {
+  epochOf,
+  readAuthState,
+  subscribeAuthState,
+  type AuthState,
+} from "@/lib/auth-state";
 import CommandMenu from "@/components/CommandMenu";
 import { Button } from "@/components/ui/button";
 import { ChatGateway } from "@/components/chat/ChatGateway";
@@ -76,21 +81,71 @@ export function ChatLayout({ userId }: { userId: string }) {
   return <ChatSessionView userId={userId} />;
 }
 
+/** The account this view has shown, as far as the auth record has named it. */
+type ShownAccount = { epoch?: number; userId?: string; changed?: boolean };
+type AccountVerdict = "same" | "changed" | "unknown";
+
+/**
+ * Whether the record still holds the account this view showed, and what the
+ * view now knows of it. A route that named its user compares against that
+ * id. A "web" route (the document request carried no credentials, so the
+ * browser's record decides) compares against the first signed-in record it
+ * showed, learning the user id once that account is verified. A new account
+ * generation with no user id yet is "unknown" until it is identified. Once
+ * found to be another account, the view stays "changed" until a reload.
+ */
+function shownAccountVerdict(
+  shown: ShownAccount,
+  userId: string,
+  record: AuthState | null,
+): [ShownAccount, AccountVerdict] {
+  if (shown.changed) return [shown, "changed"];
+  if (record?.state !== "signed-in") return [shown, "same"];
+  const changed: [ShownAccount, AccountVerdict] = [
+    { ...shown, changed: true },
+    "changed",
+  ];
+  if (userId !== "web")
+    return record.userId && record.userId !== userId
+      ? changed
+      : [shown, "same"];
+  const epoch = epochOf(record);
+  if (shown.epoch === undefined)
+    return [{ epoch, userId: record.userId }, "same"];
+  if (epoch === shown.epoch)
+    return [
+      shown.userId || !record.userId
+        ? shown
+        : { ...shown, userId: record.userId },
+      "same",
+    ];
+  if (!record.userId) return [shown, "unknown"];
+  return record.userId === shown.userId
+    ? [{ ...shown, epoch }, "same"]
+    : changed;
+}
+
 function ChatSessionView({ userId }: { userId: string }) {
   const cachedChat = useRef<HTMLDivElement>(null);
+  // Kept for this mount only: a back/forward cache restore keeps it too.
+  const [shownAccount, setShownAccount] = useState<ShownAccount>({});
   const [restoring, setRestoring] = useState(false);
   const session = useAppSessionState();
-  const recordUserId = useSyncExternalStore(
+  const record = useSyncExternalStore(
     subscribeAuthState,
-    () => readAuthState()?.userId,
-    () => undefined,
+    readAuthState,
+    () => null,
   );
-  const accountChanged =
-    !!recordUserId && userId !== "web" && userId !== recordUserId;
+  const [shown, verdict] = shownAccountVerdict(shownAccount, userId, record);
+  if (shown !== shownAccount) setShownAccount(shown);
+  const accountChanged = verdict === "changed";
   const suspended = useAppSuspended();
   const reloadable =
     session === "storage-unavailable" || accountChanged || suspended;
-  const blocked = restoring || reloadable;
+  // While the record's account is another or not yet known, the chat and the
+  // dialogs it renders into the body go.
+  const concealed = reloadable || verdict === "unknown";
+  const blocked = restoring || concealed;
   const check = useCallback(async () => {
     if (await recheckAppSession()) setRestoring(false);
   }, []);
@@ -151,9 +206,7 @@ function ChatSessionView({ userId }: { userId: string }) {
           </Suspense>
         </section>
       ) : null}
-      {/* Only a reload leaves this verdict: the chat goes, and with it the
-          dialogs it renders into the body. */}
-      {reloadable ? null : (
+      {concealed ? null : (
         <div ref={cachedChat} hidden={blocked} inert={blocked}>
           {/* An account waiting for deletion gets the restore screen instead. */}
           <PendingDeletionGate>

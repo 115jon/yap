@@ -115,3 +115,108 @@ it("keeps it concealed when the page comes back from the back/forward cache", as
 
   expectFirstAccountChatGone();
 });
+
+/**
+ * Another tab's write to the record, as this tab hears it. A new account
+ * generation unless `sameAccount`.
+ */
+function writeFromAnotherTab(
+  next: { state: "signed-in" | "signed-out"; token?: string; userId?: string },
+  sameAccount = false,
+) {
+  const current = JSON.parse(localStorage.getItem("yap:auth")!) as {
+    rev: number;
+    epoch?: number;
+  };
+  const rev = current.rev + 1;
+  const newValue = JSON.stringify({
+    ...next,
+    rev,
+    nonce: crypto.randomUUID(),
+    epoch: sameAccount ? (current.epoch ?? current.rev) : rev,
+  });
+  act(() => {
+    localStorage.setItem("yap:auth", newValue);
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: "yap:auth",
+        newValue,
+        storageArea: localStorage,
+      }),
+    );
+  });
+}
+
+// "web": the document request carried no credentials, so the route names no
+// user and the view compares against the account it first showed.
+
+it("keeps a web view's chat from another account that signs in in another tab", async () => {
+  const { ChatLayout } = await signedInAs("user-a", "tok_a");
+  render(<ChatLayout userId="web" />);
+  expect(screen.getByRole("list", { name: "Messages" })).toBeInTheDocument();
+
+  writeFromAnotherTab({ state: "signed-in", token: "tok_b", userId: "user-b" });
+
+  expect(
+    await screen.findByText("Signed in as someone else"),
+  ).toBeInTheDocument();
+  expectFirstAccountChatGone();
+});
+
+it("keeps a web view's chat from another account when it returns from the back/forward cache", async () => {
+  const { ChatLayout } = await signedInAs("user-a", "tok_a");
+  render(<ChatLayout userId="web" />);
+  expect(screen.getByRole("list", { name: "Messages" })).toBeInTheDocument();
+
+  act(() => {
+    window.dispatchEvent(
+      new PageTransitionEvent("pagehide", { persisted: true }),
+    );
+  });
+  writeFromAnotherTab({ state: "signed-in", token: "tok_b", userId: "user-b" });
+  act(() => {
+    window.dispatchEvent(
+      new PageTransitionEvent("pageshow", { persisted: true }),
+    );
+  });
+
+  expect(
+    await screen.findByText("Signed in as someone else"),
+  ).toBeInTheDocument();
+  expectFirstAccountChatGone();
+});
+
+it("remembers a web view's account across a sign-out, and refuses the next account", async () => {
+  const { ChatLayout } = await signedInAs("user-a", "tok_a");
+  render(<ChatLayout userId="web" />);
+
+  writeFromAnotherTab({ state: "signed-out" });
+  expect(screen.queryByText("Signed in as someone else")).toBeNull();
+
+  writeFromAnotherTab({ state: "signed-in", token: "tok_b", userId: "user-b" });
+
+  expect(
+    await screen.findByText("Signed in as someone else"),
+  ).toBeInTheDocument();
+  expectFirstAccountChatGone();
+});
+
+it("holds a web view's chat while a new account is unidentified, and shows it again once it is the same user", async () => {
+  const { ChatLayout } = await signedInAs("user-a", "tok_a");
+  render(<ChatLayout userId="web" />);
+
+  writeFromAnotherTab({ state: "signed-in", token: "tok_c" });
+
+  expect(await screen.findByText("Checking your session…")).toBeInTheDocument();
+  expectFirstAccountChatGone();
+
+  writeFromAnotherTab(
+    { state: "signed-in", token: "tok_c", userId: "user-a" },
+    true,
+  );
+
+  expect(
+    await screen.findByRole("list", { name: "Messages" }),
+  ).toBeInTheDocument();
+  expect(screen.queryByText("Signed in as someone else")).toBeNull();
+});
