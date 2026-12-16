@@ -22,7 +22,7 @@
  * writeIndex), so the unit test (src/lib/carry-assets.test.ts) runs them on
  * one in memory.
  */
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 
 const INDEX_VERSION = 1;
@@ -292,6 +292,26 @@ async function eachLimited(items, limit, task) {
 const message = (reason) =>
   reason instanceof Error ? reason.message : String(reason);
 
+/**
+ * Earlier builds' files from the store the deploy kept in the Actions cache
+ * before this one (the same index format, files under `assets/`): the files
+ * its index lists that are on disk. A missing folder or index is none.
+ *
+ * @param {string} dir
+ * @returns {{ files: Record<string, StoredFile>, problem: string | null }}
+ */
+function readEarlier(dir) {
+  const file = path.join(dir, "index.json");
+  if (!existsSync(file)) return { files: {}, problem: null };
+  const { index, problem } = parseIndex(readFileSync(file, "utf8"));
+  /** @type {Record<string, StoredFile>} */
+  const files = {};
+  for (const [name, entry] of Object.entries(index.files)) {
+    if (existsSync(path.join(dir, "assets", name))) files[name] = entry;
+  }
+  return { files, problem };
+}
+
 /** @param {StoreIndex} index */
 const serialize = (index) => `${JSON.stringify(index, null, 2)}\n`;
 
@@ -305,6 +325,13 @@ const serialize = (index) => `${JSON.stringify(index, null, 2)}\n`;
  * so far, so a run that is cut short (the deploy step's time limit) leaves an
  * index the next run continues from instead of uploading everything again.
  *
+ * `earlierDir`, for the move from the Actions cache: the cached store of the
+ * builds before this store existed. Its files the store lacks are uploaded
+ * with their own history (first and last build, and when), so the first
+ * deploys keep carrying the builds before them. Its builds are not counted:
+ * those files stay as long as they were last part of a build less than
+ * `keepDays` days ago.
+ *
  * @param {{
  *   distDir: string,
  *   store: CarryStore,
@@ -314,6 +341,7 @@ const serialize = (index) => `${JSON.stringify(index, null, 2)}\n`;
  *   keepDays?: number,
  *   concurrency?: number,
  *   checkpointEvery?: number,
+ *   earlierDir?: string,
  * }} options
  */
 export async function syncCarriedAssets({
@@ -325,6 +353,7 @@ export async function syncCarriedAssets({
   keepDays = DEFAULT_KEEP_DAYS,
   concurrency = DEFAULT_CONCURRENCY,
   checkpointEvery = DEFAULT_CHECKPOINT_EVERY,
+  earlierDir,
 }) {
   const assetsDir = path.join(distDir, "assets");
   const warnings = [];
@@ -332,14 +361,42 @@ export async function syncCarriedAssets({
   if (problem) warnings.push(`Ignoring the carried asset index: ${problem}.`);
 
   const current = listCarriable(assetsDir);
-  const { next, upload, prune } = planCarry({
-    index,
+  const earlier = earlierDir
+    ? readEarlier(earlierDir)
+    : { files: {}, problem: null };
+  if (earlier.problem) {
+    warnings.push(`Ignoring the earlier builds' index: ${earlier.problem}.`);
+  }
+  const currentSet = new Set(current);
+  /** @type {StoreIndex} */
+  const known = { ...index, files: { ...index.files } };
+  /** @type {Set<string>} */
+  const ingest = new Set();
+  for (const [name, entry] of Object.entries(earlier.files)) {
+    if (index.files[name] || currentSet.has(name)) continue;
+    known.files[name] = entry;
+    ingest.add(name);
+  }
+  const plan = planCarry({
+    index: known,
     current,
     buildId,
     now,
     keepBuilds,
     keepDays,
   });
+  const next = plan.next;
+  // An earlier file past the retention is simply not taken; it was never here.
+  const prune = plan.prune.filter((name) => !ingest.has(name));
+  const upload = [
+    ...plan.upload.map((name) => ({ name, file: path.join(assetsDir, name) })),
+    ...[...ingest]
+      .filter((name) => next.files[name])
+      .map((name) => ({
+        name,
+        file: path.join(/** @type {string} */ (earlierDir), "assets", name),
+      })),
+  ];
 
   /** @type {StoreIndex} */
   const progress = {
@@ -349,9 +406,9 @@ export async function syncCarriedAssets({
   };
   let sinceCheckpoint = 0;
   let checkpoint = Promise.resolve();
-  const failedUploads = await eachLimited(upload, concurrency, async (name) => {
-    await store.put(name, path.join(assetsDir, name));
-    progress.files[name] = next.files[name];
+  const failedUploads = await eachLimited(upload, concurrency, async (item) => {
+    await store.put(item.name, item.file);
+    progress.files[item.name] = next.files[item.name];
     if (++sinceCheckpoint < checkpointEvery) return;
     sinceCheckpoint = 0;
     const text = serialize(progress);
@@ -363,8 +420,8 @@ export async function syncCarriedAssets({
   });
   await checkpoint;
   for (const { item, reason } of failedUploads) {
-    delete next.files[item];
-    warnings.push(`Could not store ${item}: ${message(reason)}`);
+    delete next.files[item.name];
+    warnings.push(`Could not store ${item.name}: ${message(reason)}`);
   }
   // The index goes first: if writing it fails nothing is deleted, and the
   // index already stored still lists every object for the next run to prune.

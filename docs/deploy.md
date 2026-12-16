@@ -51,23 +51,6 @@ other stage gets a bucket of its own named from the stage, so no stage but
 `prod` can reach production's. Keys mirror the site's paths: `assets/<name>`
 and the index `index.json`.
 
-### Creating the buckets
-
-The stack does not manage production or the shared preview yet, so their two
-buckets are created by hand, once, before the first deploy that binds them
-(a deploy whose binding names a missing bucket fails). Use the names of
-`PROD_CARRIED_ASSETS_BUCKET` and `PREVIEW_CARRIED_ASSETS_BUCKET` in
-`infra/stages.ts`:
-
-```sh
-pnpm exec wrangler r2 bucket create <PROD_CARRIED_ASSETS_BUCKET>
-pnpm exec wrangler r2 bucket create <PREVIEW_CARRIED_ASSETS_BUCKET>
-```
-
-Leave both private: no public access (no `r2.dev` URL) and no custom domain.
-Only the Worker binding and the deploy step read or write them. Other stages
-get their buckets from the stack.
-
 `scripts/store-carried-assets.mjs` (logic in `scripts/lib/carry-assets.mjs`)
 runs just before the production deploy, with the generated production config
 (`dist/server/wrangler.json`), and:
@@ -101,6 +84,37 @@ document head (`src/lib/boot-watchdog.ts`) reloads on a failed chunk load to
 pick up the rolled-back build, but never by itself during a voice call.
 Runs that stop before production (the kill switch is off, or the commit is no
 longer the tip of `main`) do not register their build.
+
+### Creating the buckets
+
+The stack does not manage production or the shared preview yet, so their two
+buckets are created by hand, once, before the first deploy that binds them
+(a deploy whose binding names a missing bucket fails). Use the names of
+`PROD_CARRIED_ASSETS_BUCKET` and `PREVIEW_CARRIED_ASSETS_BUCKET` in
+`infra/stages.ts`:
+
+```sh
+pnpm exec wrangler r2 bucket create <PROD_CARRIED_ASSETS_BUCKET>
+pnpm exec wrangler r2 bucket create <PREVIEW_CARRIED_ASSETS_BUCKET>
+```
+
+Leave both private: no public access (no `r2.dev` URL) and no custom domain.
+Only the Worker binding and the deploy step read or write them. Other stages
+get their buckets from the stack.
+
+### Moving off the Actions cache
+
+Before this store, earlier builds' files were carried in the Actions cache. So
+that the first deploys with the store still carry the builds before it, the
+workflow restores the last cached store (read only; nothing saves it any more)
+and the store step takes its files the store lacks (`--earlier .asset-carry`),
+each with its own history. Their builds are not counted among the 5, so those
+files stay while they were last part of a build less than 7 days ago.
+
+Follow-up: once the store's `index.json` lists 5 builds, remove the "Restore
+earlier builds' assets from the cache" step and `--earlier` from
+`deploy-web.yml`, and the `earlierDir` option from
+`scripts/lib/carry-assets.mjs`.
 
 ## Kill switch
 

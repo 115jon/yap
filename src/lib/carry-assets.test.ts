@@ -458,3 +458,124 @@ describe("the deploy step", () => {
     expect(step).toMatch(/^\s+continue-on-error: true$/m);
   });
 });
+
+describe("moving off the Actions cache", () => {
+  /** The old cache store: index.json and assets/, as the old merge kept it. */
+  function earlierStore(
+    files: Record<string, { text: string; lastSeen: number; onDisk?: boolean }>,
+  ) {
+    const dir = path.join(work, ".asset-carry");
+    mkdirSync(path.join(dir, "assets"), { recursive: true });
+    const index = {
+      version: 1,
+      builds: [{ id: "old-run-1", at: new Date(T0 - DAY).toISOString() }],
+      files: Object.fromEntries(
+        Object.entries(files).map(([name, file]) => {
+          if (file.onDisk !== false) {
+            writeFileSync(path.join(dir, "assets", name), file.text);
+          }
+          const seen = new Date(file.lastSeen).toISOString();
+          return [
+            name,
+            {
+              firstSeen: seen,
+              build: "old-run-1",
+              lastSeen: seen,
+              lastBuild: "old-run-1",
+            },
+          ];
+        }),
+      ),
+    };
+    writeFileSync(path.join(dir, "index.json"), JSON.stringify(index));
+    return dir;
+  }
+
+  it("stores the cached builds' files the store lacks, with their history", async () => {
+    const earlierDir = earlierStore({
+      "prev-PPPPPPPP.js": { text: "prev", lastSeen: T0 - DAY },
+      "shared-SSSSSSSS.js": { text: "old copy", lastSeen: T0 - DAY },
+      "stale-TTTTTTTT.js": { text: "stale", lastSeen: T0 - 10 * DAY },
+      "gone-GGGGGGGG.js": { text: "", lastSeen: T0 - DAY, onDisk: false },
+    });
+    build({ "shared-SSSSSSSS.js": "build copy", "new-NNNNNNNN.js": "new" });
+    const store = memoryStore();
+    const result = await syncCarriedAssets({
+      distDir: dist,
+      store,
+      buildId: "abc123",
+      now: new Date(T0),
+      earlierDir,
+    });
+
+    expect(stored(store)).toEqual([
+      "new-NNNNNNNN.js",
+      "prev-PPPPPPPP.js",
+      "shared-SSSSSSSS.js",
+    ]);
+    // A file the build has comes from the build.
+    expect(store.objects.get("shared-SSSSSSSS.js")).toBe("build copy");
+    expect(result.uploaded).toBe(3);
+    const { index } = parseIndex(store.index);
+    expect(index.files["prev-PPPPPPPP.js"]).toMatchObject({
+      build: "old-run-1",
+      lastBuild: "old-run-1",
+      lastSeen: new Date(T0 - DAY).toISOString(),
+    });
+    // The cache's builds do not count among the kept builds.
+    expect(index.builds.map((b) => b.id)).toEqual(["abc123"]);
+    expect(store.calls.delete).toEqual([]);
+
+    // Taken once: the next run finds them in the store.
+    store.calls.put.length = 0;
+    await syncCarriedAssets({
+      distDir: dist,
+      store,
+      buildId: "def456",
+      now: new Date(T0 + DAY),
+      earlierDir,
+    });
+    expect(store.calls.put).toEqual([]);
+
+    // And they go once they are past the retention.
+    await syncCarriedAssets({
+      distDir: dist,
+      store,
+      buildId: "ghi789",
+      now: new Date(T0 + 7 * DAY),
+      earlierDir,
+    });
+    expect(stored(store)).not.toContain("prev-PPPPPPPP.js");
+    expect(store.calls.put).toEqual([]);
+  });
+
+  it("goes on without a cached store", async () => {
+    build({ "a-AAAAAAAA.js": "a" });
+    const store = memoryStore();
+    const result = await syncCarriedAssets({
+      distDir: dist,
+      store,
+      buildId: "abc123",
+      now: new Date(T0),
+      earlierDir: path.join(work, "missing"),
+    });
+    expect(result.uploaded).toBe(1);
+    expect(result.warnings).toEqual([]);
+  });
+
+  it("is wired into the deploy until the store has its own 5 builds", () => {
+    const step = storeStep();
+    expect(step).toContain("--earlier .asset-carry");
+    const workflow = readFileSync(
+      new URL("../../.github/workflows/deploy-web.yml", import.meta.url),
+      "utf8",
+    );
+    expect(workflow.indexOf("uses: actions/cache/restore@")).toBeGreaterThan(
+      -1,
+    );
+    expect(workflow.indexOf("uses: actions/cache/restore@")).toBeLessThan(
+      workflow.indexOf("- name: Store this build's assets for later deploys"),
+    );
+    expect(workflow).not.toMatch(/uses: actions\/cache@/);
+  });
+});
