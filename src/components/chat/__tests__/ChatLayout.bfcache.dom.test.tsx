@@ -112,7 +112,7 @@ it("B2 asks the mint on a bfcache restore after expiry, and a refusal shows sign
   expect(
     await screen.findByRole("button", { name: "Sign in" }),
   ).toBeInTheDocument();
-  expect(chat.hidden).toBe(true);
+  expect(chat.isConnected).toBe(false);
   expect(state.readAuthState()).toMatchObject({
     state: "signed-out",
     cause: "expired",
@@ -132,7 +132,7 @@ it("B2 keeps the cached chat covered while the mint is unreachable after expiry"
     await screen.findByRole("button", { name: "Retry" }),
   ).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
-  expect(chat.hidden).toBe(true);
+  expect(chat.isConnected).toBe(false);
   expect(state.readAuthState()).toMatchObject({
     state: "signed-in",
     token: "tok_live",
@@ -147,9 +147,9 @@ it("B2 reveals the cached chat once the mint renews the session after expiry", a
       userId: "user-1",
       expiresAt: "2099-01-01T00:00:00.000Z",
     });
-  const { chat, state } = await restoreAfterExpiry();
+  const { state } = await restoreAfterExpiry();
 
-  await waitFor(() => expect(chat.hidden).toBe(false));
+  expect(await screen.findByTestId("chat")).toBeVisible();
   expect(state.readAuthState()).toMatchObject({
     state: "signed-in",
     token: "tok_renewed",
@@ -165,7 +165,7 @@ it("says sign-in is unavailable when the account service turns the app away, and
 
   expect(await screen.findByText("Sign-in is unavailable")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Reload" })).toBeInTheDocument();
-  expect(chat.hidden).toBe(true);
+  expect(chat.isConnected).toBe(false);
   // Past the recovery cooldown, a check still sends nothing.
   vi.setSystemTime(Date.now() + 60_000);
   const recovery = await import("@/lib/app-session-recovery");
@@ -186,7 +186,7 @@ it("treats a 403 without the suspension answer as an unconfirmed session and ask
     await screen.findByRole("button", { name: "Retry" }),
   ).toBeInTheDocument();
   expect(screen.queryByText("Sign-in is unavailable")).toBeNull();
-  expect(chat.hidden).toBe(true);
+  expect(chat.isConnected).toBe(false);
   // Past the recovery cooldown, a check asks the mint again.
   vi.setSystemTime(Date.now() + 60_000);
   const recovery = await import("@/lib/app-session-recovery");
