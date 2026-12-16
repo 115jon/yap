@@ -4,7 +4,7 @@ import {
   useAppSessionState,
   useAppSuspended,
 } from "@/lib/app-session-recovery";
-import { readAuthState } from "@/lib/auth-state";
+import { readAuthState, subscribeAuthState } from "@/lib/auth-state";
 import CommandMenu from "@/components/CommandMenu";
 import { Button } from "@/components/ui/button";
 import { ChatGateway } from "@/components/chat/ChatGateway";
@@ -24,6 +24,7 @@ import {
   useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 
 // The rare blocked screen stays off the boot path; it is fetched once the
@@ -75,6 +76,17 @@ function ChatSessionView({ userId }: { userId: string }) {
   const cachedChat = useRef<HTMLDivElement>(null);
   const [restoring, setRestoring] = useState(false);
   const session = useAppSessionState();
+  const recordUserId = useSyncExternalStore(
+    subscribeAuthState,
+    () => readAuthState()?.userId,
+    () => undefined,
+  );
+  const accountChanged =
+    !!recordUserId && userId !== "web" && userId !== recordUserId;
+  const suspended = useAppSuspended();
+  const reloadable =
+    session === "storage-unavailable" || accountChanged || suspended;
+  const blocked = restoring || reloadable;
   const check = useCallback(async () => {
     if (await recheckAppSession()) setRestoring(false);
   }, []);
@@ -92,7 +104,9 @@ function ChatSessionView({ userId }: { userId: string }) {
         (!record.expiresAt || record.expiresAt > Date.now()) &&
         getAppSessionState() === "active"
       ) {
-        if (cachedChat.current) cachedChat.current.hidden = false;
+        // A blocked verdict keeps the chat inert: never show it from here.
+        if (cachedChat.current && !cachedChat.current.hasAttribute("inert"))
+          cachedChat.current.hidden = false;
         return;
       }
       setRestoring(true);
@@ -109,20 +123,12 @@ function ChatSessionView({ userId }: { userId: string }) {
     };
   }, [check]);
   useEffect(() => {
-    if (!restoring && cachedChat.current) cachedChat.current.hidden = false;
-  }, [restoring]);
+    if (!blocked && cachedChat.current) cachedChat.current.hidden = false;
+  }, [blocked]);
   useEffect(() => {
     void loadBlockedPanel().catch(() => {});
   }, []);
 
-  const accountChanged =
-    !!readAuthState()?.userId &&
-    userId !== "web" &&
-    userId !== readAuthState()?.userId;
-  const suspended = useAppSuspended();
-  const reloadable =
-    session === "storage-unavailable" || accountChanged || suspended;
-  const blocked = restoring || reloadable;
   return (
     <>
       {blocked ? (
