@@ -18,6 +18,7 @@ import {
   useReducer,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { useShallow } from "zustand/shallow";
 
@@ -178,7 +179,8 @@ export function useChatPageLogic() {
   const navigate = useNavigate();
   const {
     bootstrapChat,
-    getVerifiedBootstrapSession,
+    peekVerifiedBootstrapSession,
+    subscribeVerifiedBootstrap,
     reverifyThemeSession,
     loadChannels,
     loadMembers,
@@ -324,6 +326,14 @@ export function useChatPageLogic() {
     if (previous && authToken && previous !== authToken && themeUserId)
       void reverifyThemeSession(themeUserId);
   }, [authToken, reverifyThemeSession, themeUserId]);
+
+  // Whether chat bootstrap has verified this profile's session. Read through
+  // a subscription, so render never touches the store's proof handling.
+  const shouldSyncTheme = useSyncExternalStore(
+    subscribeVerifiedBootstrap,
+    () => !!themeUserId && !!peekVerifiedBootstrapSession(themeUserId),
+    () => false,
+  );
 
   useEffect(() => {
     resetReadStateTracking(user?.id ?? chatUser?.id ?? null);
@@ -743,8 +753,7 @@ export function useChatPageLogic() {
     onVoiceJoin,
     onVoiceLeave,
     isDmMode,
-    shouldSyncTheme:
-      !!themeUserId && !!getVerifiedBootstrapSession(themeUserId),
+    shouldSyncTheme,
     setProfileUser,
   };
 }

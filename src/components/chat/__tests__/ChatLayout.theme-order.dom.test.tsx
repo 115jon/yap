@@ -15,12 +15,21 @@ import {
   setDesktopAuthSession,
 } from "@/lib/desktop-auth";
 import { useChatStore } from "@/stores/chat-store";
+import { resetThemeWriteQueueForTests } from "@/stores/theme-write-queue";
 import { useAppearanceTheme } from "../useAppearanceTheme";
 
-const { setTheme } = vi.hoisted(() => ({ setTheme: vi.fn() }));
+const { setTheme, themeState } = vi.hoisted(() => {
+  const themeState = { value: "dark" };
+  return {
+    themeState,
+    setTheme: vi.fn((next: string) => {
+      themeState.value = next;
+    }),
+  };
+});
 
 vi.mock("next-themes", () => ({
-  useTheme: () => ({ theme: "dark", setTheme }),
+  useTheme: () => ({ theme: themeState.value, setTheme }),
 }));
 vi.mock("@/lib/kova-auth-config", () => ({
   KOVA_AUTH_PUBLISHABLE_KEY: "pk_theme",
@@ -34,9 +43,17 @@ vi.mock("@/lib/platform", async (importOriginal) => ({
 const tokenKey = "kova-auth:pk_theme:session-token";
 const oldUser = { id: "old-user", username: "old", theme_sync_enabled: true };
 
+let serverTheme: string | null = null;
+let profileFailures = 0;
+
 function bootstrapBody(userId: string) {
   return {
-    me: { id: userId, username: userId, theme_sync_enabled: 1 },
+    me: {
+      id: userId,
+      username: userId,
+      theme_sync_enabled: 1,
+      theme_preference: serverTheme,
+    },
     servers: [],
     readStates: { read_states: [], last_messages: [] },
     dms: [],
@@ -53,8 +70,14 @@ const fetchMock = vi.fn(
   async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url === "/api/bootstrap") return bootstrapResponse;
-    if (url === "/api/users/me")
+    if (url === "/api/users/me") {
+      if (profileFailures > 0) {
+        profileFailures -= 1;
+        // A refusal the request layer does not retry itself.
+        return Response.json({ error: "Forbidden" }, { status: 403 });
+      }
       return Response.json(bootstrapBody(oldUser.id).me);
+    }
     if (url === "/api/pub/apps/pk_theme/session-token")
       return new Response(null, { status: 503 });
     if (url === "/api/pub/apps/pk_theme/token" && jwtResponse)
@@ -79,6 +102,12 @@ function patchRequests() {
       bearer: new Headers(init?.headers).get("Authorization"),
       body: JSON.parse(String(init?.body)),
     }));
+}
+
+function profileRequests() {
+  return fetchMock.mock.calls.filter(
+    ([input]) => String(input) === "/api/users/me",
+  ).length;
 }
 
 function bootstrap(userId = oldUser.id) {
@@ -131,6 +160,9 @@ beforeEach(() => {
   jwtResponse = undefined;
   resetAppJwtForTests();
   setTheme.mockClear();
+  themeState.value = "dark";
+  serverTheme = null;
+  profileFailures = 0;
   vi.stubGlobal("fetch", fetchMock);
   localStorage.setItem(tokenKey, "old-token");
   useChatStore.getState().actions.resetReadStateTracking(null);
@@ -139,6 +171,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
+  resetThemeWriteQueueForTests();
   useChatStore.getState().actions.resetReadStateTracking(null);
   resetAppSessionRecoveryForTests();
   vi.unstubAllGlobals();
@@ -230,26 +264,102 @@ it("aborts the bootstrap proof synchronously on a same-tab token change", async 
   expect(actions.getVerifiedBootstrapSession(oldUser.id)).toBeUndefined();
 });
 
-it("persists the theme after the rotated token re-verifies the same profile", async () => {
+it("sends a theme picked during the reverify window once it verifies, without reverting it", async () => {
+  serverTheme = "dark";
   await bootstrap();
   setDesktopAuthSession("new-token");
   const actions = useChatStore.getState().actions;
-  const { result } = renderHook(() => useAppearanceTheme());
+  const { result } = renderHook(() =>
+    useAppearanceTheme({ enableBootstrap: true }),
+  );
   await act(async () => result.current.setAppearanceTheme("light"));
   expect(patchRequests()).toEqual([]);
+  expect(themeState.value).toBe("light");
+
   await act(async () => actions.reverifyThemeSession(oldUser.id));
-  await act(async () => result.current.setAppearanceTheme("light"));
+  await waitFor(() => expect(patchRequests()).toHaveLength(1));
   expect(patchRequests()).toEqual([
     {
       bearer: "Bearer new-token",
       body: { themePreference: "light", themeSyncEnabled: true },
     },
   ]);
+  expect(setTheme.mock.calls).toEqual([["light"]]);
+  expect(result.current.preferences.themePreference).toBe("light");
   expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
     "/api/bootstrap",
     "/api/users/me",
     "/api/update-profile",
   ]);
+});
+
+it("sends only the latest theme picked while waiting", async () => {
+  await bootstrap();
+  setDesktopAuthSession("new-token");
+  const { result } = renderHook(() => useAppearanceTheme());
+  await act(async () => result.current.setAppearanceTheme("light"));
+  await act(async () => result.current.setAppearanceTheme("dark"));
+  await act(async () =>
+    useChatStore.getState().actions.reverifyThemeSession(oldUser.id),
+  );
+  await waitFor(() => expect(patchRequests()).toHaveLength(1));
+  expect(patchRequests()[0]?.body).toEqual({
+    themePreference: "dark",
+    themeSyncEnabled: true,
+  });
+});
+
+it("retries a failed reverify with backoff, then sends the theme", async () => {
+  await bootstrap();
+  setDesktopAuthSession("new-token");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  profileFailures = 1;
+  const { result } = renderHook(() => useAppearanceTheme());
+  await act(async () => result.current.setAppearanceTheme("light"));
+
+  await act(async () => vi.advanceTimersByTimeAsync(1_500));
+  expect(profileRequests()).toBe(1);
+  expect(patchRequests()).toEqual([]);
+
+  await act(async () => vi.advanceTimersByTimeAsync(3_000));
+  expect(profileRequests()).toBe(2);
+  await act(async () => vi.advanceTimersByTimeAsync(0));
+  expect(patchRequests()).toHaveLength(1);
+  expect(patchRequests()[0]).toEqual({
+    bearer: "Bearer new-token",
+    body: { themePreference: "light", themeSyncEnabled: true },
+  });
+});
+
+it("retries the reverify when the window regains focus", async () => {
+  await bootstrap();
+  setDesktopAuthSession("new-token");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  profileFailures = 1;
+  const { result } = renderHook(() => useAppearanceTheme());
+  await act(async () => result.current.setAppearanceTheme("light"));
+  await act(async () => vi.advanceTimersByTimeAsync(1_500));
+  expect(patchRequests()).toEqual([]);
+
+  await act(async () => {
+    window.dispatchEvent(new Event("focus"));
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(patchRequests()).toHaveLength(1);
+});
+
+it("drops a waiting theme when the account changes", async () => {
+  await bootstrap();
+  setDesktopAuthSession("new-token");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const { result } = renderHook(() => useAppearanceTheme());
+  await act(async () => result.current.setAppearanceTheme("light"));
+
+  act(() => useChatStore.setState({ user: { ...oldUser, id: "other-user" } }));
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+
+  expect(patchRequests()).toEqual([]);
+  expect(profileRequests()).toBe(0);
 });
 
 it("does not retry a rejected theme PATCH under a replacement token", async () => {

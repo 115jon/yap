@@ -16,11 +16,20 @@ const mocks = vi.hoisted(() => {
     dmChannels: [],
   };
 
+  const verifiedListeners = new Set<() => void>();
   const actions = {
     bootstrapChat: vi.fn().mockResolvedValue(undefined),
     getVerifiedBootstrapSession: vi.fn<() => object | undefined>(
       () => undefined,
     ),
+    peekVerifiedBootstrapSession: vi.fn<() => object | undefined>(
+      () => undefined,
+    ),
+    verifiedListeners,
+    subscribeVerifiedBootstrap: vi.fn((listener: () => void) => {
+      verifiedListeners.add(listener);
+      return () => verifiedListeners.delete(listener);
+    }),
     reverifyThemeSession: vi.fn().mockResolvedValue(undefined),
     loadChannels: vi.fn(),
     loadMembers: vi.fn(),
@@ -62,7 +71,8 @@ vi.mock("@kova/react", () => ({
 describe("useChatPageLogic bootstrap", () => {
   beforeEach(() => {
     mocks.actions.bootstrapChat.mockReset().mockResolvedValue(undefined);
-    mocks.actions.getVerifiedBootstrapSession
+    mocks.actions.getVerifiedBootstrapSession.mockClear();
+    mocks.actions.peekVerifiedBootstrapSession
       .mockReset()
       .mockReturnValue(undefined);
     mocks.actions.reverifyThemeSession.mockClear();
@@ -159,12 +169,14 @@ describe("useChatPageLogic bootstrap", () => {
     window.history.replaceState(null, "", "/chat/@me");
     const inbox = Promise.withResolvers<void>();
     mocks.actions.bootstrapChat.mockReturnValue(inbox.promise);
-    const { result, rerender } = renderHook(() => useChatPageLogic());
+    const { result } = renderHook(() => useChatPageLogic());
     try {
       expect(result.current.shouldSyncTheme).toBe(false);
-      mocks.actions.getVerifiedBootstrapSession.mockReturnValue({});
-      rerender();
+      mocks.actions.peekVerifiedBootstrapSession.mockReturnValue({});
+      act(() => mocks.actions.verifiedListeners.forEach((fn) => fn()));
       expect(result.current.shouldSyncTheme).toBe(true);
+      // The proof-clearing getter is for handlers; render only peeks.
+      expect(mocks.actions.getVerifiedBootstrapSession).not.toHaveBeenCalled();
     } finally {
       await act(async () => inbox.resolve());
     }

@@ -165,6 +165,8 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
+export const subscribeAppSessionState = subscribe;
+
 export function useAppSessionState(): AppSessionState {
   return useSyncExternalStore(subscribe, getAppSessionState, () => "active");
 }

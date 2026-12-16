@@ -8,6 +8,12 @@ import {
   type ThemePreferences,
 } from "@/lib/theme-preferences";
 import { useChatStore } from "@/stores/chat-store";
+import {
+  dropThemeWrite,
+  hasHeldThemeWrite,
+  holdThemeWrite,
+  sendThemeWrite,
+} from "@/stores/theme-write-queue";
 import { useTheme } from "next-themes";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 
@@ -39,6 +45,9 @@ export function useAppearanceTheme(options?: AppearanceThemeHookOptions) {
 
   useEffect(() => {
     if (!enableBootstrap || !theme || !userId) return;
+    // A choice waiting on, or being sent after, verification is newer than
+    // the profile that verification loads.
+    if (hasHeldThemeWrite()) return;
     const verified = verifiedSession(userId);
     if (!verified) return;
 
@@ -75,8 +84,13 @@ export function useAppearanceTheme(options?: AppearanceThemeHookOptions) {
     async (nextTheme: AppTheme | null, syncEnabled: boolean) => {
       if (!userId) return;
       const verified = verifiedSession(userId);
-      if (!verified) return;
+      const write = {
+        userId,
+        themePreference: nextTheme,
+        themeSyncEnabled: syncEnabled,
+      };
 
+      // The choice shows at once, verified or not.
       dispatch({
         type: "UPDATE_MEMBER_PROFILE",
         userId,
@@ -84,17 +98,14 @@ export function useAppearanceTheme(options?: AppearanceThemeHookOptions) {
         theme_sync_enabled: syncEnabled,
       });
 
-      if (verifiedSession(userId) !== verified) return;
-      try {
-        await apiPatch(
-          "/api/update-profile",
-          { themePreference: nextTheme, themeSyncEnabled: syncEnabled },
-          { signal: verified.signal, boundSession: verified },
-        );
-      } catch {
-        if (verifiedSession(userId) === verified)
-          void useChatStore.getState().actions.loadCurrentUser();
+      if (!verified) {
+        // Waits for this account's session to verify; the latest choice wins.
+        holdThemeWrite(write);
+        return;
       }
+      dropThemeWrite();
+      if (verifiedSession(userId) !== verified) return;
+      await sendThemeWrite(write, verified);
     },
     [dispatch, userId],
   );
