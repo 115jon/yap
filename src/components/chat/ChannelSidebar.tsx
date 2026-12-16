@@ -733,12 +733,19 @@ const SortableChannelItem = memo(function SortableChannelItem({
     isVoice && currentUserId && !youAreHere ? channel.server_id : null;
   const onVoiceJoinIntent = useCallback(() => {
     // Crossing rows while dragging a member is not join intent.
-    if (!voiceJoinIntentServerId || voiceMove?.draggingRef.current) return;
+    if (
+      !voiceJoinIntentServerId ||
+      !currentUserId ||
+      voiceMove?.draggingRef.current
+    ) {
+      return;
+    }
     startVoiceJoinIntent({
+      userId: currentUserId,
       serverId: voiceJoinIntentServerId,
       channelId: channel.id,
     });
-  }, [voiceJoinIntentServerId, voiceMove, channel.id]);
+  }, [voiceJoinIntentServerId, currentUserId, voiceMove, channel.id]);
   // Hover counts only after a short dwell, so sweeping the pointer down the
   // list does not fetch tickets for every row it crosses (each costs two
   // requests against the ticket route's rate limit).

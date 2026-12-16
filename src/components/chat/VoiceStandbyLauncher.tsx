@@ -6,6 +6,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import {
+  getStandbyIntent,
   isStandbyGateOpen,
   noteStandbyPageLoad,
   subscribeStandbyGate,
@@ -115,10 +116,22 @@ function SettledStandbyLauncher({
     isStandbyGateOpen,
     () => false,
   );
-  const wanted =
-    verified && gateOpen && selectStandbyChannelIds(standby).length > 0;
+  const intent = useSyncExternalStore(
+    subscribeStandbyGate,
+    getStandbyIntent,
+    () => null,
+  );
+  const [target] = selectStandbyChannelIds(standby, intent);
+  const wanted = verified && gateOpen && target !== undefined;
   const idle = useIdleAfter(wanted);
-  if (!wanted || !idle) return null;
+  // A voice row pointed at, focused or pressed is about to be joined: warm
+  // (or keep) its session now, not on the next idle moment.
+  const pointedAt =
+    !!intent &&
+    intent.userId === userId &&
+    intent.serverId === standby.serverId &&
+    target === intent.channelId;
+  if (!wanted || !(idle || pointedAt)) return null;
   return (
     <Suspense fallback={null}>
       <VoiceStandbyHost standby={standby} />

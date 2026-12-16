@@ -1,4 +1,4 @@
-import { noteStandbyInteraction } from "@/lib/voice/standby-gate";
+import { noteStandbyIntent } from "@/lib/voice/standby-gate";
 import { isStandbyWarm } from "@/lib/voice/standby-registry";
 import { prefetchVoiceChannelJoin } from "@/lib/voice/voice-admission-client";
 import { prewarmWebRtc } from "@/lib/voice/webrtc-prewarm";
@@ -12,14 +12,16 @@ import { loadVoiceChannelView } from "./voice-channel-view-chunk";
  * route's rate limit.
  */
 export function startVoiceJoinIntent(target: {
+  userId: string;
   serverId: string;
   channelId: string;
 }): void {
-  // Hover and focus count as use of the page, so an untouched tab's
-  // standby comes back (still on an idle moment) for the channel in reach.
-  noteStandbyInteraction();
+  const { userId, serverId, channelId } = target;
+  // Hover, focus and press count as use of the page, and name the channel:
+  // an occupied one is warmed (or its warm session kept) at once.
+  noteStandbyIntent({ userId, serverId, channelId });
   void loadVoiceChannelView();
-  if (isStandbyWarm(target.channelId, target.serverId)) return;
+  if (isStandbyWarm(channelId, serverId)) return;
   prewarmWebRtc();
-  prefetchVoiceChannelJoin(target);
+  prefetchVoiceChannelJoin({ serverId, channelId });
 }

@@ -15,6 +15,7 @@ import {
   setStandbyWarm,
 } from "@/lib/voice/standby-registry";
 import {
+  getStandbyIntent,
   isStandbyGateOpen,
   subscribeStandbyGate,
 } from "@/lib/voice/standby-gate";
@@ -369,11 +370,22 @@ export function useVoiceStandbyActive(): boolean {
   );
 }
 
+/** The voice channel last pointed at (see `noteStandbyIntent`). */
+function useStandbyIntent() {
+  return useSyncExternalStore(
+    subscribeStandbyGate,
+    getStandbyIntent,
+    () => null,
+  );
+}
+
 export function useOccupiedVoiceStandby(
   input?: OccupiedVoiceStandbyInput,
 ): void {
   const userId = input?.user?.id ?? "";
-  const standbyIds = selectStandbyChannelIds(input);
+  // Every host ranks with the same intent, so they hold one session.
+  const intent = useStandbyIntent();
+  const standbyIds = selectStandbyChannelIds(input, intent);
   const standbyKey = [...standbyIds].sort().join(",");
   const latestRef = useRef({ input, standbyIds });
   const holdsRef = useRef(new Map<string, () => void>());

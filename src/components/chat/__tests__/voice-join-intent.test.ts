@@ -20,17 +20,23 @@ import {
   clearStandbyRegistryForTests,
   setStandbyWarm,
 } from "@/lib/voice/standby-registry";
+import {
+  getStandbyIntent,
+  resetStandbyGateForTests,
+} from "@/lib/voice/standby-gate";
 import { startVoiceJoinIntent } from "../voice-join-intent";
 
 const target = { serverId: "server", channelId: "voice-1" };
+const intent = { userId: "user-1", ...target };
 
 beforeEach(() => {
   clearStandbyRegistryForTests();
+  resetStandbyGateForTests();
   vi.clearAllMocks();
 });
 
 it("starts the voice stage's download and the join's tickets on intent", () => {
-  startVoiceJoinIntent(target);
+  startVoiceJoinIntent(intent);
 
   expect(mocks.loadView).toHaveBeenCalledOnce();
   expect(mocks.prewarm).toHaveBeenCalledOnce();
@@ -40,9 +46,15 @@ it("starts the voice stage's download and the join's tickets on intent", () => {
 it("fetches no tickets for a channel whose standby is warm", () => {
   setStandbyWarm("voice-1", "server", true);
 
-  startVoiceJoinIntent(target);
+  startVoiceJoinIntent(intent);
 
   expect(mocks.loadView).toHaveBeenCalledOnce();
   expect(mocks.prefetch).not.toHaveBeenCalled();
   expect(mocks.prewarm).not.toHaveBeenCalled();
+});
+
+it("names the pointed-at channel and account for the warm session", () => {
+  startVoiceJoinIntent(intent);
+
+  expect(getStandbyIntent()).toEqual(intent);
 });

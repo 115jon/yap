@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const { instances, FakeSFU, verified } = vi.hoisted(() => {
@@ -61,7 +61,16 @@ vi.mock("@/stores/chat-store", () => ({
   },
 }));
 
+vi.mock("@/lib/voice/voice-admission-client", () => ({
+  prefetchVoiceChannelJoin: vi.fn(),
+}));
+vi.mock("@/lib/voice/webrtc-prewarm", () => ({ prewarmWebRtc: vi.fn() }));
+vi.mock("../voice-channel-view-chunk", () => ({
+  loadVoiceChannelView: vi.fn(() => Promise.resolve({})),
+}));
+
 import { VoiceStandbyLauncher } from "../VoiceStandbyLauncher";
+import { startVoiceJoinIntent } from "../voice-join-intent";
 import {
   claimVoiceStandby,
   resetVoiceStandbyForTests,
@@ -118,7 +127,12 @@ beforeEach(() => {
   vi.stubGlobal("cancelIdleCallback", vi.fn());
 });
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  // Unmount while the idle stubs still exist: a pending idle wait is
+  // cancelled on unmount.
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 it("warms an occupied channel from a text route, so a join claims it without a second dial", async () => {
   const view = render(
@@ -389,4 +403,167 @@ it("counts nothing before the chat bootstrap settles", async () => {
   await runIdle();
   await runIdle();
   await waitFor(() => expect(instances).toHaveLength(1));
+});
+
+const twoOccupied = {
+  ...standby,
+  channels: [
+    ...standby.channels,
+    { id: "voice-2", server_id: "server", channel_type: "voice" },
+  ],
+  voiceChannelStates: { "voice-1": [member], "voice-2": [member] },
+};
+/** What a voice row's pointerdown, focus or hover dwell calls. */
+const pressVoiceRow = (channelId: string, userId = "user-1") =>
+  act(async () => {
+    startVoiceJoinIntent({ userId, serverId: "server", channelId });
+  });
+const live = () => instances.filter((sfu) => !sfu.disconnect.mock.calls.length);
+
+it("a press on an occupied voice row of an untouched tab warms it at once", async () => {
+  resetStandbyGateForTests();
+  // The load is not counted (offline), so only the press can open the gate.
+  const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+  render(<VoiceStandbyLauncher standby={standby} bootstrapSettled />);
+  await runIdle();
+  await runIdle();
+  online.mockRestore();
+  await act(async () => {
+    window.dispatchEvent(new Event("online"));
+  });
+  expect(instances).toHaveLength(0);
+
+  await pressVoiceRow("voice-1");
+  // No idle moment ran: the press itself starts the warm-up.
+  await waitFor(() => expect(instances).toHaveLength(1));
+  expect(instances[0]?.roomSlug).toBe("voice-server-voice-1");
+  expect(claimVoiceStandby("voice-1", "server", "user-1", true)?.sfu).toBe(
+    instances[0],
+  );
+});
+
+it("a press on another occupied row moves the one warm session to it at once", async () => {
+  render(<VoiceStandbyLauncher standby={twoOccupied} bootstrapSettled />);
+  await runIdle();
+  await waitFor(() => expect(instances).toHaveLength(1));
+  expect(instances[0]?.roomSlug).toBe("voice-server-voice-1");
+
+  await pressVoiceRow("voice-2");
+  await waitFor(() => expect(instances).toHaveLength(2));
+  expect(instances[1]?.roomSlug).toBe("voice-server-voice-2");
+  expect(instances[0]?.disconnect).toHaveBeenCalledWith("component-unmount");
+  expect(live()).toHaveLength(1);
+  expect(claimVoiceStandby("voice-2", "server", "user-1", true)?.sfu).toBe(
+    instances[1],
+  );
+});
+
+it("a press on the warm channel's row keeps its session for the join", async () => {
+  render(<VoiceStandbyLauncher standby={twoOccupied} bootstrapSettled />);
+  await runIdle();
+  await runIdle();
+  await waitFor(() => expect(instances).toHaveLength(1));
+
+  await pressVoiceRow("voice-1");
+  await runIdle();
+  expect(instances).toHaveLength(1);
+  expect(claimVoiceStandby("voice-1", "server", "user-1", true)?.sfu).toBe(
+    instances[0],
+  );
+});
+
+it("keeps the boot warm-up through a short tab switch, not past the grace", async () => {
+  let visibility: DocumentVisibilityState = "visible";
+  vi.spyOn(document, "visibilityState", "get").mockImplementation(
+    () => visibility,
+  );
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    resetStandbyGateForTests();
+    render(<VoiceStandbyLauncher standby={standby} bootstrapSettled />);
+    await runIdle();
+    await runIdle();
+    await vi.waitFor(() => expect(instances).toHaveLength(1));
+
+    visibility = "hidden";
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      vi.advanceTimersByTime(STANDBY_HIDDEN_GRACE_MS - 1);
+    });
+    expect(instances[0]?.disconnect).not.toHaveBeenCalled();
+    await act(async () => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(instances[0]?.disconnect).toHaveBeenCalledWith("component-unmount");
+  } finally {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  }
+});
+
+it("a press inside the reopen cooldown warms when the cooldown ends, not before", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    resetStandbyGateForTests();
+    render(<VoiceStandbyLauncher standby={standby} bootstrapSettled />);
+    await runIdle();
+    await runIdle();
+    await vi.waitFor(() => expect(instances).toHaveLength(1));
+    await act(async () => {
+      vi.advanceTimersByTime(STANDBY_INTERACTION_WINDOW_MS);
+    });
+    expect(instances[0]?.disconnect).toHaveBeenCalledWith("component-unmount");
+
+    await pressVoiceRow("voice-1");
+    await act(async () => {
+      vi.advanceTimersByTime(STANDBY_REOPEN_COOLDOWN_MS - 1_000);
+    });
+    expect(instances).toHaveLength(1);
+    await act(async () => {
+      vi.advanceTimersByTime(1_000);
+    });
+    // The press is remembered: no idle moment is needed once the gate opens.
+    await vi.waitFor(() => expect(instances).toHaveLength(2));
+    expect(live()).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("never ranks one account's press for another account", async () => {
+  resetStandbyGateForTests();
+  const view = render(
+    <VoiceStandbyLauncher standby={twoOccupied} bootstrapSettled />,
+  );
+  await runIdle();
+  await runIdle();
+  await waitFor(() => expect(instances).toHaveLength(1));
+  await pressVoiceRow("voice-2");
+  await waitFor(() => expect(instances).toHaveLength(2));
+  expect(instances[1]?.roomSlug).toBe("voice-server-voice-2");
+
+  // Another account signs in on this tab.
+  verified.userId = "user-2";
+  view.rerender(
+    <VoiceStandbyLauncher
+      standby={{ ...twoOccupied, user: { id: "user-2", username: "bo" } }}
+      bootstrapSettled
+    />,
+  );
+  await runIdle();
+  await waitFor(() => expect(instances).toHaveLength(3));
+  expect(instances[1]?.disconnect).toHaveBeenCalledWith("component-unmount");
+  // Ranked for user-2 alone: user-1's press on voice-2 does not count.
+  expect(instances[2]?.roomSlug).toBe("voice-server-voice-1");
+  expect(instances[2]?.connect).toHaveBeenCalledWith(
+    expect.anything(),
+    undefined,
+    "user-2",
+    "bo",
+    null,
+    undefined,
+    expect.objectContaining({ channelId: "voice-1" }),
+  );
+  expect(live()).toHaveLength(1);
+  expect(claimVoiceStandby("voice-2", "server", "user-1", true)).toBeNull();
 });

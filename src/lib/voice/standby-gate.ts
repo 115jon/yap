@@ -17,6 +17,13 @@ export const STANDBY_HIDDEN_GRACE_MS = 15_000;
 /** Least time from the gate closing (its sessions dropped) to reopening. */
 export const STANDBY_REOPEN_COOLDOWN_MS = 10_000;
 
+/** The voice channel this account last pointed at, focused or pressed. */
+export interface StandbyIntent {
+  readonly userId: string;
+  readonly serverId: string;
+  readonly channelId: string;
+}
+
 const INTERACTION_EVENTS = ["pointerdown", "keydown", "touchstart"] as const;
 const LISTENER_OPTIONS = { capture: true, passive: true } as const;
 
@@ -29,6 +36,7 @@ let hiddenTimer: ReturnType<typeof setTimeout> | undefined;
 let closedAt = Number.NEGATIVE_INFINITY;
 let reopenTimer: ReturnType<typeof setTimeout> | undefined;
 let pageLoadNoted = false;
+let intent: StandbyIntent | null = null;
 const listeners = new Set<() => void>();
 let stopWatching: (() => void) | undefined;
 
@@ -59,11 +67,18 @@ function computeOpen(): boolean {
   );
 }
 
+function notify(): void {
+  for (const listener of [...listeners]) listener();
+}
+
 function update(): void {
   const next = computeOpen();
   if (next === open) return;
   open = next;
   if (!next) {
+    // A closed gate forgets what was pointed at: the next warm-up ranks
+    // channels afresh.
+    intent = null;
     // Closing drops the sessions: the next warm waits out the cooldown, so
     // a tab toggled back and forth rebuilds at most once per cooldown.
     closedAt = Date.now();
@@ -75,7 +90,7 @@ function update(): void {
       }, STANDBY_REOPEN_COOLDOWN_MS);
     }
   }
-  for (const listener of [...listeners]) listener();
+  notify();
 }
 
 /** One timer for the window's end, not one per event. */
@@ -96,6 +111,37 @@ export function noteStandbyInteraction(): void {
   lastInteractionAt = Date.now();
   scheduleExpiry();
   update();
+}
+
+/**
+ * Pointing at, focusing or pressing a voice channel row: use of the page,
+ * and the channel the warm session should be for. The shell warms it at
+ * once, without waiting for an idle moment (see VoiceStandbyLauncher); the
+ * gate's other bounds (visible, online, signed in, the reopen cooldown)
+ * still hold. Only the account it was noted for ranks it.
+ */
+export function noteStandbyIntent(next: StandbyIntent): void {
+  const changed =
+    intent?.userId !== next.userId ||
+    intent.serverId !== next.serverId ||
+    intent.channelId !== next.channelId;
+  if (changed) {
+    intent = {
+      userId: next.userId,
+      serverId: next.serverId,
+      channelId: next.channelId,
+    };
+  }
+  const wasOpen = open;
+  noteStandbyInteraction();
+  // Opening already told the listeners; otherwise tell them of the new
+  // channel. A closed gate keeps it until it opens (the cooldown).
+  if (changed && open === wasOpen) notify();
+}
+
+/** The channel last pointed at while the gate was open (or since). */
+export function getStandbyIntent(): StandbyIntent | null {
+  return intent;
 }
 
 /**
@@ -194,6 +240,7 @@ export function isStandbyGateOpen(): boolean {
 export function resetStandbyGateForTests(): void {
   lastInteractionAt = Number.NEGATIVE_INFINITY;
   pageLoadNoted = false;
+  intent = null;
   clearTimeout(expiryTimer);
   expiryTimer = undefined;
   clearTimeout(hiddenTimer);
