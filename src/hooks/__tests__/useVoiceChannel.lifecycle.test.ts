@@ -410,7 +410,10 @@ vi.mock("@/stores/useSoundSettingsStore", () => ({
 
 import { mergeVoiceState, useVoiceChannel } from "@/hooks/useVoiceChannel";
 import { resetVoiceStandbyForTests } from "@/lib/voice/voice-standby";
-import { noteStandbyInteraction } from "@/lib/voice/standby-gate";
+import {
+  noteStandbyInteraction,
+  resetStandbyGateForTests,
+} from "@/lib/voice/standby-gate";
 import { playAutomaticSoundboardTrigger } from "@/lib/voice/auto-soundboard";
 import {
   playDisconnect,
@@ -692,6 +695,40 @@ describe("useVoiceChannel SFU lifecycle", () => {
       "channel",
       false,
       null,
+    );
+  });
+
+  it("reopens an untouched tab's standby when Join is pointed at", async () => {
+    resetStandbyGateForTests();
+    authUser.current = { id: "user-1" };
+    chatState.voiceChannelStates = {
+      channel: [{ user_id: "other-user", name: "Other", connected: true }],
+    };
+    const hook = renderHook(() =>
+      useVoiceChannel({ channelId: "channel", serverId: "server" }),
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    // Landing on the channel is not use of the page.
+    expect(sfuInstances).toHaveLength(0);
+
+    await act(async () => {
+      hook.result.current.prefetchJoin();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(sfuInstances).toHaveLength(1);
+    expect(sfuInstances[0]?.connect).toHaveBeenCalledWith(
+      expect.any(String),
+      undefined,
+      "user-1",
+      expect.any(String),
+      null,
+      undefined,
+      expect.objectContaining({ channelId: "channel", standby: true }),
     );
   });
 

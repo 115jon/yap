@@ -60,6 +60,7 @@ import {
   type SharedSpatialAudioState,
 } from "@/lib/voice/spatial-audio";
 import type { SilentAudioTrack } from "@/lib/voice/standby-audio";
+import { noteStandbyInteraction } from "@/lib/voice/standby-gate";
 import {
   claimVoiceStandby,
   dropVoiceStandby,
@@ -2784,7 +2785,7 @@ export function useVoiceChannel({
     !!channelId &&
     !!serverId &&
     (!channelHasOtherMembers || !standbyActive || isVoiceStandbyDisabled());
-  const prefetchJoin = useCallback(() => {
+  const prefetchJoinTickets = useCallback(() => {
     if (!canPrefetchJoin || sfuRef.current || !channelId || !serverId) return;
     prewarmWebRtc();
     prefetchVoiceChannelJoin({
@@ -2794,8 +2795,15 @@ export function useVoiceChannel({
     });
   }, [canPrefetchJoin, channelId, resolvedRoomSlug, serverId]);
   useEffect(() => {
-    prefetchJoin();
-  }, [prefetchJoin]);
+    prefetchJoinTickets();
+  }, [prefetchJoinTickets]);
+  // Pointing at Join is use of the page, as with the sidebar's join intent:
+  // an untouched tab's standby comes back for the channel in reach. Only
+  // the gesture counts; landing on the channel does not.
+  const prefetchJoin = useCallback(() => {
+    noteStandbyInteraction();
+    prefetchJoinTickets();
+  }, [prefetchJoinTickets]);
 
   useEffect(() => {
     if (
