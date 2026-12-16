@@ -87,11 +87,11 @@ let exchangeBlank = false;
 const noCookie = () => Response.json({}, { status: 401 });
 let mintAnswer = noCookie;
 /** The accounts behind the bearers the auth service knows. */
-const accounts: Record<string, string> = {
-  tok_new: "user-1",
-  tok_live: "user-1",
-  tok_other: "user-2",
-};
+const accounts = new Map([
+  ["tok_new", "user-1"],
+  ["tok_live", "user-1"],
+  ["tok_other", "user-2"],
+]);
 
 function bearerOf(input: RequestInfo | URL, init?: RequestInit) {
   const headers =
@@ -113,7 +113,7 @@ const fetchMock = vi.fn(
     if (url === MINT_URL) return mintAnswer();
     if (url.includes("/api/auth/get-session")) {
       const token = bearerOf(input, init);
-      const userId = token ? accounts[token] : undefined;
+      const userId = token ? accounts.get(token) : undefined;
       return userId
         ? Response.json({
             session: { id: "s1", token, userId },
@@ -524,23 +524,32 @@ describe("a code exchange that cannot or need not finish", () => {
   );
 });
 
+/** What a probe's sign-in buttons would do, captured to call from a test. */
+type EmailActions = {
+  magicLink?: () => Promise<void>;
+  signUp?: () => Promise<void>;
+};
+type PasswordActions = { signIn?: () => Promise<void> };
+
 describe("an emailed sign-in while a sign-out is finishing", () => {
-  const actions: {
-    magicLink?: () => Promise<unknown>;
-    signUp?: () => Promise<unknown>;
-  } = {};
+  const actions: EmailActions = {};
   function EmailProbe() {
     const signIn = useSignIn();
     const signUp = useSignUp();
     Object.assign(actions, {
-      magicLink: () =>
-        signIn.signIn.magicLink({ email: "a@test", callbackURL: "/chat" }),
-      signUp: () =>
-        signUp.signUp.email({
+      magicLink: async () => {
+        await signIn.signIn.magicLink({
+          email: "a@test",
+          callbackURL: "/chat",
+        });
+      },
+      signUp: async () => {
+        await signUp.signUp.email({
           email: "a@test",
           password: "Password-123!",
           name: "A",
-        }),
+        });
+      },
     });
     return (
       <output data-testid="email-error">
@@ -590,12 +599,13 @@ describe("an emailed sign-in while a sign-out is finishing", () => {
 });
 
 describe("a password sign-in while a sign-out is finishing", () => {
-  const password: { signIn?: () => Promise<unknown> } = {};
+  const password: PasswordActions = {};
   function PasswordProbe() {
     const { signIn, error } = useSignIn();
     Object.assign(password, {
-      signIn: () =>
-        signIn.email({ email: "a@test", password: "Password-123!" }),
+      signIn: async () => {
+        await signIn.email({ email: "a@test", password: "Password-123!" });
+      },
     });
     return <output data-testid="password-error">{error ?? ""}</output>;
   }

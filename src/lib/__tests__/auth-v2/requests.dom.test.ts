@@ -242,9 +242,9 @@ it.each([
       harness.run("first", () => fetchSocketProtocols({ audience: "global" })),
     ).rejects.toBeDefined();
     expect(
-      requests
-        .filter(({ path }) => path === ticketPath)
-        .map(({ bearer }) => bearer),
+      requests.flatMap(({ path, bearer }) =>
+        path === ticketPath ? [bearer] : [],
+      ),
     ).toEqual([firstToken]);
     expect(
       harness.run("first", () => first.recovery.getAppSessionState()),

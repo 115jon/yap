@@ -50,7 +50,7 @@ export type ToastOptions = {
   led?: LedState;
   /**
    * It carries the signed-in account's content (a name, a message, a call)
-   * or acts on it: dismissAccountToasts() takes it down when that account
+   * or acts on it: toast.dismissAccount() takes it down when that account
    * goes. App-level toasts (updates, connection) leave it unset.
    */
   account?: boolean;
@@ -246,15 +246,6 @@ function show(kind: ToastKind, message: React.ReactNode, opts?: ToastOptions) {
   return id;
 }
 
-/**
- * Takes down every toast that carries the signed-in account's content (on
- * a sign-out, or another account taking over); app-level ones stay.
- */
-export function dismissAccountToasts(): void {
-  for (const id of [...accountToasts]) sonner.dismiss(id);
-  accountToasts.clear();
-}
-
 export const toast = {
   success: (message: React.ReactNode, opts?: ToastOptions) =>
     show("success", message, opts),
@@ -266,6 +257,14 @@ export const toast = {
   call: (message: React.ReactNode, opts?: ToastOptions) =>
     show("call", message, opts),
   dismiss: (id?: string | number) => sonner.dismiss(id),
+  /**
+   * Takes down every toast that carries the signed-in account's content (on
+   * a sign-out, or another account taking over); app-level ones stay.
+   */
+  dismissAccount: () => {
+    for (const id of accountToasts) sonner.dismiss(id);
+    accountToasts.clear();
+  },
 };
 
 /**

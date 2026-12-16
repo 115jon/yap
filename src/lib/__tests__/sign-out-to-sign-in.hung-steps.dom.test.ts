@@ -48,7 +48,7 @@ it("goes to sign-in without a word when another tab finished a sign-out first", 
   vi.stubGlobal("navigator", {
     ...navigator,
     locks: {
-      request: (_name: string, _options: unknown, callback: () => unknown) => {
+      request: <T>(_name: string, _options: LockOptions, callback: () => T) => {
         localStorage.setItem(
           "yap:auth",
           JSON.stringify({

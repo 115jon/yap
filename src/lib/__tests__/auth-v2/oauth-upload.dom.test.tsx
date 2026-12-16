@@ -349,9 +349,9 @@ it("bounds an SDK cookie mint even when AbortSignal.timeout is unavailable", asy
   vi.stubGlobal(
     "AbortSignal",
     new Proxy(AbortSignal, {
-      get(target, key, receiver) {
+      get(target, key) {
         if (key === "timeout") return undefined;
-        return Reflect.get(target, key, receiver) as unknown;
+        return target[key as keyof typeof AbortSignal];
       },
     }),
   );

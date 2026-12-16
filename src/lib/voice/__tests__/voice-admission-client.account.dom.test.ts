@@ -30,6 +30,17 @@ const target = {
 
 let issued = 0;
 
+/** The admission the fake server grants: tickets only for what was asked. */
+type AdmissionAnswer = {
+  access_mode: string;
+  room_slug: string;
+  expires_at: number;
+  participant_id: string;
+  room_ticket?: string;
+  voice_ticket?: string;
+  media?: { participant_id: string; voice_token: string };
+};
+
 beforeEach(async () => {
   localStorage.clear();
   resetAuthStateForTests();
@@ -44,26 +55,21 @@ beforeEach(async () => {
         sockets: string[];
         media: boolean;
       };
-      return Response.json({
+      const answer: AdmissionAnswer = {
         access_mode: "authenticated",
         room_slug: body.roomSlug,
         expires_at: Date.now() + 60_000,
         participant_id: `participant-${issued}`,
-        ...(body.sockets.includes("room")
-          ? { room_ticket: `room-${issued}` }
-          : {}),
-        ...(body.sockets.includes("voice")
-          ? { voice_ticket: `voice-${issued}` }
-          : {}),
-        ...(body.media
-          ? {
-              media: {
-                participant_id: `participant-${issued}`,
-                voice_token: `token-${issued}`,
-              },
-            }
-          : {}),
-      });
+      };
+      if (body.sockets.includes("room")) answer.room_ticket = `room-${issued}`;
+      if (body.sockets.includes("voice"))
+        answer.voice_ticket = `voice-${issued}`;
+      if (body.media)
+        answer.media = {
+          participant_id: `participant-${issued}`,
+          voice_token: `token-${issued}`,
+        };
+      return Response.json(answer);
     }),
   );
   expect(

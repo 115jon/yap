@@ -180,7 +180,7 @@ export function installTwoTabs(options: { locks?: boolean } = {}) {
     new Proxy(window.navigator, {
       get(target, key) {
         if (key === "locks") return options.locks === false ? undefined : locks;
-        const value: unknown = Reflect.get(target, key, target);
+        const value: unknown = target[key as keyof Navigator];
         return typeof value === "function" ? value.bind(target) : value;
       },
     }),

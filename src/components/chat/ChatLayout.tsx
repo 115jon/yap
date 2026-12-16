@@ -13,7 +13,7 @@ import {
 } from "@/lib/auth-state";
 import CommandMenu from "@/components/CommandMenu";
 import { Button } from "@/components/ui/button";
-import { dismissAccountToasts } from "@/components/ui/toast";
+import { toast } from "@/components/ui/toast";
 import { ChatGateway } from "@/components/chat/ChatGateway";
 import ChatPageClient from "@/components/chat/ChatPageClient";
 import { ConnectionReturn } from "@/components/chat/ConnectionReturn";
@@ -235,14 +235,14 @@ function ChatSessionView({ userId }: { userId: string }) {
     // an unmount leaves for a remount.
     if (!accountChanged) return;
     useChatStore.getState().gateway.disconnectGateway();
-    dismissAccountToasts();
+    toast.dismissAccount();
   }, [accountChanged]);
   useEffect(
     () =>
       // On a sign-out, as the record changes (before any redirect unmounts
       // this view): the account's toasts go with it.
       subscribeAuthState(() => {
-        if (readAuthState()?.state !== "signed-in") dismissAccountToasts();
+        if (readAuthState()?.state !== "signed-in") toast.dismissAccount();
       }),
     [],
   );
