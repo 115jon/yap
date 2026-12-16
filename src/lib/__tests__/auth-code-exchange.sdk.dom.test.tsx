@@ -34,6 +34,7 @@ import { AppAuthProvider } from "@/lib/app-auth-provider";
 import {
   getAppSessionState,
   getSignedOutCause,
+  noteVerifiedAppSession,
   recoverAppSession,
   resetAppSessionRecoveryForTests,
   useAppSessionState,
@@ -190,6 +191,42 @@ describe("first sign-in with a Kova code", () => {
     );
     expect(getStoredKovaAuthSessionToken()).toBe("tok_new");
     expect(isAuthCodeExchangePending()).toBe(false);
+  });
+});
+
+describe("an exchange answer the record moved past", () => {
+  /** Bearers whose server sessions were ended. */
+  function revokedBearers() {
+    return fetchMock.mock.calls.flatMap(([input, init]) =>
+      String(input instanceof Request ? input.url : input).endsWith(
+        "/api/auth/sign-out",
+      )
+        ? [bearerOf(input, init)]
+        : [],
+    );
+  }
+
+  it("is turned down and its server session ended when the same account's record changed meanwhile", async () => {
+    expect(await acceptExplicitSignIn("tok_live", "user-1")).toBe(true);
+    sentStates("st1");
+    await leaveForProvider("st1");
+    await returnWithCode("st1");
+    await waitFor(() => expect(exchangeCalls()).toHaveLength(1));
+
+    // A renewed expiry keeps the account (and the SDK's signal) but moves
+    // the record past the rev that sent this attempt out.
+    await act(async () => {
+      await noteVerifiedAppSession(
+        "tok_live",
+        "user-1",
+        Date.now() + 3_600_000,
+      );
+    });
+    await act(async () => releaseExchange());
+
+    await waitFor(() => expect(revokedBearers()).toEqual(["tok_new"]));
+    expect(getStoredKovaAuthSessionToken()).toBe("tok_live");
+    expect(getAuthExchangeStatus()).toBe("failed");
   });
 });
 

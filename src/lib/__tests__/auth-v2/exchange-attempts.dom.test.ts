@@ -81,7 +81,10 @@ it("refuses an outbound sign-in attempt while a sign-out is finishing, so the si
   expect(readAuthState()?.attempt).toBeUndefined();
 });
 
-it("revokes the server session of an exchange that a newer sign-in made obsolete, without waiting for it", async () => {
+// Through the SDK a newer account aborts the exchange's signal first, so the
+// SDK drops the answer itself; auth-code-exchange.sdk.dom.test.tsx covers the
+// revoke the SDK does reach. This pins persist's own guard.
+it("persist turns down and revokes an exchange answer that arrives under a newer account", async () => {
   expect(await beginKovaAttempt("outbound", "st1")).toBeInstanceOf(AbortSignal);
   beginAuthCodeExchangeForTests();
   const owner = await beginKovaAttempt("exchange", "st1");
