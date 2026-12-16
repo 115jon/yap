@@ -10,6 +10,9 @@ vi.mock("@/lib/voice/voice-admission-client", () => ({
     prefetchVoiceChannelJoin(...args),
 }));
 vi.mock("@/lib/voice/webrtc-prewarm", () => ({ prewarmWebRtc: () => {} }));
+vi.mock("../voice-channel-view-chunk", () => ({
+  loadVoiceChannelView: () => Promise.resolve({}),
+}));
 
 import { initialState } from "@/lib/chat-reducer";
 import { PERMISSIONS } from "@/lib/permissions";

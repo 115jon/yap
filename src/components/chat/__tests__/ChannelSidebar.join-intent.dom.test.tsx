@@ -13,6 +13,12 @@ vi.mock("@/lib/voice/voice-admission-client", () => ({
 vi.mock("@/lib/voice/webrtc-prewarm", () => ({
   prewarmWebRtc: () => prewarmWebRtc(),
 }));
+// The real loader starts a dynamic import of the voice stage that can outlive
+// the test environment; the intent only needs to be seen starting it.
+const loadVoiceChannelView = vi.fn(() => Promise.resolve({}));
+vi.mock("../voice-channel-view-chunk", () => ({
+  loadVoiceChannelView: () => loadVoiceChannelView(),
+}));
 
 import { initialState } from "@/lib/chat-reducer";
 import { useChatStore } from "@/stores/chat-store";
@@ -55,6 +61,7 @@ describe("ChannelSidebar voice join intent", () => {
   beforeEach(() => {
     prefetchVoiceChannelJoin.mockClear();
     prewarmWebRtc.mockClear();
+    loadVoiceChannelView.mockClear();
     useChatStore.setState(initialState);
     useChatStore.setState({ user: { id: "me", username: "me" } as never });
     useActivityStore.setState({ activeByUser: {} });
@@ -93,6 +100,7 @@ describe("ChannelSidebar voice join intent", () => {
         channelId: "vc-1",
       });
       expect(prewarmWebRtc).toHaveBeenCalled();
+      expect(loadVoiceChannelView).toHaveBeenCalled();
     },
   );
 
