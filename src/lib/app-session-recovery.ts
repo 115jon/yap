@@ -10,6 +10,7 @@ import {
   subscribeAuthState,
   transition,
 } from "@/lib/auth-state";
+import { clog } from "@/lib/console-logger";
 import { getStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
 
 export type AppSessionState =
@@ -19,6 +20,8 @@ export type AppSessionState =
   | "storage-unavailable";
 export type SignedOutCause = "elsewhere" | "signed-out" | "expired";
 export const SESSION_RECOVERY_COOLDOWN_MS = 15_000;
+
+const log = clog("app-session");
 
 let unavailableRev: number | undefined;
 /** The rev whose mint the account service refused outright (403). */
@@ -171,7 +174,7 @@ export async function noteVerifiedAppSession(
     markAppSessionVerified(current.rev);
     return;
   }
-  await transition(current?.rev ?? 0, {
+  const result = await transition(current?.rev ?? 0, {
     state: "signed-in",
     token,
     userId,
@@ -182,6 +185,10 @@ export async function noteVerifiedAppSession(
         ? current?.attempt
         : undefined,
   });
+  const kept = result.ok ? undefined : result.current;
+  // One bearer is one account: the record keeps the account it names.
+  if (kept?.token === token && kept.userId && kept.userId !== userId)
+    log.warn("A verified session named another account for the same bearer");
 }
 
 export function recheckAppSession(): Promise<string | null> {
