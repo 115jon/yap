@@ -448,8 +448,19 @@ function storeStep(): string {
 }
 
 describe("the deploy step", () => {
-  it("counts builds by commit, so reruns do not use up the kept builds", () => {
-    expect(storeStep()).toMatch(/^\s+BUILD_ID: \$\{\{ github\.sha \}\}$/m);
+  it("counts builds by the deployed commit, so reruns do not use up the kept builds", () => {
+    // The checked-out commit: github.sha is the default branch's tip for a
+    // workflow_run, and the manual run's ref may name another commit.
+    expect(storeStep()).toMatch(
+      /^\s+BUILD_ID: \$\{\{ steps\.commit\.outputs\.sha \}\}$/m,
+    );
+    const workflow = readFileSync(
+      new URL("../../.github/workflows/deploy-web.yml", import.meta.url),
+      "utf8",
+    );
+    expect(workflow).toMatch(
+      /id: commit\r?\n[\s\S]*?sha="\$\(git rev-parse HEAD\)"/,
+    );
   });
 
   it("can never hold up or fail the deploy", () => {
