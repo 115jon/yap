@@ -4011,9 +4011,13 @@ export function useVoiceChannel({
     const generation = ++captureGenerationRef.current;
     const publication = publicationFor(session);
 
+    const participantId = myIdRef.current;
+    const clientParticipantId = session.getParticipantId();
     const isCurrent = () =>
       captureGenerationRef.current === generation &&
       sfuRef.current === session &&
+      myIdRef.current === participantId &&
+      session.getParticipantId() === clientParticipantId &&
       localStreamRef.current === stream;
     const discardStaleCapture = (
       capture: MediaStream,

@@ -2096,6 +2096,53 @@ describe("useVoiceChannel SFU lifecycle", () => {
     hook.unmount();
   });
 
+  it("stops pending camera tracks when the participant changes", async () => {
+    const initialAudio = createTrack("audio", "initial-audio");
+    vi.mocked(acquireLocalStream).mockResolvedValue(
+      createStream([initialAudio.track]),
+    );
+    const cameraCapture = deferred<MediaStream>();
+    const getUserMedia = vi.fn(() => cameraCapture.promise);
+    vi.stubGlobal("navigator", { mediaDevices: { getUserMedia } });
+
+    const hook = renderHook(() =>
+      useVoiceChannel({ channelId: "channel", serverId: "server" }),
+    );
+    await act(async () => {
+      await hook.result.current.handleJoin();
+    });
+    const sfu = sfuInstances[0];
+    if (!sfu) throw new Error("SFU was not created");
+
+    await act(async () => {
+      sfu.emit("joined", { participantId: "self", participants: [] });
+    });
+    await waitFor(() => expect(sfu.publishTracks).toHaveBeenCalledTimes(1));
+    sfu.publishTracks.mockClear();
+    sfu.replaceTrack.mockClear();
+
+    const togglePromise = hook.result.current.toggleCamera();
+    await waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      sfu.participantId = "replacement";
+      sfu.emit("joined", { participantId: "replacement", participants: [] });
+    });
+
+    const lateTrack = createTrack("video", "late-camera");
+    await act(async () => {
+      cameraCapture.resolve(createStream([lateTrack.track]));
+      await togglePromise;
+    });
+
+    expect(lateTrack.stop).toHaveBeenCalledTimes(1);
+    expect(sfu.publishTracks).not.toHaveBeenCalled();
+    expect(sfu.replaceTrack).not.toHaveBeenCalled();
+    expect(createCameraBackgroundEffect).not.toHaveBeenCalled();
+    expect(hook.result.current.isCameraActive).toBe(false);
+
+    hook.unmount();
+  });
+
   it("uses pre-gate audio for VAD and publication audio for the SFU", async () => {
     const rawTrack = createTrack("audio", "raw-audio");
     const preGateTrack = createTrack("audio", "pre-gate-audio");
