@@ -176,7 +176,6 @@ export async function noteVerifiedAppSession(
     token,
     userId,
     expiresAt: expiresAt ?? current?.expiresAt,
-    attempt: current?.attempt,
   });
 }
 

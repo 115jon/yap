@@ -23,16 +23,14 @@ beforeEach(() => {
   resetAppSessionRecoveryForTests();
 });
 
-it("keeps the recorded expiry and outbound attempt when it names the user", async () => {
+it("keeps the recorded expiry when it names the user", async () => {
   const expiresAt = Date.now() + 3_600_000;
-  const attempt = { rev: 1, startedAt: Date.now(), state: "st1" };
   expect(
     (
       await transition(0, {
         state: "signed-in",
         token: "tok_live",
         expiresAt,
-        attempt,
       })
     ).ok,
   ).toBe(true);
@@ -44,6 +42,5 @@ it("keeps the recorded expiry and outbound attempt when it names the user", asyn
     token: "tok_live",
     userId: "user-1",
     expiresAt,
-    attempt,
   });
 });
