@@ -6,8 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   signOut: vi.fn(() => Promise.resolve()),
-  markAuthLogoutIntent: vi.fn(),
-  clearDesktopAuthSession: vi.fn(),
   endKovaBrowserSession: vi.fn(() => Promise.resolve()),
   reportSignOutToYap: vi.fn(() => Promise.resolve()),
 }));
@@ -35,8 +33,6 @@ vi.mock("@/lib/yap-sign-out", () => ({
 
 vi.mock("@/lib/desktop-auth", () => ({
   getStoredKovaAuthSessionToken: () => "session-token",
-  markAuthLogoutIntent: mocks.markAuthLogoutIntent,
-  clearDesktopAuthSession: mocks.clearDesktopAuthSession,
 }));
 
 vi.mock("@/lib/api-client", () => ({
