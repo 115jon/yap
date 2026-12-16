@@ -37,7 +37,7 @@ import { Icon, type IconName } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { HIT } from "@/components/ui/interaction";
 import { Skeleton } from "@/components/ui/skeleton";
-import { markAuthLogoutIntent } from "@/lib/desktop-auth";
+import { finishDesktopSignOut } from "@/lib/sign-out-to-sign-in";
 import {
   activateReturnPath,
   formatDeviceCode,
@@ -48,8 +48,6 @@ import {
   waitPhrase,
 } from "@/lib/device-code-format";
 import { getKovaAuthUrl } from "@/lib/kova-auth-config";
-import { endKovaBrowserSession } from "@/lib/kova-sign-out";
-import { reportSignOutToYap } from "@/lib/yap-sign-out";
 import { appSignInLink, launchNativeApp } from "@/lib/native-app-link";
 import {
   useAuth,
@@ -526,17 +524,7 @@ export function DeviceActivation({
     const target = released
       ? switchAccountSignInUrl(code)
       : releaseFailedPath(code);
-    // Yap first, while the token is still stored. Best effort.
-    await reportSignOutToYap();
-    markAuthLogoutIntent();
-    // End the auth-domain session first. Otherwise the SDK mints a new token
-    // from it mid sign-out, and /sign-in signs the same account back in.
-    await endKovaBrowserSession();
-    // The SDK hard-navigates to this URL once signed out. Passing it here is
-    // what keeps its afterSignOutUrl ("/sign-in", no query) from winning.
-    await signOut(target).catch(() => {});
-    // Normally the page is already unloading; this covers a signOut that
-    // didn't navigate.
+    if (!(await finishDesktopSignOut(signOut, target))) return;
     if (released) {
       goSignIn();
       return;
