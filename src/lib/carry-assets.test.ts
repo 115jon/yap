@@ -267,6 +267,37 @@ describe("syncCarriedAssets", () => {
     expect(indexed(store)).toEqual(["new-NNNNNNNN.js"]);
   });
 
+  it("writes the index before pruning, and prunes nothing when that fails", async () => {
+    const store = memoryStore();
+    build({ "old-OOOOOOOO.js": "o" });
+    await sync(store, "0", T0);
+    build({ "new-NNNNNNNN.js": "n" });
+    const order: string[] = [];
+    const write = store.writeIndex.bind(store);
+    const remove = store.delete.bind(store);
+    store.writeIndex = async (text: string) => {
+      order.push("index");
+      await write(text);
+    };
+    store.delete = async (name: string) => {
+      order.push(`delete ${name}`);
+      await remove(name);
+    };
+    await sync(store, "1", T0 + 8 * DAY, { keepBuilds: 1 });
+    expect(order).toEqual(["index", "delete old-OOOOOOOO.js"]);
+
+    build({ "newer-MMMMMMMM.js": "m" });
+    const before = store.index;
+    store.writeIndex = async () => {
+      throw new Error("index write refused");
+    };
+    await expect(
+      sync(store, "2", T0 + 20 * DAY, { keepBuilds: 1 }),
+    ).rejects.toThrow("index write refused");
+    expect(store.index).toBe(before);
+    expect(stored(store)).toContain("new-NNNNNNNN.js");
+  });
+
   it("treats an unreadable index as an empty store", async () => {
     const store = memoryStore();
     store.index = "{ not json";
@@ -333,6 +364,38 @@ describe("a run that is cut short", () => {
 });
 
 describe("the store over the wrangler CLI", () => {
+  it("tries a failed upload twice more", async () => {
+    build({ "a-AAAAAAAA.js": "a", "b-BBBBBBBB.js": "b" });
+    const attempts = new Map<string, number>();
+    const run = async (args: string[]) => {
+      if (args[0] === "get") {
+        return { ok: false, output: "The specified key does not exist." };
+      }
+      const key = args[1] ?? "";
+      const n = (attempts.get(key) ?? 0) + 1;
+      attempts.set(key, n);
+      if (key.endsWith("a-AAAAAAAA.js") && n < 3) {
+        return { ok: false, output: "flaky network" };
+      }
+      if (key.endsWith("b-BBBBBBBB.js")) {
+        return { ok: false, output: "upload refused" };
+      }
+      return { ok: true, output: "" };
+    };
+    const result = await syncCarriedAssets({
+      distDir: dist,
+      store: wranglerStore("carried", run),
+      buildId: "build-1",
+      now: new Date(T0),
+    });
+    expect(attempts.get("carried/assets/a-AAAAAAAA.js")).toBe(3);
+    expect(attempts.get("carried/assets/b-BBBBBBBB.js")).toBe(3);
+    expect(result.uploaded).toBe(1);
+    expect(result.warnings).toEqual([
+      "Could not store b-BBBBBBBB.js: upload refused",
+    ]);
+  });
+
   it("runs uploads 8 at once", async () => {
     build(chunks(20));
     let inFlight = 0;
@@ -385,6 +448,10 @@ function storeStep(): string {
 }
 
 describe("the deploy step", () => {
+  it("counts builds by commit, so reruns do not use up the kept builds", () => {
+    expect(storeStep()).toMatch(/^\s+BUILD_ID: \$\{\{ github\.sha \}\}$/m);
+  });
+
   it("can never hold up or fail the deploy", () => {
     const step = storeStep();
     expect(step).toMatch(/^\s+timeout-minutes: \d+$/m);

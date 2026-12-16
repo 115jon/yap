@@ -219,7 +219,9 @@ jobs:
         continue-on-error: true
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          BUILD_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+          # One build per commit: a rerun or a retried deploy of the same
+          # commit does not use up one of the builds the store keeps.
+          BUILD_ID: ${{ github.sha }}
         run: node scripts/store-carried-assets.mjs --build "$BUILD_ID" --config dist/server/wrangler.json
 
       - name: Deploy production

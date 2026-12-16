@@ -94,17 +94,23 @@ export function wranglerStore(bucket, run) {
       }
     },
     async put(/** @type {string} */ name, /** @type {string} */ file) {
-      const { ok, output } = await run([
-        "put",
-        object(`${CARRIED_ASSETS_PREFIX}${name}`),
-        "--file",
-        file,
-        "--content-type",
-        assetContentType(name),
-        "--cache-control",
-        IMMUTABLE,
-      ]);
-      if (!ok) throw new Error(lastLine(output));
+      let output = "";
+      // A failed upload is tried twice more before it is left to the next run.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const result = await run([
+          "put",
+          object(`${CARRIED_ASSETS_PREFIX}${name}`),
+          "--file",
+          file,
+          "--content-type",
+          assetContentType(name),
+          "--cache-control",
+          IMMUTABLE,
+        ]);
+        if (result.ok) return;
+        output = result.output;
+      }
+      throw new Error(lastLine(output));
     },
     async delete(/** @type {string} */ name) {
       const { ok, output } = await run([

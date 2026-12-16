@@ -80,9 +80,17 @@ runs just before the production deploy, with the generated production config
 - stores only plain files directly under `assets/` whose names end in a
   content hash, never HTML, the server bundle or other files.
 
-A failed upload is left out of the index and tried again next time; a failed
-delete stays in the index and is pruned again next time. Any failure only logs
-a warning, so it never fails the deploy. Only production steps run the script,
+A build is counted once per commit, so a rerun or a retried deploy of the same
+commit does not use up one of the 5. Uploads run 8 at once, and a failed upload
+is tried twice more, then left out of the index and tried again next time. The
+index is written every 25 uploads, so a run cut short by the step's time limit
+leaves an index the next run continues from. The index is written before
+anything is pruned: if that write fails nothing is deleted, and a failed delete
+goes back into the index to be pruned next time. An index that cannot be
+parsed is treated as an empty store, which orphans the files it listed: they
+stay in the bucket, unpruned, until its `assets/` is cleared by hand. Any
+failure only logs a warning, and the step has a time limit and may fail
+without failing the deploy. Only production steps run the script,
 and the store is the bucket the given config binds, so a Preview (which binds a
 bucket of its own) never writes to or prunes production's store. A rollback
 does not build and is not affected.

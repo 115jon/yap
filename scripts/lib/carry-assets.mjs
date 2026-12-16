@@ -125,6 +125,10 @@ function emptyIndex() {
 
 /**
  * Parse the index. A missing, unreadable or foreign index is an empty store.
+ * The objects a corrupt index listed are then orphaned: no later run knows
+ * them, so they stay in the bucket (the Worker still serves them by name) and
+ * are never pruned. They are only ever earlier builds' hashed files; clearing
+ * the bucket's `assets/` by hand reclaims the space.
  *
  * @param {string | null} text
  * @returns {{ index: StoreIndex, problem: string | null }}
@@ -292,7 +296,7 @@ const message = (reason) =>
 const serialize = (index) => `${JSON.stringify(index, null, 2)}\n`;
 
 /**
- * Store the build's new files, prune the store, then write the index. A file
+ * Store the build's new files, write the index, then prune the store. A file
  * whose upload failed is left out of the index (the next deploy tries again),
  * and one whose delete failed stays in it (the next deploy prunes it again).
  * A store whose index cannot be read is left alone: the promise rejects.
@@ -362,15 +366,25 @@ export async function syncCarriedAssets({
     delete next.files[item];
     warnings.push(`Could not store ${item}: ${message(reason)}`);
   }
+  // The index goes first: if writing it fails nothing is deleted, and the
+  // index already stored still lists every object for the next run to prune.
+  await store.writeIndex(serialize(next));
   const failedPrunes = await eachLimited(prune, concurrency, (name) =>
     store.delete(name),
   );
-  for (const { item, reason } of failedPrunes) {
-    next.files[item] = index.files[item];
-    warnings.push(`Could not prune ${item}: ${message(reason)}`);
+  if (failedPrunes.length > 0) {
+    for (const { item, reason } of failedPrunes) {
+      next.files[item] = index.files[item];
+      warnings.push(`Could not prune ${item}: ${message(reason)}`);
+    }
+    try {
+      await store.writeIndex(serialize(next));
+    } catch (reason) {
+      warnings.push(
+        `Could not list the ${failedPrunes.length} file(s) left after a failed prune; they stay in the store unpruned: ${message(reason)}`,
+      );
+    }
   }
-
-  await store.writeIndex(serialize(next));
   return {
     buildFiles: current.length,
     uploaded: upload.length - failedUploads.length,
