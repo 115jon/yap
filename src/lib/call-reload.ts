@@ -11,8 +11,11 @@
  *
  * Plain DOM, like the script: the React tree may be what failed to load. The
  * notice is an alert dialog, named by its text, and takes focus on "Reload
- * after the call", the choice that keeps the call; once that is chosen it is
- * only a status line.
+ * after the call", the choice that keeps the call. While the user is typing
+ * (focus in a text field or an editable element) it does not take focus: it is
+ * an alert, announced, and the text being typed keeps focus. After a choice
+ * focus goes back to where it was; once "Reload after the call" is chosen the
+ * notice is only a status line.
  */
 import { hideBootAlert } from "@/lib/boot-watchdog";
 
@@ -91,14 +94,41 @@ function hold(reload: () => void): boolean {
   return true;
 }
 
+/** Where focus was when the notice came up; it goes back there after a choice. */
+let returnFocus: HTMLElement | null = null;
+
+function isTyping(element: Element | null): boolean {
+  return (
+    element instanceof HTMLElement &&
+    (element.isContentEditable ||
+      element.matches("input, textarea") ||
+      element.closest('[contenteditable]:not([contenteditable="false"])') !==
+        null)
+  );
+}
+
+function restoreFocus(): void {
+  const element = returnFocus;
+  returnFocus = null;
+  if (element?.isConnected) element.focus();
+}
+
 const BUTTON_STYLE =
   "font:inherit;padding:6px 12px;border-radius:8px;border:1px solid var(--color-line-strong,#555);background:none;color:inherit;cursor:pointer";
 
 function showNotice(): void {
-  document.getElementById(CALL_RELOAD_NOTICE_ID)?.remove();
+  const previous = document.getElementById(CALL_RELOAD_NOTICE_ID);
+  const active = document.activeElement;
+  // A notice shown again keeps the place focus had before the first one.
+  if (!previous?.contains(active)) {
+    returnFocus =
+      active instanceof HTMLElement && active !== document.body ? active : null;
+  }
+  previous?.remove();
+  const typing = isTyping(returnFocus);
   const box = document.createElement("div");
   box.id = CALL_RELOAD_NOTICE_ID;
-  box.setAttribute("role", "alertdialog");
+  box.setAttribute("role", typing ? "alert" : "alertdialog");
   box.setAttribute("aria-labelledby", `${CALL_RELOAD_NOTICE_ID}-text`);
   box.setAttribute(
     "style",
@@ -120,6 +150,7 @@ function showNotice(): void {
   now.textContent = "Reload now";
   now.setAttribute("style", BUTTON_STYLE);
   now.onclick = () => {
+    restoreFocus();
     const reload = heldReload;
     heldReload = null;
     reload?.();
@@ -132,11 +163,12 @@ function showNotice(): void {
     text.textContent = "Yap will reload when your call ends.";
     box.setAttribute("role", "status");
     row.remove();
+    restoreFocus();
   };
   row.appendChild(now);
   row.appendChild(later);
   box.appendChild(text);
   box.appendChild(row);
   document.body.appendChild(box);
-  later.focus();
+  if (!typing) later.focus();
 }

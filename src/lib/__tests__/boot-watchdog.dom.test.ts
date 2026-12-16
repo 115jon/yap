@@ -648,6 +648,50 @@ describe("in a voice call", () => {
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
+  it("gives focus back after a choice", () => {
+    const send = document.createElement("button");
+    document.body.appendChild(send);
+    send.focus();
+    holdReloadDuringCall(fakeSession("joined"));
+    start();
+    window.__yapBooted = 1;
+    preloadError();
+    const notice = document.getElementById(CALL_RELOAD_NOTICE_ID)!;
+    expect(notice.getAttribute("role")).toBe("alertdialog");
+    const later = notice.querySelectorAll("button")[1]!;
+    expect(document.activeElement).toBe(later);
+    later.click();
+    expect(document.activeElement).toBe(send);
+  });
+
+  it.each([
+    ["a text field", () => document.createElement("textarea")],
+    [
+      "an editable element",
+      () => {
+        const editor = document.createElement("div");
+        editor.setAttribute("contenteditable", "true");
+        editor.tabIndex = 0;
+        return editor;
+      },
+    ],
+  ])("leaves focus in %s and announces the notice as an alert", (_, make) => {
+    const composer = make();
+    document.body.appendChild(composer);
+    composer.focus();
+    holdReloadDuringCall(fakeSession("joined"));
+    start();
+    window.__yapBooted = 1;
+    preloadError();
+    const notice = document.getElementById(CALL_RELOAD_NOTICE_ID)!;
+    expect(notice.getAttribute("role")).toBe("alert");
+    expect(document.activeElement).toBe(composer);
+    const later = notice.querySelectorAll("button")[1]!;
+    later.focus();
+    later.click();
+    expect(document.activeElement).toBe(composer);
+  });
+
   it("hands the Reload button's reload to a call that is up", () => {
     start();
     window.__yapBooted = 1;
