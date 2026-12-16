@@ -5,17 +5,19 @@
 // and only the page's origin and the public API name our own URLs.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetAuthStateForTests } from "../auth-state";
 import { setStoredKovaAuthSessionToken } from "../desktop-auth";
 import { getApiBaseUrl, getAuthAssetUrl } from "../platform";
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.stubEnv("VITE_API_BASE_URL", "https://api.yap.example");
-  setStoredKovaAuthSessionToken("session-token");
+  await setStoredKovaAuthSessionToken("session-token");
 });
 
 afterEach(() => {
   vi.unstubAllEnvs();
   window.localStorage.clear();
+  resetAuthStateForTests();
 });
 
 describe("getAuthAssetUrl on the web", () => {

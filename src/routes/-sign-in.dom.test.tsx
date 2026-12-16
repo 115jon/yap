@@ -6,9 +6,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(async (_options: unknown) => undefined),
   search: {} as Record<string, string | undefined>,
-  getToken: vi.fn(async () => "tok_app"),
-  setStoredKovaAuthSessionToken: vi.fn(),
-  isSignedIn: true,
   signInProps: null as Record<string, unknown> | null,
 }));
 
@@ -25,18 +22,6 @@ vi.mock("@kova/react", () => ({
     mocks.signInProps = props;
     return <div data-testid="sign-in-form" />;
   },
-  useAuth: () => ({
-    getToken: mocks.getToken,
-    isLoaded: true,
-    isSignedIn: mocks.isSignedIn,
-  }),
-}));
-
-vi.mock("@/lib/desktop-auth", () => ({
-  consumeAuthLogoutIntent: () => false,
-  clearStoredKovaAuthSessionToken: vi.fn(),
-  getStoredKovaAuthSessionToken: () => null,
-  setStoredKovaAuthSessionToken: mocks.setStoredKovaAuthSessionToken,
 }));
 
 vi.mock("@/lib/platform", () => ({
@@ -63,6 +48,11 @@ vi.mock("@/components/auth/auth-card-appearance", () => ({
   AUTH_CARD_APPEARANCE: {},
 }));
 
+import { resetAuthStateForTests } from "@/lib/auth-state";
+import {
+  acceptExplicitSignIn,
+  getStoredKovaAuthSessionToken,
+} from "@/lib/desktop-auth";
 import { Route } from "./sign-in";
 
 const routeOptions = (
@@ -78,14 +68,20 @@ const routeOptions = (
 const SignInPage = routeOptions.component;
 
 beforeEach(() => {
-  mocks.isSignedIn = true;
   mocks.navigate.mockClear();
-  mocks.setStoredKovaAuthSessionToken.mockClear();
+  localStorage.clear();
+  resetAuthStateForTests();
 });
+
+/** The session the sign-in stored (the page redirects once one exists). */
+async function signedIn() {
+  expect(await acceptExplicitSignIn("tok_app", "user_1")).toBe(true);
+}
 
 describe("/sign-in after signing in", () => {
   it("returns to /activate with its code (href, so the query survives)", async () => {
     mocks.search = { redirect_url: "/activate?code=ABCD-EFGH" };
+    await signedIn();
     render(<SignInPage />);
     await waitFor(() =>
       expect(mocks.navigate).toHaveBeenCalledWith({
@@ -93,11 +89,12 @@ describe("/sign-in after signing in", () => {
         replace: true,
       }),
     );
-    expect(mocks.setStoredKovaAuthSessionToken).toHaveBeenCalledWith("tok_app");
+    expect(getStoredKovaAuthSessionToken()).toBe("tok_app");
   });
 
   it("returns a guest to the room they signed in from", async () => {
     mocks.search = { redirect_url: "/room/standup" };
+    await signedIn();
     render(<SignInPage />);
     await waitFor(() =>
       expect(mocks.navigate).toHaveBeenCalledWith({
@@ -109,6 +106,7 @@ describe("/sign-in after signing in", () => {
 
   it("ignores a redirect_url that leaves the app", async () => {
     mocks.search = { redirect_url: "//evil.example/room/standup" };
+    await signedIn();
     render(<SignInPage />);
     await waitFor(() =>
       expect(mocks.navigate).toHaveBeenCalledWith({
@@ -120,6 +118,7 @@ describe("/sign-in after signing in", () => {
 
   it("goes to /chat without a redirect_url", async () => {
     mocks.search = {};
+    await signedIn();
     render(<SignInPage />);
     await waitFor(() =>
       expect(mocks.navigate).toHaveBeenCalledWith({
@@ -132,7 +131,6 @@ describe("/sign-in after signing in", () => {
 
 describe("/sign-in reached from /activate", () => {
   it("says a device is waiting and shows its code", () => {
-    mocks.isSignedIn = false;
     mocks.search = { redirect_url: "/activate?code=ABCD-EFGH" };
     render(<SignInPage />);
     expect(
@@ -142,7 +140,6 @@ describe("/sign-in reached from /activate", () => {
   });
 
   it("stays generic for other return targets", () => {
-    mocks.isSignedIn = false;
     mocks.search = { redirect_url: "/chat" };
     render(<SignInPage />);
     expect(screen.queryByText("A device is waiting to sign in")).toBeNull();
@@ -158,7 +155,6 @@ describe("/sign-in reached from a guest room", () => {
   });
 
   it("carries the room through the OAuth round trip", () => {
-    mocks.isSignedIn = false;
     mocks.search = { redirect_url: "/room/standup" };
     render(<SignInPage />);
     // Kova sends the user back to this URL after Google; /sign-in then reads

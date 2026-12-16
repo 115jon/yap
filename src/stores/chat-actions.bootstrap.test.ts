@@ -1,13 +1,13 @@
+// @vitest-environment jsdom
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chatReducer, initialState, type ChatState } from "@/lib/chat-reducer";
 import { readBootstrapPayload } from "@/lib/bootstrap-payload";
+import { resetAuthStateForTests } from "@/lib/auth-state";
+import { acceptExplicitSignIn } from "@/lib/desktop-auth";
 
-// The real api client runs, so a 401 goes through its session recovery.
-vi.mock("@/lib/desktop-auth", () => ({
-  getDesktopAuthHandoffToken: vi.fn(() => null),
-  getStoredKovaAuthSessionToken: vi.fn(() => "test-token"),
-  waitForDesktopToken: vi.fn(async () => "test-token"),
-}));
+// The real api client and auth record run, so a 401 goes through its session
+// recovery.
 
 const recovery = vi.hoisted(() => ({
   recoverAppSession: vi.fn<(token: string | null) => Promise<string | null>>(
@@ -17,6 +17,7 @@ const recovery = vi.hoisted(() => ({
 
 vi.mock("@/lib/app-session-recovery", () => ({
   getAppSessionState: () => "active",
+  noteVerifiedAppSession: vi.fn(async () => undefined),
   recoverAppSession: recovery.recoverAppSession,
 }));
 
@@ -193,7 +194,10 @@ function setup() {
   return { actions, state: () => state };
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  localStorage.clear();
+  resetAuthStateForTests();
+  await acceptExplicitSignIn("test-token", "user-1");
   requested = [];
   bootstrapAnswers = [];
   recovery.recoverAppSession.mockReset();
@@ -378,7 +382,11 @@ describe("bootstrapChat from /api/bootstrap", () => {
       () => json({ error: "Unauthorized" }, 401),
       () => json(bootBody()),
     );
-    recovery.recoverAppSession.mockResolvedValue("fresh-token");
+    // Recovery takes the fresh bearer into the record, for the same user.
+    recovery.recoverAppSession.mockImplementation(async () => {
+      await acceptExplicitSignIn("fresh-token", "user-1");
+      return "fresh-token";
+    });
     const { actions, state } = setup();
 
     await actions.bootstrapChat({

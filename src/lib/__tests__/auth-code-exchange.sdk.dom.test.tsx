@@ -10,41 +10,47 @@
  * the fresh token and minted from the auth-domain cookie, which is
  * cross-site from Yap and answers 401, so the state went "signed-out".
  *
- * Boots the real KovaAuthProvider with the root layout's wiring; only the
+ * Boots the app's real auth provider (the root layout's wiring); only the
  * network is faked.
  */
 
 import { act, render, screen, waitFor } from "@testing-library/react";
-import { useEffect, useRef, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const PK = "pk_live_code_exchange";
-const PK_KEY = `kova-auth:${PK}:session-token`;
 const MINT_URL = `https://auth.test/api/pub/apps/${PK}/session-token`;
 
 vi.mock("@/lib/kova-auth-config", () => ({
   KOVA_AUTH_PUBLISHABLE_KEY: "pk_live_code_exchange",
   getKovaAuthUrl: () => "https://auth.test",
+  getKovaAuthConfig: () => ({
+    authUrl: "https://auth.test",
+    publishableKey: "pk_live_code_exchange",
+  }),
 }));
 
 import { useAppSessionRecovery } from "@/hooks/useAppSessionRecovery";
+import { AppAuthProvider } from "@/lib/app-auth-provider";
 import {
+  getAppSessionState,
+  getSignedOutCause,
   recoverAppSession,
   resetAppSessionRecoveryForTests,
   useAppSessionState,
 } from "@/lib/app-session-recovery";
 import {
   beginAuthCodeExchangeForTests,
+  beginKovaAttempt,
   isAuthCodeExchangePending,
+  persistKovaToken,
   resetAuthCodeExchangeForTests,
 } from "@/lib/auth-code-exchange";
+import { resetAuthStateForTests } from "@/lib/auth-state";
 import {
-  getDesktopAuthHandoffToken,
-  handleKovaSessionTokenChange,
-  setStoredKovaAuthSessionToken,
-  subscribeDesktopTokenChanges,
+  acceptExplicitSignIn,
+  getStoredKovaAuthSessionToken,
 } from "@/lib/desktop-auth";
-import { KovaAuthProvider, useAuth } from "@kova/react";
+import { useAuth } from "@kova/react";
 
 function Probe() {
   useAppSessionRecovery();
@@ -59,29 +65,10 @@ function Probe() {
 
 /** RootComponent's provider wiring (src/routes/__root.tsx). */
 function RootShell() {
-  const [sessionToken, setSessionToken] = useState<string | undefined>();
-  const state = useRef({ seenSessionToken: false });
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks-js/set-state-in-effect
-    setSessionToken(getDesktopAuthHandoffToken() ?? undefined);
-    return subscribeDesktopTokenChanges((token) =>
-      setSessionToken(token ?? undefined),
-    );
-  }, []);
   return (
-    <KovaAuthProvider
-      authUrl="https://auth.test"
-      publishableKey={PK}
-      afterSignInUrl="/chat"
-      afterSignOutUrl="/sign-in"
-      initialSessionToken={sessionToken}
-      onSessionTokenChange={(token: string | null) => {
-        setSessionToken(token ?? undefined);
-        handleKovaSessionTokenChange(token, state.current);
-      }}
-    >
+    <AppAuthProvider>
       <Probe />
-    </KovaAuthProvider>
+    </AppAuthProvider>
   );
 }
 
@@ -119,6 +106,7 @@ const fetchMock = vi.fn(
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
+  resetAuthStateForTests();
   resetAppSessionRecoveryForTests();
   resetAuthCodeExchangeForTests();
   fetchMock.mockClear();
@@ -130,12 +118,25 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function mintCalls() {
+  return fetchMock.mock.calls.filter(
+    ([input]) =>
+      String(input instanceof Request ? input.url : input) === MINT_URL,
+  );
+}
+
+/** What the SDK records before it leaves for the provider. */
+async function leaveForProvider(state: string) {
+  expect(await beginKovaAttempt("outbound", state)).toBeInstanceOf(AbortSignal);
+}
+
 describe("first sign-in with a Kova code", () => {
   it("lands signed in, not 'session expired', when the cookie mint fails", async () => {
     localStorage.setItem(
       `kova-auth:${PK}:pending-states`,
       JSON.stringify([{ state: "st1", createdAt: Date.now() }]),
     );
+    await leaveForProvider("st1");
     window.history.replaceState(
       {},
       "",
@@ -144,37 +145,60 @@ describe("first sign-in with a Kova code", () => {
     beginAuthCodeExchangeForTests();
 
     render(<RootShell />);
-    // The SDK's own cookie mint answers 401 before the exchange does.
+    // The exchange is out; the cookie mint is not attempted for a return
+    // that carries a code, and nothing says the session expired.
     await waitFor(() =>
-      expect(screen.getByTestId("probe")).toHaveTextContent("active:none"),
+      expect(
+        fetchMock.mock.calls.some(([input]) =>
+          String(input instanceof Request ? input.url : input).endsWith(
+            "/exchange-code",
+          ),
+        ),
+      ).toBe(true),
     );
+    expect(mintCalls()).toHaveLength(0);
+    expect(getSignedOutCause()).not.toBe("expired");
+    expect(isAuthCodeExchangePending()).toBe(true);
     act(() => releaseExchange());
 
     await waitFor(() =>
       expect(screen.getByTestId("probe")).toHaveTextContent("active:user-1"),
     );
-    expect(localStorage.getItem(PK_KEY)).toBe("tok_new");
+    expect(getStoredKovaAuthSessionToken()).toBe("tok_new");
     expect(isAuthCodeExchangePending()).toBe(false);
   });
 });
 
 describe("session recovery during a code exchange", () => {
   it("waits for the exchange's token instead of minting", async () => {
+    await leaveForProvider("st1");
     beginAuthCodeExchangeForTests();
     const recovered = recoverAppSession(null);
-    act(() => setStoredKovaAuthSessionToken("tok_new"));
+
+    const signal = await beginKovaAttempt("exchange", "st1");
+    expect(signal).toBeInstanceOf(AbortSignal);
+    await act(async () => {
+      expect(
+        await persistKovaToken("tok_new", {
+          kind: "exchange",
+          signal: signal as AbortSignal,
+          userId: "user-1",
+        }),
+      ).toBe(true);
+    });
+
     await expect(recovered).resolves.toBe("tok_new");
-    expect(
-      fetchMock.mock.calls.some(([input]) => String(input) === MINT_URL),
-    ).toBe(false);
+    expect(mintCalls()).toHaveLength(0);
   });
 
   it("does not sign out when a usable token lands while the mint is out", async () => {
     fetchMock.mockImplementationOnce(async () => {
-      localStorage.setItem(PK_KEY, "tok_new");
+      await acceptExplicitSignIn("tok_new", "user-1");
       return Response.json({}, { status: 401 });
     });
-    await expect(recoverAppSession(null)).resolves.toBe("tok_new");
-    expect(localStorage.getItem(PK_KEY)).toBe("tok_new");
+    const recovered = await recoverAppSession(null);
+    expect(getStoredKovaAuthSessionToken()).toBe("tok_new");
+    expect(getAppSessionState()).toBe("active");
+    expect(recovered).toBe("tok_new");
   });
 });

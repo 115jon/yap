@@ -15,6 +15,25 @@ import type {
   SoundboardTriggerConfig,
   SoundboardTriggerSelection,
 } from "@/stores/useSoundSettingsStore";
+import { resetAuthStateForTests } from "@/lib/auth-state";
+import { acceptExplicitSignIn } from "@/lib/desktop-auth";
+
+/** A browser-like page with `user-1` signed in, so a sync has an account. */
+async function stubSignedInPage() {
+  const store = new Map<string, string>();
+  vi.stubGlobal("window", {});
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => void store.set(key, value),
+    removeItem: (key: string) => void store.delete(key),
+    key: (index: number) => [...store.keys()][index] ?? null,
+    get length() {
+      return store.size;
+    },
+  });
+  resetAuthStateForTests();
+  await acceptExplicitSignIn("test-token", "user-1");
+}
 
 describe("useSoundSettingsStore", () => {
   beforeEach(() => {
@@ -124,7 +143,7 @@ describe("useSoundSettingsStore", () => {
   });
 
   it("queues only changed trigger fields and sends the latest snapshot after prior writes settle", async () => {
-    vi.stubGlobal("window", {});
+    await stubSignedInPage();
     let releaseFirstWrite!: () => void;
     const firstWrite = new Promise<void>((resolve) => {
       releaseFirstWrite = resolve;
@@ -157,22 +176,28 @@ describe("useSoundSettingsStore", () => {
     });
 
     expect(apiMocks.apiPatch).toHaveBeenCalledTimes(1);
-    expect(apiMocks.apiPatch).toHaveBeenNthCalledWith(1, "/api/users/me", {
-      sound_settings: { voiceJoinSoundboard: { "*": firstSound } },
-    });
+    expect(apiMocks.apiPatch).toHaveBeenNthCalledWith(
+      1,
+      "/api/users/me",
+      { sound_settings: { voiceJoinSoundboard: { "*": firstSound } } },
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
 
     expect(apiMocks.apiPatch).toHaveBeenCalledTimes(1);
     releaseFirstWrite();
     await Promise.resolve();
     await Promise.resolve();
     expect(apiMocks.apiPatch).toHaveBeenCalledTimes(2);
-    expect(apiMocks.apiPatch).toHaveBeenNthCalledWith(2, "/api/users/me", {
-      sound_settings: { voiceJoinSoundboard: { "*": latestSound } },
-    });
+    expect(apiMocks.apiPatch).toHaveBeenNthCalledWith(
+      2,
+      "/api/users/me",
+      { sound_settings: { voiceJoinSoundboard: { "*": latestSound } } },
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
   });
 
-  it("does not sync a trigger field when its value is unchanged", () => {
-    vi.stubGlobal("window", {});
+  it("does not sync a trigger field when its value is unchanged", async () => {
+    await stubSignedInPage();
     const sound: SoundboardTriggerConfig = {
       enabled: true,
       sound: {
@@ -200,15 +225,17 @@ describe("useSoundSettingsStore", () => {
     expect(apiMocks.apiPatch).not.toHaveBeenCalled();
   });
 
-  it("syncs the persisted soundboard receive volume", () => {
-    vi.stubGlobal("window", {});
+  it("syncs the persisted soundboard receive volume", async () => {
+    await stubSignedInPage();
     useSoundSettingsStore.getState().setCurrentUser("user-1");
 
     useSoundSettingsStore.getState().updateSettings({ soundboardVolume: 42 });
 
-    expect(apiMocks.apiPatch).toHaveBeenCalledWith("/api/users/me", {
-      sound_settings: { soundboardVolume: 42 },
-    });
+    expect(apiMocks.apiPatch).toHaveBeenCalledWith(
+      "/api/users/me",
+      { sound_settings: { soundboardVolume: 42 } },
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
   });
 
   it("backfills the stream watcher activity toggle for older stored users", () => {

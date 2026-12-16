@@ -14,27 +14,21 @@ import {
   seedMediaGrantForTests,
   signMediaUrl,
 } from "../media-grant";
-import { KOVA_AUTH_PUBLISHABLE_KEY } from "@/lib/kova-auth-config";
-
-/** Where the signed-in session's token lives (lib/desktop-auth). */
-const SESSION_KEY = `kova-auth:${KOVA_AUTH_PUBLISHABLE_KEY}:session-token`;
+import { resetAuthStateForTests } from "../auth-state";
+import { acceptExplicitSignIn, markAuthLogoutIntent } from "../desktop-auth";
 
 const SECRET = "test-secret";
 const URL_A = "https://yap.test/api/attachments/c1/a1/f.png";
 
-function signIn(token: string) {
-  window.localStorage.setItem(SESSION_KEY, token);
+async function signIn(token: string) {
+  expect(await acceptExplicitSignIn(token, "user-1")).toBe(true);
 }
 
-function announceToken(token: string | null) {
-  window.dispatchEvent(
-    new CustomEvent("yap:session-token-change", { detail: token }),
-  );
-}
-
-beforeEach(() => {
+beforeEach(async () => {
   mocks.apiPost.mockReset();
-  signIn("session-a");
+  window.localStorage.clear();
+  resetAuthStateForTests();
+  await signIn("session-a");
 });
 
 afterEach(() => {
@@ -51,7 +45,11 @@ describe("media grant", () => {
 
     const grant = await ensureMediaGrant();
 
-    expect(mocks.apiPost).toHaveBeenCalledWith("/api/media/grant", {});
+    expect(mocks.apiPost).toHaveBeenCalledWith(
+      "/api/media/grant",
+      {},
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
     expect(grant).toMatchObject({ userId: "user-1" });
     const stored = window.localStorage.getItem("yap:media-grant") ?? "";
     expect(stored).toContain("user-1");
@@ -103,28 +101,27 @@ describe("media grant", () => {
     expect(mocks.apiPost).toHaveBeenCalledTimes(1);
   });
 
-  it("is forgotten on sign-out", () => {
+  it("is forgotten on sign-out", async () => {
     seedMediaGrantForTests(
       issueMediaGrant(SECRET, "user-1", Date.now()),
       "session-a",
     );
     expect(getMediaGrant()).not.toBeNull();
 
-    window.localStorage.removeItem(SESSION_KEY);
-    announceToken(null);
+    await markAuthLogoutIntent();
 
     expect(window.localStorage.getItem("yap:media-grant")).toBeNull();
     expect(getMediaGrant()).toBeNull();
   });
 
-  it("is never used for another session", () => {
+  it("is never used for another session", async () => {
     seedMediaGrantForTests(
       issueMediaGrant(SECRET, "user-1", Date.now()),
       "session-a",
     );
     mocks.apiPost.mockReturnValue(new Promise(() => undefined));
 
-    window.localStorage.setItem(SESSION_KEY, "session-b");
+    await signIn("session-b");
 
     expect(getMediaGrant()).toBeNull();
     expect(signMediaUrl(new URL(URL_A))).toBeNull();

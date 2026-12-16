@@ -86,12 +86,18 @@ it("healthy boot, bootstrap, send, grant and reconnect use the baseline request 
       }
     }),
   );
+  const gate = await harness.run(
+    "first",
+    () => import("../../auth-code-exchange"),
+  );
   const provider = harness.run("first", () =>
     render(
       <KovaAuthProvider
         authUrl={window.location.origin}
         publishableKey={publishableKey}
         initialSessionToken={firstToken}
+        persist={gate.persistKovaToken}
+        attemptStart={gate.beginKovaAttempt}
       >
         <SessionProbe />
       </KovaAuthProvider>,

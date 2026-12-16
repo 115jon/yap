@@ -44,14 +44,6 @@ afterEach(() => {
   compression.run.mockReset();
 });
 
-type OldProviderGate = {
-  beforeKovaSessionPersist?: (
-    token: string | null,
-    source: "initial" | "auth-code" | "mint" | "sign-out",
-  ) => boolean;
-  resetAuthCodeExchangeForTests?: (search?: string) => void;
-};
-
 function BeginOAuth() {
   const { signIn } = useSignIn();
   return (
@@ -91,9 +83,18 @@ it("B3 rejects a real OAuth return when logout and the outbound attempt share a 
     }),
   );
   const config = { authUrl: window.location.origin, publishableKey };
+  const outboundGate = await harness.run(
+    "first",
+    () => import("../../auth-code-exchange"),
+  );
   const starting = harness.run("first", () =>
     render(
-      <KovaAuthProvider {...config} initialSessionToken={firstToken}>
+      <KovaAuthProvider
+        {...config}
+        initialSessionToken={firstToken}
+        persist={outboundGate.persistKovaToken}
+        attemptStart={outboundGate.beginKovaAttempt}
+      >
         <BeginOAuth />
       </KovaAuthProvider>,
     ),
@@ -119,7 +120,7 @@ it("B3 rejects a real OAuth return when logout and the outbound attempt share a 
     createdAt: Date.now(),
   });
   starting.unmount();
-  harness.run("second", () => other.desktop.markAuthLogoutIntent());
+  await harness.run("second", () => other.desktop.markAuthLogoutIntent());
 
   const search = new URLSearchParams({
     kova_auth_code: "callback-code",
@@ -127,11 +128,14 @@ it("B3 rejects a real OAuth return when logout and the outbound attempt share a 
   });
   window.history.replaceState({}, "", `/sign-in?${search}`);
   const callback = await loadAuthTab(harness, "first");
-  const gate: OldProviderGate = await harness.run(
+  const gate = await harness.run(
     "first",
     () => import("../../auth-code-exchange"),
   );
-  const provider = { beforePersist: gate.beforeKovaSessionPersist };
+  const provider = {
+    persist: gate.persistKovaToken,
+    attemptStart: gate.beginKovaAttempt,
+  };
   const restored = harness.run("first", () =>
     render(
       <KovaAuthProvider {...config} {...provider}>
@@ -265,7 +269,14 @@ it("drops the SDK cookie sign-out step when bearer revocation finishes under a n
       return Response.json({});
     }),
   );
-  const options = { beforePersist: () => false };
+  const gate = await harness.run(
+    "first",
+    () => import("../../auth-code-exchange"),
+  );
+  const options = {
+    persist: gate.persistKovaToken,
+    attemptStart: gate.beginKovaAttempt,
+  };
   harness.run("first", () =>
     render(
       <KovaAuthProvider
@@ -308,8 +319,15 @@ it("drops the SDK cookie sign-out step when bearer revocation finishes under a n
 
 it("bounds an SDK cookie mint even when AbortSignal.timeout is unavailable", async () => {
   const harness = installTwoTabs();
-  const beforePersist = () => true;
-  const provider = { beforePersist };
+  await loadAuthTab(harness, "first");
+  const gate = await harness.run(
+    "first",
+    () => import("../../auth-code-exchange"),
+  );
+  const provider = {
+    persist: gate.persistKovaToken,
+    attemptStart: gate.beginKovaAttempt,
+  };
   const signals: Array<AbortSignal | null> = [];
   const mint = deferred<Response>();
   vi.stubGlobal(

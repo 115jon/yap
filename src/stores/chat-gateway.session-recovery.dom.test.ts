@@ -11,7 +11,6 @@ import { initialState, type ChatState } from "@/lib/chat-reducer";
 import type { ChatRestActions } from "./chat-actions";
 
 const PK = "pk_live_gateway";
-const PK_KEY = `kova-auth:${PK}:session-token`;
 const MINT_URL = `https://auth.test/api/pub/apps/${PK}/session-token`;
 const TICKET_URL = "https://meet.test/api/voice/socket-ticket";
 
@@ -135,6 +134,13 @@ async function createFixture() {
   // Fresh module state (mint in flight, cooldown, rejected tokens) per test.
   vi.resetModules();
   const { createChatGateway } = await import("./chat-gateway");
+  const { acceptExplicitSignIn, getStoredKovaAuthSessionToken } =
+    await import("@/lib/desktop-auth");
+  // Recovery loads its request module lazily; have it ready so a fake-timer
+  // tick is enough to reach the mint.
+  await import("@/lib/session-recovery-requests");
+  // The signed-in user whose app token the server has revoked.
+  await acceptExplicitSignIn("tok_revoked", "user-1");
   const state: ChatState = {
     ...initialState,
     user: { ...initialState.user, id: "user-1" } as NonNullable<
@@ -148,8 +154,17 @@ async function createFixture() {
     loadMessages: mocks.loadMessages,
   } as unknown as ChatRestActions;
   const gateway = createChatGateway(() => state, dispatch, actions);
-  return { gateway, dispatch };
+  return {
+    gateway,
+    dispatch,
+    signIn: acceptExplicitSignIn,
+    storedToken: getStoredKovaAuthSessionToken,
+  };
 }
+
+/** Kova's mint answering for the cookie session of `user-1`. */
+const freshMint = () =>
+  Response.json({ sessionToken: "tok_fresh", userId: "user-1" });
 
 const authFailure = { type: "SET_GATEWAY_FAILURE", failure: "auth" };
 
@@ -168,8 +183,7 @@ beforeEach(() => {
     hasMoreAfter: false,
   });
   validTokens = new Set(["tok_fresh"]);
-  mint = () => Response.json({ sessionToken: "tok_fresh" });
-  localStorage.setItem(PK_KEY, "tok_revoked");
+  mint = freshMint;
 });
 
 afterEach(() => {
@@ -179,7 +193,7 @@ afterEach(() => {
 
 describe("chat gateway with a revoked app token", () => {
   it("re-mints on the refused ticket and connects, never showing signed out", async () => {
-    const { gateway, dispatch } = await createFixture();
+    const { gateway, dispatch, storedToken } = await createFixture();
     gateway.initGateway("user-1");
     await vi.advanceTimersByTimeAsync(0);
 
@@ -190,13 +204,13 @@ describe("chat gateway with a revoked app token", () => {
     );
     await vi.advanceTimersByTimeAsync(5000);
     expect(dispatch).not.toHaveBeenCalledWith(authFailure);
-    expect(localStorage.getItem(PK_KEY)).toBe("tok_fresh");
+    expect(storedToken()).toBe("tok_fresh");
     gateway.disconnectGateway();
   });
 
-  it("signed out after two refusals, then a wake after signing in elsewhere re-mints and reconnects", async () => {
+  it("signed out after two refusals, then a wake after signing in elsewhere reconnects", async () => {
     mint = signedOutMint;
-    const { gateway, dispatch } = await createFixture();
+    const { gateway, dispatch, signIn, storedToken } = await createFixture();
     gateway.initGateway("user-1");
     await vi.advanceTimersByTimeAsync(1600);
 
@@ -204,15 +218,18 @@ describe("chat gateway with a revoked app token", () => {
     expect(FakeWebSocket.instances).toHaveLength(0);
     // Two refused tickets, one mint: the second refusal is in the cooldown.
     expect(mintCalls()).toHaveLength(1);
-    expect(localStorage.getItem(PK_KEY)).toBeNull();
+    expect(storedToken()).toBeNull();
 
-    // The Kova cookie session is back (signed in in another tab).
-    mint = () => Response.json({ sessionToken: "tok_fresh" });
+    // Another tab signs in. A sign-out is terminal: the new sign-in, not a
+    // mint from the cookie session, is what brings the session back.
+    mint = freshMint;
     await vi.advanceTimersByTimeAsync(16_000);
+    await signIn("tok_fresh", "user-1");
     gateway.wake();
     await vi.advanceTimersByTimeAsync(0);
 
-    expect(mintCalls()).toHaveLength(2);
+    expect(mintCalls()).toHaveLength(1);
+    expect(storedToken()).toBe("tok_fresh");
     expect(FakeWebSocket.instances).toHaveLength(1);
     const failures = dispatch.mock.calls
       .map(([action]) => action)
@@ -228,7 +245,7 @@ describe("chat gateway with a revoked app token", () => {
     // The auth-domain cookie session is still alive: minting from it would
     // sign this device straight back in.
     validTokens.add("tok_revoked");
-    const { gateway, dispatch } = await createFixture();
+    const { gateway, dispatch, storedToken } = await createFixture();
     gateway.initGateway("user-1");
     await vi.advanceTimersByTimeAsync(0);
     const socket = FakeWebSocket.instances[0]!;
@@ -248,7 +265,7 @@ describe("chat gateway with a revoked app token", () => {
       fetchMock.mock.calls.filter(([input]) => String(input) === TICKET_URL),
     ).toHaveLength(1);
     expect(dispatch).toHaveBeenCalledWith(authFailure);
-    expect(localStorage.getItem(PK_KEY)).toBeNull();
+    expect(storedToken()).toBeNull();
     const recovery = await import("@/lib/app-session-recovery");
     expect(recovery.getAppSessionState()).toBe("signed-out");
     // A plain "Signed out" close does not say another device did it.
@@ -259,7 +276,7 @@ describe("chat gateway with a revoked app token", () => {
 
   it("a 4004 close with another reason is not a sign-out and reconnects", async () => {
     validTokens.add("tok_revoked");
-    const { gateway, dispatch } = await createFixture();
+    const { gateway, dispatch, storedToken } = await createFixture();
     gateway.initGateway("user-1");
     await vi.advanceTimersByTimeAsync(0);
     const socket = FakeWebSocket.instances[0]!;
@@ -270,32 +287,34 @@ describe("chat gateway with a revoked app token", () => {
 
     expect(FakeWebSocket.instances).toHaveLength(2);
     expect(dispatch).not.toHaveBeenCalledWith(authFailure);
-    expect(localStorage.getItem(PK_KEY)).toBe("tok_revoked");
+    expect(storedToken()).toBe("tok_revoked");
     gateway.disconnectGateway();
   });
 
   it("a wake while the user id is gone re-checks the session", async () => {
-    mint = signedOutMint;
-    const { gateway } = await createFixture();
+    // Kova could not answer: the session is unverified, not signed out (a
+    // confirmed sign-out is terminal and only a new sign-in reopens it).
+    mint = () => Response.json(null, { status: 503 });
+    const { gateway, storedToken } = await createFixture();
     const recovery = await import("@/lib/app-session-recovery");
     await recovery.recoverAppSession("tok_revoked");
-    expect(recovery.getAppSessionState()).toBe("signed-out");
+    expect(recovery.getAppSessionState()).toBe("unverified");
     // The SDK's get-session found no session: the gateway has no user id.
     gateway.setGatewayUserId(null);
 
-    mint = () => Response.json({ sessionToken: "tok_fresh" });
+    mint = freshMint;
     await vi.advanceTimersByTimeAsync(16_000);
     gateway.wake();
     await vi.advanceTimersByTimeAsync(0);
 
     expect(mintCalls()).toHaveLength(2);
-    expect(localStorage.getItem(PK_KEY)).toBe("tok_fresh");
+    expect(storedToken()).toBe("tok_fresh");
     expect(recovery.getAppSessionState()).toBe("active");
   });
 
   it("the user id going away and coming back is a reconnect that reloads, not a cold load", async () => {
     validTokens.add("tok_revoked");
-    const { gateway, dispatch } = await createFixture();
+    const { gateway, dispatch, signIn } = await createFixture();
     gateway.initGateway("user-1");
     await vi.advanceTimersByTimeAsync(0);
     const first = FakeWebSocket.instances[0]!;
@@ -312,7 +331,7 @@ describe("chat gateway with a revoked app token", () => {
     expect(recovery.getAppSessionState()).toBe("signed-out");
     gateway.setGatewayUserId(null);
     // Signing in again stores a token Ralph accepts.
-    localStorage.setItem(PK_KEY, "tok_fresh");
+    await signIn("tok_fresh", "user-1");
     dispatch.mockClear();
     gateway.initGateway("user-1");
     gateway.setGatewayUserId("user-1");

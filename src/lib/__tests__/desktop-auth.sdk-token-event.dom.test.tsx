@@ -2,15 +2,15 @@
 
 /**
  * The chat page's auth gate (useChatPageLogic) waits on the desktop token
- * event and no longer polls. That is only safe if the Kova SDK's own write of
- * its pk-scoped session key always produces the event. Boots the real
- * KovaAuthProvider with the root layout's wiring (src/routes/__root.tsx),
- * lets it mint an app session token, and checks the event fires after the
- * SDK's write, on the web and on desktop. Only the network is faked.
+ * event and no longer polls. That is only safe if a session the Kova SDK
+ * mints always reaches the auth record and produces the event, and the event
+ * only fires once the record holds the token. Boots the app's real auth
+ * provider (the root layout's wiring, src/routes/__root.tsx), lets the SDK
+ * mint an app session token, and checks the event fires after the record's
+ * write. Only the network is faked.
  */
 
 import { render, waitFor } from "@testing-library/react";
-import { useEffect, useRef, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const PK = "pk_live_token_event";
@@ -21,40 +21,22 @@ vi.mock("@/lib/kova-auth-config", () => ({
   KOVA_AUTH_PUBLISHABLE_KEY: "pk_live_token_event",
   KOVA_AUTH_URL: "https://auth.test",
   getKovaAuthUrl: () => "https://auth.test",
+  getKovaAuthConfig: () => ({
+    authUrl: "https://auth.test",
+    publishableKey: "pk_live_token_event",
+  }),
 }));
 
-import {
-  getDesktopAuthHandoffToken,
-  handleKovaSessionTokenChange,
-  subscribeDesktopTokenChanges,
-} from "@/lib/desktop-auth";
-import { KovaAuthProvider } from "@kova/react";
+import { AppAuthProvider } from "@/lib/app-auth-provider";
+import { readAuthState, resetAuthStateForTests } from "@/lib/auth-state";
+import { subscribeDesktopTokenChanges } from "@/lib/desktop-auth";
 
 /** RootComponent's provider wiring. */
 function RootShell() {
-  const [sessionToken, setSessionToken] = useState<string | undefined>();
-  const state = useRef({ seenSessionToken: false });
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks-js/set-state-in-effect
-    setSessionToken(getDesktopAuthHandoffToken() ?? undefined);
-    return subscribeDesktopTokenChanges((token) =>
-      setSessionToken(token ?? undefined),
-    );
-  }, []);
   return (
-    <KovaAuthProvider
-      authUrl="https://auth.test"
-      publishableKey={PK}
-      afterSignInUrl="/chat"
-      afterSignOutUrl="/sign-in"
-      initialSessionToken={sessionToken}
-      onSessionTokenChange={(token: string | null) => {
-        setSessionToken(token ?? undefined);
-        handleKovaSessionTokenChange(token, state.current);
-      }}
-    >
+    <AppAuthProvider>
       <span />
-    </KovaAuthProvider>
+    </AppAuthProvider>
   );
 }
 
@@ -77,11 +59,11 @@ const fetchMock = vi.fn((input: RequestInfo | URL) => {
   return json(null, 404);
 });
 
-/** Records each event with what the SDK's pk key held when it fired. */
+/** Records each event with the token the auth record held when it fired. */
 function recordTokenEvents() {
-  const events: { token: string | null; pkKey: string | null }[] = [];
+  const events: { token: string | null; recorded: string | undefined }[] = [];
   const unsubscribe = subscribeDesktopTokenChanges((token) => {
-    events.push({ token, pkKey: localStorage.getItem(PK_KEY) });
+    events.push({ token, recorded: readAuthState()?.token });
   });
   return { events, unsubscribe };
 }
@@ -89,6 +71,7 @@ function recordTokenEvents() {
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
+  resetAuthStateForTests();
   fetchMock.mockClear();
   vi.stubGlobal("fetch", fetchMock);
 });
@@ -97,14 +80,14 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("token event after the Kova SDK's own session write", () => {
+describe("token event after the Kova SDK mints a session", () => {
   it("fires on the web", async () => {
     const { events, unsubscribe } = recordTokenEvents();
 
     render(<RootShell />);
 
     await waitFor(() =>
-      expect(events).toContainEqual({ token: TOKEN, pkKey: TOKEN }),
+      expect(events).toContainEqual({ token: TOKEN, recorded: TOKEN }),
     );
     expect(
       fetchMock.mock.calls.some(([input]) =>
@@ -115,15 +98,15 @@ describe("token event after the Kova SDK's own session write", () => {
   });
 
   it("fires on the web even when the slot already held the token", async () => {
-    // A second report of the same token (initialSessionToken round trip, or
-    // the 50 s token sync) still announces itself.
+    // A token an older build left in its slot is moved into the record on
+    // start, and that still announces itself.
     localStorage.setItem(PK_KEY, TOKEN);
     const { events, unsubscribe } = recordTokenEvents();
 
     render(<RootShell />);
 
     await waitFor(() =>
-      expect(events).toContainEqual({ token: TOKEN, pkKey: TOKEN }),
+      expect(events).toContainEqual({ token: TOKEN, recorded: TOKEN }),
     );
     unsubscribe();
   });

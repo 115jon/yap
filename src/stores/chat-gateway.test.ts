@@ -1,5 +1,9 @@
+// @vitest-environment jsdom
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initialState, type ChatState } from "@/lib/chat-reducer";
+import { resetAuthStateForTests } from "@/lib/auth-state";
+import { acceptExplicitSignIn } from "@/lib/desktop-auth";
 import type { ChatRestActions } from "./chat-actions";
 
 const mocks = vi.hoisted(() => ({
@@ -70,6 +74,18 @@ import {
   playOutgoingRingStop,
   playRingStop,
 } from "@/lib/sounds";
+
+// The gateway is bound to the signed-in account, so each test starts with one.
+beforeEach(async () => {
+  localStorage.clear();
+  resetAuthStateForTests();
+  await signInAs("user-1");
+});
+
+/** Another account takes over this browser, as a real switch does. */
+function signInAs(userId: string) {
+  return acceptExplicitSignIn(`token-${userId}`, userId);
+}
 
 class FakeWebSocket {
   static instances: FakeWebSocket[] = [];
@@ -260,6 +276,7 @@ describe("chat gateway continuity", () => {
     });
     first.disconnect();
 
+    await signInAs("user-2");
     gateway.setGatewayUserId("user-2");
     gateway.initGateway("user-2");
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -323,6 +340,8 @@ describe("chat gateway wake", () => {
     const { gateway, socket, dispatch } = await connected();
 
     gateway.wake();
+    // The wake first re-checks the session, then probes.
+    await vi.advanceTimersByTimeAsync(0);
     expect(sentMessages(socket)).toContainEqual({ op: 3 });
     socket.message({ op: 6 });
     await vi.advanceTimersByTimeAsync(6000);
@@ -447,6 +466,7 @@ describe("chat gateway wake", () => {
     const { gateway, socket } = await connected();
 
     gateway.retry();
+    await vi.advanceTimersByTimeAsync(0);
     expect(sentMessages(socket)).toContainEqual({ op: 3 });
     gateway.disconnectGateway();
   });
@@ -765,6 +785,7 @@ describe("chat gateway frame decoding", () => {
     first.message({ op: 6, d: { seq: 99 } });
 
     gateway.wake();
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(first.sent.at(-1)).toBe('{"op":3}');
     first.disconnect();
 
@@ -784,6 +805,7 @@ describe("chat gateway frame decoding", () => {
     const setIncomingCall = vi.fn();
     const setOutgoingCall = vi.fn();
     mocks.callState = { status: "idle", setIncomingCall, setOutgoingCall };
+    await signInAs("user-b");
     const { gateway } = createFixture({ withUser: false });
     gateway.initGateway("user-b");
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -836,6 +858,7 @@ describe("chat gateway frame decoding", () => {
     const setIncomingCall = vi.fn();
     mocks.callState = { status: "idle", setIncomingCall };
     // Store still holds the previous account ("user-1") after a switch.
+    await signInAs("user-b");
     const { gateway } = createFixture();
     gateway.initGateway("user-b");
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -1478,6 +1501,7 @@ describe("chat gateway user id going missing", () => {
 
   it("still switches to a different user at once", async () => {
     const { gateway, socket } = await connected();
+    await signInAs("user-2");
     gateway.setGatewayUserId("user-2");
     expect(socket.readyState).toBe(FakeWebSocket.CLOSED);
     gateway.initGateway("user-2");

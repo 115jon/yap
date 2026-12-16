@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { setStoredKovaAuthSessionToken } from "../desktop-auth";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readAuthState, resetAuthStateForTests } from "../auth-state";
+import { acceptExplicitSignIn } from "../desktop-auth";
 import {
   ensureMediaPass,
   localPassExpiry,
@@ -16,6 +17,26 @@ function stubPassEndpoint(body: Record<string, unknown>) {
   return fetchMock;
 }
 
+// The expiry is kept per sign-in: it belongs to the record it was stored for.
+function setExpiry(expiry: number) {
+  window.localStorage.setItem(
+    EXPIRY_KEY,
+    JSON.stringify({ nonce: readAuthState()?.nonce, expiry }),
+  );
+}
+
+function storedExpiry(): number | null {
+  const stored = window.localStorage.getItem(EXPIRY_KEY);
+  return stored === null
+    ? null
+    : (JSON.parse(stored) as { expiry: number }).expiry;
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+  resetAuthStateForTests();
+});
+
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -25,7 +46,7 @@ afterEach(() => {
 describe("ensureMediaPass", () => {
   it("renews within 20 minutes of the hour-long pass's expiry", async () => {
     expect(RENEW_MARGIN_MS).toBe(20 * 60 * 1000);
-    setStoredKovaAuthSessionToken("session-token");
+    await acceptExplicitSignIn("session-token", "user-1");
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(1_800_000_000_000);
     const fetchMock = stubPassEndpoint({
@@ -33,20 +54,18 @@ describe("ensureMediaPass", () => {
       expiresIn: 3600,
     });
 
-    window.localStorage.setItem(EXPIRY_KEY, String(Date.now() + 30 * 60_000));
+    setExpiry(Date.now() + 30 * 60_000);
     await ensureMediaPass();
     expect(fetchMock).not.toHaveBeenCalled();
 
-    window.localStorage.setItem(EXPIRY_KEY, String(Date.now() + 10 * 60_000));
+    setExpiry(Date.now() + 10 * 60_000);
     await ensureMediaPass();
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(window.localStorage.getItem(EXPIRY_KEY)).toBe(
-      String(Date.now() + 3600 * 1000),
-    );
+    expect(storedExpiry()).toBe(Date.now() + 3600 * 1000);
   });
 
   it("keeps renewing when this device's clock is far behind the server's", async () => {
-    setStoredKovaAuthSessionToken("session-token");
+    await acceptExplicitSignIn("session-token", "user-1");
     vi.useFakeTimers({ toFake: ["Date"] });
     const serverNow = 1_800_000_000_000;
     // Two hours behind: the server's absolute expiry would read as 3 h left
@@ -59,9 +78,7 @@ describe("ensureMediaPass", () => {
     });
 
     await ensureMediaPass(true);
-    expect(window.localStorage.getItem(EXPIRY_KEY)).toBe(
-      String(clientNow + 3600 * 1000),
-    );
+    expect(storedExpiry()).toBe(clientNow + 3600 * 1000);
 
     // 45 minutes later on this clock, 15 minutes are left: it renews.
     vi.setSystemTime(clientNow + 45 * 60_000);
@@ -70,12 +87,12 @@ describe("ensureMediaPass", () => {
   });
 
   it("stores no expiry when the answer has no TTL, so the next check asks", async () => {
-    setStoredKovaAuthSessionToken("session-token");
-    window.localStorage.setItem(EXPIRY_KEY, "1");
+    await acceptExplicitSignIn("session-token", "user-1");
+    setExpiry(1);
     const fetchMock = stubPassEndpoint({ expiresAt: 4_000_000_000 });
     await ensureMediaPass(true);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(window.localStorage.getItem(EXPIRY_KEY)).toBeNull();
+    expect(storedExpiry()).toBeNull();
   });
 
   it("asks for nothing without a session", async () => {

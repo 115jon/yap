@@ -94,6 +94,7 @@ describe("failed sends", () => {
     expect(mocks.apiPost).toHaveBeenLastCalledWith(
       "/api/channels/channel-1/messages",
       expect.objectContaining({ content: "again", nonce }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
     expect(result.current).toBeUndefined();
   });

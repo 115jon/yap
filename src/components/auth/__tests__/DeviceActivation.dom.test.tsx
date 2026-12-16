@@ -17,7 +17,6 @@ const mocks = vi.hoisted(() => ({
   approveDeviceRequest: vi.fn(),
   denyDeviceRequest: vi.fn(),
   releaseDeviceRequest: vi.fn(),
-  markAuthLogoutIntent: vi.fn(),
   endKovaBrowserSession: vi.fn(async () => undefined),
   reportSignOutToYap: vi.fn(async () => undefined),
   launchNativeApp: vi.fn(),
@@ -43,10 +42,6 @@ vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => mocks.navigate,
 }));
 
-vi.mock("@/lib/desktop-auth", () => ({
-  markAuthLogoutIntent: mocks.markAuthLogoutIntent,
-}));
-
 vi.mock("@/lib/kova-sign-out", () => ({
   endKovaBrowserSession: mocks.endKovaBrowserSession,
 }));
@@ -61,6 +56,7 @@ vi.mock("@/lib/native-app-link", async (importOriginal) => ({
 }));
 
 vi.mock("@/lib/kova-auth-config", () => ({
+  KOVA_AUTH_PUBLISHABLE_KEY: "pk_test_device_activation",
   getKovaAuthUrl: () => "https://auth.test",
 }));
 
@@ -68,6 +64,8 @@ vi.mock("@/components/ThemeAwareSplashLogo", () => ({
   ThemeAwareSplashLogo: () => <span data-testid="logo" />,
 }));
 
+import { readAuthState, resetAuthStateForTests } from "@/lib/auth-state";
+import { acceptExplicitSignIn } from "@/lib/desktop-auth";
 import {
   DeviceActivation,
   OUTCOME_COPY,
@@ -87,7 +85,11 @@ const REQUEST = {
   expiresAt: null,
 };
 
-beforeEach(() => {
+beforeEach(async () => {
+  // The sign-out records its progress, so it needs a signed-in session.
+  localStorage.clear();
+  resetAuthStateForTests();
+  expect(await acceptExplicitSignIn("tok_session", "user_1")).toBe(true);
   mocks.auth.isLoaded = true;
   mocks.auth.isSignedIn = true;
   mocks.getDeviceRequest.mockReset();
@@ -100,7 +102,6 @@ beforeEach(() => {
   });
   mocks.navigate.mockReset();
   mocks.signOut.mockClear();
-  mocks.markAuthLogoutIntent.mockClear();
   mocks.endKovaBrowserSession.mockReset();
   mocks.endKovaBrowserSession.mockResolvedValue(undefined);
   // The launch is a passive effect, so a test that ends before it ran can
@@ -509,7 +510,9 @@ describe("DeviceActivation", () => {
     it("releases the claim with the current session, then signs out", async () => {
       await clickNotYou();
       expect(mocks.releaseDeviceRequest).toHaveBeenCalledWith("ABCD-EFGH");
-      expect(mocks.markAuthLogoutIntent).toHaveBeenCalled();
+      await waitFor(() =>
+        expect(readAuthState()).toMatchObject({ state: "signed-out" }),
+      );
       expect(mocks.signOut).toHaveBeenCalledTimes(1);
       const [release] = mocks.releaseDeviceRequest.mock.invocationCallOrder;
       const [signOut] = mocks.signOut.mock.invocationCallOrder;

@@ -8,8 +8,8 @@
  * user id and stopped, and the SDK never minted a new token (it only mints
  * when it holds none). The strip said "Reconnecting" for 41 minutes.
  *
- * Boots the real KovaAuthProvider with the root layout's wiring
- * (src/routes/__root.tsx); only the network is faked.
+ * Boots the app's real auth provider (the root layout's wiring,
+ * src/routes/__root.tsx); only the network is faked.
  */
 
 import {
@@ -19,28 +19,35 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { useEffect, useRef, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const PK = "pk_live_sdk_recovery";
-const PK_KEY = `kova-auth:${PK}:session-token`;
 const MINT_URL = `https://auth.test/api/pub/apps/${PK}/session-token`;
 
 vi.mock("@/lib/kova-auth-config", () => ({
   KOVA_AUTH_PUBLISHABLE_KEY: "pk_live_sdk_recovery",
   getKovaAuthUrl: () => "https://auth.test",
+  getKovaAuthConfig: () => ({
+    authUrl: "https://auth.test",
+    publishableKey: "pk_live_sdk_recovery",
+  }),
 }));
 
 import { GatewayConnectionBanner } from "@/components/chat/ConnectionBanner";
 import { useAppSessionRecovery } from "@/hooks/useAppSessionRecovery";
-import { resetAppSessionRecoveryForTests } from "@/lib/app-session-recovery";
+import { AppAuthProvider } from "@/lib/app-auth-provider";
 import {
-  getDesktopAuthHandoffToken,
-  handleKovaSessionTokenChange,
-  subscribeDesktopTokenChanges,
+  getAppSessionState,
+  getSignedOutCause,
+  resetAppSessionRecoveryForTests,
+} from "@/lib/app-session-recovery";
+import { readAuthState, resetAuthStateForTests } from "@/lib/auth-state";
+import {
+  acceptExplicitSignIn,
+  getStoredKovaAuthSessionToken,
 } from "@/lib/desktop-auth";
 import { useChatStore } from "@/stores/chat-store";
-import { KovaAuthProvider, useAuth } from "@kova/react";
+import { useAuth } from "@kova/react";
 
 function Bridge() {
   useAppSessionRecovery();
@@ -54,33 +61,14 @@ function WhoAmI() {
   );
 }
 
-/** RootComponent's provider wiring, plus KovaMeetTokenBridge's recovery. */
+/** RootComponent's provider wiring, plus the session recovery bridge. */
 function RootShell({ children }: { children?: React.ReactNode }) {
-  const [sessionToken, setSessionToken] = useState<string | undefined>();
-  const state = useRef({ seenSessionToken: false });
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks-js/set-state-in-effect
-    setSessionToken(getDesktopAuthHandoffToken() ?? undefined);
-    return subscribeDesktopTokenChanges((token) =>
-      setSessionToken(token ?? undefined),
-    );
-  }, []);
   return (
-    <KovaAuthProvider
-      authUrl="https://auth.test"
-      publishableKey={PK}
-      afterSignInUrl="/chat"
-      afterSignOutUrl="/sign-in"
-      initialSessionToken={sessionToken}
-      onSessionTokenChange={(token: string | null) => {
-        setSessionToken(token ?? undefined);
-        handleKovaSessionTokenChange(token, state.current);
-      }}
-    >
+    <AppAuthProvider>
       <Bridge />
       <WhoAmI />
       {children}
-    </KovaAuthProvider>
+    </AppAuthProvider>
   );
 }
 
@@ -120,30 +108,42 @@ function mintCalls() {
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
+  resetAuthStateForTests();
   resetAppSessionRecoveryForTests();
   fetchMock.mockClear();
   vi.stubGlobal("fetch", fetchMock);
-  localStorage.setItem(PK_KEY, "tok_revoked");
 });
 
 afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+/** The tab holds an app token that Kova has since revoked. */
+async function holdRevokedToken() {
+  expect(await acceptExplicitSignIn("tok_revoked", "user-1")).toBe(true);
+}
+
 describe("a stored app token Kova no longer knows", () => {
   it("is replaced from the cookie session, and the user comes back", async () => {
-    mint = () => Response.json({ sessionToken: "tok_fresh" });
+    mint = () => Response.json({ sessionToken: "tok_fresh", userId: "user-1" });
+    await holdRevokedToken();
     render(<RootShell />);
 
     await waitFor(() =>
       expect(screen.getByTestId("who")).toHaveTextContent("user-1"),
     );
-    expect(localStorage.getItem(PK_KEY)).toBe("tok_fresh");
+    expect(getStoredKovaAuthSessionToken()).toBe("tok_fresh");
+    expect(readAuthState()).toMatchObject({
+      state: "signed-in",
+      token: "tok_fresh",
+      userId: "user-1",
+    });
     expect(mintCalls()).toHaveLength(1);
   });
 
   it("with no cookie session either, the strip says signed out, not reconnecting", async () => {
     mint = () => Response.json({ error: "Not authenticated" }, { status: 401 });
+    await holdRevokedToken();
     // The gateway stopped when the user id went; it never saw a refused
     // ticket, so it reports no failure of its own.
     act(() => {
@@ -166,8 +166,12 @@ describe("a stored app token Kova no longer knows", () => {
     );
     expect(screen.getByText("Signed out")).toBeInTheDocument();
     expect(screen.queryByText("Reconnecting")).toBeNull();
-    expect(localStorage.getItem(PK_KEY)).toBeNull();
-    expect(screen.getByTestId("who")).toHaveTextContent("none");
+    expect(getStoredKovaAuthSessionToken()).toBeNull();
+    expect(getAppSessionState()).toBe("signed-out");
+    expect(getSignedOutCause()).toBe("signed-out");
+    await waitFor(() =>
+      expect(screen.getByTestId("who")).toHaveTextContent("none"),
+    );
     expect(mintCalls()).toHaveLength(1);
   });
 
@@ -175,6 +179,7 @@ describe("a stored app token Kova no longer knows", () => {
     // /chat now opens straight from the stored token (no sign-in round trip
     // first), so a dead token is only found out by the first refused call.
     mint = () => Response.json({ error: "Not authenticated" }, { status: 401 });
+    await holdRevokedToken();
     const assign = vi.fn();
     vi.stubGlobal("location", {
       ...window.location,
@@ -201,6 +206,6 @@ describe("a stored app token Kova no longer knows", () => {
     expect(assign).toHaveBeenCalledWith(
       "/sign-in?redirect_url=%2Fchat%3Fc%3D1",
     );
-    expect(localStorage.getItem(PK_KEY)).toBeNull();
+    expect(getStoredKovaAuthSessionToken()).toBeNull();
   });
 });
