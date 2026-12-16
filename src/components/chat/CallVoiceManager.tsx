@@ -103,7 +103,11 @@ function ActiveCallSession({
   const startingVideo = useRef(false);
 
   useEffect(() => {
-    if (!videoJoin) return;
+    // Act only while this intent is still the pending one: once it is spent
+    // (camera started, toggle failed) or cancelled by its call, a later
+    // dependency change (the user turning the camera off, a new toggle
+    // identity) must never start the camera again.
+    if (!videoJoin || getCallVideoJoin() !== videoJoin) return;
     if (
       (videoJoinClient.current && sfu !== videoJoinClient.current) ||
       (videoJoinSessionId.current &&
@@ -127,13 +131,19 @@ function ActiveCallSession({
       return;
     }
     if (startingVideo.current) return;
-    // The intent is spent only once the camera toggle has started: one the
-    // session ignored (its first capture is still running) keeps it.
+    // The intent is spent once the camera toggle has started or failed: one
+    // the session ignored (its first capture is still running) keeps it, but
+    // a rejection is not retried on later dependency changes.
     startingVideo.current = true;
     void toggleCamera()
-      .then((started) => {
-        if (started) consumeCallVideoJoin(videoJoin);
-      })
+      .then(
+        (started) => {
+          if (started) consumeCallVideoJoin(videoJoin);
+        },
+        () => {
+          consumeCallVideoJoin(videoJoin);
+        },
+      )
       .finally(() => {
         startingVideo.current = false;
       });
