@@ -181,7 +181,7 @@ export function VoiceControls({
   // the account row reads, so the two surfaces can never disagree.
   const micOn = settingsUserId ? !settings.isMuted : isMicOn;
   const deafened = settingsUserId ? !!settings.isDeafened : isDeafened;
-  const isMicMuted = !micOn || !hasMicrophone;
+  const isMicMuted = !micOn;
   const ownsMicDeafen = showMicDeafen ?? (isFullscreen || isMobile);
   const canFullscreen =
     !hideExtraControls &&
@@ -310,13 +310,13 @@ export function VoiceControls({
                   state={isMicMuted ? "muted" : "rest"}
                   icon="mic"
                   tooltip={
-                    !hasMicrophone
-                      ? "No microphone detected"
-                      : micOn
-                        ? "Mute"
-                        : "Unmute"
+                    micOn
+                      ? "Mute"
+                      : hasMicrophone
+                        ? "Unmute"
+                        : "No microphone detected"
                   }
-                  disabled={!hasMicrophone}
+                  disabled={!hasMicrophone && !micOn}
                   aria-pressed={isMicMuted}
                   onClick={toggleMic}
                 />

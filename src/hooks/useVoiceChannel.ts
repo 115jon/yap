@@ -819,6 +819,7 @@ export function useVoiceChannel({
   // imperative calls.
   const [sfuInstance, setSfuInstance] = useState<SFUClient | null>(null);
   const [cameraReadyFor, setCameraReadyFor] = useState<SFUClient | null>(null);
+  const [micCapturedFor, setMicCapturedFor] = useState<SFUClient | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const publishedAudioProcessorRef = useRef<LocalAudioProcessorHandle | null>(
     null,
@@ -1073,7 +1074,7 @@ export function useVoiceChannel({
   const uuidToUserIdRef = useRef<Map<string, string>>(new Map());
   const speakingByParticipantRef = useRef<Record<string, boolean>>({});
   const {
-    hasMicrophone,
+    hasMicrophone: enumeratedMicrophone,
     hasCamera,
     audioInputs = NO_DEVICES,
     audioOutputs = NO_DEVICES,
@@ -1308,6 +1309,9 @@ export function useVoiceChannel({
     }
   }, [joined]);
 
+  const hasMicrophone =
+    enumeratedMicrophone ||
+    (sfuInstance !== null && micCapturedFor === sfuInstance);
   const isMicOn = !settingsMuted && hasMicrophone;
   const publishMic = !settingsMuted;
   const isMicOnRef = useRef(publishMic);
@@ -3162,7 +3166,10 @@ export function useVoiceChannel({
 
         const displayStream = new MediaStream(newStream.getAudioTracks());
         const rawAudioTrack = newStream.getAudioTracks()[0];
-        if (rawAudioTrack) rawAudioTrack.enabled = isMicOnRef.current;
+        if (rawAudioTrack) {
+          setMicCapturedFor(sfu);
+          rawAudioTrack.enabled = isMicOnRef.current;
+        }
         const previousAudioProcessor = publishedAudioProcessorRef.current;
 
         const oldAudio = oldStream?.getAudioTracks()[0];
@@ -3197,7 +3204,6 @@ export function useVoiceChannel({
         if (keepStandbySilence) {
           vcLog.info("Publisher kept standby silence", {
             settingsMuted: !isMicOnRef.current,
-            hasMicrophone,
             trackName: microphoneTrackName,
           });
           if (rawAudioTrack) rawAudioTrack.enabled = false;
@@ -3433,7 +3439,7 @@ export function useVoiceChannel({
     customCameraBackgrounds,
     isCameraActive,
     audioProcessingSettings,
-    hasMicrophone,
+    enumeratedMicrophone,
     captureRetryNonce,
     sfuInstance,
     isCall,

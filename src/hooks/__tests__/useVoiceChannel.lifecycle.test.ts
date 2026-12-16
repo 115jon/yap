@@ -269,6 +269,7 @@ const {
     label: string;
   };
   const mediaDevicesState = {
+    hasMicrophone: true,
     audioInputs: [] as ListedDevice[],
     audioOutputs: [] as ListedDevice[],
     videoInputs: [] as ListedDevice[],
@@ -382,7 +383,6 @@ vi.mock("@/lib/voice/auto-soundboard", () => ({
 }));
 vi.mock("@/lib/useMediaDevices", () => ({
   useMediaDevices: () => ({
-    hasMicrophone: true,
     hasCamera: false,
     ...mediaDevicesState,
   }),
@@ -549,6 +549,7 @@ describe("useVoiceChannel SFU lifecycle", () => {
     settingsState.getSettings().outputDeviceGroupId = "";
     settingsState.deviceSelectionRevision = { input: 0, output: 0, video: 0 };
     mediaDevicesState.audioInputs = [];
+    mediaDevicesState.hasMicrophone = true;
     mediaDevicesState.audioOutputs = [];
     mediaDevicesState.videoInputs = [];
     vi.stubGlobal("MediaStream", TestMediaStream);
@@ -2028,6 +2029,25 @@ describe("useVoiceChannel SFU lifecycle", () => {
       ),
     );
     hook.unmount();
+  });
+
+  it("shows a captured mic as available and live before enumeration", async () => {
+    mediaDevicesState.hasMicrophone = false;
+    const mic = createTrack("audio", "unlisted-mic");
+    vi.mocked(acquireLocalStream).mockResolvedValue(createStream([mic.track]));
+    const hook = renderHook(() =>
+      useVoiceChannel({ channelId: "channel", serverId: "server" }),
+    );
+    await act(async () => hook.result.current.handleJoin());
+    const sfu = sfuInstances[0];
+    await act(async () => {
+      sfu.emit("joined", { participantId: "self", participants: [] });
+    });
+    await waitFor(() => expect(sfu.publishTracks).toHaveBeenCalledOnce());
+    expect(hook.result.current.hasMicrophone).toBe(true);
+    expect(hook.result.current.isMicOn).toBe(true);
+    act(() => hook.result.current.toggleMic());
+    expect(settingsState.setIsMuted).toHaveBeenCalledWith(true);
   });
 
   it("stops a direct camera capture that resolves after teardown", async () => {
