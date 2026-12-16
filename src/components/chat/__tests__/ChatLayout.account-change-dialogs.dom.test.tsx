@@ -33,8 +33,7 @@ vi.mock("@tanstack/react-router", () => ({
 }));
 vi.mock("@/components/chat/ChatGateway", () => ({ ChatGateway: () => null }));
 vi.mock("@/components/chat/ChatPageClient", () => ({
-  default: ({ concealed }: { concealed?: boolean }) =>
-    concealed ? null : <p>The first account's chat</p>,
+  default: () => <p>The first account's chat</p>,
 }));
 vi.mock("@/components/chat/ConnectionReturn", () => ({
   ConnectionReturn: () => null,

@@ -21,14 +21,7 @@ type Pending = Extract<AccountDeletionStatus, { status: "pending" }>;
  * everything else (403 ACCOUNT_PENDING_DELETION); api-client announces the
  * first refusal, and this asks /api/account/deletion for the date.
  */
-export function PendingDeletionGate({
-  children,
-  concealed = false,
-}: {
-  children: ReactNode;
-  /** The account is being checked: draw nothing of it. */
-  concealed?: boolean;
-}) {
+export function PendingDeletionGate({ children }: { children: ReactNode }) {
   const [pending, setPending] = useState<Pending | null>(null);
 
   useEffect(() => {
@@ -50,8 +43,7 @@ export function PendingDeletionGate({
     };
   }, []);
 
-  if (pending)
-    return concealed ? null : <PendingDeletionScreen pending={pending} />;
+  if (pending) return <PendingDeletionScreen pending={pending} />;
   return <>{children}</>;
 }
 

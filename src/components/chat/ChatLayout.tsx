@@ -13,7 +13,6 @@ import {
 } from "@/lib/auth-state";
 import CommandMenu from "@/components/CommandMenu";
 import { Button } from "@/components/ui/button";
-import { toast } from "@/components/ui/toast";
 import { ChatGateway } from "@/components/chat/ChatGateway";
 import ChatPageClient from "@/components/chat/ChatPageClient";
 import { ConnectionReturn } from "@/components/chat/ConnectionReturn";
@@ -123,7 +122,17 @@ function shownAccountVerdict(
 }
 
 function ChatSessionView({ userId }: { userId: string }) {
-  const cachedChat = useRef<HTMLDivElement>(null);
+  const cachedChat = useRef<HTMLDivElement | null>(null);
+  /** Whether focus was in the chat when it last went. */
+  const focusWasInChat = useRef(false);
+  // Detached before the chat leaves the document, while focus is still there.
+  const chatRef = useCallback((node: HTMLDivElement | null) => {
+    if (!node)
+      focusWasInChat.current = !!cachedChat.current?.contains(
+        document.activeElement,
+      );
+    cachedChat.current = node;
+  }, []);
   // Kept for this mount only: a back/forward cache restore keeps it too.
   const [shownAccount, setShownAccount] = useState<ShownAccount>(() =>
     userId === "web" ? {} : { userId },
@@ -144,10 +153,10 @@ function ChatSessionView({ userId }: { userId: string }) {
   const reloadable =
     session === "storage-unavailable" || accountChanged || suspended;
   // While the account behind the record is checked (a new generation not
-  // identified yet, or a session restored after the page came back), nothing
-  // of the chat is drawn: no view, no dialog in the body. Its state and a call
-  // stay, so the same account gets them back without a reconnect. Once only a
-  // reload helps, the chat goes entirely, a call with it.
+  // named yet, which every write but an older build's bearer names, or a
+  // session restored after the page came back), the chat goes entirely: no
+  // view, no dialog in the body, no call, no socket. The same account gets a
+  // fresh chat back; another one gets only Reload.
   const checking =
     !reloadable && (restoring || parked || verdict === "unknown");
   const blocked = reloadable || checking;
@@ -219,8 +228,15 @@ function ChatSessionView({ userId }: { userId: string }) {
       // there takes it when it mounts).
       if (panel.current && !panel.current.contains(document.activeElement))
         panel.current.focus({ preventScroll: true });
-    } else if (wasBlocked.current && document.activeElement === document.body) {
-      // Back from a check: into the chat, at its message box if it has one.
+    } else if (
+      wasBlocked.current &&
+      focusWasInChat.current &&
+      (document.activeElement === document.body ||
+        document.activeElement === null)
+    ) {
+      // Back from a check, focus returns where it was: in the chat, at its
+      // message box if it has one. Focus that was elsewhere stays there (a
+      // phone keyboard opens only for someone who was typing).
       cachedChat.current
         ?.querySelector<HTMLElement>("textarea, [contenteditable='true']")
         ?.focus({ preventScroll: true });
@@ -230,22 +246,12 @@ function ChatSessionView({ userId }: { userId: string }) {
   useEffect(() => {
     void loadBlockedPanel().catch(() => {});
   }, []);
+  const accountInDoubt = accountChanged || unknown;
   useEffect(() => {
-    // Another account: the first one's socket goes now, not after the grace
-    // an unmount leaves for a remount.
-    if (!accountChanged) return;
-    useChatStore.getState().gateway.disconnectGateway();
-    toast.dismissAccount();
-  }, [accountChanged]);
-  useEffect(
-    () =>
-      // On a sign-out, as the record changes (before any redirect unmounts
-      // this view): the account's toasts go with it.
-      subscribeAuthState(() => {
-        if (readAuthState()?.state !== "signed-in") toast.dismissAccount();
-      }),
-    [],
-  );
+    // Another account, or one not named yet: the socket goes now, not after
+    // the grace an unmount leaves for a remount.
+    if (accountInDoubt) useChatStore.getState().gateway.disconnectGateway();
+  }, [accountInDoubt]);
 
   return (
     <>
@@ -268,26 +274,18 @@ function ChatSessionView({ userId }: { userId: string }) {
           </Suspense>
         </section>
       ) : null}
-      {reloadable ? null : (
-        <div ref={cachedChat} hidden={blocked} inert={blocked}>
+      {blocked ? null : (
+        <div ref={chatRef}>
           {/* An account waiting for deletion gets the restore screen instead. */}
-          <PendingDeletionGate concealed={checking}>
-            {/* Held while the account is checked: the same account keeps the
-                socket without a reconnect. */}
-            {identifyFailed ? null : (
-              <ChatGateway authenticatedUserId={userId} hold={checking} />
-            )}
+          <PendingDeletionGate>
+            <ChatGateway authenticatedUserId={userId} />
             {/* The app is inert while the cold-load screen covers it. */}
             <ConnectionOverlay>
-              <ChatPageClient concealed={checking} />
-              {checking ? null : (
-                <>
-                  <ImageViewerModal />
-                  <SettingsHost />
-                  <ConnectionReturn />
-                  <CommandMenu />
-                </>
-              )}
+              <ChatPageClient />
+              <ImageViewerModal />
+              <SettingsHost />
+              <ConnectionReturn />
+              <CommandMenu />
             </ConnectionOverlay>
           </PendingDeletionGate>
         </div>

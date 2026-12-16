@@ -283,14 +283,6 @@ export const toast = {
   call: (message: React.ReactNode, opts?: ToastOptions) =>
     show("call", message, opts),
   dismiss: (id?: string | number) => sonner.dismiss(id),
-  /**
-   * Takes down every toast that carries the signed-in account's content (on
-   * a sign-out, or another account taking over); app-level ones stay.
-   */
-  dismissAccount: () => {
-    for (const id of accountToasts) sonner.dismiss(id);
-    accountToasts.clear();
-  },
 };
 
 /**

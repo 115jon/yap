@@ -21,16 +21,14 @@ vi.mock("@tanstack/react-router", () => ({
 vi.mock("@/components/CommandMenu", () => ({ default: () => null }));
 vi.mock("@/components/chat/ChatGateway", () => ({ ChatGateway: () => null }));
 vi.mock("@/components/chat/ChatPageClient", () => ({
-  // The real one draws nothing while it is concealed.
-  default: ({ concealed }: { concealed?: boolean }) =>
-    concealed ? null : (
-      <>
-        <ul aria-label="Messages">
-          <li>A message only the first account may read</li>
-        </ul>
-        <textarea aria-label="Message" />
-      </>
-    ),
+  default: () => (
+    <>
+      <ul aria-label="Messages">
+        <li>A message only the first account may read</li>
+      </ul>
+      <textarea aria-label="Message" />
+    </>
+  ),
 }));
 vi.mock("@/components/chat/ConnectionReturn", () => ({
   ConnectionReturn: () => null,
@@ -373,6 +371,23 @@ it("moves focus to the checking screen when the chat hides, and into the chat's 
 
   const message = await screen.findByRole("textbox", { name: "Message" });
   expect(document.activeElement).toBe(message);
+});
+
+it("leaves focus where it was when it wasn't in the chat as the chat hid", async () => {
+  const { ChatLayout } = await signedInAs("user-a", "tok_a");
+  render(<ChatLayout userId="user-a" />);
+  expect(document.activeElement).toBe(document.body);
+
+  writeFromAnotherTab({ state: "signed-in", token: "tok_c" });
+  await screen.findByText("Checking your session…");
+  writeFromAnotherTab(
+    { state: "signed-in", token: "tok_c", userId: "user-a" },
+    true,
+  );
+
+  const message = await screen.findByRole("textbox", { name: "Message" });
+  // No keyboard opens for someone who wasn't typing.
+  expect(document.activeElement).not.toBe(message);
 });
 
 /** A toast with the first account's content, and an app-level one. */

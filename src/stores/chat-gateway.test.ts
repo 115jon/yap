@@ -2,11 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initialState, type ChatState } from "@/lib/chat-reducer";
-import {
-  ACCOUNT_CHECK_LIMIT_MS,
-  readAuthState,
-  resetAuthStateForTests,
-} from "@/lib/auth-state";
+import { readAuthState, resetAuthStateForTests } from "@/lib/auth-state";
 import { acceptExplicitSignIn } from "@/lib/desktop-auth";
 import type { ChatRestActions } from "./chat-actions";
 
@@ -1562,11 +1558,8 @@ describe("chat gateway through an account check", () => {
     readAuthState();
   }
 
-  it("keeps the socket while a new account generation is identified, and binds it again for the same user", async () => {
+  it("keeps the socket through a new bearer that names the same account", async () => {
     const { gateway, socket } = await connectedAsUser1();
-
-    writeRecord({ token: "token-new" }, false);
-    expect(socket.readyState).toBe(FakeWebSocket.OPEN);
 
     writeRecord({ token: "token-new", userId: "user-1" }, true);
     gateway.initGateway("user-1");
@@ -1577,16 +1570,28 @@ describe("chat gateway through an account check", () => {
     gateway.disconnectGateway();
   });
 
-  it("lets a held socket go when the check never settles", async () => {
+  it("ends the socket at once when a new account generation isn't named", async () => {
     const { gateway, socket } = await connectedAsUser1();
-    vi.useFakeTimers();
 
     writeRecord({ token: "token-new" }, false);
-    vi.advanceTimersByTime(ACCOUNT_CHECK_LIMIT_MS - 1);
-    expect(socket.readyState).toBe(FakeWebSocket.OPEN);
 
-    vi.advanceTimersByTime(1);
     expect(socket.readyState).toBe(FakeWebSocket.CLOSED);
+    gateway.disconnectGateway();
+  });
+
+  it("binds an unnamed generation only once it is named as the same account", async () => {
+    const { gateway } = await connectedAsUser1();
+    writeRecord({ token: "token-new" }, false);
+
+    // A wake or a retry still holds the old account's id.
+    gateway.initGateway("user-1");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(FakeWebSocket.instances).toHaveLength(1);
+
+    writeRecord({ token: "token-new", userId: "user-1" }, true);
+    gateway.initGateway("user-1");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(FakeWebSocket.instances).toHaveLength(2);
     gateway.disconnectGateway();
   });
 

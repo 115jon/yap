@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 /**
- * A call while the account behind the chat is checked: the real chat shell
+ * A call through the account's writes: the real chat shell
  * (ChatLayout, ChatPageClient, CallVoiceManager) and the real auth record.
  * Only the voice session is faked, at useVoiceChannel: it counts the room
  * connections it opens, and on unmount it leaves the room and stops its
@@ -10,10 +10,7 @@
 
 import { act, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-
-// The first test loads the real chat shell.
-vi.setConfig({ testTimeout: 30_000 });
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 
 const voice = vi.hoisted(() => ({
   connections: [] as { left: boolean; tracks: { stopped: boolean }[] }[],
@@ -62,12 +59,11 @@ vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => vi.fn(),
 }));
 vi.mock("@/components/CommandMenu", () => ({ default: () => null }));
-const gateway = vi.hoisted(() => ({ mounts: 0, unmounts: 0, held: false }));
+const gateway = vi.hoisted(() => ({ mounts: 0, unmounts: 0 }));
 vi.mock("@/components/chat/ChatGateway", async () => {
   const React = await import("react");
   return {
-    ChatGateway: ({ hold }: { hold?: boolean }) => {
-      if (hold) gateway.held = true;
+    ChatGateway: () => {
       React.useEffect(() => {
         gateway.mounts++;
         return () => {
@@ -91,9 +87,15 @@ vi.mock("@/components/chat/SettingsHost", () => ({
   SettingsHost: () => null,
 }));
 
+// The real chat shell takes a while to load the first time; each test then
+// loads it again from the warm cache.
+beforeAll(async () => {
+  await import("../ChatLayout");
+}, 60_000);
+
 beforeEach(() => {
   voice.connections.length = 0;
-  Object.assign(gateway, { mounts: 0, unmounts: 0, held: false });
+  Object.assign(gateway, { mounts: 0, unmounts: 0 });
   localStorage.clear();
   sessionStorage.clear();
   vi.stubGlobal("fetch", vi.fn(unansweredGrants));
@@ -141,12 +143,6 @@ function writeFromAnotherTab(
   });
 }
 
-function pageTransition(type: "pagehide" | "pageshow") {
-  act(() => {
-    window.dispatchEvent(new PageTransitionEvent(type, { persisted: true }));
-  });
-}
-
 async function firstAccountInACall() {
   vi.resetModules();
   const state = await import("@/lib/auth-state");
@@ -166,20 +162,18 @@ async function firstAccountInACall() {
   return { desktop, call: voice.connections[0]! };
 }
 
-it("keeps a call's room connection through a check that ends as the same user", async () => {
+it("keeps a call and its chat socket through a new bearer that names the same account", async () => {
   const { call } = await firstAccountInACall();
+  const state = await import("@/lib/auth-state");
 
-  pageTransition("pagehide");
-  writeFromAnotherTab({ state: "signed-in", token: "tok_c" });
-  pageTransition("pageshow");
-  expect(await screen.findByText("Checking your session…")).toBeInTheDocument();
-
-  writeFromAnotherTab(
-    { state: "signed-in", token: "tok_c", userId: "user-a" },
-    true,
-  );
   await act(async () => {
-    await vi.dynamicImportSettled();
+    const renewed = await state.transition(state.readAuthState()!.rev, {
+      state: "signed-in",
+      token: "tok_a2",
+      userId: "user-a",
+      expiresAt: Date.now() + 60 * 60 * 1000,
+    });
+    expect(renewed.ok).toBe(true);
   });
 
   expect(screen.queryByText("Checking your session…")).toBeNull();
@@ -187,16 +181,42 @@ it("keeps a call's room connection through a check that ends as the same user", 
   expect(voice.connections).toEqual([call]);
   expect(call.left).toBe(false);
   expect(call.tracks.every((track) => !track.stopped)).toBe(true);
-  // The chat socket was held through the check, never dropped.
-  expect(gateway).toEqual({ mounts: 1, unmounts: 0, held: true });
+  expect(gateway).toEqual({ mounts: 1, unmounts: 0 });
 });
 
-it("leaves the call and stops its tracks when the check finds another account", async () => {
+it("ends the call and the chat socket at once while a new account generation isn't named, and starts the chat again for the same account", async () => {
+  const { call } = await firstAccountInACall();
+  const { useChatStore } = await import("@/stores/chat-store");
+  const disconnect = vi.spyOn(
+    useChatStore.getState().gateway,
+    "disconnectGateway",
+  );
+
+  writeFromAnotherTab({ state: "signed-in", token: "tok_c" });
+
+  expect(await screen.findByText("Checking your session…")).toBeInTheDocument();
+  expect(call.left).toBe(true);
+  expect(call.tracks.every((track) => track.stopped)).toBe(true);
+  expect(disconnect).toHaveBeenCalled();
+  expect(gateway.unmounts).toBe(1);
+
+  writeFromAnotherTab(
+    { state: "signed-in", token: "tok_c", userId: "user-a" },
+    true,
+  );
+
+  await waitFor(() =>
+    expect(screen.queryByText("Checking your session…")).toBeNull(),
+  );
+  // A fresh chat, with its own socket.
+  expect(gateway.mounts).toBe(2);
+});
+
+it("keeps the call ended when the check finds another account", async () => {
   const { call } = await firstAccountInACall();
 
   writeFromAnotherTab({ state: "signed-in", token: "tok_c" });
   expect(await screen.findByText("Checking your session…")).toBeInTheDocument();
-  expect(call.left).toBe(false);
 
   writeFromAnotherTab(
     { state: "signed-in", token: "tok_c", userId: "user-b" },
