@@ -35,18 +35,27 @@ any other build answers 404. Right after a deploy the previous build's HTML can
 still be served for a short while, and tabs that were open across a deploy
 request lazy chunks of their own build; both would stall on 404s.
 
-Each production deploy stores its hashed files in the object store the Worker
-binds as `BUCKET`, under `carried-assets/`, and the Worker serves a stored file
-when a request for `/assets/<name>` reaches it, which happens only when the
-current build lacks that file (`src/server/carried-assets.ts`). A stored file
-gets the same `Cache-Control: public, max-age=31536000, immutable` as a build
-file.
+Each production deploy stores its hashed files in a bucket of their own, bound
+as `CARRIED_ASSETS` (nothing user-writable shares it, so the Worker never
+serves an upload as a script), and the Worker serves a stored file when a
+request for `/assets/<name>` reaches it, which happens only when the current
+build lacks that file (`src/server/carried-assets.ts`). A stored file gets the
+same `Cache-Control: public, max-age=31536000, immutable` as a build file, and
+`X-Content-Type-Options: nosniff`; anything else under `/assets/` that reaches
+the Worker, or any request when the binding is missing, gets a plain 404.
+
+The bucket is defined per stage in `infra/data.ts`, named by
+`carriedAssetsBucketName` in `infra/stages.ts`: production and the shared
+preview have fixed names (the same ones `wrangler.toml` binds), and every
+other stage gets a bucket of its own named from the stage, so no stage but
+`prod` can reach production's. Keys mirror the site's paths: `assets/<name>`
+and the index `index.json`.
 
 `scripts/store-carried-assets.mjs` (logic in `scripts/lib/carry-assets.mjs`)
 runs just before the production deploy, with the generated production config
 (`dist/server/wrangler.json`), and:
 
-- reads the store's index (`carried-assets/index.json`); if it cannot be read
+- reads the store's index (`index.json`); if it cannot be read
   for any reason other than not existing yet, it leaves the store alone;
 - uploads the build's files the store does not have yet;
 - prunes the store: a file stays while it was part of one of the last 5 builds
@@ -118,6 +127,7 @@ production bindings:
 | `DB`                                         | D1 `ralph-chat-db-preview`                                                         |
 | `CACHE`                                      | KV namespace `ralph-meet-cache-preview`                                            |
 | `BUCKET`                                     | R2 bucket `ralph-chat-attachments-preview`                                         |
+| `CARRIED_ASSETS`                             | The Preview's own carried-assets bucket, never production's                        |
 | `BACKGROUND_TASKS`                           | Not bound: a Preview cannot consume a queue, so the Worker runs those tasks inline |
 | `MEETING_ROOM`, `VOICE_ROOM`, `RATE_LIMITER` | A new Durable Object namespace per Preview                                         |
 

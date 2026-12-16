@@ -28,6 +28,23 @@ export const isThrowawayStage = (stage: string): boolean => {
   return kind === "pr" || kind === "scratch";
 };
 
+/**
+ * The bucket of earlier builds' client files (src/server/carried-assets.ts).
+ * It holds same-origin scripts served with a year-long cache, so it is its own
+ * bucket: nothing user-writable shares it. Production and the shared preview
+ * have fixed names (wrangler.toml binds the same ones); every other stage gets
+ * a bucket of its own, named by Alchemy, so none can reach production's.
+ */
+export const PROD_CARRIED_ASSETS_BUCKET = "yap-carried-assets";
+export const PREVIEW_CARRIED_ASSETS_BUCKET = "yap-carried-assets-preview";
+
+export const carriedAssetsBucketName = (stage: string): string | undefined => {
+  const kind = stageKind(stage);
+  if (kind === "prod") return PROD_CARRIED_ASSETS_BUCKET;
+  if (kind === "preview") return PREVIEW_CARRIED_ASSETS_BUCKET;
+  return undefined;
+};
+
 /** Production's custom domain. The legacy domain is attached by hand, not here. */
 export const PROD_DOMAIN = "yap.115jon.com";
 export const ZONE = "115jon.com";

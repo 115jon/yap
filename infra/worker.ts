@@ -164,6 +164,7 @@ export const YapWorker = (data: Data) =>
         DB: data.db,
         CACHE: data.cache,
         BUCKET: data.bucket,
+        CARRIED_ASSETS: data.carriedAssets,
         BACKGROUND_TASKS: data.backgroundTasks,
         POSTGRES_ENABLED: postgresEnabled,
         ...(stage === PROD_STAGE ? { KOVA_JWT_VERIFY: kovaJwtVerify } : {}),

@@ -8,8 +8,8 @@
 //
 // Run it after `pnpm run build`, with the deploy's own generated Worker config
 // (`dist/server/wrangler.json` for production): the store is the bucket that
-// config binds as BUCKET, so a Preview config can only ever reach the
-// Preview's own bucket. The rules are in lib/carry-assets.mjs.
+// config binds as CARRIED_ASSETS (a bucket of its own), so a Preview config
+// can only ever reach the Preview's own bucket. The rules are in lib/carry-assets.mjs.
 //
 // It never fails the deploy: any error is reported as a warning.
 import { spawnSync } from "node:child_process";
@@ -153,14 +153,15 @@ function wranglerStore(bucket) {
 }
 
 /**
- * The bucket the given Worker config binds as BUCKET.
+ * The bucket the given Worker config binds as CARRIED_ASSETS.
  *
  * @param {string} configPath
  */
 function boundBucket(configPath) {
   const config = JSON.parse(readFileSync(configPath, "utf8"));
   const binding = (config.r2_buckets ?? []).find(
-    (/** @type {{ binding?: string }} */ entry) => entry.binding === "BUCKET",
+    (/** @type {{ binding?: string }} */ entry) =>
+      entry.binding === "CARRIED_ASSETS",
   );
   return typeof binding?.bucket_name === "string" ? binding.bucket_name : "";
 }
@@ -177,7 +178,7 @@ try {
   const bucket = boundBucket(path.resolve(root, configPath));
   if (!bucket) {
     warn(
-      `store-carried-assets: ${configPath} binds no BUCKET; nothing stored.`,
+      `store-carried-assets: ${configPath} binds no CARRIED_ASSETS; nothing stored.`,
     );
     process.exit(0);
   }

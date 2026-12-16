@@ -175,6 +175,8 @@ interface Env {
   VOICE_ROOM: DurableObjectNamespace;
   DB: D1Database;
   BUCKET: R2Bucket;
+  /** Earlier builds' hashed client files (src/server/carried-assets.ts). */
+  CARRIED_ASSETS?: R2Bucket;
   CACHE: KVNamespace;
   BACKGROUND_TASKS?: Queue<BackgroundTaskEnvelope>;
   PG?: Hyperdrive;
@@ -366,10 +368,10 @@ const worker = {
     }
 
     // An earlier build's hashed file: the current build's files never reach
-    // the Worker, so this is one it lacks (src/server/carried-assets.ts).
+    // the Worker, so this is one it lacks. Served from its own bucket, or a
+    // plain 404 (src/server/carried-assets.ts).
     if (url.pathname.startsWith("/assets/")) {
-      const carried = await serveCarriedAsset(request, env.BUCKET);
-      if (carried) return carried;
+      return serveCarriedAsset(request, env.CARRIED_ASSETS);
     }
 
     // ── Everything else → TanStack Start ──────────────────────────────

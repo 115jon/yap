@@ -10,9 +10,10 @@
  * Worker serves a stored file when the current build lacks it
  * (src/server/carried-assets.ts).
  *
- * Store layout (object keys):
- *   carried-assets/index.json      which files are stored, and their builds
- *   carried-assets/assets/<name>   the stored files
+ * The store is a bucket of its own (bound as CARRIED_ASSETS), so its keys
+ * mirror the site's paths:
+ *   index.json      which files are stored, and their builds
+ *   assets/<name>   the stored files
  *
  * Only plain, hashed files directly under `assets/` are ever stored. HTML,
  * the server bundle and every other file stay out.
@@ -33,8 +34,8 @@ export const DEFAULT_KEEP_DAYS = 7;
 export const DEFAULT_CONCURRENCY = 8;
 
 /** Key prefix of a stored file; the Worker reads the same keys. */
-export const CARRIED_ASSETS_PREFIX = "carried-assets/assets/";
-export const CARRIED_ASSETS_INDEX_KEY = "carried-assets/index.json";
+export const CARRIED_ASSETS_PREFIX = "assets/";
+export const CARRIED_ASSETS_INDEX_KEY = "index.json";
 
 /**
  * Vite's `name-<8 base64url characters>.ext`. Anything else (no hash, a path

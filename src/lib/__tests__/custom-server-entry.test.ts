@@ -163,13 +163,13 @@ describe("custom server carried assets", () => {
   const ctx = { waitUntil: vi.fn() } as unknown as ExecutionContext;
   const stored = new Map([
     [
-      "carried-assets/assets/Chat-Ab12Cd34.js",
+      "assets/Chat-Ab12Cd34.js",
       { text: "export const old = 1;", contentType: "text/javascript" },
     ],
   ]);
-  const bucket = {
+  const fakeBucket = (objects: typeof stored) => ({
     get: vi.fn(async (key: string) => {
-      const object = stored.get(key);
+      const object = objects.get(key);
       if (!object) return null;
       return {
         body: new Response(object.text).body,
@@ -178,7 +178,7 @@ describe("custom server carried assets", () => {
       };
     }),
     head: vi.fn(async (key: string) => {
-      const object = stored.get(key);
+      const object = objects.get(key);
       return object
         ? {
             httpEtag: '"etag-1"',
@@ -186,10 +186,33 @@ describe("custom server carried assets", () => {
           }
         : null;
     }),
+  });
+  const bucket = fakeBucket(stored);
+  // The attachments bucket holds the same key: it must never be read.
+  const attachments = fakeBucket(
+    new Map([
+      [
+        "assets/Chat-Ab12Cd34.js",
+        { text: "user upload", contentType: "text/javascript" },
+      ],
+      [
+        "carried-assets/assets/Chat-Ab12Cd34.js",
+        { text: "user upload", contentType: "text/javascript" },
+      ],
+    ]),
+  );
+  type Env = Parameters<typeof server.fetch>[1];
+  const env = {
+    CARRIED_ASSETS: bucket,
+    BUCKET: attachments,
+  } as unknown as Env;
+
+  const expectPlain404 = async (response: Response) => {
+    expect(response.status).toBe(404);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    await expect(response.text()).resolves.toBe("Not found");
   };
-  const env = { BUCKET: bucket } as unknown as Parameters<
-    typeof server.fetch
-  >[1];
 
   it("serves an earlier build's file the current build lacks, immutable", async () => {
     tanStackHandler.mockClear();
@@ -204,10 +227,9 @@ describe("custom server carried assets", () => {
     );
     expect(response.headers.get("Content-Type")).toBe("text/javascript");
     expect(response.headers.get("ETag")).toBe('"etag-1"');
+    expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
     await expect(response.text()).resolves.toBe("export const old = 1;");
-    expect(bucket.get).toHaveBeenCalledWith(
-      "carried-assets/assets/Chat-Ab12Cd34.js",
-    );
+    expect(bucket.get).toHaveBeenCalledWith("assets/Chat-Ab12Cd34.js");
     expect(tanStackHandler).not.toHaveBeenCalled();
   });
 
@@ -224,23 +246,87 @@ describe("custom server carried assets", () => {
     await expect(response.text()).resolves.toBe("");
   });
 
-  it("falls through when nothing is stored, or the name is not a build file", async () => {
-    bucket.get.mockClear();
-    tanStackHandler.mockClear();
-    await server.fetch(
-      new Request("https://meet.test/assets/Gone-Zz99Yy88.js"),
-      env,
-      ctx,
-    );
-    expect(bucket.get).toHaveBeenCalledTimes(1);
+  it("reads only the carried-assets bucket, never the attachments bucket", async () => {
     for (const path of [
-      "/assets/index.html",
-      "/assets/../secret-Ab12Cd34.js",
+      "/assets/Chat-Ab12Cd34.js",
+      "/assets/Gone-Zz99Yy88.js",
     ]) {
       await server.fetch(new Request(`https://meet.test${path}`), env, ctx);
+      await server.fetch(
+        new Request(`https://meet.test${path}`, { method: "HEAD" }),
+        env,
+        ctx,
+      );
     }
+    // With only the attachments bucket bound, nothing is served from it.
+    const onlyAttachments = { BUCKET: attachments } as unknown as Env;
+    await expectPlain404(
+      await server.fetch(
+        new Request("https://meet.test/assets/Chat-Ab12Cd34.js"),
+        onlyAttachments,
+        ctx,
+      ),
+    );
+    expect(attachments.get).not.toHaveBeenCalled();
+    expect(attachments.head).not.toHaveBeenCalled();
+  });
+
+  it("answers a plain 404 when the binding is missing", async () => {
+    tanStackHandler.mockClear();
+    await expectPlain404(
+      await server.fetch(
+        new Request("https://meet.test/assets/Chat-Ab12Cd34.js"),
+        {} as Env,
+        ctx,
+      ),
+    );
+    expect(tanStackHandler).not.toHaveBeenCalled();
+  });
+
+  it("answers a plain 404 when nothing is stored, the read fails, or the name is not a build file", async () => {
+    bucket.get.mockClear();
+    tanStackHandler.mockClear();
+    await expectPlain404(
+      await server.fetch(
+        new Request("https://meet.test/assets/Gone-Zz99Yy88.js"),
+        env,
+        ctx,
+      ),
+    );
     expect(bucket.get).toHaveBeenCalledTimes(1);
-    expect(tanStackHandler).toHaveBeenCalledTimes(3);
+    for (const path of ["/assets/index.html", "/assets/sub/main-Dki8OQg4.js"]) {
+      await expectPlain404(
+        await server.fetch(new Request(`https://meet.test${path}`), env, ctx),
+      );
+    }
+    await expectPlain404(
+      await server.fetch(
+        new Request("https://meet.test/assets/Chat-Ab12Cd34.js", {
+          method: "POST",
+        }),
+        env,
+        ctx,
+      ),
+    );
+    expect(bucket.get).toHaveBeenCalledTimes(1);
+
+    const failing = {
+      CARRIED_ASSETS: {
+        get: vi.fn(async () => {
+          throw new Error("read failed");
+        }),
+      },
+    } as unknown as Env;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await expectPlain404(
+      await server.fetch(
+        new Request("https://meet.test/assets/Chat-Ab12Cd34.js"),
+        failing,
+        ctx,
+      ),
+    );
+    warn.mockRestore();
+    expect(tanStackHandler).not.toHaveBeenCalled();
   });
 });
 
@@ -535,8 +621,9 @@ describe("custom server document security headers", () => {
     });
     tanStackHandler.mockResolvedValueOnce(assetFallback);
 
+    // Not under /assets/: those never reach TanStack (carried assets).
     const assetResponse = await server.fetch(
-      new Request("https://meet.test/assets/app.js"),
+      new Request("https://meet.test/app.js"),
       env,
       ctx,
     );
