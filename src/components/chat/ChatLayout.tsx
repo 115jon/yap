@@ -1,3 +1,10 @@
+import {
+  recheckAppSession,
+  getAppSessionState,
+  useAppSessionState,
+} from "@/lib/app-session-recovery";
+import { readAuthState } from "@/lib/auth-state";
+import { signInFromHere } from "@/lib/sign-in-here";
 import CommandMenu from "@/components/CommandMenu";
 import { ChatGateway } from "@/components/chat/ChatGateway";
 import ChatPageClient from "@/components/chat/ChatPageClient";
@@ -6,11 +13,10 @@ import { ConnectionOverlay } from "@/components/chat/ConnectionOverlay";
 import { ImageViewerModal } from "@/components/chat/ImageViewerModal";
 import { PendingDeletionGate } from "@/components/chat/PendingDeletionGate";
 import { SettingsHost } from "@/components/chat/SettingsHost";
-import { setStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
-import { useAuthCodeExchangePending } from "@/lib/auth-code-exchange";
-import { useAuth } from "@kova/react";
+import { getStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
+import { useAuthExchangeStatus } from "@/lib/auth-code-exchange";
 import { Navigate, useNavigate } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 /**
  * The signed-in shell behind /chat: one of four modules the server build leaves
@@ -35,70 +41,129 @@ export function ChatLayout({ userId }: { userId: string }) {
     return <ChatAuthCallbackGate />;
   }
 
+  return <ChatSessionView userId={userId} />;
+}
+
+function ChatSessionView({ userId }: { userId: string }) {
+  const cachedChat = useRef<HTMLDivElement>(null);
+  const [restoring, setRestoring] = useState(false);
+  const session = useAppSessionState();
+  const check = useCallback(async () => {
+    if (await recheckAppSession()) setRestoring(false);
+  }, []);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onHide = (event: PageTransitionEvent) => {
+      if (!event.persisted || !cachedChat.current) return;
+      cachedChat.current.hidden = true;
+    };
+    const onShow = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      const record = readAuthState();
+      if (
+        record?.state === "signed-in" &&
+        (!record.expiresAt || record.expiresAt > Date.now()) &&
+        getAppSessionState() === "active"
+      ) {
+        if (cachedChat.current) cachedChat.current.hidden = false;
+        return;
+      }
+      setRestoring(true);
+      void check();
+      clearTimeout(timer);
+      timer = setTimeout(() => void check(), 15_000);
+    };
+    window.addEventListener("pagehide", onHide);
+    window.addEventListener("pageshow", onShow);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("pagehide", onHide);
+      window.removeEventListener("pageshow", onShow);
+    };
+  }, [check]);
+  useEffect(() => {
+    if (!restoring && cachedChat.current) cachedChat.current.hidden = false;
+  }, [restoring]);
+
+  const accountChanged =
+    !!readAuthState()?.userId &&
+    userId !== "web" &&
+    userId !== readAuthState()?.userId;
+  const blocked =
+    restoring || session === "storage-unavailable" || accountChanged;
   return (
-    // An account waiting for deletion gets the restore screen instead.
-    <PendingDeletionGate>
-      <ChatGateway authenticatedUserId={userId} />
-      {/* The app is inert while the cold-load screen covers it. */}
-      <ConnectionOverlay>
-        <ChatPageClient />
-        <ImageViewerModal />
-        <SettingsHost />
-        <ConnectionReturn />
-        <CommandMenu />
-      </ConnectionOverlay>
-    </PendingDeletionGate>
+    <>
+      {blocked ? (
+        <section
+          className="grid min-h-dvh place-content-center gap-4 text-center"
+          aria-label="Session recovery"
+        >
+          <p role="status">
+            {session === "storage-unavailable"
+              ? "Session storage is unavailable."
+              : session === "signed-out"
+                ? "Signed out"
+                : "Checking your session…"}
+          </p>
+          {session === "signed-out" ? (
+            <button type="button" onClick={signInFromHere}>
+              Sign in
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() =>
+                session === "storage-unavailable" || accountChanged
+                  ? window.location.reload()
+                  : void check()
+              }
+            >
+              Retry
+            </button>
+          )}
+        </section>
+      ) : null}
+      <div ref={cachedChat} hidden={blocked} inert={blocked}>
+        {/* An account waiting for deletion gets the restore screen instead. */}
+        <PendingDeletionGate>
+          {blocked ? null : <ChatGateway authenticatedUserId={userId} />}
+          {/* The app is inert while the cold-load screen covers it. */}
+          <ConnectionOverlay>
+            <ChatPageClient />
+            <ImageViewerModal />
+            <SettingsHost />
+            <ConnectionReturn />
+            <CommandMenu />
+          </ConnectionOverlay>
+        </PendingDeletionGate>
+      </div>
+    </>
   );
 }
 
 function ChatAuthCallbackGate() {
-  const { getToken, isLoaded, isSignedIn } = useAuth();
-  const exchangePending = useAuthCodeExchangePending();
+  const exchange = useAuthExchangeStatus();
   const navigate = useNavigate();
-  const [failed, setFailed] = useState(false);
+  const target = buildPostAuthCallbackUrl();
+  const authenticated =
+    exchange === "succeeded" && !!getStoredKovaAuthSessionToken();
 
   useEffect(() => {
-    // Signed out until the SDK has traded the code for a token.
-    if (!isLoaded || exchangePending) return;
+    if (authenticated) void navigate({ href: target, replace: true });
+  }, [authenticated, navigate, target]);
 
-    let cancelled = false;
-
-    async function finishCallback() {
-      if (!isSignedIn) {
-        setFailed(true);
-        return;
-      }
-
-      const token = await getToken().catch(() => null);
-      if (cancelled) return;
-
-      if (token) {
-        setStoredKovaAuthSessionToken(token);
-        const target = buildPostAuthCallbackUrl();
-        void navigate({ to: target as any, replace: true } as any).catch(() => {
-          window.location.replace(target);
-        });
-        return;
-      }
-
-      setFailed(true);
-    }
-
-    void finishCallback();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [exchangePending, getToken, isLoaded, isSignedIn, navigate]);
-
-  if (failed) {
+  if (exchange === "failed") {
     return (
       <Navigate
         to="/sign-in"
-        search={{ redirect_url: buildPostAuthCallbackUrl() }}
+        search={{ redirect_url: target, auth_failed: true }}
         replace
       />
     );
+  }
+  // No code reached this document: the sign-in route decides from the record.
+  if (exchange === "idle") {
+    return <Navigate to="/sign-in" search={{ redirect_url: target }} replace />;
   }
 
   return <div className="min-h-dvh bg-[var(--rm-bg-primary)]" />;

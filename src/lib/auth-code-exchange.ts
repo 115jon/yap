@@ -1,93 +1,206 @@
-// ── Pending sign-in code exchange ───────────────────────────────────────────
-// Kova's hosted sign-ins (OAuth, magic link) come back with
-// `?kova_auth_code=…&state=…`. The Kova SDK strips those params from the URL
-// in its first effect and then trades the code for an app token
-// (`exchange-code`). Until that answers there is no token, and an empty
-// answer from anything else (get-session, the cookie mint, a 401) says
-// nothing about whether the user is signed in.
-//
-// This module reads the code at load, before the SDK can strip it, and
-// reports the exchange as pending until a token lands, the SDK reports an
-// auth error, or EXCHANGE_TIMEOUT_MS passes.
-
 import { useSyncExternalStore } from "react";
-import { subscribeDesktopTokenChanges } from "@/lib/desktop-auth";
+import {
+  accountIsCurrent,
+  accountSignal,
+  authStorageUnavailable,
+  readAuthState,
+  subscribeAuthState,
+  transition,
+} from "@/lib/auth-state";
+import { getStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
 
-/** A code exchange that has not answered by now is not coming. */
 export const EXCHANGE_TIMEOUT_MS = 15_000;
+type ExchangeStatus = "idle" | "pending" | "failed" | "succeeded";
+type AttemptKind = "outbound" | "exchange" | "credentials" | "mint" | "signout";
 
-let pending = false;
-let timer: ReturnType<typeof setTimeout> | null = null;
-let stopWatchingTokens: (() => void) | null = null;
+type SessionSource = {
+  kind: AttemptKind;
+  signal?: AbortSignal;
+  userId?: string;
+  expiresAt?: string | number;
+};
+
+function readReturn(search: string) {
+  const params = new URLSearchParams(search);
+  return {
+    code: params.has("kova_auth_code") || params.has("ralph_auth_code"),
+    error:
+      params.has("kova_auth_error") ||
+      params.get("error") === "oauth" ||
+      params.get("auth_failed") === "true",
+    state: params.get("state"),
+  };
+}
+
+const callback =
+  typeof window === "undefined" ? null : readReturn(window.location.search);
+let exchange: ExchangeStatus = callback?.error
+  ? "failed"
+  : callback?.code
+    ? "pending"
+    : "idle";
+let acceptedToken: string | undefined;
+/** The record rev that recorded this return's outbound attempt, if it matched. */
+let exchangeRev: number | undefined;
+let timer: ReturnType<typeof setTimeout> | undefined;
 const listeners = new Set<() => void>();
 
-function emit() {
-  for (const listener of [...listeners]) listener();
+function setExchange(next: ExchangeStatus) {
+  if (exchange === next) return;
+  exchange = next;
+  if (next !== "pending") clearTimeout(timer);
+  for (const listener of listeners) listener();
 }
 
-/** The exchange answered (a token landed or the SDK gave up), or timed out. */
-export function settleAuthCodeExchange(): void {
-  if (!pending) return;
-  pending = false;
-  if (timer) clearTimeout(timer);
-  timer = null;
-  stopWatchingTokens?.();
-  stopWatchingTokens = null;
-  emit();
-}
-
-function begin(): void {
-  pending = true;
+if (exchange === "pending")
   timer = setTimeout(settleAuthCodeExchange, EXCHANGE_TIMEOUT_MS);
-  stopWatchingTokens = subscribeDesktopTokenChanges((token) => {
-    if (token) settleAuthCodeExchange();
-  });
-}
 
-/** True when `search` carries a Kova sign-in code for the SDK to exchange. */
 export function hasAuthCode(search: string): boolean {
-  return new URLSearchParams(search).has("kova_auth_code");
+  return readReturn(search).code;
 }
 
-if (typeof window !== "undefined" && hasAuthCode(window.location.search)) {
-  begin();
+export function settleAuthCodeExchange(): void {
+  if (exchange === "pending") setExchange("failed");
+}
+
+export function getAuthExchangeStatus(): ExchangeStatus {
+  if (
+    exchange === "succeeded" &&
+    getStoredKovaAuthSessionToken() !== acceptedToken
+  )
+    return "failed";
+  return exchange;
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  const stop = subscribeAuthState(listener);
+  return () => {
+    stop();
+    listeners.delete(listener);
+  };
 }
 
 export function isAuthCodeExchangePending(): boolean {
-  return pending;
+  return getAuthExchangeStatus() === "pending";
 }
 
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
-}
-
-/** Resolves once no exchange is pending (at once if none is). */
 export function whenAuthCodeExchangeSettles(): Promise<void> {
-  if (!pending) return Promise.resolve();
+  if (!isAuthCodeExchangePending()) return Promise.resolve();
   return new Promise((resolve) => {
-    const unsubscribe = subscribe(() => {
-      if (pending) return;
-      unsubscribe();
+    const stop = subscribe(() => {
+      if (isAuthCodeExchangePending()) return;
+      stop();
       resolve();
     });
   });
 }
 
-export function useAuthCodeExchangePending(): boolean {
+export function useAuthExchangeStatus() {
   return useSyncExternalStore(
     subscribe,
-    isAuthCodeExchangePending,
-    () => false,
+    getAuthExchangeStatus,
+    () => "idle" as const,
   );
 }
 
+export function useAuthCodeExchangePending(): boolean {
+  return useAuthExchangeStatus() === "pending";
+}
+
+export async function beginKovaAttempt(
+  kind: AttemptKind,
+  state?: string,
+): Promise<AbortSignal | false> {
+  const current = readAuthState();
+  const rev = current?.rev ?? 0;
+  if (authStorageUnavailable()) return false;
+
+  if (kind === "outbound") {
+    const recorded = await transition(rev, {
+      state:
+        current?.state ??
+        (getStoredKovaAuthSessionToken() ? "signed-in" : "signed-out"),
+      token: current?.token ?? getStoredKovaAuthSessionToken() ?? undefined,
+      userId: current?.userId,
+      expiresAt: current?.expiresAt,
+      cause: current?.cause,
+      attempt: { rev: rev + 1, startedAt: Date.now(), state },
+    });
+    return recorded.ok && readAuthState()?.nonce === recorded.current.nonce
+      ? accountSignal()
+      : false;
+  }
+
+  if (kind === "exchange") {
+    if (exchange !== "pending") return false;
+    // The result is judged when it arrives: only a record still at the rev
+    // that recorded this attempt may accept it.
+    exchangeRev =
+      current?.attempt?.rev === rev && current.attempt.state === state
+        ? rev
+        : undefined;
+  }
+  if (
+    kind === "mint" &&
+    (current ||
+      getStoredKovaAuthSessionToken() ||
+      callback?.code ||
+      callback?.error)
+  )
+    return false;
+  return accountSignal();
+}
+
+export async function persistKovaToken(
+  token: string,
+  source: SessionSource,
+): Promise<boolean> {
+  const current = readAuthState();
+  if (source.kind === "exchange") {
+    const obsolete =
+      exchange !== "pending" ||
+      exchangeRev === undefined ||
+      current?.rev !== exchangeRev;
+    if (obsolete || !source.signal || !accountIsCurrent(source.signal)) {
+      settleAuthCodeExchange();
+      return false;
+    }
+  }
+  if (!source.signal || !accountIsCurrent(source.signal)) return false;
+  if (source.kind === "mint" && current) return false;
+  if (current?.state === "signing-out" && current.token === token) return false;
+
+  const expiry =
+    typeof source.expiresAt === "string"
+      ? Date.parse(source.expiresAt)
+      : source.expiresAt;
+  const accepted = await transition(current?.rev ?? 0, {
+    state: "signed-in",
+    token,
+    userId: source.userId,
+    expiresAt: Number.isFinite(expiry) ? expiry : undefined,
+  });
+  if (!accepted.ok || readAuthState()?.nonce !== accepted.current.nonce) {
+    if (source.kind === "exchange") settleAuthCodeExchange();
+    return false;
+  }
+  if (source.kind === "exchange" || source.kind === "credentials") {
+    acceptedToken = token;
+    setExchange("succeeded");
+  }
+  return true;
+}
+
 export function beginAuthCodeExchangeForTests(): void {
-  settleAuthCodeExchange();
-  begin();
+  clearTimeout(timer);
+  setExchange("pending");
+  timer = setTimeout(settleAuthCodeExchange, EXCHANGE_TIMEOUT_MS);
 }
 
 export function resetAuthCodeExchangeForTests(): void {
-  settleAuthCodeExchange();
+  clearTimeout(timer);
+  exchangeRev = undefined;
+  setExchange("idle");
   listeners.clear();
 }

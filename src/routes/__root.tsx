@@ -4,14 +4,7 @@ import { ThemeProvider } from "@/components/theme-provider";
 import { DeferredToaster } from "@/components/DeferredToaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useAppSessionRecovery } from "@/hooks/useAppSessionRecovery";
-import {
-  DEBUG_DESKTOP_AUTH,
-  getDesktopAuthHandoffToken,
-  handleKovaSessionTokenChange,
-  subscribeDesktopTokenChanges,
-  useKovaAuthTokenSync,
-} from "@/lib/desktop-auth";
-import { getKovaAuthConfig } from "@/lib/kova-auth-config";
+import { AppAuthProvider } from "@/lib/app-auth-provider";
 import {
   BOOT_ALERT_HTML,
   BOOT_ALERT_ID,
@@ -20,22 +13,19 @@ import {
 } from "@/lib/boot-watchdog";
 import { installMediaCapRepair } from "@/lib/media-repair";
 import { getPublicWebUrl } from "@/lib/platform";
-import { KovaAuthProvider, useAuth } from "@kova/react";
 import {
   HeadContent,
   Outlet,
   Scripts,
   createRootRoute,
 } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
-import { clog } from "@/lib/console-logger";
+import { useEffect } from "react";
 import appCss from "../styles.css?url";
 import { AppActiveRoot } from "@/hooks/useAppActive";
 import geistFont from "@fontsource-variable/geist/files/geist-latin-wght-normal.woff2?url";
 import bricolageFont from "@fontsource-variable/bricolage-grotesque/files/bricolage-grotesque-latin-opsz-normal.woff2?url";
 import martianFont from "@fontsource-variable/martian-mono/files/martian-mono-latin-wdth-normal.woff2?url";
 
-const authLog = clog("DesktopAuth");
 const faviconHref = import.meta.env.DEV ? "/favicon-dev.ico" : "/favicon.ico";
 // The build's commit names it for the boot watchdog (lib/boot-watchdog), so
 // each deploy earns its own single recovery reload. Server and client inline
@@ -147,18 +137,6 @@ function RootDocument({ children }: { children: React.ReactNode }) {
 function RootComponent() {
   // Private media that failed unsigned or expired is signed again.
   useEffect(() => installMediaCapRepair(), []);
-  const [sessionToken, setSessionToken] = useState<string | undefined>();
-  const sessionTokenStateRef = useRef({ seenSessionToken: false });
-
-  useEffect(() => {
-    // Auth handoff storage is intentionally read after the stable server snapshot.
-    // eslint-disable-next-line react-hooks-js/set-state-in-effect
-    setSessionToken(getDesktopAuthHandoffToken() ?? undefined);
-    return subscribeDesktopTokenChanges((token) => {
-      setSessionToken(token ?? undefined);
-    });
-  }, []);
-
   const content = (
     <ThemeProvider>
       <AppActiveRoot />
@@ -170,31 +148,14 @@ function RootComponent() {
   );
 
   return (
-    <KovaAuthProvider
-      {...getKovaAuthConfig()}
-      afterSignInUrl="/chat"
-      afterSignOutUrl="/sign-in"
-      initialSessionToken={sessionToken}
-      onSessionTokenChange={(token: string | null) => {
-        setSessionToken(token ?? undefined);
-        if (DEBUG_DESKTOP_AUTH) {
-          authLog.info("KovaAuthProvider session token changed", {
-            hasToken: !!token,
-            tokenLength: token?.length ?? 0,
-          });
-        }
-        handleKovaSessionTokenChange(token, sessionTokenStateRef.current);
-      }}
-    >
+    <AppAuthProvider>
       <KovaMeetTokenBridge />
       {content}
-    </KovaAuthProvider>
+    </AppAuthProvider>
   );
 }
 
 function KovaMeetTokenBridge() {
-  const { getToken, isLoaded, isSignedIn } = useAuth();
-  useKovaAuthTokenSync(getToken, isLoaded, isSignedIn);
   // A stored token Kova no longer knows: mint a new one from the cookie.
   useAppSessionRecovery();
   return null;

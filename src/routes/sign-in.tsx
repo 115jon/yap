@@ -2,30 +2,26 @@ import { AUTH_CARD_APPEARANCE } from "@/components/auth/auth-card-appearance";
 import { AuthSplitLayout } from "@/components/auth/AuthSplitLayout";
 import { DeviceWaitingNotice } from "@/components/auth/DeviceWaitingNotice";
 import { SplashScreen } from "@/components/SplashScreen";
-import {
-  consumeAuthLogoutIntent,
-  clearStoredKovaAuthSessionToken,
-  getStoredKovaAuthSessionToken,
-  setStoredKovaAuthSessionToken,
-} from "@/lib/desktop-auth";
+import { getStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
+import { subscribeAuthState } from "@/lib/auth-state";
+import { useAppSessionState } from "@/lib/app-session-recovery";
 import {
   buildAuthRouteUrl,
   redirectOrigins,
   sanitizeRedirectUrl,
 } from "@/lib/auth-route-urls";
-import { useAuthCodeExchangePending } from "@/lib/auth-code-exchange";
+import { useAuthExchangeStatus } from "@/lib/auth-code-exchange";
 import { deviceCodeFromReturnPath } from "@/lib/device-code-format";
-import { SignIn, useAuth } from "@kova/react";
+import { SignIn } from "@kova/react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
-import { clog } from "@/lib/console-logger";
-
-const log = clog("SignInBridge");
-
+import { useEffect, useSyncExternalStore } from "react";
 type SignInSearch = {
   redirect_url?: string;
   kova_auth_code?: string;
   ralph_auth_code?: string;
+  error?: string;
+  kova_auth_error?: string;
+  auth_failed?: boolean;
 };
 
 export const Route = createFileRoute("/sign-in")({
@@ -34,6 +30,9 @@ export const Route = createFileRoute("/sign-in")({
       redirect_url: search.redirect_url as string | undefined,
       kova_auth_code: search.kova_auth_code as string | undefined,
       ralph_auth_code: search.ralph_auth_code as string | undefined,
+      error: search.error as string | undefined,
+      kova_auth_error: search.kova_auth_error as string | undefined,
+      auth_failed: search.auth_failed === true || search.auth_failed === "true",
     };
   },
   component: WebSignInPage,
@@ -49,95 +48,48 @@ export const Route = createFileRoute("/sign-in")({
 });
 
 function WebSignInPage() {
-  const { redirect_url, kova_auth_code, ralph_auth_code } = Route.useSearch();
-  const { getToken, isLoaded, isSignedIn } = useAuth();
+  const search = Route.useSearch();
   const navigate = useNavigate();
-  const afterSignInUrl = sanitizeRedirectUrl(redirect_url, redirectOrigins());
-  const signUpUrl = buildAuthRouteUrl("/sign-up", { redirect_url });
-  const oauthCallbackUrl = buildWebOauthCallbackUrl(afterSignInUrl);
-  // The SDK strips the code from the URL before it has a token for it.
-  const exchangePending = useAuthCodeExchangePending();
-  const hasAuthTransferCode =
-    !!(kova_auth_code || ralph_auth_code) || exchangePending;
-  const [suppressStoredBrowserToken] = useState(() => {
-    if (!consumeAuthLogoutIntent()) return false;
-    clearStoredKovaAuthSessionToken();
-    return true;
+  const afterSignInUrl = sanitizeRedirectUrl(
+    search.redirect_url,
+    redirectOrigins(),
+  );
+  const signUpUrl = buildAuthRouteUrl("/sign-up", {
+    redirect_url: search.redirect_url,
   });
-  const storedBrowserToken = suppressStoredBrowserToken
-    ? null
-    : getStoredKovaAuthSessionToken();
-  const didRedirectRef = useRef(false);
+  const oauthCallbackUrl = buildWebOauthCallbackUrl(afterSignInUrl);
+  const exchange = useAuthExchangeStatus();
+  const sessionState = useAppSessionState();
+  const token = useSyncExternalStore(
+    subscribeAuthState,
+    getStoredKovaAuthSessionToken,
+    () => null,
+  );
+  const failed =
+    exchange === "failed" ||
+    (exchange !== "succeeded" &&
+      (search.auth_failed ||
+        search.kova_auth_error ||
+        search.error === "oauth"));
+  const pending =
+    exchange === "pending" ||
+    (exchange === "idle" &&
+      !!(search.kova_auth_code || search.ralph_auth_code));
+  const redirect = !!token && !failed && !pending;
 
   useEffect(() => {
-    let cancelled = false;
-
-    async function completeRedirect() {
-      if (didRedirectRef.current) return;
-      log.info("Starting post-sign-in redirect", {
-        afterSignInUrl,
-        isLoaded,
-        isSignedIn,
-        hasStoredBrowserToken: !!storedBrowserToken,
-      });
-
-      if (isRouterPath(afterSignInUrl)) {
-        log.info("Redirect target is app route", { target: afterSignInUrl });
-        if (!isLoaded || !isSignedIn) return;
-        didRedirectRef.current = true;
-        const token = await ensureAppSessionToken(getToken);
-        log.info("App route session token ready", {
-          hasToken: !!token,
-          tokenLength: token?.length ?? 0,
-        });
-        if (token) setStoredKovaAuthSessionToken(token);
-        // `href`, not `to`: the router treats `to` as a bare path, so
-        // "/activate?code=…" passed as `to` silently goes nowhere.
-        void navigate({
-          href: afterSignInUrl,
-          replace: true,
-        }).catch((error) => {
-          log.warn(
-            "Router navigation failed; falling back to hard redirect",
-            error,
-          );
-          window.location.replace(afterSignInUrl);
-        });
-        return;
-      }
-
-      const target = afterSignInUrl;
-      if (!cancelled) {
-        if (didRedirectRef.current) return;
-        didRedirectRef.current = true;
-
-        log.info("Launching redirect", {
-          protocol: safeProtocol(target),
-        });
-        window.location.replace(target);
-      }
+    if (!redirect || getStoredKovaAuthSessionToken() !== token) return;
+    if (!isRouterPath(afterSignInUrl)) {
+      window.location.replace(afterSignInUrl);
+      return;
     }
+    void navigate({ href: afterSignInUrl, replace: true }).catch(() => {
+      if (getStoredKovaAuthSessionToken() === token)
+        window.location.replace(afterSignInUrl);
+    });
+  }, [afterSignInUrl, navigate, redirect, token]);
 
-    if (storedBrowserToken || (isLoaded && isSignedIn)) {
-      void completeRedirect();
-    }
-
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    afterSignInUrl,
-    getToken,
-    isLoaded,
-    isSignedIn,
-    navigate,
-    storedBrowserToken,
-  ]);
-
-  if (!isLoaded || isSignedIn || hasAuthTransferCode) {
-    return <SplashScreen />;
-  }
-
+  if (pending || redirect) return <SplashScreen />;
   const waitingDeviceCode = deviceCodeFromReturnPath(afterSignInUrl);
 
   return (
@@ -148,6 +100,13 @@ function WebSignInPage() {
         ) : undefined
       }
     >
+      {sessionState === "storage-unavailable" ? (
+        <p role="alert">
+          Session storage is unavailable. Reload the page to try again.
+        </p>
+      ) : failed ? (
+        <p role="alert">Sign-in failed. Start a new sign-in to continue.</p>
+      ) : null}
       <SignIn
         afterSignInUrl={oauthCallbackUrl}
         signUpUrl={signUpUrl}
@@ -165,37 +124,4 @@ function buildWebOauthCallbackUrl(afterSignInUrl: string): string {
   const params = new URLSearchParams();
   params.set("redirect_url", afterSignInUrl);
   return `/sign-in?${params.toString()}`;
-}
-
-async function ensureAppSessionToken(
-  getToken: () => Promise<string | null>,
-): Promise<string | null> {
-  const storedToken = getStoredKovaAuthSessionToken();
-  if (storedToken) return storedToken;
-
-  const token = await withTimeout(getToken(), 2500).catch(() => null);
-  if (token) return token;
-
-  return getStoredKovaAuthSessionToken();
-}
-
-function safeProtocol(value: string): string | null {
-  try {
-    return new URL(value).protocol;
-  } catch {
-    return null;
-  }
-}
-
-function withTimeout<T>(
-  promise: Promise<T>,
-  timeoutMs: number,
-): Promise<T | null> {
-  return new Promise((resolve) => {
-    const timeout = window.setTimeout(() => resolve(null), timeoutMs);
-    promise
-      .then((value) => resolve(value))
-      .catch(() => resolve(null))
-      .finally(() => window.clearTimeout(timeout));
-  });
 }
