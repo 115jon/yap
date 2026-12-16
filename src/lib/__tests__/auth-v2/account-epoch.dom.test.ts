@@ -1,0 +1,123 @@
+// @vitest-environment jsdom
+
+import { afterEach, expect, it, vi } from "vitest";
+import { deferred, installTwoTabs } from "./two-tabs";
+import {
+  firstToken,
+  inspectFetch,
+  loadAuthTab,
+  publishableKey,
+  secondToken,
+} from "./legacy-baseline";
+
+vi.mock("@/lib/kova-auth-config", () => ({
+  KOVA_AUTH_PUBLISHABLE_KEY: publishableKey,
+  getKovaAuthUrl: () => window.location.origin,
+}));
+vi.mock("@/lib/platform", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../platform")>()),
+  apiUrl: (path: string) => path,
+  getApiBaseUrl: () => window.location.origin,
+}));
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+/**
+ * The first tab queues two sound-settings PATCHes for user-first; the first
+ * is held in flight while the second tab signs out and the same user signs
+ * back in with a new bearer. `observe` decides whether the first tab sees
+ * each write as it happens or only the final record.
+ */
+async function sameUserSignOutThenSignIn(observe: boolean) {
+  const harness = installTwoTabs();
+  const first = await loadAuthTab(
+    harness,
+    "first",
+    () => import("@/stores/useSoundSettingsStore"),
+  );
+  const second = await loadAuthTab(harness, "second");
+  expect(
+    await harness.run("first", () => first.signIn(firstToken, "user-first")),
+  ).toBe(true);
+  harness.deliverStorage("second");
+
+  const held = deferred<Response>();
+  const requests: ReturnType<typeof inspectFetch>[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn<typeof fetch>(async (input, init) => {
+      const request = inspectFetch(input, init);
+      requests.push(request);
+      if (request.path === "/api/users/me" && requests.length === 1)
+        return held.promise;
+      return Response.json({});
+    }),
+  );
+  const { useSoundSettingsStore } = first.features!;
+  harness.run("first", () => {
+    const store = useSoundSettingsStore.getState();
+    store.setCurrentUser("user-first");
+    store.updateSettings({ soundboardVolume: 25 });
+    store.updateSettings({ soundboardVolume: 50 });
+  });
+  await vi.waitFor(() => expect(requests).toHaveLength(1));
+
+  expect(await harness.run("second", () => second.signOut())).toBe(true);
+  if (observe) harness.deliverStorage("first");
+  expect(
+    await harness.run("second", () => second.signIn(secondToken, "user-first")),
+  ).toBe(true);
+  if (observe) harness.deliverStorage("first");
+
+  held.resolve(Response.json({}));
+  await settle();
+  await settle();
+  return requests.filter(({ path }) => path === "/api/users/me");
+}
+
+it("B3 drops queued work across a same-user sign-out and sign-in the tab observed", async () => {
+  expect(await sameUserSignOutThenSignIn(true)).toEqual([
+    expect.objectContaining({
+      bearer: firstToken,
+      body: { sound_settings: { soundboardVolume: 25 } },
+    }),
+  ]);
+});
+
+it("B3 drops queued work across a same-user sign-out and sign-in a frozen tab only sees as one change", async () => {
+  expect(await sameUserSignOutThenSignIn(false)).toEqual([
+    expect.objectContaining({
+      bearer: firstToken,
+      body: { sound_settings: { soundboardVolume: 25 } },
+    }),
+  ]);
+});
+
+it("B3 keeps the account signal through a rotation confirmed for the same user", async () => {
+  const harness = installTwoTabs();
+  const first = await loadAuthTab(harness, "first");
+  const second = await loadAuthTab(harness, "second");
+  expect(
+    await harness.run("first", () => first.signIn(firstToken, "user-first")),
+  ).toBe(true);
+  const state = await harness.run("first", () => import("../../auth-state"));
+  const owner = harness.run("first", () => state.accountSignal());
+
+  expect(
+    await harness.run("second", () => second.signIn(secondToken, "user-first")),
+  ).toBe(true);
+  harness.run("first", () => state.readAuthState());
+  expect(owner.aborted).toBe(false);
+
+  await harness.run("second", () => second.desktop.markAuthLogoutIntent());
+  expect(
+    await harness.run("second", () => second.signIn(firstToken, "user-first")),
+  ).toBe(true);
+  harness.run("first", () => state.readAuthState());
+  expect(owner.aborted).toBe(true);
+});

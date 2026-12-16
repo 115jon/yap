@@ -9,9 +9,11 @@ export type AuthState = {
   expiresAt?: number;
   attempt?: { rev: number; startedAt: number; state?: string };
   cause?: "elsewhere" | "signed-out" | "expired";
+  /** The account generation: kept only while one account stays signed in. */
+  epoch?: number;
 };
 
-type NextState = Omit<AuthState, "rev" | "nonce">;
+type NextState = Omit<AuthState, "rev" | "nonce" | "epoch">;
 type TransitionResult =
   | { ok: true; current: AuthState }
   | { ok: false; current: AuthState | null };
@@ -22,15 +24,28 @@ let snapshot: AuthState | null = null;
 let unavailable = false;
 let controller = new AbortController();
 
-// Recording an attempt, a verified user id or a renewed expiry keeps the
-// account, and so does a new bearer the server confirmed for the same user.
-// A new state, an unconfirmed bearer or a different user replaces it.
+function epochOf(record: AuthState) {
+  return record.epoch ?? record.rev;
+}
+
+// Only a signed-in change that keeps the account carries its epoch:
+// recording an attempt, a verified user id or a renewed expiry, or a new
+// bearer the server confirmed for the same user. Any other change, including
+// a sign-out followed by the same user signing in, starts a new one.
+function keepsAccount(
+  current: AuthState | null,
+  next: NextState,
+): current is AuthState {
+  if (current?.state !== "signed-in" || next.state !== "signed-in")
+    return false;
+  if (current.token === next.token)
+    return !current.userId || current.userId === next.userId;
+  return !!current.userId && current.userId === next.userId;
+}
+
+// Epochs compare across every write this tab missed, not just the last one.
 function sameAccount(previous: AuthState | null, next: AuthState) {
-  if (!previous || previous.state !== next.state) return false;
-  if (previous.token === next.token) {
-    return !previous.userId || previous.userId === next.userId;
-  }
-  return !!previous.userId && previous.userId === next.userId;
+  return !!previous && epochOf(previous) === epochOf(next);
 }
 
 function publish(value: string, record: AuthState) {
@@ -116,6 +131,14 @@ export async function transition(
     ok: false,
     current: readAuthState(),
   });
+  // A credential is a non-blank string; a signed-in record always has one.
+  const token: unknown = next.token;
+  if (
+    token === undefined
+      ? next.state === "signed-in"
+      : typeof token !== "string" || !token.trim()
+  )
+    return rejected();
   const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
   const waiting = new AbortController();
   function commit(retry = false): TransitionResult {
@@ -133,6 +156,7 @@ export async function transition(
         ...next,
         rev: expectedRev + 1,
         nonce: crypto.randomUUID(),
+        epoch: keepsAccount(current, next) ? epochOf(current) : expectedRev + 1,
       };
       const value = JSON.stringify(record);
       localStorage.setItem(AUTH_STORAGE_KEY, value);
