@@ -24,7 +24,7 @@ let snapshot: AuthState | null = null;
 let unavailable = false;
 let controller = new AbortController();
 
-function epochOf(record: AuthState) {
+export function epochOf(record: AuthState) {
   return record.epoch ?? record.rev;
 }
 

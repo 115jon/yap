@@ -251,15 +251,14 @@ describe("an exchange answer the record moved past", () => {
     );
   }
 
-  it("is turned down and its server session ended when the same account's record changed meanwhile", async () => {
+  it("is kept when only the same account's expiry was renewed meanwhile", async () => {
     expect(await acceptExplicitSignIn("tok_live", "user-1")).toBe(true);
     sentStates("st1");
     await leaveForProvider("st1");
     await returnWithCode("st1");
     await waitFor(() => expect(exchangeCalls()).toHaveLength(1));
 
-    // A renewed expiry keeps the account (and the SDK's signal) but moves
-    // the record past the rev that sent this attempt out.
+    // A renewed expiry moves the record's rev but keeps its account.
     await act(async () => {
       await noteVerifiedAppSession(
         "tok_live",
@@ -269,9 +268,26 @@ describe("an exchange answer the record moved past", () => {
     });
     await act(async () => releaseExchange());
 
-    await waitFor(() => expect(revokedBearers()).toEqual(["tok_new"]));
-    expect(getStoredKovaAuthSessionToken()).toBe("tok_live");
-    expect(getAuthExchangeStatus()).toBe("failed");
+    await waitFor(() => expect(getAuthExchangeStatus()).toBe("succeeded"));
+    expect(getStoredKovaAuthSessionToken()).toBe("tok_new");
+    expect(revokedBearers()).toEqual([]);
+  });
+
+  it("fails when another account signed in meanwhile over a session it began from", async () => {
+    expect(await acceptExplicitSignIn("tok_live", "user-1")).toBe(true);
+    sentStates("st1");
+    await leaveForProvider("st1");
+    await returnWithCode("st1");
+    await waitFor(() => expect(exchangeCalls()).toHaveLength(1));
+
+    await act(async () => {
+      expect(await acceptExplicitSignIn("tok_other", "user-2")).toBe(true);
+    });
+    await act(async () => releaseExchange());
+
+    // The token that is stored is not this exchange's: it did not succeed.
+    await waitFor(() => expect(getAuthExchangeStatus()).toBe("failed"));
+    expect(getStoredKovaAuthSessionToken()).toBe("tok_other");
   });
 });
 

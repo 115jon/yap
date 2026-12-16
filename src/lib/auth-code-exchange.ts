@@ -3,6 +3,7 @@ import {
   accountIsCurrent,
   accountSignal,
   authStorageUnavailable,
+  epochOf,
   readAuthState,
   subscribeAuthState,
   transition,
@@ -40,8 +41,10 @@ let exchange: ExchangeStatus = callback?.error
     ? "pending"
     : "idle";
 let acceptedToken: string | undefined;
-/** The record rev that recorded this return's outbound attempt, if it matched. */
-let exchangeRev: number | undefined;
+/** The account generation this return's exchange started under. */
+let exchangeEpoch: number | undefined;
+/** The exchange started with nobody signed in. */
+let exchangeFromSignedOut = false;
 let timer: ReturnType<typeof setTimeout> | undefined;
 /** The exchange's answer is being recorded: its own write is no supersession. */
 let accepting = false;
@@ -161,7 +164,8 @@ export async function beginKovaAttempt(
       settleAuthCodeExchange();
       return false;
     }
-    exchangeRev = rev;
+    exchangeEpoch = epochOf(current);
+    exchangeFromSignedOut = current.state !== "signed-in";
     const signal = accountSignal();
     // The SDK drops a superseded exchange without a word: settle it now.
     signal.addEventListener("abort", settleSuperseded, { once: true });
@@ -190,8 +194,9 @@ function revokeStale(token: string) {
 
 function settleSuperseded() {
   if (accepting || exchange !== "pending") return;
-  // A newer sign-in that landed is this return's outcome; otherwise it failed.
-  const token = getStoredKovaAuthSessionToken();
+  // A return that started signed out ends signed in if any sign-in landed.
+  // One that started over a session was replacing it: superseded, it failed.
+  const token = exchangeFromSignedOut ? getStoredKovaAuthSessionToken() : null;
   acceptedToken = token ?? undefined;
   setExchange(token ? "succeeded" : "failed");
 }
@@ -202,10 +207,12 @@ export async function persistKovaToken(
 ): Promise<boolean> {
   const current = readAuthState();
   if (source.kind === "exchange") {
+    // A write that keeps the account (a renewed expiry) is no supersession.
     const obsolete =
       exchange !== "pending" ||
-      exchangeRev === undefined ||
-      current?.rev !== exchangeRev;
+      exchangeEpoch === undefined ||
+      !current ||
+      epochOf(current) !== exchangeEpoch;
     if (obsolete || !source.signal || !accountIsCurrent(source.signal)) {
       settleAuthCodeExchange();
       revokeStale(token);
@@ -256,7 +263,8 @@ export function beginAuthCodeExchangeForTests(): void {
 
 export function resetAuthCodeExchangeForTests(): void {
   clearTimeout(timer);
-  exchangeRev = undefined;
+  exchangeEpoch = undefined;
+  exchangeFromSignedOut = false;
   sdkSignOut = undefined;
   setExchange("idle");
   listeners.clear();
