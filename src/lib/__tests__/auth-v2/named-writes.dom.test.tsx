@@ -174,6 +174,52 @@ describe("a signed-in write", () => {
   });
 });
 
+describe("a sign-in sent out over an older build's bearer", () => {
+  it("is recorded over a bearer taken over at start and not named yet", async () => {
+    localStorage.setItem(`kova-auth:${PK}:session-token`, "tok_legacy");
+    initializeDesktopAuth();
+    await waitFor(() =>
+      expect(readAuthState()).toMatchObject({ token: "tok_legacy" }),
+    );
+
+    expect(await beginKovaAttempt("outbound", "st1")).toBeInstanceOf(
+      AbortSignal,
+    );
+    expect(readAuthState()).toMatchObject({
+      state: "signed-in",
+      token: "tok_legacy",
+      attempt: { state: "st1" },
+    });
+    expect(readAuthState()?.userId).toBeUndefined();
+  });
+
+  it("is recorded while only an older build's slot holds the bearer", async () => {
+    localStorage.setItem(`kova-auth:${PK}:session-token`, "tok_legacy");
+
+    expect(await beginKovaAttempt("outbound", "st1")).toBeInstanceOf(
+      AbortSignal,
+    );
+    expect(readAuthState()).toMatchObject({
+      state: "signed-in",
+      token: "tok_legacy",
+      attempt: { state: "st1" },
+    });
+  });
+
+  it("can't bring in another unnamed bearer once a record exists", async () => {
+    expect(await acceptExplicitSignIn("tok_a", "user-1")).toBe(true);
+
+    const adopted = await transition(
+      readAuthState()!.rev,
+      { state: "signed-in", token: "tok_other" },
+      { legacyAdoption: true },
+    );
+
+    expect(adopted.ok).toBe(false);
+    expect(readAuthState()).toMatchObject({ token: "tok_a", userId: "user-1" });
+  });
+});
+
 describe("the same account", () => {
   it("keeps its generation, and its account signal, through a new named bearer", async () => {
     expect(await acceptExplicitSignIn("tok_a", "user-1")).toBe(true);

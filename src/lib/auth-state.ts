@@ -164,13 +164,34 @@ export type SignInWrite = {
    */
   signIn?: boolean;
   /**
-   * An older build's bearer taken over at start, while no record exists: the
-   * only signed-in write that may not name its user (the slot holds only the
-   * bearer). Nothing of this build is signed in yet, so no view or call can
-   * be holding another account.
+   * An older build's bearer taken over while no record exists: the slot holds
+   * only the bearer, so the write can't name its user. Nothing of this build
+   * is signed in yet, so no view or call can be holding another account.
+   * Checked against the record under the lock, not the caller's revision.
    */
   legacyAdoption?: boolean;
 };
+
+/**
+ * Every signed-in record names its account, so a view can always tell whose it
+ * is. An unnamed write may only take over an older build's bearer while no
+ * record exists, or keep the bearer an unnamed record already holds (an
+ * attempt recorded over it).
+ */
+function namesItsAccount(
+  current: AuthState | null,
+  next: NextState,
+  how: SignInWrite,
+) {
+  if (next.state !== "signed-in") return true;
+  if (!next.userId)
+    return current === null
+      ? !!how.legacyAdoption
+      : current.state === "signed-in" &&
+          !current.userId &&
+          current.token === next.token;
+  return true;
+}
 
 export async function transition(
   expectedRev: number,
@@ -189,10 +210,6 @@ export async function transition(
       : typeof token !== "string" || !token.trim()
   )
     return rejected();
-  // Every signed-in record names its account, so a view can always tell
-  // whose it is: a write that can't name it is refused.
-  if (next.state === "signed-in" && !next.userId && !how.legacyAdoption)
-    return rejected();
   const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
   const waiting = new AbortController();
   function commit(retry = false): TransitionResult {
@@ -204,6 +221,7 @@ export async function transition(
     ) {
       return { ok: false, current };
     }
+    if (!namesItsAccount(current, next, how)) return { ok: false, current };
     try {
       const prior = serialized;
       const kept = keepsAccount(current, next);

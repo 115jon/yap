@@ -157,16 +157,21 @@ export async function beginKovaAttempt(
   if (kind === "outbound") {
     // A sign-out in progress finishes first: recording over it would strand it.
     if (current?.state === "signing-out") return false;
-    const recorded = await transition(rev, {
-      state:
-        current?.state ??
-        (getStoredKovaAuthSessionToken() ? "signed-in" : "signed-out"),
-      token: current?.token ?? getStoredKovaAuthSessionToken() ?? undefined,
-      userId: current?.userId,
-      expiresAt: current?.expiresAt,
-      cause: current?.cause,
-      attempt: { rev: rev + 1, startedAt: Date.now(), state },
-    });
+    const recorded = await transition(
+      rev,
+      {
+        state:
+          current?.state ??
+          (getStoredKovaAuthSessionToken() ? "signed-in" : "signed-out"),
+        token: current?.token ?? getStoredKovaAuthSessionToken() ?? undefined,
+        userId: current?.userId,
+        expiresAt: current?.expiresAt,
+        cause: current?.cause,
+        attempt: { rev: rev + 1, startedAt: Date.now(), state },
+      },
+      // With no record yet, an older build's bearer is taken over as it is.
+      { legacyAdoption: !current },
+    );
     return recorded.ok && readAuthState()?.nonce === recorded.current.nonce
       ? accountSignal()
       : false;
