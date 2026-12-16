@@ -346,7 +346,7 @@ describe("budget storage", () => {
     expect(budget()).toMatchObject({ n: 1 });
   });
 
-  it("leaves a running app alone when the budget cannot be written", () => {
+  it("leaves a running app alone when the budget cannot be written, offers Reload before boot", () => {
     const full = {
       getItem: () => null,
       setItem: () => {
@@ -360,15 +360,11 @@ describe("budget storage", () => {
     vi.advanceTimersByTime(180_000);
     expect(reload).not.toHaveBeenCalled();
     expect(alertEl().hidden).toBe(true);
-  });
 
-  it("offers Reload before boot when the budget cannot be written", () => {
-    const full = {
-      getItem: () => null,
-      setItem: () => {
-        throw new DOMException("full", "QuotaExceededError");
-      },
-    } as unknown as Storage;
+    // Before boot it offers Reload instead.
+    for (const args of listeners) globalThis.removeEventListener(...args);
+    listeners = [];
+    delete window.__yapBooted;
     start(full);
     assetFails("script");
     expect(alertEl().hidden).toBe(false);
@@ -390,7 +386,7 @@ describe("a message before the overlay exists", () => {
     delete (document as { readyState?: DocumentReadyState }).readyState;
   });
 
-  it("is dropped when the app booted before the overlay was parsed", () => {
+  it("is dropped when the app booted before the overlay was parsed, shown otherwise", () => {
     document.body.innerHTML = "";
     start();
     assetFails("script");
@@ -402,9 +398,13 @@ describe("a message before the overlay exists", () => {
     expect(alertEl().hidden).toBe(true);
     vi.advanceTimersByTime(1_000);
     expect(reload).not.toHaveBeenCalled();
-  });
 
-  it("shows once the overlay is parsed when the app has not booted", () => {
+    // Not booted yet: it shows once the overlay is parsed.
+    for (const args of listeners) globalThis.removeEventListener(...args);
+    listeners = [];
+    delete window.__yapBooted;
+    window.sessionStorage.clear();
+    state = "loading";
     document.body.innerHTML = "";
     start();
     assetFails("script");

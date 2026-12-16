@@ -547,20 +547,18 @@ describe("moving off the Actions cache", () => {
     });
     expect(stored(store)).not.toContain("prev-PPPPPPPP.js");
     expect(store.calls.put).toEqual([]);
-  });
 
-  it("goes on without a cached store", async () => {
-    build({ "a-AAAAAAAA.js": "a" });
-    const store = memoryStore();
-    const result = await syncCarriedAssets({
+    // Without a cached store it goes on with the build alone.
+    const fresh = memoryStore();
+    const alone = await syncCarriedAssets({
       distDir: dist,
-      store,
+      store: fresh,
       buildId: "abc123",
       now: new Date(T0),
       earlierDir: path.join(work, "missing"),
     });
-    expect(result.uploaded).toBe(1);
-    expect(result.warnings).toEqual([]);
+    expect(alone.uploaded).toBe(2);
+    expect(alone.warnings).toEqual([]);
   });
 
   it("is wired into the deploy until the store has its own 5 builds", () => {
