@@ -64,6 +64,8 @@ interface StandbyRecord extends VoiceStandbySession {
   audible: boolean;
   /** Whether the paused silence's SFU track is still alive. */
   readonly liveness: PublicationLiveness;
+  /** Ends the app-session watch that drops this session while unclaimed. */
+  stopWatchingSession: (() => void) | null;
 }
 
 const sessions = new Map<string, StandbyRecord>();
@@ -100,6 +102,8 @@ function stopStandbyCapture(record: StandbyRecord): void {
 function dispose(record: StandbyRecord): void {
   if (record.disposed) return;
   record.disposed = true;
+  record.stopWatchingSession?.();
+  record.stopWatchingSession = null;
   sessions.delete(record.key);
   liveClaims.delete(record.key);
   setStandbyWarm(record.channelId, record.serverId, false);
@@ -127,6 +131,7 @@ function createRecord(profile: VoiceStandbyProfile): StandbyRecord {
     disposed: false,
     audible: false,
     liveness: createPublicationLiveness(),
+    stopWatchingSession: null,
   };
 }
 
@@ -185,18 +190,14 @@ async function warm(
   }
 }
 
-function disposeUnclaimed(): void {
-  for (const record of [...sessions.values()]) dispose(record);
-}
-
-let watchingSession = false;
-
-/** A session that stops being active drops every unclaimed standby at once. */
-function watchAppSession(): void {
-  if (watchingSession) return;
-  watchingSession = true;
-  subscribeAppSessionState(() => {
-    if (getAppSessionState() !== "active") disposeUnclaimed();
+/**
+ * An app session that stops being active drops this standby at once, while
+ * unclaimed. One watch per session, not a module-wide flag, so nothing
+ * outlives (or is outlived by) the session it guards.
+ */
+function watchAppSession(record: StandbyRecord): void {
+  record.stopWatchingSession = subscribeAppSessionState(() => {
+    if (getAppSessionState() !== "active" && !record.claimed) dispose(record);
   });
 }
 
@@ -213,7 +214,6 @@ export function holdVoiceStandby(profile: VoiceStandbyProfile): {
   ) {
     return none;
   }
-  watchAppSession();
   const claimed = liveClaims.get(key);
   if (claimed && !claimed.disposed) {
     // Another account's join is never handed to this one.
@@ -230,6 +230,7 @@ export function holdVoiceStandby(profile: VoiceStandbyProfile): {
   if (!record || record.disposed) {
     record = createRecord(profile);
     sessions.set(key, record);
+    watchAppSession(record);
     void warm(record, profile);
   }
   record.holds += 1;
@@ -256,13 +257,18 @@ export function markVoiceChannelJoining(
 export function claimVoiceStandby(
   channelId: string,
   serverId: string,
+  userId: string,
   audible: boolean,
 ): VoiceStandbySession | null {
   const key = sessionKey(channelId, serverId);
   const record = sessions.get(key);
   if (!record || record.disposed) return null;
+  // A session opened for another account is never this one's to join with.
+  if (record.userId !== userId) return null;
   joining.add(key);
   record.claimed = true;
+  record.stopWatchingSession?.();
+  record.stopWatchingSession = null;
   // Silence flows again at once, so the SFU has packets for this track by
   // the time the room is told about it and others pull it.
   record.silence?.resume();

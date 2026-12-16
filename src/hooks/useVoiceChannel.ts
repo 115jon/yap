@@ -1632,8 +1632,8 @@ export function useVoiceChannel({
       return;
     }
     const claimedStandby =
-      mode === "channel" && channelId && serverId
-        ? claimVoiceStandby(channelId, serverId, isMicOnRef.current)
+      mode === "channel" && channelId && serverId && user?.id
+        ? claimVoiceStandby(channelId, serverId, user.id, isMicOnRef.current)
         : null;
     if (claimedStandby) markVoice("standby-claimed", { channelId });
     const adoptingStandby = claimedStandby !== null || voiceSession.isStandby;

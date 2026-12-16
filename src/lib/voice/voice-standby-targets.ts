@@ -5,36 +5,59 @@ import type { User } from "@/lib/types";
 export const MAX_STANDBY_CHANNELS = 1;
 
 const LAST_JOINED_STORAGE_PREFIX = "ralph:last-voice-channel:";
+/** Per account and server: one account's history never ranks another's. */
 const lastJoined = new Map<string, string | null>();
 
-function readLastJoined(serverId: string): string | null {
-  if (lastJoined.has(serverId)) return lastJoined.get(serverId) ?? null;
+function lastJoinedKey(userId: string, serverId: string): string {
+  return `${userId}:${serverId}`;
+}
+
+function readLastJoined(userId: string, serverId: string): string | null {
+  const key = lastJoinedKey(userId, serverId);
+  if (lastJoined.has(key)) return lastJoined.get(key) ?? null;
   let channelId: string | null = null;
   try {
     channelId =
-      globalThis.localStorage?.getItem(LAST_JOINED_STORAGE_PREFIX + serverId) ??
+      globalThis.localStorage?.getItem(LAST_JOINED_STORAGE_PREFIX + key) ??
       null;
   } catch {
     channelId = null;
   }
-  lastJoined.set(serverId, channelId);
+  lastJoined.set(key, channelId);
   return channelId;
 }
 
-/** Remembers the voice channel this browser last joined in a server. */
+/** Remembers the voice channel this account last joined in a server here. */
 export function rememberJoinedVoiceChannel(
+  userId: string,
   serverId: string,
   channelId: string,
 ): void {
-  if (readLastJoined(serverId) === channelId) return;
-  lastJoined.set(serverId, channelId);
+  if (readLastJoined(userId, serverId) === channelId) return;
+  const key = lastJoinedKey(userId, serverId);
+  lastJoined.set(key, channelId);
   try {
     globalThis.localStorage?.setItem(
-      LAST_JOINED_STORAGE_PREFIX + serverId,
+      LAST_JOINED_STORAGE_PREFIX + key,
       channelId,
     );
   } catch {
     // Storage full or blocked: the in-memory choice still holds.
+  }
+}
+
+/** Sign-out forgets every account's last joined channels on this browser. */
+export function clearLastJoinedVoiceChannels(): void {
+  lastJoined.clear();
+  try {
+    const storage = globalThis.localStorage;
+    if (!storage) return;
+    for (let index = storage.length - 1; index >= 0; index -= 1) {
+      const key = storage.key(index);
+      if (key?.startsWith(LAST_JOINED_STORAGE_PREFIX)) storage.removeItem(key);
+    }
+  } catch {
+    // Storage blocked: nothing was kept there either.
   }
 }
 
@@ -94,7 +117,7 @@ export function selectStandbyChannelIds(
       }
     }
     const lastJoinedId =
-      occupiedIds.length > 1 ? readLastJoined(input.serverId) : null;
+      occupiedIds.length > 1 ? readLastJoined(userId, input.serverId) : null;
     const rank = (channelId: string) =>
       channelId === input.activeChannelId
         ? 0

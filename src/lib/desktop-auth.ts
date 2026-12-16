@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { KOVA_AUTH_PUBLISHABLE_KEY } from "@/lib/kova-auth-config";
 import { clog } from "@/lib/console-logger";
+import { clearLastJoinedVoiceChannels } from "@/lib/voice/voice-standby-targets";
 
 const TOKEN_EVENT = "yap:session-token-change";
 const LOGOUT_INTENT_KEY = "yap:logout-intent";
@@ -152,6 +153,8 @@ function notifyDesktopTokenChanged(token: string | null) {
 
 export function clearDesktopAuthSession() {
   clearStoredKovaAuthSessionToken();
+  // Which voice channel an account last joined is that account's to keep.
+  clearLastJoinedVoiceChannels();
 }
 
 /**

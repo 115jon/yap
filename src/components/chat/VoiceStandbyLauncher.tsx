@@ -63,15 +63,16 @@ export function VoiceStandbyLauncher({
   bootstrapSettled: boolean;
 }) {
   const joinedChannelId = standby.joinedChannelId;
+  const joinedUserId = standby.user?.id;
   const joinedServerId = joinedChannelId
     ? standby.channels.find((channel) => channel.id === joinedChannelId)
         ?.server_id
     : undefined;
   useEffect(() => {
-    if (joinedChannelId && joinedServerId) {
-      rememberJoinedVoiceChannel(joinedServerId, joinedChannelId);
+    if (joinedUserId && joinedChannelId && joinedServerId) {
+      rememberJoinedVoiceChannel(joinedUserId, joinedServerId, joinedChannelId);
     }
-  }, [joinedChannelId, joinedServerId]);
+  }, [joinedUserId, joinedChannelId, joinedServerId]);
   // Nothing (not even the interaction listeners) before the bootstrap.
   if (!bootstrapSettled) return null;
   return <SettledStandbyLauncher standby={standby} />;

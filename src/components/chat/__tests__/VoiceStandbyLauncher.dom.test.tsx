@@ -136,7 +136,7 @@ it("warms an occupied channel from a text route, so a join claims it without a s
     expect.objectContaining({ standby: true, channelId: "voice-1" }),
   );
 
-  const claimed = claimVoiceStandby("voice-1", "server", true);
+  const claimed = claimVoiceStandby("voice-1", "server", "user-1", true);
   expect(claimed?.sfu).toBe(instances[0]);
   expect(instances).toHaveLength(1);
   expect(instances[0]?.connect).toHaveBeenCalledOnce();

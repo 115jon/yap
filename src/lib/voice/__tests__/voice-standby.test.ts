@@ -231,7 +231,7 @@ describe("voice standby", () => {
     const held = holdVoiceStandby(profile);
     await flush();
 
-    const claimed = claimVoiceStandby("channel", "server", true);
+    const claimed = claimVoiceStandby("channel", "server", "user-1", true);
     expect(claimed?.sfu).toBe(instances[0]);
     expect(silenceResume).toHaveBeenCalledOnce();
     expect(startEarlyMic).not.toHaveBeenCalled();
@@ -269,7 +269,7 @@ describe("voice standby", () => {
       await flush();
       now += PUBLICATION_STALE_AFTER_MS - 1;
 
-      claimVoiceStandby("channel", "server", true);
+      claimVoiceStandby("channel", "server", "user-1", true);
 
       expect(silenceResume).toHaveBeenCalledOnce();
       expect(instances[0]?.republishTrack).not.toHaveBeenCalled();
@@ -282,7 +282,7 @@ describe("voice standby", () => {
       // Browsing the landing for longer than the SFU keeps a silent track.
       now += SFU_TRACK_INACTIVITY_GC_MS + 15_000;
 
-      const claimed = claimVoiceStandby("channel", "server", true);
+      const claimed = claimVoiceStandby("channel", "server", "user-1", true);
 
       expect(claimed?.sfu).toBe(instances[0]);
       expect(silenceResume).toHaveBeenCalledOnce();
@@ -304,7 +304,7 @@ describe("voice standby", () => {
       expect(silencePause).toHaveBeenCalledOnce();
       now += PUBLICATION_STALE_AFTER_MS - 1;
 
-      claimVoiceStandby("channel", "server", true);
+      claimVoiceStandby("channel", "server", "user-1", true);
 
       expect(instances[0]?.republishTrack).not.toHaveBeenCalled();
       held.release();
@@ -314,7 +314,7 @@ describe("voice standby", () => {
   it("mutes the microphone the join published without swapping back to silence", async () => {
     const held = holdVoiceStandby(profile);
     await flush();
-    claimVoiceStandby("channel", "server", true);
+    claimVoiceStandby("channel", "server", "user-1", true);
     const sfu = instances[0];
     sfu?.published.set("cam-audio-self", micTrack);
 
@@ -333,7 +333,7 @@ describe("voice standby", () => {
   it("retiring a claim releases its media owner and stops the silence", async () => {
     const held = holdVoiceStandby(profile);
     await flush();
-    claimVoiceStandby("channel", "server", true);
+    claimVoiceStandby("channel", "server", "user-1", true);
     retireVoiceStandby("channel", "server");
 
     expect(releaseLocalStream).toHaveBeenCalled();
@@ -355,7 +355,7 @@ describe("voice standby", () => {
   });
 
   it("does not block warming when nothing was claimed", () => {
-    expect(claimVoiceStandby("channel", "server", true)).toBeNull();
+    expect(claimVoiceStandby("channel", "server", "user-1", true)).toBeNull();
     const held = holdVoiceStandby(profile);
     expect(held.session).not.toBeNull();
     held.release();
@@ -410,7 +410,7 @@ describe("voice standby", () => {
     });
 
     it("warms the channel last joined here from a text route", async () => {
-      rememberJoinedVoiceChannel("server", "c");
+      rememberJoinedVoiceChannel("user-1", "server", "c");
       const hook = renderHook(() =>
         useOccupiedVoiceStandby({ ...input, activeChannelId: "text" }),
       );
@@ -418,6 +418,24 @@ describe("voice standby", () => {
 
       expect(instances).toHaveLength(1);
       expect(warmedChannel(0)).toBe("c");
+      hook.unmount();
+    });
+    it("ranks only the signed-in account's last joined channel", async () => {
+      rememberJoinedVoiceChannel("user-2", "server", "c");
+      const textRoute = { ...input, activeChannelId: "text" };
+      const hook = renderHook(
+        (props: typeof textRoute) => useOccupiedVoiceStandby(props),
+        { initialProps: textRoute },
+      );
+      await flush();
+      expect(warmedChannel(0)).toBe("a");
+
+      hook.rerender({
+        ...textRoute,
+        user: { id: "user-2", username: "bea" },
+      });
+      await flush();
+      expect(warmedChannel(1)).toBe("c");
       hook.unmount();
     });
   });
@@ -466,7 +484,7 @@ describe("voice standby", () => {
 
     holdVoiceStandby(profile);
     await flush();
-    claimVoiceStandby("channel", "server", true);
+    claimVoiceStandby("channel", "server", "user-1", true);
     expect(isStandbyWarm("channel", "server")).toBe(true);
     retireVoiceStandby("channel", "server");
     expect(isStandbyWarm("channel", "server")).toBe(false);
@@ -516,13 +534,40 @@ describe("voice standby", () => {
     other.release();
   });
 
+  it("never lets another account claim a warm session", async () => {
+    const held = holdVoiceStandby(profile);
+    await flush();
+
+    expect(claimVoiceStandby("channel", "server", "user-2", true)).toBeNull();
+    expect(silenceResume).not.toHaveBeenCalled();
+    // Still the warming account's to claim.
+    expect(claimVoiceStandby("channel", "server", "user-1", true)?.sfu).toBe(
+      instances[0],
+    );
+    held.release();
+  });
+
+  it("drops a standby on sign-out even after the session listeners were reset", async () => {
+    holdVoiceStandby(profile).release();
+    // What the app-session test reset does: every subscriber is forgotten.
+    appSession.listeners.clear();
+    const held = holdVoiceStandby(profile);
+    await flush();
+
+    setAppSessionState("signed-out");
+
+    expect(instances[1]?.disconnect).toHaveBeenCalledWith("component-unmount");
+    expect(isStandbyWarm("channel", "server")).toBe(false);
+    held.release();
+  });
+
   it("drops unclaimed sessions the moment the app session stops being active", async () => {
     const held = holdVoiceStandby(profile);
     await flush();
     const claimedProfile = { ...profile, channelId: "joined" };
     holdVoiceStandby(claimedProfile);
     await flush();
-    claimVoiceStandby("joined", "server", true);
+    claimVoiceStandby("joined", "server", "user-1", true);
 
     setAppSessionState("unverified");
 
