@@ -27,6 +27,7 @@ vi.mock("@/components/chat/ChatPageClient", () => ({
         <li>A message only the first account may read</li>
       </ul>
       <textarea aria-label="Message" />
+      <button type="button">Reply</button>
     </>
   ),
 }));
@@ -412,6 +413,21 @@ it("leaves focus where it was when it wasn't in the chat as the chat hid", async
 
   const message = await screen.findByRole("textbox", { name: "Message" });
   // No keyboard opens for someone who wasn't typing.
+  expect(document.activeElement).not.toBe(message);
+});
+it("doesn't bring focus back to the message box when it was on a chat button", async () => {
+  const { ChatLayout } = await signedInAs("user-a", "tok_a");
+  render(<ChatLayout userId="user-a" />);
+  screen.getByRole("button", { name: "Reply" }).focus();
+
+  writeFromAnotherTab({ state: "signed-in", token: "tok_c" });
+  await screen.findByText("Checking your session…");
+  writeFromAnotherTab(
+    { state: "signed-in", token: "tok_c", userId: "user-a" },
+    true,
+  );
+
+  const message = await screen.findByRole("textbox", { name: "Message" });
   expect(document.activeElement).not.toBe(message);
 });
 

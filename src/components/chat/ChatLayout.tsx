@@ -126,14 +126,19 @@ function shownAccountVerdict(
 
 function ChatSessionView({ userId }: { userId: string }) {
   const cachedChat = useRef<HTMLDivElement | null>(null);
-  /** Whether focus was in the chat when it last went. */
+  /** Whether someone was typing in the chat when it last went. */
   const focusWasInChat = useRef(false);
   // Detached before the chat leaves the document, while focus is still there.
   const chatRef = useCallback((node: HTMLDivElement | null) => {
-    if (!node)
-      focusWasInChat.current = !!cachedChat.current?.contains(
-        document.activeElement,
-      );
+    if (!node) {
+      const active = document.activeElement;
+      // Only a text field: focus on a button or a list comes back to nothing
+      // rather than opening a phone keyboard.
+      focusWasInChat.current =
+        !!active &&
+        !!cachedChat.current?.contains(active) &&
+        active.matches("textarea, input, [contenteditable='true']");
+    }
     cachedChat.current = node;
   }, []);
   // Kept for this mount only: a back/forward cache restore keeps it too.
