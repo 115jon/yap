@@ -225,12 +225,50 @@ describe("custom server carried assets", () => {
     expect(response.headers.get("Cache-Control")).toBe(
       "public, max-age=31536000, immutable",
     );
-    expect(response.headers.get("Content-Type")).toBe("text/javascript");
+    expect(response.headers.get("Content-Type")).toBe(
+      "text/javascript; charset=utf-8",
+    );
     expect(response.headers.get("ETag")).toBe('"etag-1"');
     expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
     await expect(response.text()).resolves.toBe("export const old = 1;");
     expect(bucket.get).toHaveBeenCalledWith("assets/Chat-Ab12Cd34.js");
     expect(tanStackHandler).not.toHaveBeenCalled();
+  });
+
+  it("takes the content type from the name, never from stored metadata", async () => {
+    const objects = new Map([
+      [
+        "assets/Chat-Ab12Cd34.js",
+        { text: "export const old = 1;", contentType: "text/html" },
+      ],
+      ["assets/style-Ab12Cd34.css", { text: "a{}", contentType: "text/html" }],
+      ["assets/font-Ab12Cd34.woff", { text: "font", contentType: "text/html" }],
+      [
+        "assets/logo-Ab12Cd34.svg",
+        { text: "<svg/>", contentType: "image/svg+xml" },
+      ],
+    ]);
+    const tricked = {
+      CARRIED_ASSETS: fakeBucket(objects),
+    } as unknown as Env;
+    const typeOf = async (path: string) =>
+      (
+        await server.fetch(
+          new Request(`https://meet.test${path}`),
+          tricked,
+          ctx,
+        )
+      ).headers.get("Content-Type");
+    expect(await typeOf("/assets/Chat-Ab12Cd34.js")).toBe(
+      "text/javascript; charset=utf-8",
+    );
+    expect(await typeOf("/assets/style-Ab12Cd34.css")).toBe(
+      "text/css; charset=utf-8",
+    );
+    expect(await typeOf("/assets/font-Ab12Cd34.woff")).toBe("font/woff");
+    expect(await typeOf("/assets/logo-Ab12Cd34.svg")).toBe(
+      "application/octet-stream",
+    );
   });
 
   it("answers HEAD without a body", async () => {

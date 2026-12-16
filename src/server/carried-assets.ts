@@ -31,14 +31,16 @@ const NEVER_CARRIED = /\.html?$/i;
 const IMMUTABLE = "public, max-age=31536000, immutable";
 
 /**
- * Each stored file carries its content type (set when it was stored); these
- * cover a file stored without one.
+ * The content type comes from the name alone, never from what was stored with
+ * the object: only these types are ever served as what they are, and anything
+ * else is a download.
  */
 const CONTENT_TYPES = {
   js: "text/javascript; charset=utf-8",
   css: "text/css; charset=utf-8",
   wasm: "application/wasm",
   woff2: "font/woff2",
+  woff: "font/woff",
 } as const;
 
 /** The stored name for an `/assets/<name>` path, or null. */
@@ -97,7 +99,7 @@ export async function serveCarriedAsset(
   }
   if (!object) return notFound();
   const headers = new Headers({
-    "Content-Type": object.httpMetadata?.contentType || contentTypeFor(name),
+    "Content-Type": contentTypeFor(name),
     "Cache-Control": IMMUTABLE,
     ETag: object.httpEtag,
     "X-Content-Type-Options": "nosniff",
