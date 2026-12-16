@@ -4,12 +4,13 @@
  * Dialogs the chat renders into the body: when another account signs in
  * while one is open, the blocked screen offers only Reload, so the chat goes
  * and its dialogs go with it, and focus lands on Reload. The real image
- * viewer and quick switcher; the network and the rest of the shell are faked.
+ * viewer, quick switcher and settings dialog, on a route that names its user
+ * and on a "web" one; the network and the rest of the shell are faked.
  */
 
 import { act, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The first test loads the real dialogs.
 vi.setConfig({ testTimeout: 30_000 });
@@ -36,8 +37,17 @@ vi.mock("@/components/chat/ConnectionOverlay", () => ({
 vi.mock("@/components/chat/PendingDeletionGate", () => ({
   PendingDeletionGate: ({ children }: { children: ReactNode }) => children,
 }));
-vi.mock("@/components/chat/SettingsHost", () => ({
-  SettingsHost: () => null,
+// The real settings dialog, for a signed-in user the SDK has loaded.
+vi.mock("@kova/react", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@kova/react")>()),
+  useAuth: () => ({ userId: "user-a", isLoaded: true, isSignedIn: true }),
+  useUser: () => ({
+    user: { id: "user-a", username: "first-account" },
+    isLoaded: true,
+    isSignedIn: true,
+  }),
+  useLinkedAccounts: () => ({ accounts: [], isLoaded: true, error: null }),
+  useKovaAuth: () => ({ isLoaded: true }),
 }));
 
 beforeEach(() => {
@@ -62,6 +72,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+/** The route's user: named, or "web" (the browser's record decides). */
+let route = "user-a";
+
 async function firstAccountChat() {
   vi.resetModules();
   const state = await import("@/lib/auth-state");
@@ -69,7 +82,7 @@ async function firstAccountChat() {
   const desktop = await import("@/lib/desktop-auth");
   expect(await desktop.acceptExplicitSignIn("tok_a", "user-a")).toBe(true);
   const { ChatLayout } = await import("../ChatLayout");
-  render(<ChatLayout userId="user-a" />);
+  render(<ChatLayout userId={route} />);
   return desktop;
 }
 
@@ -84,43 +97,6 @@ async function expectOnlyReloadOffered(desktop: {
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(document.activeElement).toBe(reload);
 }
-
-it("closes the first account's image viewer when another account signs in", async () => {
-  const desktop = await firstAccountChat();
-  const { useImageViewerStore } = await import("@/stores/useImageViewerStore");
-  act(() => {
-    useImageViewerStore.getState().actions.open([
-      {
-        id: "attachment-a",
-        filename: "first-account-photo.png",
-        file_key: "first-account-photo.png",
-        content_type: "image/png",
-        size_bytes: 1,
-        url: "https://media.test/first-account-photo.png",
-      },
-    ]);
-  });
-  expect(await screen.findByRole("dialog")).toBeInTheDocument();
-
-  await expectOnlyReloadOffered(desktop);
-  expect(document.body.textContent).not.toContain("first-account-photo");
-  expect(document.querySelector('img[src*="first-account-photo"]')).toBeNull();
-});
-
-it("closes the first account's quick switcher when another account signs in", async () => {
-  const desktop = await firstAccountChat();
-  act(() => {
-    window.dispatchEvent(new Event("open-command-menu"));
-  });
-  expect(
-    await screen.findByPlaceholderText("Jump to a channel, person or server"),
-  ).toBeInTheDocument();
-
-  await expectOnlyReloadOffered(desktop);
-  expect(
-    screen.queryByPlaceholderText("Jump to a channel, person or server"),
-  ).toBeNull();
-});
 
 /** Another tab's write to the record. A new account generation unless `sameAccount`. */
 function writeFromAnotherTab(
@@ -176,6 +152,21 @@ async function openFirstAccountDialogs() {
   expect(
     await screen.findByPlaceholderText("Jump to a channel, person or server"),
   ).toBeInTheDocument();
+  await openSettings();
+}
+
+async function openSettings() {
+  const { useSettingsDialogStore } =
+    await import("@/stores/useSettingsDialogStore");
+  act(() => {
+    useSettingsDialogStore.getState().openSettings();
+  });
+  // Its chunk loads on first use: slow in a cold test run.
+  expect(
+    await screen.findByLabelText("Search settings", undefined, {
+      timeout: 15_000,
+    }),
+  ).toBeInTheDocument();
 }
 
 function pageTransition(type: "pagehide" | "pageshow") {
@@ -190,65 +181,127 @@ function expectNothingOfTheFirstAccount() {
     screen.queryByPlaceholderText("Jump to a channel, person or server"),
   ).toBeNull();
   expect(screen.queryByText("The first account's chat")).toBeNull();
+  expect(screen.queryByLabelText("Search settings")).toBeNull();
   expect(document.body.textContent).not.toContain("first-account-photo");
   expect(document.querySelector('img[src*="first-account-photo"]')).toBeNull();
 }
 
-it("draws none of the first account's dialogs while a new account is checked after the back/forward cache, and brings the chat back for the same user", async () => {
-  await firstAccountChat();
-  await openFirstAccountDialogs();
+describe.each([
+  ["a route that names its user", "user-a"],
+  ["a web route", "web"],
+])("on %s", (_name, userId) => {
+  beforeEach(() => {
+    route = userId;
+  });
 
-  pageTransition("pagehide");
-  writeFromAnotherTab({ state: "signed-in", token: "tok_c" });
-  pageTransition("pageshow");
+  it("closes the first account's image viewer when another account signs in", async () => {
+    const desktop = await firstAccountChat();
+    const { useImageViewerStore } =
+      await import("@/stores/useImageViewerStore");
+    act(() => {
+      useImageViewerStore.getState().actions.open([
+        {
+          id: "attachment-a",
+          filename: "first-account-photo.png",
+          file_key: "first-account-photo.png",
+          content_type: "image/png",
+          size_bytes: 1,
+          url: "https://media.test/first-account-photo.png",
+        },
+      ]);
+    });
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
 
-  expect(await screen.findByText("Checking your session…")).toBeInTheDocument();
-  expectNothingOfTheFirstAccount();
+    await expectOnlyReloadOffered(desktop);
+    expect(document.body.textContent).not.toContain("first-account-photo");
+    expect(
+      document.querySelector('img[src*="first-account-photo"]'),
+    ).toBeNull();
+  });
 
-  writeFromAnotherTab(
-    { state: "signed-in", token: "tok_c", userId: "user-a" },
-    true,
-  );
+  it("closes the first account's quick switcher when another account signs in", async () => {
+    const desktop = await firstAccountChat();
+    act(() => {
+      window.dispatchEvent(new Event("open-command-menu"));
+    });
+    expect(
+      await screen.findByPlaceholderText("Jump to a channel, person or server"),
+    ).toBeInTheDocument();
 
-  expect(await screen.findByText("The first account's chat")).toBeVisible();
-  expect(screen.queryByText("Checking your session…")).toBeNull();
-});
+    await expectOnlyReloadOffered(desktop);
+    expect(
+      screen.queryByPlaceholderText("Jump to a channel, person or server"),
+    ).toBeNull();
+  });
 
-it("draws none of the first account's dialogs while a session that came back from the back/forward cache is restored", async () => {
-  await firstAccountChat();
-  await openFirstAccountDialogs();
+  it("closes the first account's settings when another account signs in", async () => {
+    const desktop = await firstAccountChat();
+    await openSettings();
 
-  pageTransition("pagehide");
-  // The session check it starts stays on its way.
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(() => new Promise<Response>(() => {})),
-  );
-  writeFromAnotherTab(
-    {
-      state: "signed-in",
-      token: "tok_a",
-      userId: "user-a",
-      expiresAt: Date.now() - 1,
-    },
-    true,
-  );
-  pageTransition("pageshow");
+    await expectOnlyReloadOffered(desktop);
+    expect(screen.queryByLabelText("Search settings")).toBeNull();
+  });
 
-  expect(await screen.findByText("Checking your session…")).toBeInTheDocument();
-  expectNothingOfTheFirstAccount();
-});
+  it("draws none of the first account's dialogs while a new account is checked after the back/forward cache, and brings the chat back for the same user", async () => {
+    await firstAccountChat();
+    await openFirstAccountDialogs();
 
-it("takes the first account's dialogs out of the body before the page goes into the back/forward cache", async () => {
-  await firstAccountChat();
-  await openFirstAccountDialogs();
+    pageTransition("pagehide");
+    writeFromAnotherTab({ state: "signed-in", token: "tok_c" });
+    pageTransition("pageshow");
 
-  pageTransition("pagehide");
+    expect(
+      await screen.findByText("Checking your session…"),
+    ).toBeInTheDocument();
+    expectNothingOfTheFirstAccount();
 
-  // What the cache snapshot holds: nothing of the first account.
-  expectNothingOfTheFirstAccount();
+    writeFromAnotherTab(
+      { state: "signed-in", token: "tok_c", userId: "user-a" },
+      true,
+    );
 
-  pageTransition("pageshow");
+    expect(await screen.findByText("The first account's chat")).toBeVisible();
+    expect(screen.queryByText("Checking your session…")).toBeNull();
+  });
 
-  expect(await screen.findByText("The first account's chat")).toBeVisible();
+  it("draws none of the first account's dialogs while a session that came back from the back/forward cache is restored", async () => {
+    await firstAccountChat();
+    await openFirstAccountDialogs();
+
+    pageTransition("pagehide");
+    // The session check it starts stays on its way.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>(() => {})),
+    );
+    writeFromAnotherTab(
+      {
+        state: "signed-in",
+        token: "tok_a",
+        userId: "user-a",
+        expiresAt: Date.now() - 1,
+      },
+      true,
+    );
+    pageTransition("pageshow");
+
+    expect(
+      await screen.findByText("Checking your session…"),
+    ).toBeInTheDocument();
+    expectNothingOfTheFirstAccount();
+  });
+
+  it("takes the first account's dialogs out of the body before the page goes into the back/forward cache", async () => {
+    await firstAccountChat();
+    await openFirstAccountDialogs();
+
+    pageTransition("pagehide");
+
+    // What the cache snapshot holds: nothing of the first account.
+    expectNothingOfTheFirstAccount();
+
+    pageTransition("pageshow");
+
+    expect(await screen.findByText("The first account's chat")).toBeVisible();
+  });
 });
