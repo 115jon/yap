@@ -6,6 +6,7 @@ import {
 } from "@/lib/app-session-recovery";
 import { readAuthState } from "@/lib/auth-state";
 import CommandMenu from "@/components/CommandMenu";
+import { Button } from "@/components/ui/button";
 import { ChatGateway } from "@/components/chat/ChatGateway";
 import ChatPageClient from "@/components/chat/ChatPageClient";
 import { ConnectionReturn } from "@/components/chat/ConnectionReturn";
@@ -28,7 +29,21 @@ import {
 // The rare blocked screen stays off the boot path; it is fetched once the
 // chat has mounted, so it is ready offline too.
 const loadBlockedPanel = () => import("@/components/chat/SessionBlockedPanel");
-const SessionBlockedPanel = lazy(loadBlockedPanel);
+const SessionBlockedPanel = lazy(() =>
+  loadBlockedPanel().catch(() => ({ default: BlockedPanelUnavailable })),
+);
+
+/** Offline or after a deploy, the panel may not load: offer a reload. */
+function BlockedPanelUnavailable() {
+  return (
+    <div role="alert">
+      <p>Yap couldn't load this screen.</p>
+      <Button variant="secondary" onClick={() => window.location.reload()}>
+        Reload
+      </Button>
+    </div>
+  );
+}
 
 /**
  * The signed-in shell behind /chat: one of four modules the server build leaves
