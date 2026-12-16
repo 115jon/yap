@@ -11,6 +11,10 @@ import {
  * purpose: the shell reads it before any voice code loads.
  */
 export const STANDBY_INTERACTION_WINDOW_MS = 60_000;
+/** How long a hidden tab keeps its session: an alt-tab and back keeps it. */
+export const STANDBY_HIDDEN_GRACE_MS = 15_000;
+/** Least time from the gate closing (its sessions dropped) to reopening. */
+export const STANDBY_REOPEN_COOLDOWN_MS = 10_000;
 
 const INTERACTION_EVENTS = ["pointerdown", "keydown", "touchstart"] as const;
 const LISTENER_OPTIONS = { capture: true, passive: true } as const;
@@ -18,6 +22,11 @@ const LISTENER_OPTIONS = { capture: true, passive: true } as const;
 let lastInteractionAt = Number.NEGATIVE_INFINITY;
 let expiryTimer: ReturnType<typeof setTimeout> | undefined;
 let open = false;
+/** When the tab was hidden, while it still is; within the grace it counts as shown. */
+let hiddenAt: number | undefined;
+let hiddenTimer: ReturnType<typeof setTimeout> | undefined;
+let closedAt = Number.NEGATIVE_INFINITY;
+let reopenTimer: ReturnType<typeof setTimeout> | undefined;
 const listeners = new Set<() => void>();
 let stopWatching: (() => void) | undefined;
 
@@ -25,11 +34,23 @@ function interactedRecently(): boolean {
   return Date.now() - lastInteractionAt < STANDBY_INTERACTION_WINDOW_MS;
 }
 
+function shownOrInGrace(): boolean {
+  if (document.visibilityState === "visible") return true;
+  return (
+    hiddenAt !== undefined && Date.now() - hiddenAt < STANDBY_HIDDEN_GRACE_MS
+  );
+}
+
+function coolingDown(): boolean {
+  return Date.now() - closedAt < STANDBY_REOPEN_COOLDOWN_MS;
+}
+
 function computeOpen(): boolean {
   if (typeof document === "undefined") return false;
   const online = typeof navigator === "undefined" || navigator.onLine !== false;
   return (
-    document.visibilityState === "visible" &&
+    shownOrInGrace() &&
+    !coolingDown() &&
     online &&
     getAppSessionState() === "active" &&
     interactedRecently()
@@ -40,6 +61,18 @@ function update(): void {
   const next = computeOpen();
   if (next === open) return;
   open = next;
+  if (!next) {
+    // Closing drops the sessions: the next warm waits out the cooldown, so
+    // a tab toggled back and forth rebuilds at most once per cooldown.
+    closedAt = Date.now();
+    clearTimeout(reopenTimer);
+    if (stopWatching) {
+      reopenTimer = setTimeout(() => {
+        reopenTimer = undefined;
+        update();
+      }, STANDBY_REOPEN_COOLDOWN_MS);
+    }
+  }
   for (const listener of [...listeners]) listener();
 }
 
@@ -63,12 +96,31 @@ export function noteStandbyInteraction(): void {
   update();
 }
 
-function onVisibilityChange(): void {
-  // Coming back to a tab is not use of it: the gate waits for a touch.
-  if (document.visibilityState !== "visible") {
-    lastInteractionAt = Number.NEGATIVE_INFINITY;
-  }
+/** A tab hidden past the grace drops its sessions and needs a touch again. */
+function endHiddenGrace(): void {
+  lastInteractionAt = Number.NEGATIVE_INFINITY;
   update();
+}
+
+function onVisibilityChange(): void {
+  clearTimeout(hiddenTimer);
+  hiddenTimer = undefined;
+  if (document.visibilityState !== "visible") {
+    hiddenAt ??= Date.now();
+    const remaining = hiddenAt + STANDBY_HIDDEN_GRACE_MS - Date.now();
+    hiddenTimer = setTimeout(() => {
+      hiddenTimer = undefined;
+      endHiddenGrace();
+    }, remaining);
+    update();
+    return;
+  }
+  // Back within the grace (an alt-tab) keeps the session. Coming back later
+  // is not use of the page: the gate waits for a touch.
+  const away = hiddenAt === undefined ? 0 : Date.now() - hiddenAt;
+  hiddenAt = undefined;
+  if (away >= STANDBY_HIDDEN_GRACE_MS) endHiddenGrace();
+  else update();
 }
 
 function watch(): () => void {
@@ -93,6 +145,11 @@ function watch(): () => void {
     stopSession();
     clearTimeout(expiryTimer);
     expiryTimer = undefined;
+    clearTimeout(hiddenTimer);
+    hiddenTimer = undefined;
+    hiddenAt = undefined;
+    clearTimeout(reopenTimer);
+    reopenTimer = undefined;
   };
 }
 
@@ -119,5 +176,11 @@ export function resetStandbyGateForTests(): void {
   lastInteractionAt = Number.NEGATIVE_INFINITY;
   clearTimeout(expiryTimer);
   expiryTimer = undefined;
+  clearTimeout(hiddenTimer);
+  hiddenTimer = undefined;
+  hiddenAt = undefined;
+  clearTimeout(reopenTimer);
+  reopenTimer = undefined;
+  closedAt = Number.NEGATIVE_INFINITY;
   open = computeOpen();
 }

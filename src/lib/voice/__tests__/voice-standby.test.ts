@@ -153,7 +153,9 @@ import { isStandbyWarm } from "@/lib/voice/standby-registry";
 import {
   noteStandbyInteraction,
   resetStandbyGateForTests,
+  STANDBY_HIDDEN_GRACE_MS,
   STANDBY_INTERACTION_WINDOW_MS,
+  STANDBY_REOPEN_COOLDOWN_MS,
 } from "@/lib/voice/standby-gate";
 import {
   clearLastJoinedVoiceChannelsForTests,
@@ -607,32 +609,126 @@ describe("voice standby", () => {
       vi.restoreAllMocks();
     });
 
-    it("drops standby as soon as the tab is hidden and waits for a touch to rewarm", async () => {
-      const hook = renderHook(() => useOccupiedVoiceStandby(input));
-      await act(async () => flush());
-      expect(instances).toHaveLength(1);
-
-      visibility = "hidden";
+    const setVisibility = (next: DocumentVisibilityState) => {
+      visibility = next;
       act(() => {
         document.dispatchEvent(new Event("visibilitychange"));
       });
-      expect(instances[0]?.disconnect).toHaveBeenCalledWith(
-        "component-unmount",
-      );
-
-      visibility = "visible";
+    };
+    const advance = async (ms: number) => {
       await act(async () => {
-        document.dispatchEvent(new Event("visibilitychange"));
+        vi.advanceTimersByTime(ms);
         await flush();
       });
-      expect(instances).toHaveLength(1);
-
+    };
+    const touch = async () => {
       await act(async () => {
         window.dispatchEvent(new Event("pointerdown"));
         await flush();
       });
-      expect(instances).toHaveLength(2);
-      hook.unmount();
+    };
+
+    it("drops standby once the tab stays hidden past the grace and waits for a touch to rewarm", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        noteStandbyInteraction();
+        const hook = renderHook(() => useOccupiedVoiceStandby(input));
+        await act(async () => flush());
+        expect(instances).toHaveLength(1);
+
+        setVisibility("hidden");
+        await advance(STANDBY_HIDDEN_GRACE_MS - 1);
+        expect(instances[0]?.disconnect).not.toHaveBeenCalled();
+        await advance(1);
+        expect(instances[0]?.disconnect).toHaveBeenCalledWith(
+          "component-unmount",
+        );
+
+        setVisibility("visible");
+        await advance(STANDBY_REOPEN_COOLDOWN_MS);
+        expect(instances).toHaveLength(1);
+
+        await touch();
+        expect(instances).toHaveLength(2);
+        hook.unmount();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("keeps the session through an alt-tab shorter than the grace", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        noteStandbyInteraction();
+        const hook = renderHook(() => useOccupiedVoiceStandby(input));
+        await act(async () => flush());
+        expect(instances).toHaveLength(1);
+
+        for (let round = 0; round < 3; round += 1) {
+          setVisibility("hidden");
+          await advance(STANDBY_HIDDEN_GRACE_MS - 1_000);
+          setVisibility("visible");
+          await advance(1_000);
+        }
+
+        expect(instances).toHaveLength(1);
+        expect(instances[0]?.disconnect).not.toHaveBeenCalled();
+        hook.unmount();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("rebuilds at most once per cooldown when the tab is toggled rapidly", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        noteStandbyInteraction();
+        const hook = renderHook(() => useOccupiedVoiceStandby(input));
+        await act(async () => flush());
+        expect(instances).toHaveLength(1);
+
+        // Hidden past the grace: dropped. Straight back and touched.
+        setVisibility("hidden");
+        await advance(STANDBY_HIDDEN_GRACE_MS);
+        expect(instances[0]?.disconnect).toHaveBeenCalled();
+        setVisibility("visible");
+        await touch();
+        // Offline and back, touched again, all within the cooldown.
+        online = false;
+        act(() => {
+          window.dispatchEvent(new Event("offline"));
+        });
+        online = true;
+        act(() => {
+          window.dispatchEvent(new Event("online"));
+        });
+        await touch();
+        await advance(STANDBY_REOPEN_COOLDOWN_MS - 1);
+        expect(instances).toHaveLength(1);
+
+        await advance(1);
+        expect(instances).toHaveLength(2);
+
+        // Dropped again at once (offline), back online and touched: the
+        // next rebuild still waits a full cooldown.
+        online = false;
+        act(() => {
+          window.dispatchEvent(new Event("offline"));
+        });
+        expect(instances[1]?.disconnect).toHaveBeenCalled();
+        online = true;
+        act(() => {
+          window.dispatchEvent(new Event("online"));
+        });
+        await touch();
+        await advance(STANDBY_REOPEN_COOLDOWN_MS - 1);
+        expect(instances).toHaveLength(2);
+        await advance(1);
+        expect(instances).toHaveLength(3);
+        hook.unmount();
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("drops standby after a minute without use and rewarms on the next touch", async () => {
@@ -656,6 +752,12 @@ describe("voice standby", () => {
 
         await act(async () => {
           window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+          await flush();
+        });
+        // The touch reopens the gate once the cooldown since the drop ends.
+        expect(instances).toHaveLength(1);
+        await act(async () => {
+          vi.advanceTimersByTime(STANDBY_REOPEN_COOLDOWN_MS);
           await flush();
         });
         expect(instances).toHaveLength(2);

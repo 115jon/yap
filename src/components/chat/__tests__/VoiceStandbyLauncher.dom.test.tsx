@@ -69,7 +69,9 @@ import {
 import {
   noteStandbyInteraction,
   resetStandbyGateForTests,
+  STANDBY_HIDDEN_GRACE_MS,
   STANDBY_INTERACTION_WINDOW_MS,
+  STANDBY_REOPEN_COOLDOWN_MS,
 } from "@/lib/voice/standby-gate";
 import { clearLastJoinedVoiceChannelsForTests } from "@/lib/voice/voice-standby-targets";
 
@@ -226,23 +228,31 @@ it("warms nothing on a tab nobody has touched", async () => {
   await waitFor(() => expect(instances).toHaveLength(1));
 });
 
-it("drops the warm session when the tab is hidden", async () => {
+it("drops the warm session once the tab stays hidden past the grace", async () => {
   let visibility: DocumentVisibilityState = "visible";
   vi.spyOn(document, "visibilityState", "get").mockImplementation(
     () => visibility,
   );
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   try {
+    noteStandbyInteraction();
     render(<VoiceStandbyLauncher standby={standby} bootstrapSettled />);
     await runIdle();
-    await waitFor(() => expect(instances).toHaveLength(1));
+    await vi.waitFor(() => expect(instances).toHaveLength(1));
 
     visibility = "hidden";
     await act(async () => {
       document.dispatchEvent(new Event("visibilitychange"));
+      vi.advanceTimersByTime(STANDBY_HIDDEN_GRACE_MS - 1);
     });
+    expect(instances[0]?.disconnect).not.toHaveBeenCalled();
 
+    await act(async () => {
+      vi.advanceTimersByTime(1);
+    });
     expect(instances[0]?.disconnect).toHaveBeenCalledWith("component-unmount");
   } finally {
+    vi.useRealTimers();
     vi.restoreAllMocks();
   }
 });
@@ -264,7 +274,12 @@ it("drops the warm session after a minute untouched and rewarms on the next touc
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
     });
+    await runIdle();
+    // Not before the cooldown since the drop ends.
     expect(instances).toHaveLength(1);
+    await act(async () => {
+      vi.advanceTimersByTime(STANDBY_REOPEN_COOLDOWN_MS);
+    });
     await runIdle();
     await vi.waitFor(() => expect(instances).toHaveLength(2));
     expect(instances[1]?.disconnect).not.toHaveBeenCalled();
