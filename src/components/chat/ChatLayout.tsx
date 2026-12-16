@@ -1,5 +1,4 @@
 import {
-  noteVerifiedAppSession,
   recheckAppSession,
   getAppSessionState,
   useAppSessionState,
@@ -175,9 +174,8 @@ function ChatSessionView({ userId }: { userId: string }) {
   const identifyFailed = unknownEpoch !== null && failedEpoch === unknownEpoch;
   /** Whether the server named the account of generation `epoch`. */
   const identify = useCallback(async (epoch: number) => {
-    const token = getStoredKovaAuthSessionToken();
-    const grant = await ensureMediaGrant({ force: true, fresh: true });
-    if (grant && token) await noteVerifiedAppSession(token, grant.userId);
+    // The grant names its user on the record as it lands.
+    await ensureMediaGrant({ force: true, fresh: true });
     // Named now (as this account or another): the verdict follows the record.
     const named = readAuthState();
     return !named || epochOf(named) !== epoch || !!named.userId;
