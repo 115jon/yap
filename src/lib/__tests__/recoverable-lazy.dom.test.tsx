@@ -237,9 +237,6 @@ describe("lazy surfaces", () => {
   const ALLOWED = new Set([
     "src/lib/recoverable-lazy.tsx",
     "src/routes/ui-fixtures.tsx",
-    // In the entry chunk, so it keeps the wrapper out: a toaster that failed
-    // to load costs only toasts until the next reload.
-    "src/components/DeferredToaster.tsx",
   ]);
   const ALLOWED_DIRS = ["src/components/dev/"];
   const root = path.resolve(

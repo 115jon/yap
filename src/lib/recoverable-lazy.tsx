@@ -19,9 +19,7 @@
  * helper, not this one, and a failure there goes to the route's error page.
  * A call runs only on /chat/$ and /room/$slug, whose route components have
  * loaded by the time it is up, so a route chunk that fails to load cannot take
- * down the page a call is on. The entry's toaster
- * (components/DeferredToaster) also loads without this wrapper, to keep it out
- * of the entry chunk.
+ * down the page a call is on.
  */
 import { lazy as reactLazy, type ComponentType } from "react";
 
