@@ -1,3 +1,10 @@
+import {
+  accountIsCurrent,
+  accountSignal,
+  readAuthState,
+} from "@/lib/auth-state";
+import { UnverifiedSessionError } from "@/lib/auth-verdict";
+import { getAppSessionState } from "@/lib/app-session-recovery";
 import { announcePendingDeletion } from "@/lib/account-deletion-events";
 import { sendWithApiBearer } from "@/lib/app-jwt";
 import { recoverAppSession } from "@/lib/app-session-recovery";
@@ -22,10 +29,25 @@ function logHttpFailure(status: number, message: string, ...args: unknown[]) {
   else log.error(message, ...args);
 }
 
-function getClientBearerToken(): string | null {
-  return getStoredKovaAuthSessionToken();
+function assertOwned(owner: AbortSignal, cancellation?: AbortSignal | null) {
+  if (cancellation?.aborted) throw cancellation.reason;
+  if (!accountIsCurrent(owner))
+    throw new DOMException("Account changed", "AbortError");
 }
 
+function authenticatedSignal(
+  owner: AbortSignal,
+  cancellation?: AbortSignal | null,
+) {
+  return cancellation ? AbortSignal.any([owner, cancellation]) : owner;
+}
+
+function reportMissingBearer() {
+  const state = getAppSessionState();
+  if (state === "unverified" || state === "storage-unavailable")
+    throw new UnverifiedSessionError();
+  throw createAuthRequiredError();
+}
 function createAuthRequiredError(): Error {
   const error = new Error("Authentication required");
   (error as any).code = "AUTH_REQUIRED";
@@ -99,6 +121,7 @@ async function recoverFrom401(
 function apiGetDedupeKey(url: string, opts?: ApiOptions) {
   return JSON.stringify({
     url,
+    account: opts?.skipAuth ? undefined : readAuthState()?.nonce,
     headers: opts?.headers ?? {},
     skipAuth: opts?.skipAuth ?? false,
   });
@@ -125,19 +148,24 @@ async function apiFetch<T>(
 ): Promise<T> {
   const requestStartedAt = Date.now();
   const { skipAuth = false, ...fetchInit } = init ?? {};
+  let owner = accountSignal();
+  const originalUserId = readAuthState()?.userId;
+  const checkOwner = () => {
+    if (!skipAuth) assertOwned(owner, fetchInit.signal);
+  };
   // Prefix relative paths with the platform-appropriate base URL
   const resolved =
     typeof input === "string" && input.startsWith("/") ? apiUrl(input) : input;
   const initialToken = skipAuth ? null : await getInitialBearerToken();
 
-  if (!skipAuth && !initialToken) {
-    throw createAuthRequiredError();
-  }
+  checkOwner();
+  if (!skipAuth && !initialToken) reportMissingBearer();
 
   /** The bearer the last request carried. */
   let sentToken: string | null = null;
   const doFetch = (token?: string | null) => {
-    const t = skipAuth ? null : (token ?? getClientBearerToken());
+    checkOwner();
+    const t = token ?? null;
     sentToken = t;
 
     log.info("Request", {
@@ -148,10 +176,14 @@ async function apiFetch<T>(
 
     // `bearer` is the session token, or its app JWT when that is switched on.
     return sendWithApiBearer(t, String(resolved), (bearer) => {
+      checkOwner();
       const authHeaders: Record<string, string> = {};
       if (bearer) authHeaders["Authorization"] = `Bearer ${bearer}`;
       return fetch(resolved, {
         ...fetchInit,
+        signal: skipAuth
+          ? fetchInit.signal
+          : authenticatedSignal(owner, fetchInit.signal),
         headers: {
           "Content-Type": "application/json",
           ...authHeaders,
@@ -180,7 +212,8 @@ async function apiFetch<T>(
     durationMs: Date.now() - requestStartedAt,
   });
 
-  // 401 recovery: mint a fresh app token and retry once.
+  checkOwner();
+  // A refused call may retry once after recovery confirms the user.
   if (!skipAuth && res.status === 401) {
     log.warn("401 received; attempting session recovery", {
       url: String(resolved),
@@ -190,7 +223,14 @@ async function apiFetch<T>(
       url: String(resolved),
       hasFreshToken: !!freshToken,
     });
-    if (freshToken) {
+    const accepted = readAuthState();
+    // Retry under the fresh bearer only when the server confirmed it is the
+    // same user; a bearer of unknown identity may retry a read, never a write.
+    const sameUser = originalUserId
+      ? accepted?.userId === originalUserId
+      : (fetchInit.method ?? "GET") === "GET";
+    if (freshToken && sameUser && accepted?.token === freshToken) {
+      owner = accountSignal();
       try {
         res = await doFetch(freshToken);
       } catch (error) {
@@ -218,6 +258,14 @@ async function apiFetch<T>(
       throw new Error(`HTTP Error ${res.status}: ${res.statusText}`);
     }
     return undefined as T;
+  }
+  if (!skipAuth && res.status === 401) {
+    // A confirmed sign-out answers the refusal as such; anything else is
+    // an unverified session, never a sign-out.
+    if (getAppSessionState() !== "signed-out")
+      throw new UnverifiedSessionError();
+  } else {
+    checkOwner();
   }
 
   let json: any;
@@ -386,8 +434,10 @@ export async function apiUpload<T>(
   formData: FormData,
   opts?: ApiOptions,
 ): Promise<T> {
+  const owner = accountSignal();
   const resolved = url.startsWith("/") ? apiUrl(url) : url;
   const initialToken = await getInitialBearerToken();
+  assertOwned(owner, opts?.signal);
 
   if (!initialToken) {
     throw createAuthRequiredError();
@@ -395,28 +445,29 @@ export async function apiUpload<T>(
 
   let sentToken: string | null = null;
   const doFetch = (token?: string | null) => {
-    const t = token ?? getClientBearerToken();
+    assertOwned(owner, opts?.signal);
+    const t = token ?? null;
     sentToken = t;
     return sendWithApiBearer(t, resolved, (bearer) => {
+      assertOwned(owner, opts?.signal);
       const headers: Record<string, string> = { ...(opts?.headers ?? {}) };
       if (bearer) headers["Authorization"] = `Bearer ${bearer}`;
       return fetch(resolved, {
         method: "POST",
         body: formData,
-        signal: opts?.signal,
+        signal: authenticatedSignal(owner, opts?.signal),
         headers,
       });
     });
   };
 
-  let res = await doFetch(initialToken);
-
-  // 401 recovery: mint a fresh app token and retry once.
+  const res = await doFetch(initialToken);
+  assertOwned(owner, opts?.signal);
   if (res.status === 401) {
-    const freshToken = await recoverFrom401(sentToken);
-    if (freshToken) res = await doFetch(freshToken);
+    await recoverFrom401(sentToken);
+    if (getAppSessionState() !== "signed-out")
+      throw new UnverifiedSessionError();
   }
-
   let json: any;
   try {
     json = await res.json();
@@ -546,27 +597,36 @@ export async function apiSendBlob<T>(
     stallTimeoutMs?: number;
   } = {},
 ): Promise<T> {
+  const owner = accountSignal();
   const resolved = url.startsWith("/") ? apiUrl(url) : url;
   const initialToken = await getInitialBearerToken();
+  assertOwned(owner, opts?.signal);
   if (!initialToken) throw createAuthRequiredError();
 
   let sentToken: string | null = null;
   const attempt = (token?: string | null) => {
-    const t = token ?? getClientBearerToken();
+    assertOwned(owner, opts?.signal);
+    const t = token ?? null;
     sentToken = t;
     return sendWithApiBearer(t, resolved, (bearer) => {
       const headers: Record<string, string> = {
         "Content-Type": "application/octet-stream",
       };
       if (bearer) headers["Authorization"] = `Bearer ${bearer}`;
-      return sendBlobOnce(resolved, opts.method ?? "PUT", body, headers, opts);
+      assertOwned(owner, opts.signal);
+      return sendBlobOnce(resolved, opts.method ?? "PUT", body, headers, {
+        ...opts,
+        signal: authenticatedSignal(owner, opts.signal),
+      });
     });
   };
 
-  let res = await attempt(initialToken);
+  const res = await attempt(initialToken);
+  assertOwned(owner, opts.signal);
   if (res.status === 401) {
-    const freshToken = await recoverFrom401(sentToken);
-    if (freshToken) res = await attempt(freshToken);
+    await recoverFrom401(sentToken);
+    if (getAppSessionState() !== "signed-out")
+      throw new UnverifiedSessionError();
   }
 
   if (res.status < 200 || res.status >= 300) {
