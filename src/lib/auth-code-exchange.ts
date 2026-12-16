@@ -209,8 +209,11 @@ export async function beginKovaAttempt(
 
 /** An exchange nobody accepted still made a server session: end it. */
 function revokeStale(token: string) {
-  void import("./sign-out-steps").then((steps) =>
-    steps.revokeStaleSession(token),
+  // A step module that won't load can't reach the server either: the session
+  // is left to expire.
+  void import("./sign-out-steps").then(
+    (steps) => steps.revokeStaleSession(token),
+    () => {},
   );
 }
 
