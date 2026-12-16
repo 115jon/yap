@@ -2,7 +2,6 @@ import {
   accountIsCurrent,
   accountSignal,
   readAuthState,
-  subscribeAuthState,
 } from "@/lib/auth-state";
 import { withAuthDeadline } from "@/lib/auth-deadline";
 import { UnverifiedSessionError } from "@/lib/auth-verdict";
@@ -438,8 +437,6 @@ function requireTicket(ticket: string | undefined): string {
   if (!ticket) throw new Error("Voice admission response was invalid");
   return ticket;
 }
-
-subscribeAuthState(clearVoiceAdmissionsForTests);
 
 export function clearVoiceAdmissionsForTests(): void {
   prefetched.clear();
