@@ -41,8 +41,8 @@ beforeEach(() => {
 
 // Until the first v2 record exists, a token an older build left under a
 // publishable-key slot is read as the bearer; initializeDesktopAuth moves it
-// into the record once. A slot stays only while the record is signed in with
-// that same token.
+// into the record once. While the record is signed in, every slot holds its
+// token, so older builds follow it.
 describe("stored Kova session token", () => {
   it("prefers the current publishable key's token", () => {
     localStorage.setItem(CURRENT, "tok_current");
@@ -111,7 +111,7 @@ describe("stored Kova session token", () => {
     expect(getDesktopAuthHandoffToken()).toBeNull();
   });
 
-  it("keeps only the slot that matches the record's token", async () => {
+  it("points every slot at the record's token", async () => {
     localStorage.setItem(CURRENT, "tok_current");
     localStorage.setItem(OLD, "tok_old");
     localStorage.setItem(LEGACY_OLD, "tok_legacy");
@@ -124,20 +124,19 @@ describe("stored Kova session token", () => {
         token: "tok_current",
       }),
     );
-    expect(localStorage.getItem(CURRENT)).toBe("tok_current");
-    for (const key of [OLD, LEGACY_OLD])
-      expect(localStorage.getItem(key)).toBeNull();
+    for (const key of [CURRENT, OLD, LEGACY_OLD])
+      expect(localStorage.getItem(key)).toBe("tok_current");
   });
 
-  it("removes slots left beside a record that already exists", async () => {
+  it("points slots left beside a record that already exists at its token", async () => {
     await setStoredKovaAuthSessionToken("tok_record");
     localStorage.setItem(OLD, "tok_old");
     localStorage.setItem(LEGACY_CURRENT, "tok_legacy");
 
     initializeDesktopAuth();
 
-    expect(localStorage.getItem(OLD)).toBeNull();
-    expect(localStorage.getItem(LEGACY_CURRENT)).toBeNull();
+    expect(localStorage.getItem(OLD)).toBe("tok_record");
+    expect(localStorage.getItem(LEGACY_CURRENT)).toBe("tok_record");
     expect(getStoredKovaAuthSessionToken()).toBe("tok_record");
   });
 

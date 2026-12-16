@@ -131,19 +131,30 @@ export function useKovaAuthTokenSync(
   };
 }
 
+/** The key older builds write, and read, to announce a sign-out to other tabs. */
+const LEGACY_LOGOUT_BROADCAST_KEY = "yap:logout-broadcast";
+
 /**
- * Older builds read these slots and take a removal as a dead token, so a slot
- * stays while the record is signed in with that same token and goes once the
- * token differs or the record leaves signed-in. A rollback keeps a slot that
- * still matches; users without one, and without a usable cookie, must sign in
- * again.
+ * Older builds read these slots. They adopt a new value as the session, and
+ * they take a removal without a sign-out broadcast first as a dead token,
+ * which sends them to mint a new session from the cookie. So while the record
+ * is signed in, every slot holds its token. Once it leaves signed-in, the
+ * broadcast goes out before the slots go. A rollback finds a slot that still
+ * matches; users without one, and without a usable cookie, must sign in again.
  */
 function reconcileLegacyTokens() {
   const record = readAuthState();
   const live = record?.state === "signed-in" ? record.token : undefined;
   try {
-    for (const key of legacyKeys())
-      if (localStorage.getItem(key) !== live) localStorage.removeItem(key);
+    const stale = legacyKeys().filter(
+      (key) => localStorage.getItem(key) !== live,
+    );
+    if (!stale.length) return;
+    if (!live)
+      localStorage.setItem(LEGACY_LOGOUT_BROADCAST_KEY, String(Date.now()));
+    for (const key of stale)
+      if (live) localStorage.setItem(key, live);
+      else localStorage.removeItem(key);
   } catch {}
 }
 
