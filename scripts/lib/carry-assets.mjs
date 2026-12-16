@@ -1,37 +1,27 @@
 /**
- * Logic behind `scripts/merge-previous-assets.mjs`: keep the hashed client
- * files of earlier builds deployable.
+ * Logic behind `scripts/store-carried-assets.mjs`: keep the hashed client
+ * files of earlier builds available after a deploy.
  *
  * A Worker deploy serves only the static files of the build it uploads, so a
- * hashed file from any earlier build answers 404. HTML from the previous build
- * can still be served for a short while after a deploy, and tabs that stayed
- * open across a deploy request lazy chunks of their own build. This module
- * keeps those files in a store between runs and copies the ones still worth
- * serving into the new build's `assets/` folder before it is uploaded.
+ * hashed file from any earlier build would answer 404. HTML from the previous
+ * build can still be served for a short while after a deploy, and tabs that
+ * stayed open across a deploy request lazy chunks of their own build. Each
+ * deploy stores its files in the object store the Worker reads, and the
+ * Worker serves a stored file when the current build lacks it
+ * (src/server/carried-assets.ts).
  *
- * Store layout (`storeDir`):
- *   index.json   which files are kept and when they were seen
- *   assets/      the kept files
+ * Store layout (object keys):
+ *   carried-assets/index.json      which files are stored, and their builds
+ *   carried-assets/assets/<name>   the stored files
  *
- * Only plain, hashed files directly under `assets/` are ever carried. HTML,
- * the server bundle and every other file stay out, and a file the new build
- * already has is never replaced.
+ * Only plain, hashed files directly under `assets/` are ever stored. HTML,
+ * the server bundle and every other file stay out.
  *
- * The functions touch only the two folders they are given, so the unit test
- * (src/lib/carry-assets.test.ts) runs them on temporary folders.
+ * The functions take the store as an object (readIndex, put, delete,
+ * writeIndex), so the unit test (src/lib/carry-assets.test.ts) runs them on
+ * one in memory.
  */
-import {
-  copyFileSync,
-  constants,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 
 const INDEX_VERSION = 1;
@@ -39,14 +29,17 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 export const DEFAULT_KEEP_BUILDS = 5;
 export const DEFAULT_KEEP_DAYS = 7;
-/** Static assets limit per Worker version on the free plan; the lowest one. */
-export const DEFAULT_MAX_FILES = 20_000;
-/** Static assets limit for a single file. */
-export const DEFAULT_MAX_FILE_BYTES = 25 * 1024 * 1024;
+/** Uploads and deletes in flight at once. */
+export const DEFAULT_CONCURRENCY = 8;
+
+/** Key prefix of a stored file; the Worker reads the same keys. */
+export const CARRIED_ASSETS_PREFIX = "carried-assets/assets/";
+export const CARRIED_ASSETS_INDEX_KEY = "carried-assets/index.json";
 
 /**
  * Vite's `name-<8 base64url characters>.ext`. Anything else (no hash, a path
- * separator, `.html`) is not carried.
+ * separator, `.html`) is not carried. src/server/carried-assets.ts has the
+ * same rule.
  */
 const HASHED_FILE = /^[A-Za-z0-9_.@$+~-]+-[A-Za-z0-9_-]{8}\.[A-Za-z0-9]{1,8}$/;
 const NEVER_CARRIED = /\.html?$/i;
@@ -59,6 +52,38 @@ export function isCarriableName(name) {
     name !== "." &&
     name !== ".."
   );
+}
+
+/** @type {Record<string, string>} */
+const CONTENT_TYPES = {
+  js: "text/javascript; charset=utf-8",
+  mjs: "text/javascript; charset=utf-8",
+  css: "text/css; charset=utf-8",
+  json: "application/json",
+  wasm: "application/wasm",
+  svg: "image/svg+xml",
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  avif: "image/avif",
+  gif: "image/gif",
+  ico: "image/x-icon",
+  woff2: "font/woff2",
+  woff: "font/woff",
+  ttf: "font/ttf",
+  mp3: "audio/mpeg",
+  ogg: "audio/ogg",
+  wav: "audio/wav",
+  webm: "video/webm",
+  mp4: "video/mp4",
+  txt: "text/plain; charset=utf-8",
+};
+
+/** @param {string} name */
+export function assetContentType(name) {
+  const ext = name.slice(name.lastIndexOf(".") + 1).toLowerCase();
+  return CONTENT_TYPES[ext] ?? "application/octet-stream";
 }
 
 /**
@@ -78,6 +103,16 @@ export function isCarriableName(name) {
  *   builds: { id: string, at: string }[],
  *   files: Record<string, StoredFile>,
  * }} StoreIndex
+ *
+ * @typedef {{
+ *   readIndex(): Promise<string | null>,
+ *   put(name: string, file: string): Promise<void>,
+ *   delete(name: string): Promise<void>,
+ *   writeIndex(text: string): Promise<void>,
+ * }} CarryStore
+ * `readIndex` resolves null when there is no index yet and rejects on any
+ * other failure, so a store that cannot be read is never mistaken for an
+ * empty one.
  */
 
 /** @returns {StoreIndex} */
@@ -86,17 +121,15 @@ function emptyIndex() {
 }
 
 /**
- * Read the index. A missing, unreadable or foreign index is an empty store: a
- * cache miss must never fail a deploy.
+ * Parse the index. A missing, unreadable or foreign index is an empty store.
  *
- * @param {string} storeDir
+ * @param {string | null} text
  * @returns {{ index: StoreIndex, problem: string | null }}
  */
-export function readIndex(storeDir) {
-  const file = path.join(storeDir, "index.json");
-  if (!existsSync(file)) return { index: emptyIndex(), problem: null };
+export function parseIndex(text) {
+  if (text === null) return { index: emptyIndex(), problem: null };
   try {
-    const parsed = JSON.parse(readFileSync(file, "utf8"));
+    const parsed = JSON.parse(text);
     if (
       parsed?.version !== INDEX_VERSION ||
       !Array.isArray(parsed.builds) ||
@@ -141,20 +174,72 @@ export function readIndex(storeDir) {
 }
 
 /**
- * @param {string} storeDir
- * @param {StoreIndex} index
+ * What one deploy does to the store: register the build and its files, and
+ * prune. Kept: files that were part of one of the last `keepBuilds` builds, or
+ * that were last part of a build less than `keepDays` days ago, whichever
+ * keeps more. Pure: the caller does the uploads and deletes.
+ *
+ * @param {{
+ *   index: StoreIndex,
+ *   current: string[],
+ *   buildId: string,
+ *   now: Date,
+ *   keepBuilds: number,
+ *   keepDays: number,
+ * }} options
+ * @returns {{ next: StoreIndex, upload: string[], prune: string[] }}
  */
-function writeIndex(storeDir, index) {
-  mkdirSync(storeDir, { recursive: true });
-  const target = path.join(storeDir, "index.json");
-  const temp = `${target}.tmp`;
-  writeFileSync(temp, `${JSON.stringify(index, null, 2)}\n`);
-  renameSync(temp, target);
+export function planCarry({
+  index,
+  current,
+  buildId,
+  now,
+  keepBuilds,
+  keepDays,
+}) {
+  const nowIso = now.toISOString();
+  /** @type {StoreIndex} */
+  const next = {
+    version: INDEX_VERSION,
+    builds: [...index.builds],
+    files: { ...index.files },
+  };
+  if (!next.builds.some((build) => build.id === buildId)) {
+    next.builds.push({ id: buildId, at: nowIso });
+  }
+  const currentSet = new Set(current);
+  const upload = [];
+  for (const name of current) {
+    const known = next.files[name];
+    if (!known) upload.push(name);
+    next.files[name] = {
+      firstSeen: known?.firstSeen ?? nowIso,
+      build: known?.build ?? buildId,
+      lastSeen: nowIso,
+      lastBuild: buildId,
+    };
+  }
+  next.builds = next.builds.slice(-Math.max(1, keepBuilds));
+  const recentBuilds = new Set(next.builds.map((build) => build.id));
+  const cutoff = now.getTime() - keepDays * DAY_MS;
+  const prune = [];
+  for (const [name, entry] of Object.entries(next.files)) {
+    if (
+      currentSet.has(name) ||
+      recentBuilds.has(entry.lastBuild) ||
+      Date.parse(entry.lastSeen) > cutoff
+    ) {
+      continue;
+    }
+    delete next.files[name];
+    prune.push(name);
+  }
+  return { next, upload, prune };
 }
 
 /**
- * Plain files directly in `dir` that may be carried; the others are counted
- * out. A missing folder is an empty one.
+ * Plain files directly in `dir` that may be carried. A missing folder is an
+ * empty one.
  *
  * @param {string} dir
  * @returns {string[]}
@@ -163,176 +248,105 @@ function listCarriable(dir) {
   if (!existsSync(dir)) return [];
   return readdirSync(dir, { withFileTypes: true })
     .filter((entry) => entry.isFile() && isCarriableName(entry.name))
-    .map((entry) => entry.name);
+    .map((entry) => entry.name)
+    .sort();
 }
 
 /**
- * @param {string} dir
- * @returns {number}
+ * Run `task` over `items`, at most `limit` at once. Returns the items whose
+ * task rejected, with the reason.
+ *
+ * @template T
+ * @param {T[]} items
+ * @param {number} limit
+ * @param {(item: T) => Promise<void>} task
  */
-function countFiles(dir) {
-  if (!existsSync(dir)) return 0;
-  let count = 0;
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    count += entry.isDirectory()
-      ? countFiles(path.join(dir, entry.name))
-      : entry.isFile()
-        ? 1
-        : 0;
-  }
-  return count;
+async function eachLimited(items, limit, task) {
+  /** @type {{ item: T, reason: unknown }[]} */
+  const failed = [];
+  let at = 0;
+  const worker = async () => {
+    while (at < items.length) {
+      const item = items[at++];
+      try {
+        await task(item);
+      } catch (reason) {
+        failed.push({ item, reason });
+      }
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, worker),
+  );
+  return failed;
 }
 
-/**
- * Copy `from` to `to` unless `to` exists. Returns whether it copied.
- *
- * @param {string} from
- * @param {string} to
- */
-function copyIfAbsent(from, to) {
-  try {
-    copyFileSync(from, to, constants.COPYFILE_EXCL);
-    return true;
-  } catch (error) {
-    if (error?.code === "EEXIST") return false;
-    throw error;
-  }
-}
+/** @param {unknown} reason */
+const message = (reason) =>
+  reason instanceof Error ? reason.message : String(reason);
 
 /**
- * Merge the earlier builds' hashed files into `distDir/assets`, record this
- * build's files in the store and prune the store.
- *
- * Kept in the store: files that were part of one of the last `keepBuilds`
- * builds, or that were last part of a build less than `keepDays` days ago,
- * whichever keeps more.
- *
- * Copied into the build: every kept file the build does not have, newest
- * builds first, until `maxFiles` (counted over the whole `distDir`) or
- * `maxFileBytes` would be exceeded. The files that do not fit are the oldest.
+ * Store the build's new files, prune the store, then write the index. A file
+ * whose upload failed is left out of the index (the next deploy tries again),
+ * and one whose delete failed stays in it (the next deploy prunes it again).
+ * A store whose index cannot be read is left alone: the promise rejects.
  *
  * @param {{
  *   distDir: string,
- *   storeDir: string,
+ *   store: CarryStore,
  *   buildId: string,
  *   now?: Date,
  *   keepBuilds?: number,
  *   keepDays?: number,
- *   maxFiles?: number,
- *   maxFileBytes?: number,
+ *   concurrency?: number,
  * }} options
  */
-export function mergePreviousAssets({
+export async function syncCarriedAssets({
   distDir,
-  storeDir,
+  store,
   buildId,
   now = new Date(),
   keepBuilds = DEFAULT_KEEP_BUILDS,
   keepDays = DEFAULT_KEEP_DAYS,
-  maxFiles = DEFAULT_MAX_FILES,
-  maxFileBytes = DEFAULT_MAX_FILE_BYTES,
+  concurrency = DEFAULT_CONCURRENCY,
 }) {
   const assetsDir = path.join(distDir, "assets");
-  const storeAssets = path.join(storeDir, "assets");
-  const nowIso = now.toISOString();
   const warnings = [];
-
-  const { index, problem } = readIndex(storeDir);
+  const { index, problem } = parseIndex(await store.readIndex());
   if (problem) warnings.push(`Ignoring the carried asset index: ${problem}.`);
 
-  // 1. Register this build and what it ships.
-  if (!index.builds.some((build) => build.id === buildId)) {
-    index.builds.push({ id: buildId, at: nowIso });
-  }
   const current = listCarriable(assetsDir);
-  const currentSet = new Set(current);
-  mkdirSync(storeAssets, { recursive: true });
-  let added = 0;
-  for (const name of current) {
-    const known = index.files[name];
-    index.files[name] = {
-      firstSeen: known?.firstSeen ?? nowIso,
-      build: known?.build ?? buildId,
-      lastSeen: nowIso,
-      lastBuild: buildId,
-    };
-    if (
-      copyIfAbsent(path.join(assetsDir, name), path.join(storeAssets, name))
-    ) {
-      added += 1;
-    }
-  }
+  const { next, upload, prune } = planCarry({
+    index,
+    current,
+    buildId,
+    now,
+    keepBuilds,
+    keepDays,
+  });
 
-  // 2. Prune: the last `keepBuilds` builds, or anything newer than `keepDays`.
-  index.builds = index.builds.slice(-Math.max(1, keepBuilds));
-  const recentBuilds = new Set(index.builds.map((build) => build.id));
-  const cutoff = now.getTime() - keepDays * DAY_MS;
-  let pruned = 0;
-  for (const [name, entry] of Object.entries(index.files)) {
-    const keep =
-      currentSet.has(name) ||
-      recentBuilds.has(entry.lastBuild) ||
-      Date.parse(entry.lastSeen) > cutoff;
-    const stored = existsSync(path.join(storeAssets, name));
-    if (keep && stored) continue;
-    delete index.files[name];
-    if (stored) {
-      rmSync(path.join(storeAssets, name), { force: true });
-      pruned += 1;
-    }
-  }
-  // Files nothing in the index accounts for are dropped too.
-  for (const name of readdirSync(storeAssets)) {
-    if (!(name in index.files)) {
-      rmSync(path.join(storeAssets, name), { recursive: true, force: true });
-      pruned += 1;
-    }
-  }
-
-  // 3. Copy what the build lacks, newest builds first, within the limits.
-  const buildOrder = new Map(
-    index.builds.map((build, position) => [build.id, position]),
+  const failedUploads = await eachLimited(upload, concurrency, (name) =>
+    store.put(name, path.join(assetsDir, name)),
   );
-  const candidates = Object.entries(index.files)
-    .filter(([name]) => !currentSet.has(name))
-    .sort(([, a], [, b]) => {
-      const byBuild =
-        (buildOrder.get(b.lastBuild) ?? -1) -
-        (buildOrder.get(a.lastBuild) ?? -1);
-      return byBuild || Date.parse(b.lastSeen) - Date.parse(a.lastSeen);
-    });
-  let total = countFiles(distDir);
-  let copied = 0;
-  let skippedForLimits = 0;
-  mkdirSync(assetsDir, { recursive: true });
-  for (const [name] of candidates) {
-    const source = path.join(storeAssets, name);
-    const target = path.join(assetsDir, name);
-    if (existsSync(target)) continue;
-    if (statSync(source).size > maxFileBytes || total + 1 > maxFiles) {
-      skippedForLimits += 1;
-      continue;
-    }
-    if (copyIfAbsent(source, target)) {
-      copied += 1;
-      total += 1;
-    }
+  for (const { item, reason } of failedUploads) {
+    delete next.files[item];
+    warnings.push(`Could not store ${item}: ${message(reason)}`);
   }
-  if (skippedForLimits > 0) {
-    warnings.push(
-      `Skipped ${skippedForLimits} carried file(s), the oldest builds first, to stay within the static assets limits (${maxFiles} files, ${maxFileBytes} bytes each).`,
-    );
+  const failedPrunes = await eachLimited(prune, concurrency, (name) =>
+    store.delete(name),
+  );
+  for (const { item, reason } of failedPrunes) {
+    next.files[item] = index.files[item];
+    warnings.push(`Could not prune ${item}: ${message(reason)}`);
   }
 
-  writeIndex(storeDir, index);
+  await store.writeIndex(`${JSON.stringify(next, null, 2)}\n`);
   return {
     buildFiles: current.length,
-    added,
-    copied,
-    pruned,
-    skippedForLimits,
-    stored: Object.keys(index.files).length,
-    builds: index.builds.length,
+    uploaded: upload.length - failedUploads.length,
+    pruned: prune.length - failedPrunes.length,
+    stored: Object.keys(next.files).length,
+    builds: next.builds.length,
     warnings,
   };
 }

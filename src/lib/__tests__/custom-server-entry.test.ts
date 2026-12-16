@@ -159,6 +159,91 @@ describe("custom server session liveness entries", () => {
   });
 });
 
+describe("custom server carried assets", () => {
+  const ctx = { waitUntil: vi.fn() } as unknown as ExecutionContext;
+  const stored = new Map([
+    [
+      "carried-assets/assets/Chat-Ab12Cd34.js",
+      { text: "export const old = 1;", contentType: "text/javascript" },
+    ],
+  ]);
+  const bucket = {
+    get: vi.fn(async (key: string) => {
+      const object = stored.get(key);
+      if (!object) return null;
+      return {
+        body: new Response(object.text).body,
+        httpEtag: '"etag-1"',
+        httpMetadata: { contentType: object.contentType },
+      };
+    }),
+    head: vi.fn(async (key: string) => {
+      const object = stored.get(key);
+      return object
+        ? {
+            httpEtag: '"etag-1"',
+            httpMetadata: { contentType: object.contentType },
+          }
+        : null;
+    }),
+  };
+  const env = { BUCKET: bucket } as unknown as Parameters<
+    typeof server.fetch
+  >[1];
+
+  it("serves an earlier build's file the current build lacks, immutable", async () => {
+    tanStackHandler.mockClear();
+    const response = await server.fetch(
+      new Request("https://meet.test/assets/Chat-Ab12Cd34.js"),
+      env,
+      ctx,
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe(
+      "public, max-age=31536000, immutable",
+    );
+    expect(response.headers.get("Content-Type")).toBe("text/javascript");
+    expect(response.headers.get("ETag")).toBe('"etag-1"');
+    await expect(response.text()).resolves.toBe("export const old = 1;");
+    expect(bucket.get).toHaveBeenCalledWith(
+      "carried-assets/assets/Chat-Ab12Cd34.js",
+    );
+    expect(tanStackHandler).not.toHaveBeenCalled();
+  });
+
+  it("answers HEAD without a body", async () => {
+    const response = await server.fetch(
+      new Request("https://meet.test/assets/Chat-Ab12Cd34.js", {
+        method: "HEAD",
+      }),
+      env,
+      ctx,
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toContain("immutable");
+    await expect(response.text()).resolves.toBe("");
+  });
+
+  it("falls through when nothing is stored, or the name is not a build file", async () => {
+    bucket.get.mockClear();
+    tanStackHandler.mockClear();
+    await server.fetch(
+      new Request("https://meet.test/assets/Gone-Zz99Yy88.js"),
+      env,
+      ctx,
+    );
+    expect(bucket.get).toHaveBeenCalledTimes(1);
+    for (const path of [
+      "/assets/index.html",
+      "/assets/../secret-Ab12Cd34.js",
+    ]) {
+      await server.fetch(new Request(`https://meet.test${path}`), env, ctx);
+    }
+    expect(bucket.get).toHaveBeenCalledTimes(1);
+    expect(tanStackHandler).toHaveBeenCalledTimes(3);
+  });
+});
+
 describe("custom server soundboard media rate limiting", () => {
   it("returns 429 after the aggregate requester and route threshold", async () => {
     const ctx = {

@@ -11,40 +11,22 @@ On every push to `main`, after the CI workflow succeeds, `deploy-web` checks out
 that commit and runs:
 
 1. `pnpm run build`. Every later step uses this one build.
-2. `node scripts/merge-previous-assets.mjs`, which copies the hashed files of
-   earlier builds into `dist/client/assets` (see [Earlier builds' assets](#earlier-builds-assets)).
-3. `node scripts/write-preview-config.mjs`, which writes
+2. `node scripts/write-preview-config.mjs`, which writes
    `dist/server/wrangler.preview.json` (see [Durable Object migrations](#durable-object-migrations-in-previews)).
-4. `node scripts/migrate-preview-d1.mjs`, which applies pending migrations to
+3. `node scripts/migrate-preview-d1.mjs`, which applies pending migrations to
    the preview D1 database.
-5. `wrangler preview --name main`, which updates the Preview named `main`.
-6. `node scripts/smoke-web.mjs <preview URL>`. If it fails, the run stops here.
-7. Production, only when the [kill switch](#kill-switch) is on and the commit is
+4. `wrangler preview --name main`, which updates the Preview named `main`.
+5. `node scripts/smoke-web.mjs <preview URL>`. If it fails, the run stops here.
+6. Production, only when the [kill switch](#kill-switch) is on and the commit is
    still the tip of `main`:
    1. Record the version production is serving (`wrangler deployments list`).
    2. `wrangler d1 migrations apply ralph-chat-db --remote`.
-   3. `wrangler deploy --env=""`, the same build as the Preview.
-   4. `node scripts/smoke-web.mjs <production URL>`.
-   5. If the deploy or that smoke test fails, `wrangler rollback` to the
+   3. `node scripts/store-carried-assets.mjs`, which stores this build's hashed
+      files for later deploys (see [Earlier builds' assets](#earlier-builds-assets)).
+   4. `wrangler deploy --env=""`, the same build as the Preview.
+   5. `node scripts/smoke-web.mjs <production URL>`.
+   6. If the deploy or that smoke test fails, `wrangler rollback` to the
       recorded version, smoke test again, and fail the run.
-
-The job summary lists the Preview URL, the Preview deployment, the production
-version before and after, and every smoke test table.
-
-Runs share the concurrency group `deploy-web-production` and never cancel each
-other. GitHub keeps only the newest waiting run, so a burst of pushes deploys the
-latest one.
-
-### Manual runs
-
-Run **Deploy web** from the Actions tab (`workflow_dispatch`):
-
-- `ref`: a branch, tag or SHA to build, preview and deploy. This skips the
-  "tip of main" check, so it can redeploy an older commit on purpose.
-- `rollback_version_id`: a Worker version id. The workflow skips the build and
-  runs `wrangler rollback <id>`, then smoke tests production.
-- `production_url`: optional, overrides the URL that the production smoke test
-  uses.
 
 ## Earlier builds' assets
 
@@ -53,33 +35,38 @@ any other build answers 404. Right after a deploy the previous build's HTML can
 still be served for a short while, and tabs that were open across a deploy
 request lazy chunks of their own build; both would stall on 404s.
 
-`scripts/merge-previous-assets.mjs` (logic in `scripts/lib/carry-assets.mjs`)
-runs after the build. It keeps a store of hashed files in the Actions cache
-(`web-assets-*`, restored from the newest entry and saved under a new key per
-run when the job succeeds), and:
+Each production deploy stores its hashed files in the object store the Worker
+binds as `BUCKET`, under `carried-assets/`, and the Worker serves a stored file
+when a request for `/assets/<name>` reaches it, which happens only when the
+current build lacks that file (`src/server/carried-assets.ts`). A stored file
+gets the same `Cache-Control: public, max-age=31536000, immutable` as a build
+file.
 
-- copies every stored file the new build does not have into
-  `dist/client/assets`; it never replaces a file of the new build;
-- adds the new build's files to the store and prunes it: a file stays while it
-  was part of one of the last 5 builds or was last part of a build less than 7
-  days ago, whichever keeps more;
-- carries only plain files directly under `assets/` whose names end in a
-  content hash, never HTML, the server bundle or other files;
-- skips the oldest carried files, with a warning, if the build would go over
-  the static assets limits (20,000 files, 25 MiB per file by default).
+`scripts/store-carried-assets.mjs` (logic in `scripts/lib/carry-assets.mjs`)
+runs just before the production deploy, with the generated production config
+(`dist/server/wrangler.json`), and:
 
-A cache miss (first run, or the cache expired after 7 days without a run) means
-nothing is carried, and a failure of the script only logs a warning, so neither
-fails the deploy. A rollback does not build and is not affected: each Worker
-version keeps the static files it was uploaded with.
+- reads the store's index (`carried-assets/index.json`); if it cannot be read
+  for any reason other than not existing yet, it leaves the store alone;
+- uploads the build's files the store does not have yet;
+- prunes the store: a file stays while it was part of one of the last 5 builds
+  or was last part of a build less than 7 days ago, whichever keeps more;
+- stores only plain files directly under `assets/` whose names end in a
+  content hash, never HTML, the server bundle or other files.
+
+A failed upload is left out of the index and tried again next time; a failed
+delete stays in the index and is pruned again next time. Any failure only logs
+a warning, so it never fails the deploy. Only production steps run the script,
+and the store is the bucket the given config binds, so a Preview (which binds a
+bucket of its own) never writes to or prunes production's store. A rollback
+does not build and is not affected.
 
 A rollback serves only the files the older version was uploaded with, so tabs
 opened on a newer build lose their lazy chunks; the recovery script in the
 document head (`src/lib/boot-watchdog.ts`) reloads on a failed chunk load to
 pick up the rolled-back build, but never by itself during a voice call.
-Every successful run registers its build, including runs that only update the
-Preview because production deploys are switched off, so such runs also use
-one of the 5 build slots.
+Runs that stop before production (the kill switch is off, or the commit is no
+longer the tip of `main`) do not register their build.
 
 ## Kill switch
 

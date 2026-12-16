@@ -1,9 +1,7 @@
 import {
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  readdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -12,22 +10,26 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
+  CARRIED_ASSETS_PREFIX,
+  assetContentType,
   isCarriableName,
-  mergePreviousAssets,
-  readIndex,
+  parseIndex,
+  syncCarriedAssets,
 } from "../../scripts/lib/carry-assets.mjs";
+import {
+  CARRIED_ASSETS_PREFIX as WORKER_PREFIX,
+  carriedAssetName,
+} from "../server/carried-assets";
 
 const DAY = 24 * 60 * 60 * 1000;
 const T0 = Date.UTC(2026, 11, 1, 12);
 
 let work: string;
 let dist: string;
-let store: string;
 
 beforeEach(() => {
   work = mkdtempSync(path.join(tmpdir(), "carry-assets-"));
   dist = path.join(work, "dist", "client");
-  store = path.join(work, "store");
 });
 
 afterEach(() => {
@@ -49,22 +51,66 @@ function build(
   }
 }
 
-function merge(
+/** The object store, in memory. `fail` makes chosen operations throw. */
+function memoryStore() {
+  const objects = new Map<string, string>();
+  let index: string | null = null;
+  const fail = {
+    read: false,
+    put: new Set<string>(),
+    delete: new Set<string>(),
+  };
+  const calls = { put: [] as string[], delete: [] as string[] };
+  return {
+    objects,
+    fail,
+    calls,
+    get index() {
+      return index;
+    },
+    set index(text: string | null) {
+      index = text;
+    },
+    async readIndex() {
+      if (fail.read) throw new Error("network down");
+      return index;
+    },
+    async put(name: string, file: string) {
+      calls.put.push(name);
+      if (fail.put.has(name)) throw new Error("upload refused");
+      objects.set(name, readFileSync(file, "utf8"));
+    },
+    async delete(name: string) {
+      calls.delete.push(name);
+      if (fail.delete.has(name)) throw new Error("delete refused");
+      objects.delete(name);
+    },
+    async writeIndex(text: string) {
+      index = text;
+    },
+  };
+}
+
+type Store = ReturnType<typeof memoryStore>;
+
+function sync(
+  store: Store,
   id: string,
   at: number,
-  options: Partial<Parameters<typeof mergePreviousAssets>[0]> = {},
+  options: { keepBuilds?: number; keepDays?: number } = {},
 ) {
-  return mergePreviousAssets({
+  return syncCarriedAssets({
     distDir: dist,
-    storeDir: store,
+    store,
     buildId: id,
     now: new Date(at),
     ...options,
   });
 }
 
-const assets = () => readdirSync(path.join(dist, "assets")).sort();
-const stored = () => readdirSync(path.join(store, "assets")).sort();
+const stored = (store: Store) => [...store.objects.keys()].sort();
+const indexed = (store: Store) =>
+  Object.keys(parseIndex(store.index).index.files).sort();
 
 describe("isCarriableName", () => {
   it("accepts hashed files and rejects everything else", () => {
@@ -78,194 +124,169 @@ describe("isCarriableName", () => {
     expect(isCarriableName("sub/main-Dki8OQg4.js")).toBe(false);
     expect(isCarriableName("..")).toBe(false);
   });
+
+  it("matches what the Worker looks up, under the same keys", () => {
+    expect(WORKER_PREFIX).toBe(CARRIED_ASSETS_PREFIX);
+    for (const name of [
+      "main-Dki8OQg4.js",
+      "font-a_b-c123.woff2",
+      "page-Dki8OQg4.html",
+      "worker-entry.js",
+      "..",
+    ]) {
+      expect(carriedAssetName(`/assets/${name}`) !== null).toBe(
+        isCarriableName(name),
+      );
+    }
+    expect(carriedAssetName("/assets/sub/main-Dki8OQg4.js")).toBeNull();
+  });
+
+  it("names a content type for each stored file", () => {
+    expect(assetContentType("main-Dki8OQg4.js")).toMatch(/^text\/javascript/);
+    expect(assetContentType("app-Dki8OQg4.css")).toMatch(/^text\/css/);
+    expect(assetContentType("font-Dki8OQg4.woff2")).toBe("font/woff2");
+    expect(assetContentType("x-Dki8OQg4.bin")).toBe("application/octet-stream");
+  });
 });
 
-describe("mergePreviousAssets", () => {
-  it("starts from a missing store and stores the build's files", () => {
-    build({ "a-AAAAAAAA.js": "a1" });
-    const result = merge("1", T0);
+describe("syncCarriedAssets", () => {
+  it("starts from an empty store and stores the build's hashed files", async () => {
+    build(
+      { "a-AAAAAAAA.js": "a1", "plain.js": "p" },
+      { "index.html": "<html>" },
+    );
+    const store = memoryStore();
+    const result = await sync(store, "1", T0);
 
-    expect(result.copied).toBe(0);
-    expect(result.added).toBe(1);
+    expect(result.uploaded).toBe(1);
     expect(result.warnings).toEqual([]);
-    expect(stored()).toEqual(["a-AAAAAAAA.js"]);
-    expect(readIndex(store).index.files["a-AAAAAAAA.js"]).toMatchObject({
+    expect(stored(store)).toEqual(["a-AAAAAAAA.js"]);
+    expect(parseIndex(store.index).index.files["a-AAAAAAAA.js"]).toMatchObject({
       build: "1",
       lastBuild: "1",
       firstSeen: new Date(T0).toISOString(),
     });
   });
 
-  it("treats an unreadable index as an empty store", () => {
-    mkdirSync(store, { recursive: true });
-    writeFileSync(path.join(store, "index.json"), "{ not json");
-    build({ "a-AAAAAAAA.js": "a1" });
-
-    const result = merge("1", T0);
-
-    expect(result.warnings[0]).toMatch(/Ignoring the carried asset index/);
-    expect(stored()).toEqual(["a-AAAAAAAA.js"]);
-  });
-
-  it("adds a file from an earlier build to the new build", () => {
+  it("uploads only files the store does not have", async () => {
+    const store = memoryStore();
     build({ "a-AAAAAAAA.js": "a1", "keep-KKKKKKKK.js": "k" });
-    merge("1", T0);
+    await sync(store, "1", T0);
+    store.calls.put.length = 0;
 
     build({ "b-BBBBBBBB.js": "b1", "keep-KKKKKKKK.js": "k" });
-    const result = merge("2", T0 + DAY);
+    const result = await sync(store, "2", T0 + DAY);
 
-    expect(result.copied).toBe(1);
-    expect(assets()).toEqual([
+    expect(store.calls.put).toEqual(["b-BBBBBBBB.js"]);
+    expect(result.uploaded).toBe(1);
+    expect(stored(store)).toEqual([
       "a-AAAAAAAA.js",
       "b-BBBBBBBB.js",
       "keep-KKKKKKKK.js",
     ]);
     expect(
-      readFileSync(path.join(dist, "assets", "a-AAAAAAAA.js"), "utf8"),
-    ).toBe("a1");
+      parseIndex(store.index).index.files["keep-KKKKKKKK.js"],
+    ).toMatchObject({ build: "1", lastBuild: "2" });
   });
 
-  it("never overwrites a file the current build has", () => {
-    build({ "a-AAAAAAAA.js": "old" });
-    merge("1", T0);
-
-    build({ "a-AAAAAAAA.js": "current" });
-    const result = merge("2", T0 + DAY);
-
-    expect(result.copied).toBe(0);
-    expect(
-      readFileSync(path.join(dist, "assets", "a-AAAAAAAA.js"), "utf8"),
-    ).toBe("current");
-    expect(
-      readFileSync(path.join(store, "assets", "a-AAAAAAAA.js"), "utf8"),
-    ).toBe("old");
-  });
-
-  it("carries only hashed files from assets, never HTML or other files", () => {
-    build(
-      { "a-AAAAAAAA.js": "a1", "page-HHHHHHHH.html": "<html>" },
-      { "index.html": "<html>", "manifest.webmanifest": "{}" },
-    );
-    writeFileSync(path.join(dist, "assets", "unhashed.js"), "x");
-    merge("1", T0);
-    expect(stored()).toEqual(["a-AAAAAAAA.js"]);
-
-    // A planted index entry for a name that is not a hashed file is ignored,
-    // and so is a file in the store that the index does not list.
-    const index = readIndex(store).index;
-    const seen = new Date(T0).toISOString();
-    writeFileSync(
-      path.join(store, "index.json"),
-      JSON.stringify({
-        ...index,
-        files: {
-          ...index.files,
-          "index.html": {
-            firstSeen: seen,
-            build: "1",
-            lastSeen: seen,
-            lastBuild: "1",
-          },
-        },
-      }),
-    );
-    writeFileSync(path.join(store, "assets", "index.html"), "<html>");
-    writeFileSync(path.join(store, "assets", "stray-SSSSSSSS.js"), "s");
-
-    build({ "b-BBBBBBBB.js": "b1" });
-    merge("2", T0 + DAY);
-
-    expect(assets()).toEqual(["a-AAAAAAAA.js", "b-BBBBBBBB.js"]);
-    expect(stored()).toEqual(["a-AAAAAAAA.js", "b-BBBBBBBB.js"]);
-  });
-
-  it("prunes files that left the last N builds and are older than the age", () => {
-    // One build per 10 days, so age never keeps an earlier build's files.
-    for (let n = 1; n <= 4; n += 1) {
-      build({ [`f${n}-${String(n).repeat(8)}.js`]: `f${n}` });
-      merge(String(n), T0 + n * 10 * DAY, { keepBuilds: 2 });
-    }
-
-    // Files of builds 3 and 4 remain; build 5 will be carried too.
-    expect(stored()).toEqual(["f3-33333333.js", "f4-44444444.js"]);
-    expect(readIndex(store).index.builds.map((b) => b.id)).toEqual(["3", "4"]);
-
-    build({ "f5-55555555.js": "f5" });
-    merge("5", T0 + 50 * DAY, { keepBuilds: 2 });
-    expect(stored()).toEqual(["f4-44444444.js", "f5-55555555.js"]);
-    expect(assets()).toEqual(["f4-44444444.js", "f5-55555555.js"]);
-  });
-
-  it("keeps files newer than the age even when their build is out of count", () => {
+  it("keeps the last 5 builds or 7 days, whichever keeps more", async () => {
+    const store = memoryStore();
     build({ "old-OOOOOOOO.js": "o" });
-    merge("1", T0);
-    build({ "mid-MMMMMMMM.js": "m" });
-    merge("2", T0 + DAY);
-    build({ "new-NNNNNNNN.js": "n" });
-    merge("3", T0 + 2 * DAY, { keepBuilds: 1, keepDays: 7 });
-
-    expect(stored()).toEqual([
-      "mid-MMMMMMMM.js",
-      "new-NNNNNNNN.js",
-      "old-OOOOOOOO.js",
-    ]);
-
-    // Eight days on, the first two files were last shipped more than a week
-    // ago and are out of the last build; the third was last shipped six days
-    // ago.
-    build({ "next-XXXXXXXX.js": "x" });
-    merge("4", T0 + 8 * DAY, { keepBuilds: 1, keepDays: 7 });
-
-    expect(stored()).toEqual(["new-NNNNNNNN.js", "next-XXXXXXXX.js"]);
-    expect(assets()).toEqual(["new-NNNNNNNN.js", "next-XXXXXXXX.js"]);
-  });
-
-  it("keeps a file by the build it was last shipped in, not the first", () => {
-    // `shared` ships in builds 1 to 3 and then goes away.
-    for (const id of ["1", "2", "3"]) {
-      build({ "shared-SSSSSSSS.js": "s" });
-      merge(id, T0 + Number(id) * 30 * DAY, { keepBuilds: 2, keepDays: 1 });
+    await sync(store, "0", T0);
+    // Five more builds within a day: "0" leaves the last 5 but is recent.
+    for (let i = 1; i <= 5; i++) {
+      build({ [`b${i}-BBBBBBB${i}.js`]: String(i) });
+      await sync(store, String(i), T0 + i * 1000);
     }
-    build({ "next-NNNNNNNN.js": "n" });
-    merge("4", T0 + 4 * 30 * DAY, { keepBuilds: 2, keepDays: 1 });
+    expect(stored(store)).toContain("old-OOOOOOOO.js");
 
-    // Build 3 is one of the last two builds, so build 4's HTML cannot 404 on
-    // anything build 3 served.
-    expect(assets()).toEqual(["next-NNNNNNNN.js", "shared-SSSSSSSS.js"]);
+    // Eight days on: only the last 5 builds remain.
+    build({ "new-NNNNNNNN.js": "n" });
+    const result = await sync(store, "6", T0 + 8 * DAY);
+    expect(result.pruned).toBe(2);
+    expect(stored(store)).toEqual([
+      "b2-BBBBBBB2.js",
+      "b3-BBBBBBB3.js",
+      "b4-BBBBBBB4.js",
+      "b5-BBBBBBB5.js",
+      "new-NNNNNNNN.js",
+    ]);
+    expect(indexed(store)).toEqual(stored(store));
+    expect(parseIndex(store.index).index.builds.map((b) => b.id)).toEqual([
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+    ]);
   });
 
-  it("skips the oldest carried files when the file limit would be exceeded", () => {
-    build({ "a-AAAAAAAA.js": "a" });
-    merge("1", T0);
-    build({ "b-BBBBBBBB.js": "b" });
-    merge("2", T0 + DAY);
-    build({ "c-CCCCCCCC.js": "c" }, { "favicon.ico": "i" });
-
-    // The build has 2 files; room for 1 more means only the newest earlier
-    // file (b) is carried.
-    const result = merge("3", T0 + 2 * DAY, { maxFiles: 3 });
-
-    expect(assets()).toEqual(["b-BBBBBBBB.js", "c-CCCCCCCC.js"]);
-    expect(result.skippedForLimits).toBe(1);
-    expect(result.warnings.join(" ")).toMatch(/oldest builds first/);
+  it("keeps old builds for 7 days even past 5 builds", async () => {
+    const store = memoryStore();
+    build({ "old-OOOOOOOO.js": "o" });
+    await sync(store, "0", T0);
+    for (let i = 1; i <= 6; i++) {
+      build({ [`b${i}-BBBBBBB${i}.js`]: String(i) });
+      await sync(store, String(i), T0 + 6 * DAY + i);
+    }
+    expect(stored(store)).toContain("old-OOOOOOOO.js");
   });
 
-  it("skips a carried file larger than the file size limit", () => {
-    build({ "big-BBBBBBBB.js": "x".repeat(100) });
-    merge("1", T0);
-    build({ "a-AAAAAAAA.js": "a" });
-    const result = merge("2", T0 + DAY, { maxFileBytes: 50 });
+  it("leaves a failed upload out of the index so the next run retries it", async () => {
+    const store = memoryStore();
+    build({ "a-AAAAAAAA.js": "a", "b-BBBBBBBB.js": "b" });
+    store.fail.put.add("b-BBBBBBBB.js");
+    const result = await sync(store, "1", T0);
 
-    expect(assets()).toEqual(["a-AAAAAAAA.js"]);
-    expect(result.skippedForLimits).toBe(1);
+    expect(result.warnings).toEqual([
+      "Could not store b-BBBBBBBB.js: upload refused",
+    ]);
+    expect(indexed(store)).toEqual(["a-AAAAAAAA.js"]);
+
+    store.fail.put.clear();
+    store.calls.put.length = 0;
+    await sync(store, "2", T0 + 1000);
+    expect(store.calls.put).toEqual(["b-BBBBBBBB.js"]);
+    expect(indexed(store)).toEqual(["a-AAAAAAAA.js", "b-BBBBBBBB.js"]);
   });
 
-  it("is idempotent when the same build runs twice", () => {
-    build({ "a-AAAAAAAA.js": "a" });
-    merge("1", T0);
-    merge("1", T0 + 1000);
+  it("keeps a file whose delete failed in the index, to prune it again", async () => {
+    const store = memoryStore();
+    build({ "old-OOOOOOOO.js": "o" });
+    await sync(store, "0", T0);
+    build({ "new-NNNNNNNN.js": "n" });
+    store.fail.delete.add("old-OOOOOOOO.js");
+    const first = await sync(store, "1", T0 + 8 * DAY, { keepBuilds: 1 });
+    expect(first.warnings[0]).toMatch(/Could not prune old-OOOOOOOO\.js/);
+    expect(indexed(store)).toContain("old-OOOOOOOO.js");
 
-    expect(readIndex(store).index.builds).toHaveLength(1);
-    expect(existsSync(path.join(store, "assets", "a-AAAAAAAA.js"))).toBe(true);
+    store.fail.delete.clear();
+    await sync(store, "2", T0 + 9 * DAY, { keepBuilds: 1 });
+    expect(stored(store)).toEqual(["new-NNNNNNNN.js"]);
+    expect(indexed(store)).toEqual(["new-NNNNNNNN.js"]);
+  });
+
+  it("treats an unreadable index as an empty store", async () => {
+    const store = memoryStore();
+    store.index = "{ not json";
+    build({ "a-AAAAAAAA.js": "a1" });
+    const result = await sync(store, "1", T0);
+    expect(result.warnings[0]).toMatch(/Ignoring the carried asset index/);
+    expect(stored(store)).toEqual(["a-AAAAAAAA.js"]);
+  });
+
+  it("leaves the store alone when its index cannot be read", async () => {
+    const store = memoryStore();
+    build({ "a-AAAAAAAA.js": "a1" });
+    await sync(store, "1", T0);
+    const before = store.index;
+    store.fail.read = true;
+    build({ "b-BBBBBBBB.js": "b1" });
+
+    await expect(
+      sync(store, "2", T0 + 8 * DAY, { keepBuilds: 1 }),
+    ).rejects.toThrow("network down");
+    expect(store.index).toBe(before);
+    expect(stored(store)).toEqual(["a-AAAAAAAA.js"]);
   });
 });

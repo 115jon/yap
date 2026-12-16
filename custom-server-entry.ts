@@ -7,6 +7,7 @@
 //   /api/channels/:channelId/ws     → MeetingRoom DO  (Channel-scoped presence)
 //   /api/channels/:channelId/voice  → VoiceRoom DO    (Voice Gateway — media)
 //   /.well-known/assetlinks.json    → Android App Links statement
+//   /assets/* the build lacks       → an earlier build's stored copy
 //   Replayable early-data requests → 425 (src/server/early-data.ts)
 //   Page loads on the legacy host   → 301 to the Yap host (src/server/legacy-host.ts)
 //   Everything else                 → TanStack Start handler
@@ -20,6 +21,7 @@ import {
 import { logger } from "./src/lib/logger";
 import { buildHealthzPayload } from "./src/lib/healthz";
 import { handleAssetLinksRequest } from "./src/server/assetlinks";
+import { serveCarriedAsset } from "./src/server/carried-assets";
 import { earlyDataRejection } from "./src/server/early-data";
 import { legacyHostRedirect } from "./src/server/legacy-host";
 import { withRequestOrigin } from "./src/server/media-proxy/origin";
@@ -357,6 +359,13 @@ const worker = {
         audience: "voice",
         roomSlug: channelId,
       });
+    }
+
+    // An earlier build's hashed file: the current build's files never reach
+    // the Worker, so this is one it lacks (src/server/carried-assets.ts).
+    if (url.pathname.startsWith("/assets/")) {
+      const carried = await serveCarriedAsset(request, env.BUCKET);
+      if (carried) return carried;
     }
 
     // ── Everything else → TanStack Start ──────────────────────────────
