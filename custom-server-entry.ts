@@ -147,6 +147,10 @@ function withDocumentSecurityHeaders(
     "Content-Security-Policy",
     buildDocumentContentSecurityPolicy(resolveAuthOrigin(env)),
   );
+  // A page names its build's hashed files, which a later deploy stops
+  // serving, so browsers must ask before reusing it. Routes that set their
+  // own policy (/chat: private, no-store) keep it.
+  if (!headers.has("Cache-Control")) headers.set("Cache-Control", "no-cache");
   if (new URL(request.url).protocol === "https:") {
     headers.set(
       "Strict-Transport-Security",

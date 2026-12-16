@@ -415,6 +415,44 @@ describe("custom server document security headers", () => {
   const env = {} as Parameters<typeof server.fetch>[1];
   const ctx = { waitUntil: vi.fn() } as unknown as ExecutionContext;
 
+  it("makes browsers revalidate a page that sets no cache policy", async () => {
+    const response = await server.fetch(
+      new Request("https://meet.test/"),
+      env,
+      ctx,
+    );
+    expect(response.headers.get("Cache-Control")).toBe("no-cache");
+  });
+
+  it("keeps a page's own cache policy", async () => {
+    tanStackHandler.mockResolvedValueOnce(
+      new Response("<html>chat</html>", {
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "private, no-store",
+        },
+      }),
+    );
+    const response = await server.fetch(
+      new Request("https://meet.test/chat"),
+      env,
+      ctx,
+    );
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+  });
+
+  it("leaves the cache policy of non-HTML responses alone", async () => {
+    tanStackHandler.mockResolvedValueOnce(
+      new Response("{}", { headers: { "Content-Type": "application/json" } }),
+    );
+    const response = await server.fetch(
+      new Request("https://meet.test/manifest.webmanifest"),
+      env,
+      ctx,
+    );
+    expect(response.headers.get("Cache-Control")).toBeNull();
+  });
+
   it("adds compatible security headers to HTML fallback responses", async () => {
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
