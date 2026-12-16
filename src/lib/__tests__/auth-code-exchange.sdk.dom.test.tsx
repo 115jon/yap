@@ -108,7 +108,8 @@ const fetchMock = vi.fn(
       await new Promise<void>((resolve) => {
         releaseExchange = resolve;
       });
-      return Response.json({ sessionToken: "tok_new" });
+      // Kova names the account behind every bearer it hands out.
+      return Response.json({ sessionToken: "tok_new", userId: "user-1" });
     }
     if (url === MINT_URL) return mintAnswer();
     if (url.includes("/api/auth/get-session")) {

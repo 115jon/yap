@@ -129,7 +129,7 @@ describe("stored Kova session token", () => {
   });
 
   it("points slots left beside a record that already exists at its token", async () => {
-    await setStoredKovaAuthSessionToken("tok_record");
+    await setStoredKovaAuthSessionToken("tok_record", "user-1");
     localStorage.setItem(OLD, "tok_old");
     localStorage.setItem(LEGACY_CURRENT, "tok_legacy");
 
@@ -159,7 +159,7 @@ describe("stored Kova session token", () => {
 
   it("prefers a newly stored token to other keys' tokens", async () => {
     localStorage.setItem(OLD, "tok_old");
-    await setStoredKovaAuthSessionToken("tok_new");
+    await setStoredKovaAuthSessionToken("tok_new", "user-1");
     expect(getStoredKovaAuthSessionToken()).toBe("tok_new");
     await clearStoredKovaAuthSessionToken();
     expect(getStoredKovaAuthSessionToken()).toBeNull();
@@ -177,6 +177,7 @@ describe("SDK sessions", () => {
       await persistKovaToken("tok_sdk", {
         kind: "mint",
         signal: signal as AbortSignal,
+        userId: "user-1",
       }),
     ).toBe(true);
 
@@ -188,7 +189,7 @@ describe("SDK sessions", () => {
   });
 
   it("keeps a signed-in token until a sign-out, which records the logout intent", async () => {
-    await setStoredKovaAuthSessionToken("tok");
+    await setStoredKovaAuthSessionToken("tok", "user-1");
 
     expect(getStoredKovaAuthSessionToken()).toBe("tok");
     expect(consumeAuthLogoutIntent()).toBe(false);
@@ -208,6 +209,7 @@ describe("token change announcements", () => {
     await persistKovaToken("tok_sdk", {
       kind: "mint",
       signal: signal as AbortSignal,
+      userId: "user-1",
     });
 
     expect(listener).toHaveBeenCalledWith("tok_sdk");
@@ -219,14 +221,14 @@ describe("token change announcements", () => {
     const listener = vi.fn();
     const unsubscribe = subscribeDesktopTokenChanges(listener);
 
-    await setStoredKovaAuthSessionToken("tok_same");
+    await setStoredKovaAuthSessionToken("tok_same", "user-1");
 
     expect(listener).toHaveBeenCalledWith("tok_same");
     expect(getStoredKovaAuthSessionToken()).toBe("tok_same");
 
     // And again once the record itself holds it.
     listener.mockClear();
-    await setStoredKovaAuthSessionToken("tok_same");
+    await setStoredKovaAuthSessionToken("tok_same", "user-1");
     expect(listener).toHaveBeenCalledWith("tok_same");
     unsubscribe();
   });

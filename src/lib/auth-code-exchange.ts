@@ -259,9 +259,12 @@ export async function persistKovaToken(
     userId: source.userId,
     expiresAt: Number.isFinite(expiry) ? expiry : undefined,
   };
+  // A person signing in (not a renewal from the cookie) starts the sign-in
+  // time again.
+  const how = { signIn: source.kind !== "mint" };
   let accepted;
   try {
-    accepted = await transition(current?.rev ?? 0, next);
+    accepted = await transition(current?.rev ?? 0, next, how);
     // A renewed expiry that landed between the read and the lock keeps the
     // account: take the answer over it, once.
     if (
@@ -270,7 +273,7 @@ export async function persistKovaToken(
       accepted.current &&
       epochOf(accepted.current) === exchangeEpoch
     )
-      accepted = await transition(accepted.current.rev, next);
+      accepted = await transition(accepted.current.rev, next, how);
   } finally {
     accepting = false;
   }

@@ -250,7 +250,7 @@ function InviteFixture({ surface }: { surface: string }) {
   // The token write notifies the root's auth state: not during render.
   const ready = useFixtureSetup(() => {
     if (signedOut) clearStoredKovaAuthSessionToken();
-    else setStoredKovaAuthSessionToken("tok_fixture_invite");
+    else setStoredKovaAuthSessionToken("tok_fixture_invite", "u-me");
   });
   useFetchStub((url) => {
     if (!url.includes("/api/invites/")) return null;

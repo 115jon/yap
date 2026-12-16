@@ -26,12 +26,13 @@ beforeEach(() => {
 it("keeps the recorded expiry when it names the user", async () => {
   const expiresAt = Date.now() + 3_600_000;
   expect(
+    // Only an older build's bearer, taken over at start, is unnamed.
     (
-      await transition(0, {
-        state: "signed-in",
-        token: "tok_live",
-        expiresAt,
-      })
+      await transition(
+        0,
+        { state: "signed-in", token: "tok_live", expiresAt },
+        { legacyAdoption: true },
+      )
     ).ok,
   ).toBe(true);
 

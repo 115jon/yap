@@ -11,7 +11,7 @@ import { getApiBaseUrl, getAuthAssetUrl } from "../platform";
 
 beforeEach(async () => {
   vi.stubEnv("VITE_API_BASE_URL", "https://api.yap.example");
-  await setStoredKovaAuthSessionToken("session-token");
+  await setStoredKovaAuthSessionToken("session-token", "user-1");
 });
 
 afterEach(() => {

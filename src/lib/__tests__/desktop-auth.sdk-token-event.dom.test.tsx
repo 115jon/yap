@@ -53,7 +53,7 @@ function json(body: unknown, status = 200) {
 const fetchMock = vi.fn((input: RequestInfo | URL) => {
   const url = String(input instanceof Request ? input.url : input);
   if (url === `https://auth.test/api/pub/apps/${PK}/session-token`) {
-    return json({ sessionToken: TOKEN });
+    return json({ sessionToken: TOKEN, userId: "user-1" });
   }
   if (url.endsWith("/api/auth/get-session")) return json(null);
   return json(null, 404);

@@ -71,7 +71,7 @@ export function useFixtureSetup(setup: () => (() => void) | void): boolean {
  */
 export function installPlaceholderSession(): () => void {
   if (getStoredKovaAuthSessionToken()) return () => {};
-  setStoredKovaAuthSessionToken("ui-fixture-session");
+  setStoredKovaAuthSessionToken("ui-fixture-session", "u-me");
   return () => clearStoredKovaAuthSessionToken();
 }
 

@@ -72,7 +72,7 @@ export async function loadAuthTab<T = undefined>(
           if (!(await desktop.acceptDesktopSignIn(token, startedAt)))
             return false;
         } else {
-          desktop.setDesktopAuthSession(token);
+          desktop.setDesktopAuthSession(token, userId);
         }
         account?.noteVerifiedAccountSession(token, userId);
         return desktop.getStoredKovaAuthSessionToken() === token;

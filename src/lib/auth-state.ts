@@ -163,9 +163,26 @@ export function subscribeAuthState(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
+/** How a signed-in write came about. */
+export type SignInWrite = {
+  /**
+   * A person signed in (an explicit sign-in, a returned exchange, a password):
+   * the sign-in time starts again even for the same account.
+   */
+  signIn?: boolean;
+  /**
+   * An older build's bearer taken over at start, while no record exists: the
+   * only signed-in write that may not name its user (the slot holds only the
+   * bearer). Nothing of this build is signed in yet, so no view or call can
+   * be holding another account.
+   */
+  legacyAdoption?: boolean;
+};
+
 export async function transition(
   expectedRev: number,
   next: NextState,
+  how: SignInWrite = {},
 ): Promise<TransitionResult> {
   const rejected = (): TransitionResult => ({
     ok: false,
@@ -178,6 +195,10 @@ export async function transition(
       ? next.state === "signed-in"
       : typeof token !== "string" || !token.trim()
   )
+    return rejected();
+  // Every signed-in record names its account, so a view can always tell
+  // whose it is: a write that can't name it is refused.
+  if (next.state === "signed-in" && !next.userId && !how.legacyAdoption)
     return rejected();
   const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
   const waiting = new AbortController();
@@ -200,7 +221,7 @@ export async function transition(
         epoch: kept ? epochOf(current) : expectedRev + 1,
       };
       if (next.state === "signed-in")
-        record.at = (kept && current.at) || Date.now();
+        record.at = (kept && !how.signIn && current.at) || Date.now();
       const value = JSON.stringify(record);
       localStorage.setItem(AUTH_STORAGE_KEY, value);
       const stored = localStorage.getItem(AUTH_STORAGE_KEY);

@@ -79,13 +79,17 @@ export async function waitForDesktopToken(
 
 export async function acceptExplicitSignIn(
   token: string,
-  userId?: string,
+  userId: string,
 ): Promise<boolean> {
   const original = readAuthState();
   if (original?.state === "signing-out" && original.token === token)
     return false;
   return (
-    await transition(original?.rev ?? 0, { state: "signed-in", token, userId })
+    await transition(
+      original?.rev ?? 0,
+      { state: "signed-in", token, userId },
+      { signIn: true },
+    )
   ).ok;
 }
 
@@ -240,9 +244,11 @@ export function initializeDesktopAuth() {
   // The sign-out's write reconciles the slots as it lands.
   if (signedOutByOlderBuild(record)) void signOutAccount(record);
   else if (token)
-    void transition(0, { state: "signed-in", token }).then(
-      reconcileLegacyTokens,
-    );
+    void transition(
+      0,
+      { state: "signed-in", token },
+      { legacyAdoption: true },
+    ).then(reconcileLegacyTokens);
   else reconcileLegacyTokens();
   return () => {
     stop();
