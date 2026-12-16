@@ -1,84 +1,73 @@
 /**
- * The boot watchdog: a tiny inline script in the document head that recovers
- * the page when the client entry never runs.
+ * Deploy recovery: a tiny inline script in the document head that gets a page
+ * going again when a deploy removed the build files it needs.
  *
  * Right after a deploy the HTML a visitor holds can name entry assets the new
- * build no longer serves. The import 404s, no app code runs, and the loading
- * splash stays up forever. Nothing in the app can handle that (a
- * `vite:preloadError` handler is app code too), so this script runs before
- * anything else and watches from outside.
+ * build no longer serves, and a tab left open across a deploy lazy-loads
+ * chunks of its own, older build. Nothing in the app can handle a failed entry
+ * (a handler in the entry is app code too), so this script runs before
+ * anything else and watches from outside. It is the one recovery mechanism:
+ * before the app boots and after.
  *
- * It fires when, before the entry sets `window.__yapBooted` (markBooted):
+ * What counts as a failure:
  *   - a `<script type=module>` or `<link rel=modulepreload>` under /assets/
- *     fails to load (the `error` event does not bubble, so it listens in the
- *     capture phase),
- *   - the entry's dynamic `import()` is rejected (an `unhandledrejection`
- *     whose message mentions an import: the entry is an inline
- *     `import("/assets/...")`, which raises no element error), or
- *   - the page finished loading but the entry never ran: checked 15 s after
- *     the script started, or 5 s after the load event when the page was still
- *     loading at 15 s. A slow network or a throttled background tab keeps
- *     loading, so time alone never reloads a page that is still making
- *     progress; the two error paths above recover real failures at once.
+ *     that fails to load (the `error` event does not bubble, so it listens in
+ *     the capture phase);
+ *   - Vite's `vite:preloadError`: a lazy chunk (or one it needs) failed;
+ *   - before boot, the entry's dynamic `import()` rejecting (an
+ *     `unhandledrejection` whose message mentions an import: the entry is an
+ *     inline `import("/assets/...")`, which raises no element error);
+ *   - before boot, the page finished loading but the entry never ran: checked
+ *     15 s after the script started, or 5 s after the load event when the page
+ *     was still loading at 15 s. A slow network keeps loading, so time alone
+ *     never reloads a page that is still making progress;
+ *   - a `<link rel=stylesheet>` under /assets/ that fails to load.
  *
- * Then, once per build and tab session (the sessionStorage key carries the
- * build id), it reloads to fetch fresh HTML. If it already did, or storage is
- * blocked, a reload could loop, so it shows an alert with a Reload button
- * instead. The entry hides that alert again if it does boot late.
+ * What it does:
+ *   - Scripts recover only by reloading the page. A failed module fetch stays
+ *     failed for the page's lifetime, and importing it again under another URL
+ *     would start a second copy of the app, so nothing is ever re-imported.
+ *     Reloads follow a budget of 3 minutes from the first failure, waiting 1,
+ *     2, 4 and 8 s, then 15 s between tries; each try is a fresh request that
+ *     can reach the new build. Meanwhile the page is covered with "Yap was just
+ *     updated, loading…". When the budget is spent it says Yap could not load
+ *     and offers a Reload button, which starts a new budget.
+ *   - During a voice call it never reloads by itself: when the voice code has
+ *     set `window.__yapCallHold` (lib/call-reload) and a call is up, that
+ *     takes the failure and asks the user instead.
+ *   - A stylesheet is loaded again in place, under `?retry=n`, on the same
+ *     schedule. It never reloads the page. Vite's report for the same
+ *     stylesheet is cancelled so the chunk that wanted it still runs.
+ *   - The budget lives in sessionStorage. Without it (blocked, or it throws)
+ *     nothing reloads: a running app is left alone, and a page that never
+ *     booted shows the message with its Reload button.
  *
- * The script below is the minified form of this readable source. Keep the two
- * in step; the tests run the minified one.
+ * markBooted ends the budget once the app has run for 30 s without another
+ * failure; a budget older than 10 minutes is ignored.
  *
- *   (function () {
- *     var key = "yap-boot-reload:" + BUILD_ID;
- *     var done;
- *     function fail() {
- *       if (done || window.__yapBooted) return;
- *       done = 1;
- *       try {
- *         if (sessionStorage[key]) throw 0; // already reloaded once
- *         sessionStorage[key] = 1;
- *         location.reload();
- *       } catch (e) {
- *         // Reloaded already, or storage is blocked: ask instead of looping.
- *         // (The alert is in the document, hidden; see __root.tsx.)
- *         document.getElementById("yap-boot").hidden = false;
- *       }
- *     }
- *     function onEvent(e) {
- *       var t = e.target;
- *       var url = t && (t.src || t.href);
- *       if (
- *         // A failed module script or modulepreload under /assets/ ("module"
- *         // is in both the script type and the link rel).
- *         (url && /\/assets\//.test(url) && /module/.test(t.type + t.rel)) ||
- *         // The entry's own import() rejecting.
- *         /import/i.test((e.reason || 0).message)
- *       )
- *         fail();
- *     }
- *     addEventListener("error", onEvent, true); // capture: errors don't bubble
- *     addEventListener("unhandledrejection", onEvent);
- *     setTimeout(function () {
- *       // Still loading (slow network, background tab): wait for load.
- *       document.readyState == "complete"
- *         ? fail()
- *         : addEventListener("load", function () { setTimeout(fail, 5000); });
- *     }, 15000);
- *   })();
+ * The tests run the script text itself (`location` and `sessionStorage` are
+ * swapped for stand-ins there). Keep it ES5 and small: it is in every page.
  */
 
 declare global {
   interface Window {
-    /** Set by the client entry once it has run; the watchdog checks it. */
+    /** Set by the client entry once it has run; the script checks it. */
     __yapBooted?: 1;
+    /**
+     * Set by the voice code (lib/call-reload). Called with a reload function
+     * when a script failed; returns true when a call is up and it took over.
+     */
+    __yapCallHold?: (reload: () => void) => boolean;
   }
 }
 
+/** sessionStorage key of the reload budget: `{ f: first, n: tries, l: last }`. */
+export const RECOVERY_KEY = "yap:asset-recovery";
+
 /**
- * The alert the watchdog reveals. The root document renders it hidden (so the
- * script stays small), with an inline `onclick` because nothing of the app is
- * running when it shows.
+ * The overlay the script reveals. The root document renders it hidden, with
+ * the message in the first child and the Reload button last; the script fills
+ * in the text and wires the button.
  */
 export const BOOT_ALERT_ID = "yap-boot";
 export const BOOT_ALERT_STYLE = {
@@ -91,32 +80,61 @@ export const BOOT_ALERT_STYLE = {
   textAlign: "center",
 } as const;
 export const BOOT_ALERT_HTML =
-  'Yap could not load.<button onclick="location.reload()" style="display:block;margin:1em auto 0;padding:.5em 1em;border:1px solid;font:inherit;color:inherit;background:none">Reload</button>';
+  '<p></p><button type="button" hidden style="display:block;margin:1em auto 0;padding:.5em 1em;border:1px solid;font:inherit;color:inherit;background:none">Reload</button>';
 
-/**
- * The inline script for one build. `buildId` names the build in the
- * sessionStorage key, so each deploy earns its own single reload.
- */
-export function bootWatchdogScript(buildId: string): string {
-  const id = buildId.replace(/[^\w.-]/g, "") || "dev";
-  return (
-    `!function(){var k="yap-boot-reload:${id}",d,f=function(){` +
-    `if(d||window.__yapBooted)return;d=1;` +
-    `try{if(sessionStorage[k])throw 0;sessionStorage[k]=1;location.reload()}` +
-    `catch(e){(document.getElementById("${BOOT_ALERT_ID}")||0).hidden=0}},` +
-    `h=function(e){var t=e.target,u=t&&(t.src||t.href);` +
-    `(u&&/\\/assets\\//.test(u)&&/module/.test(t.type+t.rel)||/import/i.test((e.reason||0).message))&&f()};` +
-    `addEventListener("error",h,!0);addEventListener("unhandledrejection",h);` +
-    `setTimeout(function(){document.readyState=="complete"?f():addEventListener("load",function(){setTimeout(f,5e3)})},15e3)}()`
-  );
+const SCRIPT =
+  `!function(){var K="${RECOVERY_KEY}",W=window,D=document,timer=0,` +
+  // 1, 2, 4 and 8 s, then every 15 s.
+  `wait=function(n){return n<4?1e3<<n:15e3},` +
+  `show=function(text,end){var b=D.getElementById("${BOOT_ALERT_ID}");` +
+  `if(!b)return D.readyState=="loading"&&addEventListener("DOMContentLoaded",function(){show(text,end)});` +
+  `b.firstChild.textContent=text;b.lastChild.hidden=!end;b.setAttribute("role",end?"alert":"status");b.hidden=!1;` +
+  `b.lastChild.onclick=function(){try{sessionStorage.removeItem(K)}catch(e){}location.reload()}},` +
+  // A script failed: hand it to a call, or reload within the budget.
+  `fail=function(){if(timer)return 1;var h=W.__yapCallHold,pre=!W.__yapBooted,now=Date.now(),v;` +
+  `if(h&&h(function(){location.reload()}))return 2;` +
+  `try{v=JSON.parse(sessionStorage.getItem(K))||0;if(!v.f||now-v.f>6e5)v={f:now,n:0};` +
+  `if(now-v.f>=18e4)throw 0;sessionStorage.setItem(K,JSON.stringify({f:v.f,n:v.n+1,l:now}))}` +
+  `catch(e){(v||pre)&&show("Yap could not load.",1);return 0}` +
+  `show("Yap was just updated, loading\\u2026");` +
+  `timer=setTimeout(function(){timer=0;pre&&W.__yapBooted||location.reload()},wait(v.n));return 1},` +
+  // A stylesheet failed: load it again in place.
+  `css=function(t){var r=t._yr||{f:Date.now(),n:0};Date.now()-r.f<18e4&&setTimeout(function(){` +
+  `var c=t.cloneNode();c._yr={f:r.f,n:++r.n};c.href=t.href.split("?")[0]+"?retry="+r.n;t.replaceWith(c)},wait(r.n))};` +
+  `addEventListener("error",function(e){var t=e.target,u=t&&(t.src||t.href);` +
+  `u&&/\\/assets\\//.test(u)&&(t.rel=="stylesheet"?css(t):/module/.test(t.type+t.rel)&&fail())},!0);` +
+  `addEventListener("unhandledrejection",function(e){W.__yapBooted||/import/i.test((e.reason||0).message)&&fail()});` +
+  `addEventListener("vite:preloadError",function(e){(/ CSS /.test((e.payload||0).message)||fail()==1)&&e.preventDefault()});` +
+  `setTimeout(function(){var b=function(){W.__yapBooted||fail()};` +
+  `D.readyState=="complete"?b():addEventListener("load",function(){setTimeout(b,5e3)})},15e3)}()`;
+
+/** The inline script. The same text for every build and page. */
+export function bootWatchdogScript(): string {
+  return SCRIPT;
 }
 
+/** How long the app must run without a failure to end the retry budget. */
+const HEALTHY_MS = 30_000;
+
 /**
- * Tells the watchdog the entry ran: call it as soon as the client has what it
- * needs to hydrate. Also hides the alert if it already showed.
+ * Tells the script the entry ran: call it as soon as the client has what it
+ * needs to hydrate. Hides the overlay if it showed, and ends the retry budget
+ * once the page has stayed up for a while.
  */
 export function markBooted(): void {
   window.__yapBooted = 1;
   const alert = document.getElementById(BOOT_ALERT_ID);
   if (alert) alert.hidden = true;
+  setTimeout(() => {
+    try {
+      const state = JSON.parse(
+        window.sessionStorage.getItem(RECOVERY_KEY) ?? "null",
+      ) as { l?: number } | null;
+      if (state && !(Date.now() - (state.l ?? 0) < HEALTHY_MS)) {
+        window.sessionStorage.removeItem(RECOVERY_KEY);
+      }
+    } catch {
+      // No storage: there is no budget to end.
+    }
+  }, HEALTHY_MS);
 }

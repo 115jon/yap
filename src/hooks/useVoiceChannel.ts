@@ -132,6 +132,7 @@ import {
 } from "@/lib/sounds";
 import type { VoiceState, VoiceStateDelta } from "@/lib/types";
 import { useMediaDevices } from "@/lib/useMediaDevices";
+import { holdReloadDuringCall } from "@/lib/call-reload";
 import { useChatActions, useChatStore } from "@/stores/chat-store";
 import { useVoiceSettingsStore } from "@/stores/useVoiceSettingsStore";
 import { useUser } from "@kova/react";
@@ -799,6 +800,9 @@ export function useVoiceChannel({
         },
       }),
   );
+  // While this session is in a call, a deploy recovery reload waits for the
+  // user (lib/call-reload) instead of dropping the call.
+  useEffect(() => holdReloadDuringCall(voiceSession), [voiceSession]);
   const standbySilenceRef = useRef<SilentAudioTrack | null>(null);
   const releaseStandbySilence = useCallback((nextTrack?: MediaStreamTrack) => {
     const silence = standbySilenceRef.current;

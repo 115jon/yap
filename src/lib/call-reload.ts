@@ -1,0 +1,116 @@
+/**
+ * Keeps the deploy recovery reload (lib/boot-watchdog) from dropping a voice
+ * call.
+ *
+ * When a deploy removed a chunk the page needs, the recovery script reloads
+ * the page. During a call that would cut the call, so while one is up the
+ * script hands the failure to `window.__yapCallHold` instead, and this module
+ * asks: "Reload now" (the call drops) or "Reload after the call". Either way
+ * the page reloads as soon as the last call has ended, since the page is still
+ * missing what failed.
+ *
+ * Plain DOM, like the script: the React tree may be what failed to load.
+ */
+
+/** What this needs of a voice session (packages/voice VoiceSession). */
+export interface CallPhaseSource {
+  readonly phase: string;
+  subscribe(listener: (phase: string) => void): () => void;
+}
+
+export const CALL_RELOAD_NOTICE_ID = "yap-update-notice";
+
+/**
+ * A call is up from the first connect until its leave has been sent, so a
+ * reload never cuts the leave short. A standby session is not a call.
+ */
+function isCallPhase(phase: string): boolean {
+  return (
+    phase === "connecting" ||
+    phase === "joined" ||
+    phase === "reconnecting" ||
+    phase === "leaving"
+  );
+}
+
+const tracked = new WeakSet<CallPhaseSource>();
+const live = new Set<CallPhaseSource>();
+let heldReload: (() => void) | null = null;
+
+/**
+ * Follows `session` for the rest of its life (sessions outlive the component
+ * that made them while a leave is sent). Calling it again for the same
+ * session does nothing.
+ */
+export function holdReloadDuringCall(session: CallPhaseSource): void {
+  if (tracked.has(session)) return;
+  tracked.add(session);
+  window.__yapCallHold ??= hold;
+  const sync = (phase: string) => {
+    if (isCallPhase(phase)) {
+      live.add(session);
+      return;
+    }
+    live.delete(session);
+    if (live.size === 0 && heldReload) {
+      const reload = heldReload;
+      heldReload = null;
+      reload();
+    }
+  };
+  sync(session.phase);
+  session.subscribe(sync);
+}
+
+function hold(reload: () => void): boolean {
+  if (live.size === 0) return false;
+  if (!heldReload) showNotice();
+  heldReload = reload;
+  return true;
+}
+
+const BUTTON_STYLE =
+  "font:inherit;padding:6px 12px;border-radius:8px;border:1px solid var(--color-line-strong,#555);background:none;color:inherit;cursor:pointer";
+
+function showNotice(): void {
+  document.getElementById(CALL_RELOAD_NOTICE_ID)?.remove();
+  const box = document.createElement("div");
+  box.id = CALL_RELOAD_NOTICE_ID;
+  box.setAttribute("role", "alert");
+  box.setAttribute(
+    "style",
+    "position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:2147483647;" +
+      "width:max-content;max-width:calc(100vw - 32px);box-sizing:border-box;padding:12px 14px;border-radius:12px;" +
+      "background:var(--color-ply-2,#1c1c1c);color:var(--color-ink-1,#eee);" +
+      "border:1px solid var(--color-line,#333);box-shadow:0 8px 24px rgb(0 0 0/.35);" +
+      "font:14px/1.4 system-ui,sans-serif",
+  );
+  const text = document.createElement("p");
+  text.style.margin = "0";
+  text.textContent =
+    "Yap was just updated. Reload to finish loading it; reloading now drops your call.";
+  const row = document.createElement("div");
+  row.setAttribute("style", "display:flex;gap:8px;margin-top:10px");
+  const now = document.createElement("button");
+  now.type = "button";
+  now.textContent = "Reload now";
+  now.setAttribute("style", BUTTON_STYLE);
+  now.onclick = () => {
+    const reload = heldReload;
+    heldReload = null;
+    reload?.();
+  };
+  const later = document.createElement("button");
+  later.type = "button";
+  later.textContent = "Reload after the call";
+  later.setAttribute("style", BUTTON_STYLE);
+  later.onclick = () => {
+    text.textContent = "Yap will reload when your call ends.";
+    row.remove();
+  };
+  row.appendChild(now);
+  row.appendChild(later);
+  box.appendChild(text);
+  box.appendChild(row);
+  document.body.appendChild(box);
+}
