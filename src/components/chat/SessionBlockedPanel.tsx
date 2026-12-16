@@ -23,9 +23,9 @@ export default function SessionBlockedPanel({
   const reloadButton = (
     <Button
       // Remounted as Reload, so focus moves to it from the chat that went
-      // away.
+      // away when it is the only way on.
       key="reload"
-      autoFocus
+      autoFocus={reloadable}
       variant={reloadable ? "secondary" : "default"}
       onClick={() => window.location.reload()}
     >
@@ -66,7 +66,10 @@ export default function SessionBlockedPanel({
         ) : (
           <>
             <Button
-              key="retry"
+              // Remounted once the check fails, so focus moves to the way
+              // on that keeps the page.
+              key={checkFailed ? "retry-failed" : "retry"}
+              autoFocus={checkFailed}
               variant="secondary"
               onClick={() => void check()}
             >

@@ -359,8 +359,10 @@ it("offers Reload when the server can't say who the new generation is, and Retry
 
   writeFromAnotherTab({ state: "signed-in", token: "tok_c" });
 
-  const reload = await screen.findByRole("button", { name: "Reload" });
-  expect(document.activeElement).toBe(reload);
+  await screen.findByRole("button", { name: "Reload" });
+  expect(document.activeElement).toBe(
+    screen.getByRole("button", { name: "Retry" }),
+  );
   expect(screen.getByText("Yap couldn't check your session")).toBeVisible();
   expectFirstAccountChatGone();
 
