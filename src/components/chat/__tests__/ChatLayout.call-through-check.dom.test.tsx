@@ -5,12 +5,37 @@
  * (ChatLayout, ChatPageClient, CallVoiceManager) and the real auth record.
  * Only the voice session is faked, at useVoiceChannel: it counts the room
  * connections it opens, and on unmount it leaves the room and stops its
- * tracks, as the real hook's teardown does.
+ * tracks, as the real hook's teardown does. The chat socket is the real
+ * store's, over a fake WebSocket, bound as the chat's gateway binds it.
  */
 
 import { act, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+
+vi.mock("@/lib/voice/socket-ticket-client", () => ({
+  fetchSocketProtocols: async () => [],
+  SocketTicketError: class extends Error {},
+}));
+
+class ChatSocket {
+  static instances: ChatSocket[] = [];
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSED = 3;
+  readyState = ChatSocket.CONNECTING;
+  onclose: ((event: CloseEvent) => void) | null = null;
+  onerror: ((event: Event) => void) | null = null;
+  onmessage: ((event: MessageEvent) => void) | null = null;
+  onopen: ((event: Event) => void) | null = null;
+  constructor(readonly url: string) {
+    ChatSocket.instances.push(this);
+  }
+  send() {}
+  close() {
+    this.readyState = ChatSocket.CLOSED;
+  }
+}
 
 const voice = vi.hoisted(() => ({
   connections: [] as { left: boolean; tracks: { stopped: boolean }[] }[],
@@ -99,6 +124,8 @@ beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   vi.stubGlobal("fetch", vi.fn(unansweredGrants));
+  ChatSocket.instances = [];
+  vi.stubGlobal("WebSocket", ChatSocket);
 });
 
 /**
@@ -111,7 +138,11 @@ function unansweredGrants(input: RequestInfo | URL): Promise<Response> {
   return Promise.resolve(Response.json(null, { status: 404 }));
 }
 
+let endChat: (() => void) | undefined;
+
 afterEach(() => {
+  endChat?.();
+  endChat = undefined;
   vi.unstubAllGlobals();
 });
 
@@ -159,11 +190,22 @@ async function firstAccountInACall() {
   const { ChatLayout } = await import("../ChatLayout");
   render(<ChatLayout userId="user-a" />);
   await waitFor(() => expect(voice.connections).toHaveLength(1));
-  return { desktop, call: voice.connections[0]! };
+  // The chat socket, bound to this account as the chat's gateway binds it.
+  const { gateway: chat } = (
+    await import("@/stores/chat-store")
+  ).useChatStore.getState();
+  act(() => chat.initGateway("user-a"));
+  endChat = chat.disconnectGateway;
+  await waitFor(() => expect(ChatSocket.instances).toHaveLength(1));
+  return {
+    desktop,
+    call: voice.connections[0]!,
+    socket: ChatSocket.instances[0]!,
+  };
 }
 
 it("keeps a call and its chat socket through a new bearer that names the same account", async () => {
-  const { call } = await firstAccountInACall();
+  const { call, socket } = await firstAccountInACall();
   const state = await import("@/lib/auth-state");
 
   await act(async () => {
@@ -182,22 +224,20 @@ it("keeps a call and its chat socket through a new bearer that names the same ac
   expect(call.left).toBe(false);
   expect(call.tracks.every((track) => !track.stopped)).toBe(true);
   expect(gateway).toEqual({ mounts: 1, unmounts: 0 });
+  expect(socket.readyState).not.toBe(ChatSocket.CLOSED);
+  expect(ChatSocket.instances).toEqual([socket]);
 });
 
 it("ends the call and the chat socket at once while a new account generation isn't named, and starts the chat again for the same account", async () => {
-  const { call } = await firstAccountInACall();
-  const { useChatStore } = await import("@/stores/chat-store");
-  const disconnect = vi.spyOn(
-    useChatStore.getState().gateway,
-    "disconnectGateway",
-  );
+  const { call, socket } = await firstAccountInACall();
 
   writeFromAnotherTab({ state: "signed-in", token: "tok_c" });
+  // The chat socket goes as the record changes, not after an unmount's grace.
+  expect(socket.readyState).toBe(ChatSocket.CLOSED);
 
   expect(await screen.findByText("Checking your session…")).toBeInTheDocument();
   expect(call.left).toBe(true);
   expect(call.tracks.every((track) => track.stopped)).toBe(true);
-  expect(disconnect).toHaveBeenCalled();
   expect(gateway.unmounts).toBe(1);
 
   writeFromAnotherTab(
@@ -232,22 +272,17 @@ it("keeps the call ended when the check finds another account", async () => {
 });
 
 it("leaves the call and stops its tracks at once when another account signs in", async () => {
-  const { desktop, call } = await firstAccountInACall();
-  const { useChatStore } = await import("@/stores/chat-store");
-  const disconnect = vi.spyOn(
-    useChatStore.getState().gateway,
-    "disconnectGateway",
-  );
+  const { desktop, call, socket } = await firstAccountInACall();
 
   await act(async () => {
     expect(await desktop.acceptExplicitSignIn("tok_b", "user-b")).toBe(true);
   });
+  // Its chat socket goes now, not after an unmount's grace.
+  expect(socket.readyState).toBe(ChatSocket.CLOSED);
 
   expect(
     await screen.findByText("Signed in as someone else"),
   ).toBeInTheDocument();
   expect(call.left).toBe(true);
   expect(call.tracks.every((track) => track.stopped)).toBe(true);
-  // Its chat socket goes now, not after an unmount's grace.
-  expect(disconnect).toHaveBeenCalled();
 });
