@@ -40,7 +40,12 @@ import {
 } from "@/lib/desktop-auth";
 
 /** What the SDK's mint and code exchange answer with. */
-let answer: Record<string, string> = {};
+type KovaSessionAnswer = {
+  sessionToken?: string;
+  userId?: string;
+  expiresAt?: string;
+};
+let answer: KovaSessionAnswer = {};
 
 const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
   const url = String(input instanceof Request ? input.url : input);
