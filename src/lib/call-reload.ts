@@ -102,9 +102,23 @@ function hold(reload: () => void): boolean {
 /** Where focus was when the notice came up; it goes back there after a choice. */
 let returnFocus: HTMLElement | null = null;
 
-/** Fields that take typed text; a checkbox or a button does not. */
+/** Fields that take typed text: every input but these, and textareas. */
 const TEXT_FIELD =
-  "textarea, input:not([type]), input[type=text], input[type=search], input[type=email], input[type=url], input[type=tel], input[type=password], input[type=number]";
+  "textarea, input" +
+  [
+    "checkbox",
+    "radio",
+    "button",
+    "submit",
+    "reset",
+    "file",
+    "range",
+    "color",
+    "image",
+    "hidden",
+  ]
+    .map((type) => `:not([type=${type}])`)
+    .join("");
 
 function isTyping(element: Element | null): boolean {
   return (

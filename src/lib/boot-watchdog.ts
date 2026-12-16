@@ -44,8 +44,12 @@
  *     waited (auto-join) is never cut; the overlay then gives way to the
  *     call's notice.
  *   - A stylesheet is loaded again in place, under `?retry=n`, on the same
- *     schedule. It never reloads the page. Vite's report for the same
- *     stylesheet is cancelled so the chunk that wanted it still runs.
+ *     schedule. It never reloads the page.
+ *   - Vite's report is always cancelled, for a stylesheet (so the chunk that
+ *     wanted it still runs) and for a script (so the import resolves to
+ *     nothing instead of rejecting, and the router's own lazy loader never
+ *     reloads the page by itself). lib/load-chunk turns that empty module into
+ *     an error for callers of `import()`.
  *   - The budget lives in sessionStorage. Without it (blocked, or a read or
  *     write throws) nothing reloads: a running app is left alone, and a page
  *     that never booted shows the message with its Reload button. A budget
@@ -123,8 +127,9 @@ const SCRIPT =
   `w=function(n){return n<4?1e3<<n:15e3},` +
   // While the overlay is a modal dialog the page under it is inert, so Tab
   // stays in the dialog. L lists what it made inert, and only that is made
-  // usable again. Body children added after that are not inert.
-  `L=[],I=function(b,v){var c=D.body.children,i=c.length,e;if(v)for(;i--;)(e=c[i])!=b&&!e.inert&&L.push(e)&&(e.inert=!0);else for(;e=L.pop();)e.inert=!1},` +
+  // usable again. Body children added after that are not inert. Hiding never
+  // reads the body, which may not exist yet.
+  `L=[],I=function(b,v){var c,i,e;if(v)for(c=D.body.children,i=c.length;i--;)(e=c[i])!=b&&!e.inert&&L.push(e)&&(e.inert=!0);else for(;e=L.pop();)e.inert=!1},` +
   `S=function(text,end){var b=D.getElementById("${BOOT_ALERT_ID}");` +
   `if(!b)return D.readyState=="loading"&&A("DOMContentLoaded",function(){W.__yapBooted||S(text,end)});` +
   `b.firstChild.textContent=text;b.lastChild.hidden=!end;b.setAttribute("role",end?"alertdialog":"status");` +
@@ -145,7 +150,7 @@ const SCRIPT =
   `try{s=sessionStorage;v=s.getItem(K);try{v=JSON.parse(v)}catch(e){v=0}if(!v||!v.f||N-v.f>6e5)v={f:N,n:0};` +
   `if(N-v.f>=18e4)return S(M,1),0;` +
   `s.setItem(K,JSON.stringify({f:v.f,n:v.n+1,l:N}))}catch(e){return pre&&S(M,1),0}` +
-  `S("Yap was just updated, loading…");` +
+  `S("Yap was just updated, loading\\u2026");` +
   // Offline, a reload would only fail: wait for the connection first.
   `var go=function(){if(pre&&W.__yapBooted)return T=0;` +
   `if(navigator.onLine===!1)return A("online",go,{once:!0});` +
@@ -155,7 +160,7 @@ const SCRIPT =
   `var c=t.cloneNode();c._yr={f:r.f,n:++r.n};c.href=t.href.split("?")[0]+"?retry="+r.n;t.replaceWith(c)},w(r.n))};` +
   `(W.__yapRecover=F).h=hide;A("error",function(e){var t=e.target,u=t&&(t.src||t.href);` +
   `u&&/\\/assets\\//.test(u)&&(t.rel=="stylesheet"?css(t):/module/.test(t.type+t.rel)&&F())},!0);` +
-  `A("unhandledrejection",function(e){W.__yapBooted||/import/i.test(e.reason)&&F()});` +
+  `A("unhandledrejection",function(e){W.__yapBooted||/import/i.test((e.reason||0).message)&&F()});` +
   // Vite's report is always cancelled, so the import resolves empty instead of
   // rejecting with a missing module: the router's own lazy loader would then
   // reload the page by itself, outside the budget and through a call. A

@@ -126,7 +126,10 @@ describe("deploy recovery script", () => {
   it("stays under its size budget", () => {
     const bytes = new TextEncoder().encode(bootWatchdogScript());
     expect(bytes.length).toBeLessThan(2_300);
-    expect(gzipSync(bytes).length).toBeLessThan(1_150);
+    // 1200, not 1150, since the script started cancelling every preload
+    // report and guarding its own edge cases: the room is for that, not for
+    // minifying it by hand any further.
+    expect(gzipSync(bytes).length).toBeLessThan(1_200);
   });
 
   it("reloads after a second when an entry asset fails to load", () => {
@@ -696,6 +699,14 @@ describe("in a voice call", () => {
 
   it.each([
     ["a text field", () => document.createElement("textarea")],
+    [
+      "a date field",
+      () => {
+        const date = document.createElement("input");
+        date.type = "date";
+        return date;
+      },
+    ],
     [
       "an editable element",
       () => {
