@@ -335,6 +335,86 @@ describe("deploy recovery script", () => {
   });
 });
 
+describe("budget storage", () => {
+  it("starts a new budget when the stored one cannot be parsed", () => {
+    window.sessionStorage.setItem(RECOVERY_KEY, "{not json");
+    start();
+    window.__yapBooted = 1;
+    expect(preloadError().defaultPrevented).toBe(true);
+    vi.advanceTimersByTime(1_000);
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(budget()).toMatchObject({ n: 1 });
+  });
+
+  it("leaves a running app alone when the budget cannot be written", () => {
+    const full = {
+      getItem: () => null,
+      setItem: () => {
+        throw new DOMException("full", "QuotaExceededError");
+      },
+      removeItem: () => {},
+    } as unknown as Storage;
+    start(full);
+    window.__yapBooted = 1;
+    expect(preloadError().defaultPrevented).toBe(false);
+    vi.advanceTimersByTime(180_000);
+    expect(reload).not.toHaveBeenCalled();
+    expect(alertEl().hidden).toBe(true);
+  });
+
+  it("offers Reload before boot when the budget cannot be written", () => {
+    const full = {
+      getItem: () => null,
+      setItem: () => {
+        throw new DOMException("full", "QuotaExceededError");
+      },
+    } as unknown as Storage;
+    start(full);
+    assetFails("script");
+    expect(alertEl().hidden).toBe(false);
+    expect(alertEl().textContent).toContain("Yap could not load.");
+    expect(reload).not.toHaveBeenCalled();
+  });
+});
+
+describe("a message before the overlay exists", () => {
+  let state: DocumentReadyState = "loading";
+  beforeEach(() => {
+    state = "loading";
+    Object.defineProperty(document, "readyState", {
+      configurable: true,
+      get: () => state,
+    });
+  });
+  afterEach(() => {
+    delete (document as { readyState?: DocumentReadyState }).readyState;
+  });
+
+  it("is dropped when the app booted before the overlay was parsed", () => {
+    document.body.innerHTML = "";
+    start();
+    assetFails("script");
+    document.body.innerHTML = `<div id="${BOOT_ALERT_ID}" hidden>${BOOT_ALERT_HTML}</div>`;
+    window.__yapBooted = 1;
+    state = "interactive";
+    document.dispatchEvent(new Event("DOMContentLoaded"));
+    window.dispatchEvent(new Event("DOMContentLoaded"));
+    expect(alertEl().hidden).toBe(true);
+    vi.advanceTimersByTime(1_000);
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it("shows once the overlay is parsed when the app has not booted", () => {
+    document.body.innerHTML = "";
+    start();
+    assetFails("script");
+    document.body.innerHTML = `<div id="${BOOT_ALERT_ID}" hidden>${BOOT_ALERT_HTML}</div>`;
+    state = "interactive";
+    window.dispatchEvent(new Event("DOMContentLoaded"));
+    expect(alertEl().hidden).toBe(false);
+  });
+});
+
 describe("the overlay", () => {
   it("sits above everything, a status while loading", () => {
     expect(BOOT_ALERT_STYLE.zIndex).toBe(2147483647);

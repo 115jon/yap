@@ -46,9 +46,12 @@
  *   - A stylesheet is loaded again in place, under `?retry=n`, on the same
  *     schedule. It never reloads the page. Vite's report for the same
  *     stylesheet is cancelled so the chunk that wanted it still runs.
- *   - The budget lives in sessionStorage. Without it (blocked, or it throws)
- *     nothing reloads: a running app is left alone, and a page that never
- *     booted shows the message with its Reload button.
+ *   - The budget lives in sessionStorage. Without it (blocked, or a read or
+ *     write throws) nothing reloads: a running app is left alone, and a page
+ *     that never booted shows the message with its Reload button. A budget
+ *     that cannot be parsed starts a new one.
+ *   - A message held back until the overlay exists is dropped if the app has
+ *     booted by then.
  *
  * markBooted ends the budget once the app has run for 30 s without another
  * failure; a budget older than 10 minutes is ignored.
@@ -104,7 +107,7 @@ const SCRIPT =
   // 1, 2, 4 and 8 s, then every 15 s.
   `wait=function(n){return n<4?1e3<<n:15e3},` +
   `show=function(text,end){var b=D.getElementById("${BOOT_ALERT_ID}");` +
-  `if(!b)return D.readyState=="loading"&&addEventListener("DOMContentLoaded",function(){show(text,end)});` +
+  `if(!b)return D.readyState=="loading"&&addEventListener("DOMContentLoaded",function(){W.__yapBooted||show(text,end)});` +
   `b.firstChild.textContent=text;b.lastChild.hidden=!end;b.setAttribute("role",end?"alertdialog":"status");` +
   `end?b.setAttribute("aria-modal","true"):b.removeAttribute("aria-modal");b.hidden=!1;` +
   `b.lastChild.onclick=function(){try{sessionStorage.removeItem(K)}catch(e){}R()};end&&b.lastChild.focus()},` +
@@ -112,11 +115,14 @@ const SCRIPT =
   // A call is up: it takes the reload and asks first.
   `held=function(){var h=W.__yapCallHold;if(h&&h(R))return hide(),1},` +
   // A script failed: hand it to a call, or reload within the budget.
-  `fail=function(){if(timer)return 1;var pre=!W.__yapBooted,now=Date.now(),v;` +
+  `fail=function(){if(timer)return 1;var pre=!W.__yapBooted,now=Date.now(),M="Yap could not load.",s,v;` +
   `if(held())return 2;` +
-  `try{v=JSON.parse(sessionStorage.getItem(K))||0;if(!v.f||now-v.f>6e5)v={f:now,n:0};` +
-  `if(now-v.f>=18e4)throw 0;sessionStorage.setItem(K,JSON.stringify({f:v.f,n:v.n+1,l:now}))}` +
-  `catch(e){(v||pre)&&show("Yap could not load.",1);return 0}` +
+  // No storage, or it cannot be written: a running app is left alone.
+  `try{s=sessionStorage;v=s.getItem(K)}catch(e){return pre&&show(M,1),0}` +
+  // An unreadable budget starts a new one.
+  `try{v=JSON.parse(v)}catch(e){v=0}if(!v||!v.f||now-v.f>6e5)v={f:now,n:0};` +
+  `if(now-v.f>=18e4)return show(M,1),0;` +
+  `try{s.setItem(K,JSON.stringify({f:v.f,n:v.n+1,l:now}))}catch(e){return pre&&show(M,1),0}` +
   `show("Yap was just updated, loading\\u2026");` +
   // Offline, a reload would only fail: wait for the connection first.
   `var go=function(){if(pre&&W.__yapBooted)return timer=0;` +
