@@ -380,6 +380,20 @@ impl VoiceSettings {
     /// turns WebRTC's noise suppression off; WebRTC's noise suppression
     /// turns RNNoise and high fidelity off; echo cancellation and gain
     /// control turn high fidelity off. `false` for an unknown key.
+    /// One of the call view's settings by its UI key: `callLayout` (one of
+    /// [`CALL_LAYOUTS`]), `callShowAudioTiles` or `callShowOwnTile` (`"1"` is
+    /// on, anything else off). False for another key or a bad layout, and
+    /// nothing changes.
+    pub fn set_call_value(&mut self, key: &str, value: &str) -> bool {
+        match key {
+            "callLayout" if CALL_LAYOUTS.contains(&value) => self.call_layout = value.to_owned(),
+            "callShowAudioTiles" => self.call_show_audio_tiles = value == "1",
+            "callShowOwnTile" => self.call_show_own_tile = value == "1",
+            _ => return false,
+        }
+        true
+    }
+
     pub fn set_switch(&mut self, key: &str, on: bool) -> bool {
         match key {
             "noiseSuppression" => self.noise_suppression = on,
@@ -534,6 +548,27 @@ mod tests {
                 .expect("parses");
         assert!(!mosaic.call_show_own_tile);
         assert_eq!(mosaic.normalized().call_layout, "mosaic");
+    }
+
+    #[test]
+    fn the_call_view_settings_should_take_a_good_layout_and_one_or_zero() {
+        let mut s = VoiceSettings::default();
+        assert!(!s.set_call_value("callLayout", "carousel"));
+        assert!(!s.set_call_value("callLayout", ""));
+        assert!(!s.set_call_value("callZoom", "1"));
+        assert_eq!(s.call_layout, "grid");
+        for layout in CALL_LAYOUTS {
+            assert!(s.set_call_value("callLayout", layout));
+            assert_eq!(s.call_layout, layout);
+        }
+        assert!(s.set_call_value("callShowAudioTiles", "0"));
+        assert!(!s.call_show_audio_tiles);
+        assert!(s.set_call_value("callShowAudioTiles", "1"));
+        assert!(s.call_show_audio_tiles);
+        assert!(s.set_call_value("callShowOwnTile", "0"));
+        assert!(!s.call_show_own_tile);
+        assert!(s.set_call_value("callShowOwnTile", "1"));
+        assert!(s.call_show_own_tile);
     }
 
     #[test]

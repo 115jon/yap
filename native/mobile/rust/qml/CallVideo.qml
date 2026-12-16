@@ -8,17 +8,28 @@ import Yap.Ui
 // VoiceGrid.tsx): everyone else's camera that is on, every share, our own
 // camera's self-view (from the tap that turns it on, mirrored for the
 // front camera) and our own share as it is sent, as tiles from the shared
-// VoiceTileModel. Two to a row at 16:9; a tap puts a
-// tile on stage, full width above the rest, and a second tap takes it off.
-// A camera is cropped to its tile, a share letterboxed on black. A share
+// VoiceTileModel, in the layout the More options sheet sets (CallLayout,
+// shared with the desktop's call view, VoiceView.qml): Grid, two to a row
+// at 16:9, Speaker, whoever is talking on stage full width with the rest in
+// a strip, or Mosaic, every tile edge to edge over the room the list has.
+// A tap puts a tile on stage, full width above the rest (Grid: the rest
+// below it, else in the strip), and a second tap takes it off. A camera is
+// cropped to its tile, a share letterboxed on black. A share
 // nobody here watches yet shows its owner's still under a scrim with
-// Watch; a watched one has a key to stop, and ours a key to stop sharing. The roster below still lists
-// everyone; nothing shows here until a video does. What is pulled, at which
+// Watch; a watched one has a key to stop, and ours a key to stop sharing.
+// The roster below still lists everyone; nothing shows here until a video
+// does, then the tiles are everyone, or only those with video (`showAudio`)
+// and without ours (`showOwn`). What is pulled, at which
 // layer, follows each tile's size (seams/VideoSurface.qml).
 Item {
     id: root
 
-    // The tile on stage (`person:<seat>`, `screen:<seat>`), or none.
+    // The More options sheet's choices (CallPage reads them from the voice
+    // settings): `grid`, `speaker` or `mosaic`; the filters.
+    property string layoutMode: "grid"
+    property bool showAudio: true
+    property bool showOwn: true
+    // The tile on stage (`person:<seat>`, `screen:<seat>`) by a tap, or none.
     property string staged: ""
     readonly property real gap: 8
     // The height the list has for video (0: by width alone). A tile and the
@@ -37,38 +48,146 @@ Item {
     }
     readonly property real stageWidth: Math.min(width, Math.round(stageHeight * 16 / 9))
 
+    // The strip of the others under the stage (Speaker, and a tap's stage in
+    // Mosaic), 16:9, and a Mosaic's room and seams (the desktop's 2 px).
+    readonly property real stripHeight: 72
+    readonly property real stripWidth: Math.round(stripHeight * 16 / 9)
+    readonly property real mosaicHeight: fitHeight > 0 ? fitHeight : Math.round(width * 9 / 16 * 2)
+    readonly property int mosaicGap: 2
+
     implicitHeight: count > 0 ? column.implicitHeight : 0
     visible: count > 0
-    // Tiles with something to show (the model's rows change in place).
-    property int count: 0
 
-    // Ours: the camera, shown while it is wanted, before the call has
-    // pushed it; the share while it is live (the model lists it then).
-    function shows(kind, me, video) {
-        if (me && kind === "person")
-            return video || Voice.cameraWanted
-        return kind === "screen" || video
-    }
-    function recount() {
-        let n = 0
-        let stagedLeft = false
+    // The layout logic, shared with the desktop (filter, mosaic cells,
+    // Speaker's follow).
+    CallLayout { id: layout }
+
+    // The call's tiles as plain rows, { tileId, kind, me, video, videoKey }
+    // in model order, rebuilt (once per change burst) when a tile comes,
+    // goes or turns its video on or off. Ours counts as video from the tap
+    // that turns the camera on, before the call has pushed it (the share is
+    // in the model while it is live).
+    property var tileRows: []
+    function rows(withSpeaking) {
+        const out = []
         for (let i = 0; i < grid.count; ++i) {
-            const tile = grid.itemAt(i)
-            if (tile && tile.shown) {
-                ++n
-                if (tile.tileId === root.staged)
-                    stagedLeft = true
+            const o = grid.itemAt(i)
+            if (!o)
+                continue
+            const wanted = o.me && o.kind === "person" && Voice.cameraWanted
+            const row = {
+                tileId: o.tileId,
+                kind: o.kind,
+                me: o.me,
+                video: o.video || wanted,
+                videoKey: o.videoKey.length > 0 ? o.videoKey : (wanted ? "pending" : "")
+            }
+            if (withSpeaking)
+                row.speaking = o.speaking
+            out.push(row)
+        }
+        return out
+    }
+    function refreshRows() {
+        tileRows = rows(false)
+        // A person coming or going: Speaker moves now.
+        if (follower.running)
+            followStep()
+        syncStage()
+    }
+    Connections {
+        target: Voice
+        function onCameraWantedChanged() {
+            Qt.callLater(root.refreshRows)
+        }
+    }
+
+    // The tiles the layout shows ({ ids, index, count, anyVideo }); nothing
+    // shows until a video does.
+    readonly property var plan: layout.visibleTiles(tileRows, showAudio, showOwn)
+    readonly property bool anyVideo: plan.anyVideo
+    readonly property int count: anyVideo ? plan.count : 0
+    // A tapped tile that is no longer shown (their video ended, a filter
+    // took it) leaves the stage.
+    onPlanChanged: {
+        if (staged.length > 0 && (!plan.anyVideo || plan.index[staged] === undefined))
+            staged = ""
+    }
+    // A new layout takes the tap's stage off.
+    onLayoutModeChanged: staged = ""
+
+    // Speaker: who is on stage follows the voices (CallLayout.speakerStep),
+    // never us; it goes on under a tap's stage (which wins), so taking that
+    // off lands on the current speaker.
+    property var follow: layout.emptyFollow()
+    function followStep() {
+        follow = layout.speakerStep(follow, layout.speakerCandidates(rows(true), plan.ids), Date.now())
+    }
+    Timer {
+        id: follower
+        interval: 250
+        repeat: true
+        triggeredOnStart: true
+        running: root.visible && root.layoutMode === "speaker"
+        onRunningChanged: if (!running) root.follow = layout.emptyFollow()
+        onTriggered: root.followStep()
+    }
+    readonly property string autoStage: layoutMode === "speaker" && anyVideo ? follow.current : ""
+    readonly property string stageId: staged.length > 0 ? staged : autoStage
+    readonly property bool hasStage: stageId.length > 0 && count > 0
+    onStageIdChanged: Qt.callLater(root.syncStage)
+
+    // The core pulls the stage's video at its best layer.
+    property string coreStage: ""
+    function syncStage() {
+        let participant = ""
+        if (stageId.length > 0) {
+            for (let i = 0; i < grid.count; ++i) {
+                const o = grid.itemAt(i)
+                if (o && o.tileId === stageId)
+                    participant = o.participantId
             }
         }
-        count = n
-        if (staged.length > 0 && !stagedLeft)
-            stage("", "")
+        if (participant !== coreStage) {
+            coreStage = participant
+            Voice.setStage(participant)
+        }
     }
-    function stage(tileId, participantId) {
+    function stage(tileId) {
         staged = tileId
-        Voice.setStage(participantId)
     }
     Component.onDestruction: Voice.setStage("")
+
+    // Where each tile goes: the others (all but the stage) in model order,
+    // as grid cells, mosaic cells, or the strip's.
+    readonly property var others: plan.ids.filter(id => id !== stageId)
+    readonly property var otherIndex: {
+        const index = {}
+        others.forEach((id, i) => { index[id] = i })
+        return index
+    }
+    readonly property bool useStrip: hasStage && layoutMode !== "grid"
+    readonly property bool useMosaic: !hasStage && layoutMode === "mosaic"
+    readonly property int cols: Math.max(1, Math.floor((width + gap) / (cell + gap)))
+    readonly property real cellHeight: Math.round(cell * 9 / 16)
+    readonly property var fit: layout.mosaicFit(width, mosaicHeight, others.length, mosaicGap)
+    readonly property real cellsHeight: {
+        if (useStrip || others.length === 0)
+            return 0
+        if (useMosaic)
+            return mosaicHeight
+        const lines = Math.ceil(others.length / cols)
+        return lines * cellHeight + (lines - 1) * gap
+    }
+    readonly property var noRect: ({ x: 0, y: 0, width: 0, height: 0 })
+    // Cell `i` of the others, in the cells' box.
+    function cellRect(i) {
+        if (i < 0 || useStrip)
+            return noRect
+        if (useMosaic)
+            return layout.mosaicRect(i, others.length, fit, width, mosaicHeight, mosaicGap)
+        return { x: (i % cols) * (cell + gap), y: Math.floor(i / cols) * (cellHeight + gap), width: cell, height: cellHeight }
+    }
 
     Column {
         id: column
@@ -79,27 +198,47 @@ Item {
         Item {
             id: stageSlot
             width: parent.width
-            height: root.staged.length > 0 ? root.stageHeight : 0
+            height: root.hasStage ? root.stageHeight : 0
             visible: height > 0
         }
 
-        Flow {
-            id: flow
+        // The others beside a stage that is not the Grid's: a strip that
+        // scrolls sideways.
+        Flickable {
+            id: strip
             width: parent.width
-            spacing: root.gap
+            height: root.useStrip ? root.stripHeight : 0
+            visible: height > 0
+            clip: true
+            contentWidth: stripContent.width
+            contentHeight: height
+            flickableDirection: Flickable.HorizontalFlick
+            boundsBehavior: Flickable.StopAtBounds
+            Item {
+                id: stripContent
+                width: Math.max(0, root.others.length * (root.stripWidth + root.gap) - root.gap)
+                height: strip.height
+            }
+        }
+
+        // Grid and Mosaic cells.
+        Item {
+            id: cells
+            width: parent.width
+            height: root.cellsHeight
+            visible: height > 0
 
             Repeater {
                 id: grid
                 model: VoiceTileModel
-                onCountChanged: Qt.callLater(root.recount)
+                onCountChanged: Qt.callLater(root.refreshRows)
 
-                // Each delegate is a slot that stays where the model has it
-                // (Flow lays out in child order; QML cannot restack an item).
-                // Its face is what moves: to the stage while on it, so its
-                // video keeps playing across the move, and back into its own
-                // slot after. A staged slot has no size, so the grid closes
-                // up around it; it stays visible, and the face's size follows
-                // the stage, so the video is never hidden mid-move.
+                // Each delegate is a slot, at its cell while it has one
+                // (none while on the stage or in the strip, or filtered
+                // out). Its face is what moves: to the stage or the strip,
+                // so its video keeps playing across the move, and back into
+                // its own slot after; the face's size follows where it is,
+                // so the video is never hidden mid-move.
                 delegate: Item {
                     id: tile
 
@@ -118,29 +257,45 @@ Item {
                     required property string preview
 
                     readonly property bool screen: kind === "screen"
-                    readonly property bool shown: root.shows(kind, me, video)
-                    readonly property bool onStage: root.staged === tileId
+                    // The layout's pick; the stage is built whatever the
+                    // filters say (the desktop's too).
+                    readonly property bool shown: root.anyVideo
+                        && (root.plan.index[tileId] !== undefined || tileId === root.stageId)
+                    // Ours counts from the tap that turns the camera on.
+                    readonly property bool cameraOn: video || (me && !screen && Voice.cameraWanted)
+                    readonly property bool onStage: shown && root.stageId === tileId
+                    readonly property int place: root.otherIndex[tileId] ?? -1
+                    readonly property bool inStrip: shown && !onStage && root.useStrip && place >= 0
+                    readonly property var rect: shown && !onStage && place >= 0 ? root.cellRect(place) : root.noRect
                     // Ours shows as it is sent; anyone else's once watched.
                     readonly property bool watchPrompt: screen && !me && !watching
-                    readonly property bool showsVideo: shown && videoKey.length > 0 && (!screen || me || watching)
+                    readonly property bool showsVideo: shown && (screen || cameraOn) && videoKey.length > 0 && (!screen || me || watching)
                     readonly property bool playing: showsVideo && surface.item !== null && surface.item.hasFrame
                     readonly property bool talking: speaking && !muted
 
-                    onShownChanged: Qt.callLater(root.recount)
-                    Component.onCompleted: Qt.callLater(root.recount)
+                    onTileIdChanged: Qt.callLater(root.refreshRows)
+                    onKindChanged: Qt.callLater(root.refreshRows)
+                    onMeChanged: Qt.callLater(root.refreshRows)
+                    onVideoChanged: Qt.callLater(root.refreshRows)
+                    onVideoKeyChanged: Qt.callLater(root.refreshRows)
+                    Component.onCompleted: Qt.callLater(root.refreshRows)
 
                     visible: shown
-                    width: onStage ? 0 : root.cell
-                    height: onStage ? 0 : Math.round(root.cell * 9 / 16)
+                    x: rect.x
+                    y: rect.y
+                    width: rect.width
+                    height: rect.height
 
                     Rectangle {
                         id: face
-                        parent: tile.onStage ? stageSlot : tile
+                        parent: tile.onStage ? stageSlot : tile.inStrip ? stripContent : tile
                         visible: tile.shown
                         // Centred on the stage when it is narrower than the page.
-                        x: tile.onStage ? Math.round((root.width - width) / 2) : 0
-                        width: tile.onStage ? root.stageWidth : root.cell
-                        height: tile.onStage ? root.stageHeight : Math.round(root.cell * 9 / 16)
+                        x: tile.onStage ? Math.round((root.width - width) / 2)
+                            : tile.inStrip ? tile.place * (root.stripWidth + root.gap) : 0
+                        y: 0
+                        width: tile.onStage ? root.stageWidth : tile.inStrip ? root.stripWidth : tile.width
+                        height: tile.onStage ? root.stageHeight : tile.inStrip ? root.stripHeight : tile.height
                         radius: Theme.radius
                         color: tile.playing && tile.screen ? "black" : Theme.ply2
                         border.width: 1
@@ -149,6 +304,7 @@ Item {
                         readonly property real plateStrip: nameplate.height + 6
                         Accessible.role: Accessible.Button
                         Accessible.name: tile.screen ? (tile.me ? qsTr("Your screen") : qsTr("%1's screen").arg(tile.name))
+                            : !tile.cameraOn ? (tile.me ? qsTr("%1 (you)").arg(tile.name) : tile.name)
                             : tile.me ? qsTr("Your camera") : qsTr("%1's camera").arg(tile.name)
 
                         // Before the first frame, and for a share not watched:
@@ -203,10 +359,10 @@ Item {
                         TapHandler {
                             onTapped: {
                                 Native.haptic(Native.Tick)
-                                if (tile.onStage)
-                                    root.stage("", "")
+                                if (root.staged === tile.tileId)
+                                    root.stage("")
                                 else
-                                    root.stage(tile.tileId, tile.participantId)
+                                    root.stage(tile.tileId)
                             }
                         }
 
@@ -248,7 +404,7 @@ Item {
 
                         // Our share: stop sharing.
                         IconKey {
-                            visible: tile.screen && tile.me
+                            visible: tile.screen && tile.me && !tile.inStrip
                             anchors.top: parent.top
                             anchors.right: parent.right
                             anchors.margins: 4
@@ -258,15 +414,15 @@ Item {
                             tip: qsTr("Stop sharing")
                             onClicked: {
                                 Native.haptic(Native.Tick)
-                                if (tile.onStage)
-                                    root.stage("", "")
+                                if (root.staged === tile.tileId)
+                                    root.stage("")
                                 Voice.stopShare()
                             }
                         }
 
                         // A watched share: stop watching.
                         IconKey {
-                            visible: tile.screen && !tile.me && tile.watching
+                            visible: tile.screen && !tile.me && tile.watching && !tile.inStrip
                             anchors.top: parent.top
                             anchors.right: parent.right
                             anchors.margins: 4
@@ -276,8 +432,8 @@ Item {
                             tip: qsTr("Stop watching")
                             onClicked: {
                                 Native.haptic(Native.Tick)
-                                if (tile.onStage)
-                                    root.stage("", "")
+                                if (root.staged === tile.tileId)
+                                    root.stage("")
                                 Voice.watch(tile.participantId, false)
                             }
                         }

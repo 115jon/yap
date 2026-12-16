@@ -61,6 +61,7 @@ const QML: &[&str] = &[
     "qml/UploadTray.qml",
     "qml/ImageViewerPage.qml",
     "qml/CallPage.qml",
+    "qml/CallLayoutSheet.qml",
     "qml/CallVideo.qml",
     "qml/DmCallStrip.qml",
     "qml/SoundboardSheet.qml",

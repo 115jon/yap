@@ -22,6 +22,7 @@ fn main() {
         QmlFile::from("qml/components/Avatar.qml"),
         QmlFile::from("qml/components/AvatarCropState.qml"),
         QmlFile::from("qml/components/CallHealth.qml"),
+        QmlFile::from("qml/components/CallLayout.qml"),
         QmlFile::from("qml/components/CallStatusLine.qml"),
         QmlFile::from("qml/components/CardPreview.qml"),
         QmlFile::from("qml/components/CardSilhouette.qml"),

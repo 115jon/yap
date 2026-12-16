@@ -12,7 +12,8 @@ import Yap.Ui
 // state glyphs, the talk LED) under their cameras and shares and our own
 // self-view and our share's tile (CallVideo), and the one dock: mic,
 // deafen, camera (and its flip while it is on), screen share (ShareLink),
-// where it plays, the soundboard (a sheet: SoundboardSheet), leave. Opened by joining a voice channel in the drawer
+// where it plays, the soundboard (a sheet: SoundboardSheet), More options
+// (the video's layout: CallLayoutSheet), leave. Opened by joining a voice channel in the drawer
 // and from the drawer's call bar; Back leaves the page, not the call. A DM
 // call is the same page under the other person's name; while ours rings
 // them (no room joined yet) it shows them ringing, with Cancel as its one
@@ -48,6 +49,29 @@ Rectangle {
             Qt.callLater(roster.positionViewAtBeginning)
     }
     onVideoShownChanged: showVideo()
+    // Someone has video up (CallVideo's gate: the tiles show only then).
+    property bool anyVideo: false
+
+    // The call's layout (the More options sheet), kept in the voice settings
+    // under the desktop's keys: `callLayout`, `callShowAudioTiles`,
+    // `callShowOwnTile`. No change signal: read when the page opens, then
+    // from each setter.
+    property var callSettings: parseSettings(Settings.voiceSettings())
+    function parseSettings(json) {
+        try {
+            return json.length > 0 ? JSON.parse(json) : ({})
+        } catch (e) {
+            return ({})
+        }
+    }
+    function setCallSetting(key, value) {
+        Native.haptic(Native.Tick)
+        callSettings = parseSettings(Settings.setVoiceValue(key, String(value)))
+    }
+    readonly property string callLayout: callSettings.callLayout === "speaker" || callSettings.callLayout === "mosaic"
+        ? callSettings.callLayout : "grid"
+    readonly property bool showAudioTiles: callSettings.callShowAudioTiles ?? true
+    readonly property bool showOwnTile: callSettings.callShowOwnTile ?? true
     // A DM call (Yap.Ui's model): ours ringing them, or one we are in.
     DmCallModel {
         id: dmCall
@@ -394,11 +418,19 @@ Rectangle {
                 property: "videoShown"
                 value: videoHeader.hasVideo
             }
+            Binding {
+                target: root
+                property: "anyVideo"
+                value: callVideo.anyVideo
+            }
             CallVideo {
                 id: callVideo
                 x: 16
                 width: parent.width - 32
                 height: implicitHeight
+                layoutMode: root.callLayout
+                showAudio: root.showAudioTiles
+                showOwn: root.showOwnTile
                 // Tiles and the stage fit what the list shows (landscape).
                 maxStage: Math.max(1, roster.height - roster.topMargin - roster.bottomMargin - 12)
             }
@@ -619,16 +651,19 @@ Rectangle {
             id: keys
             anchors.horizontalCenter: parent.horizontalCenter
             y: 12
-            // Up to eight keys; closer together on a narrow phone, and a
-            // little smaller when eight would not fit at 48.
-            readonly property int count: flipKey.visible ? 8 : 7
-            readonly property real room: root.width - root.leftInset - root.rightInset - 32
-            readonly property int key: Math.max(40, Math.min(48, Math.floor((room - (count - 1) * 4) / count)))
-            spacing: Math.max(4, Math.min(16, Math.floor((room - count * key) / (count - 1))))
+            // Up to nine keys, 8 px in from each side; closer together on a
+            // narrow phone, and smaller (36 at the least, 360 dp holds nine)
+            // when they would not fit at 48. Under a finger a key answers
+            // within 48 around its centre (IconKey).
+            readonly property int count: flipKey.visible ? 9 : 8
+            readonly property real room: root.width - root.leftInset - root.rightInset - 16
+            readonly property int key: Math.max(36, Math.min(48, Math.floor((room - (count - 1) * 4) / count)))
+            spacing: Math.max(2, Math.min(16, Math.floor((room - count * key) / (count - 1))))
             visible: root.inCall
 
             IconKey {
                 size: keys.key
+                hitWidth: keys.key + keys.spacing
                 iconName: "mic"
                 tone: Voice.muted ? "off" : "rest"
                 tip: Voice.muted ? qsTr("Unmute") : qsTr("Mute")
@@ -640,6 +675,7 @@ Rectangle {
             }
             IconKey {
                 size: keys.key
+                hitWidth: keys.key + keys.spacing
                 iconName: "deafen"
                 tone: Voice.deafened ? "off" : "rest"
                 tip: Voice.deafened ? qsTr("Undeafen") : qsTr("Deafen")
@@ -651,6 +687,7 @@ Rectangle {
             }
             IconKey {
                 size: keys.key
+                hitWidth: keys.key + keys.spacing
                 iconName: "camera"
                 tone: CameraLink.on ? "live" : "rest"
                 tip: CameraLink.on ? qsTr("Turn off camera") : qsTr("Turn on camera")
@@ -666,6 +703,7 @@ Rectangle {
                 id: flipKey
                 visible: CameraLink.on
                 size: keys.key
+                hitWidth: keys.key + keys.spacing
                 iconName: "refresh"
                 tone: "rest"
                 tip: Native.cameraFront ? qsTr("Switch to the back camera") : qsTr("Switch to the front camera")
@@ -677,6 +715,7 @@ Rectangle {
             }
             IconKey {
                 size: keys.key
+                hitWidth: keys.key + keys.spacing
                 iconName: "screenShare"
                 tone: ShareLink.on ? "live" : "rest"
                 tip: ShareLink.on ? qsTr("Stop sharing") : qsTr("Share screen")
@@ -690,6 +729,7 @@ Rectangle {
             }
             IconKey {
                 size: keys.key
+                hitWidth: keys.key + keys.spacing
                 iconName: root.routeIcon(root.route ? root.route.id : "speaker")
                 tone: "rest"
                 enabled: Native.audioRoutes.length > 1
@@ -699,6 +739,7 @@ Rectangle {
             }
             IconKey {
                 size: keys.key
+                hitWidth: keys.key + keys.spacing
                 iconName: "soundboard"
                 tone: soundboard.item && soundboard.item.up ? "toggled" : "rest"
                 tip: qsTr("Soundboard")
@@ -710,8 +751,21 @@ Rectangle {
                 }
             }
             IconKey {
+                size: keys.key
+                hitWidth: keys.key + keys.spacing
+                iconName: "more"
+                tone: layoutSheet.up ? "toggled" : "rest"
+                tip: qsTr("More options")
+                Accessible.name: tip
+                onClicked: {
+                    Native.haptic(Native.Tick)
+                    layoutSheet.open()
+                }
+            }
+            IconKey {
                 id: leaveKey
                 size: keys.key
+                hitWidth: keys.key + keys.spacing
                 iconName: "disconnect"
                 tip: qsTr("Leave")
                 plateInk: Theme.dangerFillInk
@@ -959,6 +1013,20 @@ Rectangle {
                 onMoved: peerSheet.close()
             }
         }
+    }
+
+    // More options: the layout and who it shows; every row changes a
+    // setting in place and leaves the sheet open.
+    CallLayoutSheet {
+        id: layoutSheet
+        anchors.fill: parent
+        layoutMode: root.callLayout
+        showAudio: root.showAudioTiles
+        showOwn: root.showOwnTile
+        anyVideo: root.anyVideo
+        onLayoutChosen: mode => root.setCallSetting("callLayout", mode)
+        onShowAudioToggled: on => root.setCallSetting("callShowAudioTiles", on ? 1 : 0)
+        onShowOwnToggled: on => root.setCallSetting("callShowOwnTile", on ? 1 : 0)
     }
 
     // Where the call plays (and which mic it uses): the system's routes.

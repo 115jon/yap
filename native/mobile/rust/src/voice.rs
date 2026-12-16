@@ -223,11 +223,15 @@ pub fn mic_level() -> Option<f64> {
 /// it reads `none` and `noiseReductionSupported`, the phone's own key, is
 /// false). The defaults before the first sign-in; the signed-in user's
 /// after it (a sign-out keeps the last user's, as the per-person volumes
-/// do).
+/// do). The call page's layout (`callLayout`: `grid`, `speaker` or
+/// `mosaic`; `callShowAudioTiles` and `callShowOwnTile`) rides along.
 pub fn voice_settings_json() -> String {
     let peers = PEERS.lock().unwrap_or_else(PoisonError::into_inner);
     let defaults = VoiceSettings::default();
-    let s = peers.as_ref().map_or(&defaults, |(_, settings)| settings);
+    settings_json(peers.as_ref().map_or(&defaults, |(_, settings)| settings))
+}
+
+fn settings_json(s: &VoiceSettings) -> String {
     let profile = match s.input_profile {
         InputProfile::Standard => "standard",
         InputProfile::Studio => "studio",
@@ -246,6 +250,9 @@ pub fn voice_settings_json() -> String {
         "outputDeviceId": s.output_device_id,
         "videoDeviceId": s.video_device_id,
         "dataSaver": s.camera_quality == DATA_SAVER,
+        "callLayout": s.call_layout,
+        "callShowAudioTiles": s.call_show_audio_tiles,
+        "callShowOwnTile": s.call_show_own_tile,
     })
     .to_string()
 }
@@ -315,9 +322,14 @@ pub fn set_voice_profile(profile: &str) -> String {
 /// `earpiece`: where a call starts playing; the shell routes it),
 /// `videoDeviceId` (`default`, the front camera, or `back`: the camera a
 /// call starts on) and `dataSaver` (`1` or `0`: the camera's low layer
-/// always). Anything else changes nothing.
+/// always), and the call page's `callLayout` (`grid`, `speaker` or
+/// `mosaic`), `callShowAudioTiles` and `callShowOwnTile` (`1` or `0`).
+/// Anything else changes nothing.
 pub fn set_voice_value(key: &str, value: &str) -> String {
     match key {
+        "callLayout" | "callShowAudioTiles" | "callShowOwnTile" => edit_voice(|s| {
+            s.set_call_value(key, value);
+        }),
         "sensitivity" => match value.parse::<f64>() {
             Ok(db) if db.is_finite() => edit_voice(|s| s.sensitivity = db.clamp(-100.0, 0.0)),
             _ => voice_settings_json(),

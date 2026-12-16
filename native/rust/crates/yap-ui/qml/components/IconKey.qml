@@ -22,6 +22,9 @@ T.Button {
     property string iconVariant: tone === "off" ? "off" : tone === "live" || tone === "toggled" ? "active" : "idle"
     property string tip: ""
     property bool square: false
+    // How wide the touch answer reaches around the centre (a dock that packs
+    // keys closer than 48 sets it to size + spacing).
+    property real hitWidth: Theme.hitMin
     property string tipSide: "top"
     // Ink over a nameplate (the account row), which beats the tone's.
     property color plateInk: "transparent"
@@ -44,7 +47,7 @@ T.Button {
     Item {
         id: hit
         anchors.centerIn: parent
-        width: Math.max(control.width, Theme.hitMin)
+        width: Math.max(control.width, control.hitWidth)
         height: Math.max(control.height, Theme.hitMin)
     }
     scale: down ? Theme.scalePressIcon : 1
