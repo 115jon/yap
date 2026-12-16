@@ -7,8 +7,7 @@ import {
 } from "@/lib/auth-state";
 
 export async function finishDesktopSignOut(
-  signOut: (callbackURL?: string) => Promise<void>,
-  target: string,
+  signOut: (callbackURL?: string | false) => Promise<void>,
 ): Promise<boolean> {
   const bearer = getStoredKovaAuthSessionToken();
   const pending = await transition(readAuthState()?.rev ?? 0, {
@@ -21,7 +20,7 @@ export async function finishDesktopSignOut(
     accountIsCurrent(owner) && readAuthState()?.nonce === pending.current.nonce;
   const { runSignOutSteps } = await import("./sign-out-steps");
   if (current())
-    await runSignOutSteps(bearer, owner, current, () => signOut(target));
+    await runSignOutSteps(bearer, owner, current, () => signOut(false));
   return (
     current() &&
     (
@@ -34,9 +33,9 @@ export async function finishDesktopSignOut(
 }
 
 export function signOutToSignIn(
-  signOut: (callbackURL?: string) => Promise<void>,
+  signOut: (callbackURL?: string | false) => Promise<void>,
 ): void {
-  void finishDesktopSignOut(signOut, "/sign-in").then((finished) => {
+  void finishDesktopSignOut(signOut).then((finished) => {
     if (
       finished &&
       typeof window !== "undefined" &&

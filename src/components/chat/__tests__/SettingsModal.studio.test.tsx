@@ -278,9 +278,7 @@ describe("SettingsModal (Studio)", () => {
       // The sign-out is recorded before any network step, then completed.
       await waitFor(() => expect(readAuthState()?.state).toBe("signed-out"));
       expect(mocks.endKovaBrowserSession).toHaveBeenCalledOnce();
-      await waitFor(() =>
-        expect(mocks.signOut).toHaveBeenCalledWith("/sign-in"),
-      );
+      await waitFor(() => expect(mocks.signOut).toHaveBeenCalledWith(false));
       await waitFor(() =>
         expect(window.location.replace).toHaveBeenCalledWith("/sign-in"),
       );

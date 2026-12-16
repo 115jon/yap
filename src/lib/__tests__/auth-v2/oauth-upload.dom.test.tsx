@@ -255,6 +255,9 @@ it("drops the SDK cookie sign-out step when bearer revocation finishes under a n
   vi.stubGlobal(
     "fetch",
     vi.fn<typeof fetch>(async (input, init) => {
+      // Like fetch: an aborted signal sends nothing.
+      const signal = init?.signal ?? (input instanceof Request && input.signal);
+      if (signal && signal.aborted) throw signal.reason;
       const request = inspectFetch(input, init);
       requests.push(request);
       if (request.path === "/auth/appearance")

@@ -43,8 +43,6 @@ import {
   formatDeviceCode,
   isCompleteDeviceCode,
   prettyPlatform,
-  releaseFailedPath,
-  switchAccountSignInUrl,
   waitPhrase,
 } from "@/lib/device-code-format";
 import { getKovaAuthUrl } from "@/lib/kova-auth-config";
@@ -521,10 +519,7 @@ export function DeviceActivation({
     // Only a reviewed code is claimed by this account. Release it with the
     // current session, before signing out, so the next account can claim it.
     const released = view.kind === "review" ? await releaseClaim(code) : true;
-    const target = released
-      ? switchAccountSignInUrl(code)
-      : releaseFailedPath(code);
-    if (!(await finishDesktopSignOut(signOut, target))) return;
+    if (!(await finishDesktopSignOut(signOut))) return;
     if (released) {
       goSignIn();
       return;

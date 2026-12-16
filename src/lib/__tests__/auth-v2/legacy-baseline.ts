@@ -41,10 +41,7 @@ type DesktopApi = typeof import("../../desktop-auth") & {
   acceptExplicitSignIn?(token: string, userId: string): Promise<boolean>;
 };
 type SignOutApi = typeof import("../../sign-out-to-sign-in") & {
-  finishDesktopSignOut?(
-    signOut: () => Promise<void>,
-    target: string,
-  ): Promise<boolean>;
+  finishDesktopSignOut?(signOut: () => Promise<void>): Promise<boolean>;
 };
 
 const accountModules = import.meta.glob<AccountApi>("../../account-session.ts");
@@ -82,7 +79,7 @@ export async function loadAuthTab<T = undefined>(
       },
       signOut(after = async () => {}) {
         if (signOut.finishDesktopSignOut) {
-          return signOut.finishDesktopSignOut(after, "/sign-in");
+          return signOut.finishDesktopSignOut(after);
         }
         const finished = deferred<boolean>();
         signOut.signOutToSignIn(async () => {

@@ -41,16 +41,21 @@ import {
 import {
   beginAuthCodeExchangeForTests,
   beginKovaAttempt,
+  getAuthExchangeStatus,
   isAuthCodeExchangePending,
   persistKovaToken,
   resetAuthCodeExchangeForTests,
 } from "@/lib/auth-code-exchange";
-import { resetAuthStateForTests } from "@/lib/auth-state";
+import {
+  readAuthState,
+  resetAuthStateForTests,
+  transition,
+} from "@/lib/auth-state";
 import {
   acceptExplicitSignIn,
   getStoredKovaAuthSessionToken,
 } from "@/lib/desktop-auth";
-import { useAuth } from "@kova/react";
+import { useAuth, useKovaAuth, useSignIn, useSignUp } from "@kova/react";
 
 function Probe() {
   useAppSessionRecovery();
@@ -73,6 +78,8 @@ function RootShell() {
 }
 
 let releaseExchange: () => void = () => {};
+/** The exchange's server is down. */
+let exchangeFails = false;
 
 function bearerOf(input: RequestInfo | URL, init?: RequestInit) {
   const headers =
@@ -84,6 +91,7 @@ const fetchMock = vi.fn(
   async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input);
     if (url.endsWith("/exchange-code")) {
+      if (exchangeFails) return Response.json(null, { status: 503 });
       await new Promise<void>((resolve) => {
         releaseExchange = resolve;
       });
@@ -109,6 +117,7 @@ beforeEach(() => {
   resetAuthStateForTests();
   resetAppSessionRecoveryForTests();
   resetAuthCodeExchangeForTests();
+  exchangeFails = false;
   fetchMock.mockClear();
   vi.stubGlobal("fetch", fetchMock);
 });
@@ -200,5 +209,119 @@ describe("session recovery during a code exchange", () => {
     expect(getStoredKovaAuthSessionToken()).toBe("tok_new");
     expect(getAppSessionState()).toBe("active");
     expect(recovered).toBe("tok_new");
+  });
+});
+
+function exchangeCalls() {
+  return fetchMock.mock.calls.filter(([input]) =>
+    String(input instanceof Request ? input.url : input).endsWith(
+      "/exchange-code",
+    ),
+  );
+}
+
+describe("a code exchange the server could not finish", () => {
+  function ErrorProbe() {
+    useAppSessionRecovery();
+    return <output data-testid="error">{useKovaAuth().authError}</output>;
+  }
+
+  it("shows the sign-in error, never retries the code, and lets a new sign-in start", async () => {
+    exchangeFails = true;
+    localStorage.setItem(
+      `kova-auth:${PK}:pending-states`,
+      JSON.stringify([{ state: "st1", createdAt: Date.now() }]),
+    );
+    await leaveForProvider("st1");
+    window.history.replaceState(
+      {},
+      "",
+      "/sign-in?redirect_url=%2Fchat&kova_auth_code=code1&state=st1",
+    );
+    beginAuthCodeExchangeForTests();
+
+    render(
+      <AppAuthProvider>
+        <ErrorProbe />
+      </AppAuthProvider>,
+    );
+
+    await waitFor(() =>
+      expect(screen.getByTestId("error")).toHaveTextContent("EXCHANGE_FAILED"),
+    );
+    expect(getAuthExchangeStatus()).toBe("failed");
+    expect(getStoredKovaAuthSessionToken()).toBeNull();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(exchangeCalls()).toHaveLength(1);
+    expect(await beginKovaAttempt("outbound", "st2")).toBeInstanceOf(
+      AbortSignal,
+    );
+  });
+});
+
+describe("an emailed sign-in while a sign-out is finishing", () => {
+  const actions: {
+    magicLink?: () => Promise<unknown>;
+    signUp?: () => Promise<unknown>;
+  } = {};
+  function EmailProbe() {
+    const signIn = useSignIn();
+    const signUp = useSignUp();
+    Object.assign(actions, {
+      magicLink: () =>
+        signIn.signIn.magicLink({ email: "a@test", callbackURL: "/chat" }),
+      signUp: () =>
+        signUp.signUp.email({
+          email: "a@test",
+          password: "Password-123!",
+          name: "A",
+        }),
+    });
+    return (
+      <output data-testid="email-error">
+        {signIn.error ?? ""}|{signUp.error ?? ""}
+      </output>
+    );
+  }
+
+  it("is refused, sends nothing, and says so on the card", async () => {
+    expect(await acceptExplicitSignIn("tok_live", "user-1")).toBe(true);
+    const signingOut = await transition(readAuthState()!.rev, {
+      state: "signing-out",
+      token: "tok_live",
+    });
+    expect(signingOut.ok).toBe(true);
+    render(
+      <AppAuthProvider>
+        <EmailProbe />
+      </AppAuthProvider>,
+    );
+    await waitFor(() => expect(actions.magicLink).toBeDefined());
+    fetchMock.mockClear();
+
+    await act(async () => {
+      await expect(actions.magicLink!()).rejects.toThrow();
+      await expect(actions.signUp!()).rejects.toThrow();
+    });
+
+    const [signInError, signUpError] = screen
+      .getByTestId("email-error")
+      .textContent!.split("|");
+    expect(signInError).not.toBe("");
+    expect(signUpError).not.toBe("");
+    expect(
+      fetchMock.mock.calls.filter(([input]) =>
+        /magic-link|sign-up/.test(
+          String(input instanceof Request ? input.url : input),
+        ),
+      ),
+    ).toHaveLength(0);
+    expect(readAuthState()).toMatchObject({
+      state: "signing-out",
+      token: "tok_live",
+    });
+    expect(readAuthState()?.attempt).toBeUndefined();
   });
 });

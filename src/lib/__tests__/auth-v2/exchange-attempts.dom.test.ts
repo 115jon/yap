@@ -69,7 +69,7 @@ it("refuses an outbound sign-in attempt while a sign-out is finishing, so the si
   const finished = finishDesktopSignOut(() => {
     started.resolve();
     return sdkSignOut.promise;
-  }, "/sign-in");
+  });
   await started.promise;
   expect(readAuthState()?.state).toBe("signing-out");
 

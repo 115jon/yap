@@ -495,9 +495,6 @@ describe("DeviceActivation", () => {
   });
 
   describe("'Not you?'", () => {
-    const SIGN_IN_BACK_HERE =
-      "/sign-in?redirect_url=%2Factivate%3Fcode%3DABCD-EFGH";
-
     async function clickNotYou(code = "abcd-efgh") {
       mocks.getDeviceRequest.mockResolvedValue({ ok: true, request: REQUEST });
       render(<DeviceActivation initialCode={code} />);
@@ -539,7 +536,7 @@ describe("DeviceActivation", () => {
       // Release still uses the current session, so it goes first.
       expect(release).toBeLessThan(endSession!);
       expect(endSession).toBeLessThan(signOut!);
-      expect(mocks.signOut).toHaveBeenCalledWith(SIGN_IN_BACK_HERE);
+      expect(mocks.signOut).toHaveBeenCalledWith(false);
     });
 
     it("ends the auth-domain session on a failed release too", async () => {
@@ -551,14 +548,12 @@ describe("DeviceActivation", () => {
       });
       await clickNotYou();
       expect(mocks.endKovaBrowserSession).toHaveBeenCalledTimes(1);
-      expect(mocks.signOut).toHaveBeenCalledWith(
-        "/activate?code=ABCD-EFGH&release=failed",
-      );
+      expect(mocks.signOut).toHaveBeenCalledWith(false);
     });
 
     it("signs out straight to sign-in with an encoded return to this code", async () => {
       await clickNotYou();
-      expect(mocks.signOut).toHaveBeenCalledWith(SIGN_IN_BACK_HERE);
+      expect(mocks.signOut).toHaveBeenCalledWith(false);
       await waitFor(() =>
         expect(mocks.navigate).toHaveBeenCalledWith({
           to: "/sign-in",
@@ -568,20 +563,28 @@ describe("DeviceActivation", () => {
       );
     });
 
-    it("lands on that URL even though the SDK hard-navigates after sign-out", async () => {
+    it("keeps the SDK's sign-out from navigating over the return to this code", async () => {
       // The SDK ends signOut with `location.href = callbackURL ??
-      // afterSignOutUrl` ("/sign-in", no query) — the original bug.
+      // afterSignOutUrl` ("/sign-in", no query) unless told `false`: the
+      // original bug dropped the return to this code.
       window.history.replaceState(null, "", "/activate?code=ABCD-EFGH");
-      mocks.signOut.mockImplementationOnce(async (callbackURL?: string) => {
-        window.history.replaceState(null, "", callbackURL ?? "/sign-in");
-      });
+      mocks.signOut.mockImplementationOnce(
+        async (callbackURL?: string | false) => {
+          if (callbackURL !== false)
+            window.history.replaceState(null, "", callbackURL ?? "/sign-in");
+        },
+      );
       await clickNotYou();
       expect(window.location.pathname + window.location.search).toBe(
-        SIGN_IN_BACK_HERE,
+        "/activate?code=ABCD-EFGH",
       );
-      expect(
-        new URLSearchParams(window.location.search).get("redirect_url"),
-      ).toBe("/activate?code=ABCD-EFGH");
+      await waitFor(() =>
+        expect(mocks.navigate).toHaveBeenCalledWith({
+          to: "/sign-in",
+          search: { redirect_url: "/activate?code=ABCD-EFGH" },
+          replace: true,
+        }),
+      );
     });
 
     it("treats not_claimed as nothing to release", async () => {
@@ -592,7 +595,7 @@ describe("DeviceActivation", () => {
         message: "x",
       });
       await clickNotYou();
-      expect(mocks.signOut).toHaveBeenCalledWith(SIGN_IN_BACK_HERE);
+      expect(mocks.signOut).toHaveBeenCalledWith(false);
     });
 
     it.each([
@@ -618,9 +621,7 @@ describe("DeviceActivation", () => {
           mocks.auth.isSignedIn = false;
         });
         await clickNotYou();
-        expect(mocks.signOut).toHaveBeenCalledWith(
-          "/activate?code=ABCD-EFGH&release=failed",
-        );
+        expect(mocks.signOut).toHaveBeenCalledWith(false);
         const heading = await screen.findByRole("heading", {
           name: "Code in use",
         });
@@ -671,7 +672,7 @@ describe("DeviceActivation", () => {
         fireEvent.click(again);
       });
       expect(mocks.releaseDeviceRequest).not.toHaveBeenCalled();
-      expect(mocks.signOut).toHaveBeenCalledWith(SIGN_IN_BACK_HERE);
+      expect(mocks.signOut).toHaveBeenCalledWith(false);
     });
   });
 
