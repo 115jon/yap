@@ -73,7 +73,14 @@ declare global {
      * Set by the script: reports a script that failed to load. Returns 1 when
      * a reload is on its way, 2 when a call took it, 0 when nothing reloads.
      */
-    __yapRecover?: () => number;
+    __yapRecover?: (() => number) & {
+      /**
+       * Hides the overlay and makes the page under it usable again; returns
+       * whether it was showing. The script owns that state, so
+       * hideBootAlert goes through it.
+       */
+      h?: () => unknown;
+    };
     /**
      * Set by the voice code (lib/call-reload) once it has loaded: the user
      * asked to reload; in a call it asks first, otherwise it reloads.
@@ -108,46 +115,54 @@ export const BOOT_ALERT_HTML =
   `<p id="${BOOT_ALERT_TEXT_ID}"></p>` +
   '<button type="button" hidden style="display:block;margin:1em auto 0;padding:.5em 1em;border:1px solid;font:inherit;color:inherit;background:none">Reload</button>';
 
+// One-letter names keep it small: S shows the overlay, H hands a failure to a
+// call, F handles a failed script, T is the pending reload, w the wait.
 const SCRIPT =
-  `!function(){var K="${RECOVERY_KEY}",W=window,D=document,timer=0,R=function(){location.reload()},` +
+  `!function(){var K="${RECOVERY_KEY}",W=window,D=document,T=0,A=addEventListener.bind(W),R=function(){location.reload()},` +
   // 1, 2, 4 and 8 s, then every 15 s.
-  `wait=function(n){return n<4?1e3<<n:15e3},` +
+  `w=function(n){return n<4?1e3<<n:15e3},` +
   // While the overlay is a modal dialog the page under it is inert, so Tab
-  // stays in the dialog.
-  `I=function(b,v){for(var c=D.body.children,i=c.length;i--;)c[i]!=b&&(c[i].inert=v)},` +
-  `show=function(text,end){var b=D.getElementById("${BOOT_ALERT_ID}");` +
-  `if(!b)return D.readyState=="loading"&&addEventListener("DOMContentLoaded",function(){W.__yapBooted||show(text,end)});` +
+  // stays in the dialog. L lists what it made inert, and only that is made
+  // usable again. Body children added after that are not inert.
+  `L=[],I=function(b,v){var c=D.body.children,i=c.length,e;if(v)for(;i--;)(e=c[i])!=b&&!e.inert&&L.push(e)&&(e.inert=!0);else for(;e=L.pop();)e.inert=!1},` +
+  `S=function(text,end){var b=D.getElementById("${BOOT_ALERT_ID}");` +
+  `if(!b)return D.readyState=="loading"&&A("DOMContentLoaded",function(){W.__yapBooted||S(text,end)});` +
   `b.firstChild.textContent=text;b.lastChild.hidden=!end;b.setAttribute("role",end?"alertdialog":"status");` +
-  `end?b.setAttribute("aria-modal","true"):b.removeAttribute("aria-modal");b.hidden=!1;I(b,!!end);` +
+  `end?b.setAttribute("aria-modal","true"):b.removeAttribute("aria-modal");b.hidden=!1;I(b,end);` +
   // The Reload button starts a new budget; a call that came up meanwhile still
   // takes the reload and asks first.
-  `b.lastChild.onclick=function(){try{sessionStorage.removeItem(K)}catch(e){}held()||R()};end&&b.lastChild.focus()},` +
-  `hide=function(){var b=D.getElementById("${BOOT_ALERT_ID}");b&&!b.hidden&&(b.hidden=!0,I(b,!1))},` +
+  `b.lastChild.onclick=function(){try{sessionStorage.removeItem(K)}catch(e){}H()||R()};end&&b.lastChild.focus()},` +
+  // Hides the overlay; returns whether it was showing (lib/boot-watchdog's
+  // hideBootAlert calls it).
+  `hide=function(){var b=D.getElementById("${BOOT_ALERT_ID}"),s=b&&!b.hidden;b&&(b.hidden=!0);I();return s},` +
   // A call is up: it takes the reload and asks first.
-  `held=function(){var h=W.__yapCallHold;if(h&&h(R))return hide(),1},` +
+  `H=function(){var h=W.__yapCallHold;if(h&&h(R))return hide(),1},` +
   // A script failed: hand it to a call, or reload within the budget.
-  `fail=function(){if(timer)return 1;var pre=!W.__yapBooted,now=Date.now(),M="Yap could not load.",s,v;` +
-  `if(held())return 2;` +
-  // No storage, or it cannot be written: a running app is left alone.
-  `try{s=sessionStorage;v=s.getItem(K)}catch(e){return pre&&show(M,1),0}` +
-  // An unreadable budget starts a new one.
-  `try{v=JSON.parse(v)}catch(e){v=0}if(!v||!v.f||now-v.f>6e5)v={f:now,n:0};` +
-  `if(now-v.f>=18e4)return show(M,1),0;` +
-  `try{s.setItem(K,JSON.stringify({f:v.f,n:v.n+1,l:now}))}catch(e){return pre&&show(M,1),0}` +
-  `show("Yap was just updated, loading\\u2026");` +
+  `F=function(){if(T)return 1;var pre=!W.__yapBooted,N=Date.now(),M="Yap could not load.",s,v;` +
+  `if(H())return 2;` +
+  // No storage, or it cannot be read or written: a running app is left
+  // alone. An unreadable budget starts a new one.
+  `try{s=sessionStorage;v=s.getItem(K);try{v=JSON.parse(v)}catch(e){v=0}if(!v||!v.f||N-v.f>6e5)v={f:N,n:0};` +
+  `if(N-v.f>=18e4)return S(M,1),0;` +
+  `s.setItem(K,JSON.stringify({f:v.f,n:v.n+1,l:N}))}catch(e){return pre&&S(M,1),0}` +
+  `S("Yap was just updated, loading…");` +
   // Offline, a reload would only fail: wait for the connection first.
-  `var go=function(){if(pre&&W.__yapBooted)return timer=0;` +
-  `if(navigator.onLine===!1)return addEventListener("online",go,{once:!0});` +
-  `timer=0;held()||R()};timer=setTimeout(go,wait(v.n));return 1},` +
+  `var go=function(){if(pre&&W.__yapBooted)return T=0;` +
+  `if(navigator.onLine===!1)return A("online",go,{once:!0});` +
+  `T=0;H()||R()};T=setTimeout(go,w(v.n));return 1},` +
   // A stylesheet failed: load it again in place.
   `css=function(t){var r=t._yr||{f:Date.now(),n:0};Date.now()-r.f<18e4&&setTimeout(function(){` +
-  `var c=t.cloneNode();c._yr={f:r.f,n:++r.n};c.href=t.href.split("?")[0]+"?retry="+r.n;t.replaceWith(c)},wait(r.n))};` +
-  `W.__yapRecover=fail;addEventListener("error",function(e){var t=e.target,u=t&&(t.src||t.href);` +
-  `u&&/\\/assets\\//.test(u)&&(t.rel=="stylesheet"?css(t):/module/.test(t.type+t.rel)&&fail())},!0);` +
-  `addEventListener("unhandledrejection",function(e){W.__yapBooted||/import/i.test((e.reason||0).message)&&fail()});` +
-  `addEventListener("vite:preloadError",function(e){(/ CSS /.test((e.payload||0).message)||fail()==1)&&e.preventDefault()});` +
-  `setTimeout(function(){var b=function(){W.__yapBooted||fail()};` +
-  `D.readyState=="complete"?b():addEventListener("load",function(){setTimeout(b,5e3)})},15e3)}()`;
+  `var c=t.cloneNode();c._yr={f:r.f,n:++r.n};c.href=t.href.split("?")[0]+"?retry="+r.n;t.replaceWith(c)},w(r.n))};` +
+  `(W.__yapRecover=F).h=hide;A("error",function(e){var t=e.target,u=t&&(t.src||t.href);` +
+  `u&&/\\/assets\\//.test(u)&&(t.rel=="stylesheet"?css(t):/module/.test(t.type+t.rel)&&F())},!0);` +
+  `A("unhandledrejection",function(e){W.__yapBooted||/import/i.test(e.reason)&&F()});` +
+  // Vite's report is always cancelled, so the import resolves empty instead of
+  // rejecting with a missing module: the router's own lazy loader would then
+  // reload the page by itself, outside the budget and through a call. A
+  // failed script goes to F; the route shows its error page meanwhile.
+  `A("vite:preloadError",function(e){e.preventDefault();/ CSS /.test(e.payload)||F()});` +
+  `setTimeout(function(){var b=function(){W.__yapBooted||F()};` +
+  `D.readyState=="complete"?b():A("load",function(){setTimeout(b,5e3)})},15e3)}()`;
 
 /** The inline script. The same text for every build and page. */
 export function bootWatchdogScript(): string {
@@ -157,14 +172,16 @@ export function bootWatchdogScript(): string {
 /**
  * Hides the overlay if it shows: once the app runs, or when a call comes up
  * under it (lib/call-reload), which then takes any reload still waiting.
+ * Returns whether it was showing.
  */
-export function hideBootAlert(): void {
+export function hideBootAlert(): boolean {
+  const hide = window.__yapRecover?.h;
+  if (hide) return Boolean(hide());
+  // No recovery script, so nothing made the page inert.
   const alert = document.getElementById(BOOT_ALERT_ID);
-  if (!alert || alert.hidden) return;
-  alert.hidden = true;
-  for (const child of document.body.children) {
-    if (child !== alert && child instanceof HTMLElement) child.inert = false;
-  }
+  const showing = alert !== null && !alert.hidden;
+  if (alert) alert.hidden = true;
+  return showing;
 }
 
 /** How long the app must run without a failure to end the retry budget. */

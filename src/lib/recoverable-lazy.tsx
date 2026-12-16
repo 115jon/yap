@@ -16,10 +16,13 @@
  * Without the head script a failure only shows the button.
  *
  * Route components the router splits off load through the router's own lazy
- * helper, not this one, and a failure there goes to the route's error page.
- * A call runs only on /chat/$ and /room/$slug, whose route components have
- * loaded by the time it is up, so a route chunk that fails to load cannot take
- * down the page a call is on.
+ * helper, not this one (code outside the generated route tree may not call it:
+ * the same test checks). That helper reloads the page by itself when an import
+ * rejects with a missing module, outside the budget and through a call. It
+ * never sees one: every split import goes through Vite's preload, whose
+ * failure report the recovery script always cancels, so the import resolves
+ * empty and the route shows its error page, while the script takes the failure
+ * (in a call it asks first; otherwise it reloads within its budget).
  */
 import { lazy as reactLazy, type ComponentType } from "react";
 

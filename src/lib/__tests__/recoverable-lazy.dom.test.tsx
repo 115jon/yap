@@ -4,6 +4,15 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  lazyRouteComponent,
+  Outlet,
+  RouterProvider,
+} from "@tanstack/react-router";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { Suspense, useEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +21,7 @@ import {
   BOOT_ALERT_HTML,
   BOOT_ALERT_ID,
   bootWatchdogScript,
+  RECOVERY_KEY,
 } from "@/lib/boot-watchdog";
 import {
   CALL_RELOAD_NOTICE_ID,
@@ -232,6 +242,123 @@ describe("a lazy surface whose chunk is gone", () => {
   });
 });
 
+/**
+ * Vite's preload wrapper, which every split import goes through in the build:
+ * a failed import is reported as `vite:preloadError` and resolves empty when
+ * the report is cancelled.
+ */
+function vitePreload(load: () => Promise<unknown>) {
+  return () =>
+    load().catch((error: unknown) => {
+      const event = new Event("vite:preloadError", { cancelable: true });
+      Object.assign(event, { payload: error });
+      window.dispatchEvent(event);
+      if (!event.defaultPrevented) throw error;
+      return undefined;
+    });
+}
+
+/**
+ * A router as the route tree builds it: the call lives above the routes, and
+ * /gone is a split route component whose chunk a deploy removed.
+ */
+function routerWithMissingRoute(session?: ReturnType<typeof fakeSession>) {
+  const rootRoute = createRootRoute({
+    component: function Root() {
+      useEffect(() => {
+        if (!session) return;
+        holdReloadDuringCall(session);
+        return () => session.move("idle");
+      }, [session]);
+      return <Outlet />;
+    },
+  });
+  const home = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/",
+    component: () => <p>home</p>,
+  });
+  const gone = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/gone",
+    // The plugin's split: lazyRouteComponent(importer, "component").
+    component: lazyRouteComponent(
+      vitePreload(missingChunk) as () => Promise<{ component: () => null }>,
+      "component",
+    ),
+    errorComponent: () => <p>route error</p>,
+  });
+  return createRouter({
+    routeTree: rootRoute.addChildren([home, gone]),
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+}
+
+/** sessionStorage keys the router's lazy loader sets before it reloads. */
+function routerReloadKeys(): string[] {
+  return Object.keys(window.sessionStorage).filter((key) =>
+    key.startsWith("tanstack_router_reload:"),
+  );
+}
+
+describe("a route whose chunk is gone", () => {
+  it("in a call, keeps the call and asks: the router never reloads", async () => {
+    startRecovery();
+    const session = fakeSession("joined");
+    const router = routerWithMissingRoute(session);
+    render(<RouterProvider router={router} />);
+    expect(await screen.findByText("home")).toBeTruthy();
+    // A client navigation, as a link makes one.
+    await act(async () => router.history.push("/gone"));
+    expect(await screen.findByText("route error")).toBeTruthy();
+    expect(routerReloadKeys()).toEqual([]);
+    expect(session.phase).toBe("joined");
+    expect(document.getElementById(CALL_RELOAD_NOTICE_ID)).not.toBeNull();
+    expect(document.getElementById(BOOT_ALERT_ID)!.hidden).toBe(true);
+    expect(reload).not.toHaveBeenCalled();
+    session.move("idle");
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("outside a call, reloads once within the budget", async () => {
+    startRecovery();
+    const router = routerWithMissingRoute();
+    render(<RouterProvider router={router} />);
+    expect(await screen.findByText("home")).toBeTruthy();
+    await act(async () => router.history.push("/gone"));
+    expect(await screen.findByText("route error")).toBeTruthy();
+    expect(routerReloadKeys()).toEqual([]);
+    expect(document.getElementById(BOOT_ALERT_ID)!.textContent).toContain(
+      "Yap was just updated",
+    );
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1), {
+      timeout: 3_000,
+    });
+    expect(
+      JSON.parse(window.sessionStorage.getItem(RECOVERY_KEY)!),
+    ).toMatchObject({ n: 1 });
+  });
+
+  it("outside a call, does not reload once the budget is spent", async () => {
+    const start = Date.now() - 180_000;
+    window.sessionStorage.setItem(
+      RECOVERY_KEY,
+      JSON.stringify({ f: start, n: 9, l: start }),
+    );
+    startRecovery();
+    const router = routerWithMissingRoute();
+    render(<RouterProvider router={router} />);
+    expect(await screen.findByText("home")).toBeTruthy();
+    await act(async () => router.history.push("/gone"));
+    expect(await screen.findByText("route error")).toBeTruthy();
+    expect(routerReloadKeys()).toEqual([]);
+    expect(document.getElementById(BOOT_ALERT_ID)!.textContent).toContain(
+      "Yap could not load.",
+    );
+    expect(reload).not.toHaveBeenCalled();
+  });
+});
+
 describe("lazy surfaces", () => {
   // Dev-only fixture pages may use React's lazy directly.
   const ALLOWED = new Set([
@@ -300,7 +427,10 @@ describe("lazy surfaces", () => {
     expect([...seen]).not.toContain("src/lib/call-reload.ts");
   });
 
-  /** Whether `text` reaches React's lazy by any route this test knows. */
+  /**
+   * Whether `text` reaches React's lazy, or the router's lazy loader, by any
+   * route this test knows.
+   */
   function usesBareLazy(text: string): boolean {
     const namedFromReact = [
       ...text.matchAll(
@@ -315,7 +445,11 @@ describe("lazy surfaces", () => {
       /\bReact\s*\.\s*lazy\b/.test(text) ||
       /\.\s*lazy\s*\(/.test(text) ||
       // const { lazy } = React (or any other object).
-      /\{[^{}]*\blazy\b[^{}]*\}\s*=[^=>]/.test(text)
+      /\{[^{}]*\blazy\b[^{}]*\}\s*=[^=>]/.test(text) ||
+      // The router's lazy loader reloads by itself on a missing module. Route
+      // components reach it only through the route tree's code splitting,
+      // whose imports Vite's preload wraps (see lib/recoverable-lazy).
+      /\blazyRouteComponent\b/.test(text)
     );
   }
 
@@ -329,6 +463,8 @@ describe("lazy surfaces", () => {
       'export { lazy } from "react";',
       'export { lazy as reactLazy } from "react";',
       'export * from "react";',
+      'import { lazyRouteComponent } from "@tanstack/react-router";',
+      "component: lazyRouteComponent(() => import('./Chat'), 'Chat'),",
     ]) {
       expect(usesBareLazy(text), text).toBe(true);
     }
@@ -359,6 +495,13 @@ describe("lazy surfaces", () => {
       }
       return usesBareLazy(readFileSync(path.join(root, file), "utf8"));
     });
-    expect(bare).toEqual([]);
+    expect(
+      bare,
+      "These files reach React's lazy or the router's lazyRouteComponent. " +
+        "Use lazy from @/lib/recoverable-lazy, and leave route components to " +
+        "the router's code splitting. The match is loose: z.lazy( or a " +
+        "router .lazy( match too. If the use is legitimate, add the file to " +
+        "ALLOWED with the reason.",
+    ).toEqual([]);
   });
 });

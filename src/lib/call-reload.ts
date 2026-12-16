@@ -60,8 +60,11 @@ export function holdReloadDuringCall(session: CallPhaseSource): void {
     if (isCallPhase(phase)) {
       live.add(session);
       // The recovery overlay never covers a call (auto-join can bring one up
-      // under it); a reload still waiting asks first when it is due.
-      hideBootAlert();
+      // under it); a reload still waiting asks first when it is due. An
+      // overlay that had given up still means the page is missing what
+      // failed, so the failure goes back to the script, which hands it to
+      // this call: the call asks, and the page reloads once it ends.
+      if (hideBootAlert()) window.__yapRecover?.();
       return;
     }
     live.delete(session);
@@ -99,11 +102,15 @@ function hold(reload: () => void): boolean {
 /** Where focus was when the notice came up; it goes back there after a choice. */
 let returnFocus: HTMLElement | null = null;
 
+/** Fields that take typed text; a checkbox or a button does not. */
+const TEXT_FIELD =
+  "textarea, input:not([type]), input[type=text], input[type=search], input[type=email], input[type=url], input[type=tel], input[type=password], input[type=number]";
+
 function isTyping(element: Element | null): boolean {
   return (
     element instanceof HTMLElement &&
     (element.isContentEditable ||
-      element.matches("input, textarea") ||
+      element.matches(TEXT_FIELD) ||
       element.closest('[contenteditable]:not([contenteditable="false"])') !==
         null)
   );
@@ -122,7 +129,8 @@ function showNotice(): void {
   const previous = document.getElementById(CALL_RELOAD_NOTICE_ID);
   const active = document.activeElement;
   // A notice shown again keeps the place focus had before the first one.
-  if (!previous?.contains(active)) {
+  const hadFocus = previous?.contains(active) ?? false;
+  if (!hadFocus) {
     returnFocus =
       active instanceof HTMLElement && active !== document.body ? active : null;
   }
@@ -172,5 +180,6 @@ function showNotice(): void {
   box.appendChild(text);
   box.appendChild(row);
   document.body.appendChild(box);
-  if (!typing) later.focus();
+  // Focus that was in the old notice moves to the new one, even while typing.
+  if (!typing || hadFocus) later.focus();
 }

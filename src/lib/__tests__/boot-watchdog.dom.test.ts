@@ -102,6 +102,7 @@ beforeEach(() => {
   window.sessionStorage.clear();
   delete window.__yapBooted;
   delete window.__yapCallHold;
+  delete window.__yapRecover;
   document.head.innerHTML = "";
   document.body.innerHTML = `<div id="${BOOT_ALERT_ID}" role="alert" hidden>${BOOT_ALERT_HTML}</div>`;
   listeners = [];
@@ -361,7 +362,8 @@ describe("budget storage", () => {
     } as unknown as Storage;
     start(full);
     window.__yapBooted = 1;
-    expect(preloadError().defaultPrevented).toBe(false);
+    // Cancelled all the same, so the router's own loader never reloads.
+    expect(preloadError().defaultPrevented).toBe(true);
     vi.advanceTimersByTime(180_000);
     expect(reload).not.toHaveBeenCalled();
     expect(alertEl().hidden).toBe(true);
@@ -455,6 +457,20 @@ describe("the overlay", () => {
     markBooted();
     expect(alertEl().hidden).toBe(true);
     expect(app.inert).toBe(false);
+  });
+
+  it("makes usable again only what it made inert", () => {
+    const app = document.createElement("main");
+    const drawer = document.createElement("aside");
+    drawer.inert = true;
+    document.body.appendChild(app);
+    document.body.appendChild(drawer);
+    start(null);
+    vi.advanceTimersByTime(15_000);
+    expect(app.inert).toBe(true);
+    markBooted();
+    expect(app.inert).toBe(false);
+    expect(drawer.inert).toBe(true);
   });
 });
 
@@ -580,7 +596,8 @@ describe("in a voice call", () => {
     assetFails("script");
     vi.advanceTimersByTime(180_000);
     expect(reload).not.toHaveBeenCalled();
-    expect(event.defaultPrevented).toBe(false);
+    // Cancelled, so the router's own loader never reloads through the call.
+    expect(event.defaultPrevented).toBe(true);
     expect(alertEl().hidden).toBe(true);
     expect(budget()).toBeNull();
 
@@ -737,6 +754,59 @@ describe("in a voice call", () => {
     session.move("connecting");
     expect(alertEl().hidden).toBe(true);
     expect(reload).not.toHaveBeenCalled();
+  });
+
+  it("asks a call that came up under the spent overlay, and reloads when it ends", () => {
+    const session = fakeSession("standby");
+    holdReloadDuringCall(session);
+    start();
+    window.__yapBooted = 1;
+    window.sessionStorage.setItem(
+      RECOVERY_KEY,
+      JSON.stringify({ f: Date.now() - 180_000, n: 9, l: Date.now() }),
+    );
+    preloadError();
+    expect(alertEl().hidden).toBe(false);
+    session.move("connecting");
+    expect(document.getElementById(CALL_RELOAD_NOTICE_ID)).not.toBeNull();
+    expect(reload).not.toHaveBeenCalled();
+    session.move("idle");
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes focus on a checkbox: only text fields keep it", () => {
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    document.body.appendChild(box);
+    box.focus();
+    holdReloadDuringCall(fakeSession("joined"));
+    start();
+    window.__yapBooted = 1;
+    preloadError();
+    const notice = document.getElementById(CALL_RELOAD_NOTICE_ID)!;
+    expect(notice.getAttribute("role")).toBe("alertdialog");
+    expect(document.activeElement).toBe(notice.querySelectorAll("button")[1]);
+  });
+
+  it("keeps focus in the notice when it is shown again while typing", () => {
+    const composer = document.createElement("textarea");
+    document.body.appendChild(composer);
+    composer.focus();
+    holdReloadDuringCall(fakeSession("joined"));
+    start();
+    window.__yapBooted = 1;
+    preloadError();
+    document
+      .getElementById(CALL_RELOAD_NOTICE_ID)!
+      .querySelectorAll("button")[0]!
+      .focus();
+    window.__yapReloadRequest!();
+    const notice = document.getElementById(CALL_RELOAD_NOTICE_ID)!;
+    expect(notice.getAttribute("role")).toBe("alert");
+    const later = notice.querySelectorAll("button")[1]!;
+    expect(document.activeElement).toBe(later);
+    later.click();
+    expect(document.activeElement).toBe(composer);
   });
 
   it("recovers as usual when no call is up", () => {
