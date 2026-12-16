@@ -138,12 +138,14 @@ function ChatSessionView({ userId }: { userId: string }) {
   const chatRef = useCallback((node: HTMLDivElement | null) => {
     if (!node) {
       const active = document.activeElement;
-      // Only a text field: focus on a button or a list comes back to nothing
-      // rather than opening a phone keyboard.
+      // Only a text field: focus on a button, a list or a checkbox comes
+      // back to nothing rather than opening a phone keyboard.
       focusWasInChat.current =
         !!active &&
         !!cachedChat.current?.contains(active) &&
-        active.matches("textarea, input, [contenteditable='true']");
+        active.matches(
+          "textarea, [contenteditable='true'], input:not([type=checkbox], [type=radio], [type=range], [type=file], [type=button], [type=submit], [type=reset], [type=color], [type=image], [type=hidden])",
+        );
     }
     cachedChat.current = node;
   }, []);

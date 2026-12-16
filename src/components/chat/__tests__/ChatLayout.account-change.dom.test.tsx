@@ -28,6 +28,7 @@ vi.mock("@/components/chat/ChatPageClient", () => ({
       </ul>
       <textarea aria-label="Message" />
       <button type="button">Reply</button>
+      <input type="checkbox" aria-label="Pin" />
     </>
   ),
 }));
@@ -420,6 +421,22 @@ it("doesn't bring focus back to the message box when it was on a chat button", a
   const { ChatLayout } = await signedInAs("user-a", "tok_a");
   render(<ChatLayout userId="user-a" />);
   screen.getByRole("button", { name: "Reply" }).focus();
+
+  writeFromAnotherTab({ state: "signed-in", token: "tok_c" });
+  await screen.findByText("Checking your session…");
+  writeFromAnotherTab(
+    { state: "signed-in", token: "tok_c", userId: "user-a" },
+    true,
+  );
+
+  const message = await screen.findByRole("textbox", { name: "Message" });
+  expect(document.activeElement).not.toBe(message);
+});
+
+it("doesn't bring focus back to the message box when it was on a chat checkbox", async () => {
+  const { ChatLayout } = await signedInAs("user-a", "tok_a");
+  render(<ChatLayout userId="user-a" />);
+  screen.getByRole("checkbox", { name: "Pin" }).focus();
 
   writeFromAnotherTab({ state: "signed-in", token: "tok_c" });
   await screen.findByText("Checking your session…");
