@@ -53,7 +53,7 @@ export function useAppearanceTheme(options?: AppearanceThemeHookOptions) {
       void apiPatch(
         "/api/update-profile",
         { themePreference: seedTheme, themeSyncEnabled: true },
-        { signal: verified.signal, boundSessionToken: verified.token },
+        { signal: verified.signal, boundSession: verified },
       )
         .then(() => {
           if (verifiedSession(userId) !== verified) return;
@@ -89,7 +89,7 @@ export function useAppearanceTheme(options?: AppearanceThemeHookOptions) {
         await apiPatch(
           "/api/update-profile",
           { themePreference: nextTheme, themeSyncEnabled: syncEnabled },
-          { signal: verified.signal, boundSessionToken: verified.token },
+          { signal: verified.signal, boundSession: verified },
         );
       } catch {
         if (verifiedSession(userId) === verified)

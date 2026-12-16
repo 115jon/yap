@@ -4,8 +4,16 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { resetAppJwtForTests } from "@/lib/app-jwt";
-import { resetAppSessionRecoveryForTests } from "@/lib/app-session-recovery";
-import { setDesktopAuthSession } from "@/lib/desktop-auth";
+import {
+  recoverAppSession,
+  resetAppSessionRecoveryForTests,
+} from "@/lib/app-session-recovery";
+import {
+  clearSessionTokenRejected,
+  LOGOUT_BROADCAST_KEY,
+  markSessionTokenRejected,
+  setDesktopAuthSession,
+} from "@/lib/desktop-auth";
 import { useChatStore } from "@/stores/chat-store";
 import { useAppearanceTheme } from "../useAppearanceTheme";
 
@@ -45,6 +53,8 @@ const fetchMock = vi.fn(
   async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url === "/api/bootstrap") return bootstrapResponse;
+    if (url === "/api/pub/apps/pk_theme/session-token")
+      return new Response(null, { status: 503 });
     if (url === "/api/pub/apps/pk_theme/token" && jwtResponse)
       return jwtResponse;
     if (url === "/api/update-profile") {
@@ -162,6 +172,10 @@ it("keeps the local theme until chat bootstrap verifies the current profile", as
       body: { themePreference: "dark", themeSyncEnabled: true },
     },
   ]);
+  expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+    "/api/bootstrap",
+    "/api/update-profile",
+  ]);
 });
 
 it("never sends the previous profile's theme PATCH after another tab changes accounts", async () => {
@@ -270,3 +284,44 @@ it("drops the theme PATCH if the stored token changes during the bearer exchange
     await act(async () => deliver());
   }
 });
+
+it.each([
+  [
+    "recovery 503",
+    async () => {
+      await recoverAppSession("old-token");
+      clearSessionTokenRejected("old-token");
+    },
+  ],
+  [
+    "other-tab logout",
+    () => {
+      // The shared marker arrives before this tab's storage event.
+      localStorage.setItem(LOGOUT_BROADCAST_KEY, String(Date.now()));
+    },
+  ],
+  ["token rejection", () => markSessionTokenRejected("old-token")],
+] as const)(
+  "drops a pending theme PATCH after %s",
+  async (_reason, invalidate) => {
+    await bootstrap();
+    localStorage.setItem("yap:kova-jwt", "1");
+    const response = Promise.withResolvers<Response>();
+    jwtResponse = response.promise;
+    const { result } = renderHook(() => useAppearanceTheme());
+    const pending = result.current.setAppearanceTheme("light");
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          ([url]) => url === "/api/pub/apps/pk_theme/token",
+        ),
+      ).toBe(true),
+    );
+    await act(async () => {
+      await invalidate();
+      response.resolve(Response.json({ token: "old-jwt", expires_in: 300 }));
+      await pending;
+    });
+    expect(patchRequests()).toEqual([]);
+  },
+);

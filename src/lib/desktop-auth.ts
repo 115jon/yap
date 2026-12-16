@@ -203,6 +203,7 @@ export function markAuthLogoutIntent() {
 /** Like markAuthLogoutIntent, without telling the other tabs. */
 export function markAuthLogoutIntentInThisTab() {
   if (typeof window === "undefined") return;
+  invalidateSessionProofs();
   window.sessionStorage.setItem(LOGOUT_INTENT_KEY, String(Date.now()));
 }
 
@@ -243,9 +244,27 @@ export function consumeAuthLogoutIntent(): boolean {
 // token is dead for good; see app-session-recovery.
 
 const rejectedSessionTokens = new Set<string>();
+const tokenRejectionVersions = new Map<string, number>();
+let sessionProofVersion = 0;
+
+export function invalidateSessionProofs(): void {
+  sessionProofVersion++;
+}
+
+export function readSessionProofVersion(token: string): string {
+  const logout =
+    typeof localStorage === "undefined"
+      ? null
+      : localStorage.getItem(LOGOUT_BROADCAST_KEY);
+  return `${sessionProofVersion}:${tokenRejectionVersions.get(token) ?? 0}:${logout ?? ""}`;
+}
 
 export function markSessionTokenRejected(token: string): void {
   rejectedSessionTokens.add(token);
+  tokenRejectionVersions.set(
+    token,
+    (tokenRejectionVersions.get(token) ?? 0) + 1,
+  );
 }
 
 export function isSessionTokenRejected(token: string): boolean {
@@ -259,6 +278,7 @@ export function clearSessionTokenRejected(token: string): void {
 
 export function resetRejectedSessionTokensForTests(): void {
   rejectedSessionTokens.clear();
+  tokenRejectionVersions.clear();
 }
 
 export function useKovaAuthTokenSync(

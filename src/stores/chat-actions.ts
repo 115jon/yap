@@ -1,6 +1,9 @@
 import { useSyncExternalStore } from "react";
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from "@/lib/api-client";
-import { getAppSessionState } from "@/lib/app-session-recovery";
+import {
+  isActiveSessionProof,
+  type ActiveSessionProof,
+} from "@/lib/app-session-recovery";
 import {
   getStoredKovaAuthSessionToken,
   subscribeDesktopTokenChanges,
@@ -88,9 +91,8 @@ export interface BootstrapChatOptions {
   startup?: StartupPlace;
 }
 
-interface VerifiedBootstrapSession {
+interface VerifiedBootstrapSession extends ActiveSessionProof {
   readonly userId: string;
-  readonly token: string;
   readonly signal: AbortSignal;
 }
 
@@ -948,7 +950,7 @@ export function createChatActions(
   const loadCurrentUserFrom = async (
     read: () => Promise<MeProfile>,
     expectedUserId?: string,
-    getBootstrapToken?: () => string | undefined,
+    getBootstrapProof?: () => ActiveSessionProof | undefined,
   ) => {
     const loadGeneration = readStateGeneration;
     const userIdAtStart = expectedUserId ?? get().user?.id ?? null;
@@ -1045,18 +1047,19 @@ export function createChatActions(
         },
         profile.id,
       );
-      const token = getBootstrapToken?.();
+      const proof = getBootstrapProof?.();
       if (
-        token &&
+        proof &&
         generation === readStateGeneration &&
-        (verifiedBootstrap?.token !== token ||
+        (verifiedBootstrap?.token !== proof.token ||
+          verifiedBootstrap.version !== proof.version ||
           verifiedBootstrap.userId !== profile.id)
       ) {
         clearVerifiedBootstrap();
         const controller = new AbortController();
         verifiedBootstrap = {
           userId: profile.id,
-          token,
+          ...proof,
           signal: controller.signal,
           abort: () => controller.abort(),
         };
@@ -1071,10 +1074,10 @@ export function createChatActions(
     expectedUserId?: string,
     verifyBootstrap = false,
   ) => {
-    let bootstrapToken: string | undefined;
+    let bootstrapProof: ActiveSessionProof | undefined;
     const onAuthenticatedResponse = verifyBootstrap
-      ? (token: string) => {
-          bootstrapToken = token;
+      ? (proof: ActiveSessionProof) => {
+          bootstrapProof = proof;
         }
       : undefined;
     return loadCurrentUserFrom(
@@ -1083,7 +1086,7 @@ export function createChatActions(
           apiGet<MeProfile>("/api/users/me", { onAuthenticatedResponse }),
         ),
       expectedUserId,
-      verifyBootstrap ? () => bootstrapToken : undefined,
+      verifyBootstrap ? () => bootstrapProof : undefined,
     );
   };
 
@@ -1494,13 +1497,13 @@ export function createChatActions(
         : (get().messagesByChannelId[startup.channelId] ?? []);
 
     let boot: BootstrapPayload | undefined;
-    let bootstrapToken: string | undefined;
+    let bootstrapProof: ActiveSessionProof | undefined;
     try {
       boot = readBootstrapPayload(
         await withAuthRequiredRetry(() =>
           apiGet<unknown>(`/api/bootstrap${query ? `?${query}` : ""}`, {
-            onAuthenticatedResponse: (token) => {
-              bootstrapToken = token;
+            onAuthenticatedResponse: (proof) => {
+              bootstrapProof = proof;
             },
           }),
         ),
@@ -1545,7 +1548,7 @@ export function createChatActions(
         await loadCurrentUserFrom(
           from(payload.me as unknown as MeProfile),
           options.expectedUserId,
-          () => bootstrapToken,
+          () => bootstrapProof,
         );
 
         // The trees, members and page go in before the servers: the servers
@@ -1790,11 +1793,10 @@ export function createChatActions(
     getVerifiedBootstrapSession: (userId) => {
       const verified = verifiedBootstrap;
       if (verified?.userId !== userId || userId !== get().user?.id) return;
-      if (getStoredKovaAuthSessionToken() !== verified.token) {
+      if (!isActiveSessionProof(verified)) {
         clearVerifiedBootstrap();
         return;
       }
-      if (getAppSessionState() !== "active") return;
       stopWatchingBootstrapToken ??= subscribeDesktopTokenChanges(() => {
         if (getStoredKovaAuthSessionToken() !== verified.token)
           clearVerifiedBootstrap();

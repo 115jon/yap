@@ -17,7 +17,8 @@ const recovery = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/app-session-recovery", () => ({
-  getAppSessionState: () => "active",
+  captureActiveSessionProof: (token: string) => ({ token, version: "test" }),
+  isActiveSessionProof: () => true,
   recoverAppSession: recovery.recoverAppSession,
 }));
 
