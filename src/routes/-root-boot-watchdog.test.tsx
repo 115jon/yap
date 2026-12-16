@@ -40,7 +40,7 @@ describe("root document boot watchdog", () => {
   it("keeps the script under its size budget", () => {
     const html = renderShell();
     const body = /<script>(.*?)<\/script>/s.exec(html)?.[1] ?? "";
-    expect(new TextEncoder().encode(body).length).toBeLessThan(1_800);
+    expect(new TextEncoder().encode(body).length).toBeLessThan(2_300);
   });
 
   it("renders the hidden overlay with its message and Reload button", () => {

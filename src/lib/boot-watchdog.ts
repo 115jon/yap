@@ -37,7 +37,10 @@
  *     and offers a Reload button, which starts a new budget.
  *   - During a voice call it never reloads by itself: when the voice code has
  *     set `window.__yapCallHold` (lib/call-reload) and a call is up, that
- *     takes the failure and asks the user instead.
+ *     takes the failure and asks the user instead. It is asked again right
+ *     before a scheduled reload, so a call that started while the reload
+ *     waited (auto-join) is never cut; the overlay then gives way to the
+ *     call's notice.
  *   - A stylesheet is loaded again in place, under `?retry=n`, on the same
  *     schedule. It never reloads the page. Vite's report for the same
  *     stylesheet is cancelled so the chunk that wanted it still runs.
@@ -91,21 +94,24 @@ export const BOOT_ALERT_HTML =
   '<p></p><button type="button" hidden style="display:block;margin:1em auto 0;padding:.5em 1em;border:1px solid;font:inherit;color:inherit;background:none">Reload</button>';
 
 const SCRIPT =
-  `!function(){var K="${RECOVERY_KEY}",W=window,D=document,timer=0,` +
+  `!function(){var K="${RECOVERY_KEY}",W=window,D=document,timer=0,R=function(){location.reload()},` +
   // 1, 2, 4 and 8 s, then every 15 s.
   `wait=function(n){return n<4?1e3<<n:15e3},` +
   `show=function(text,end){var b=D.getElementById("${BOOT_ALERT_ID}");` +
   `if(!b)return D.readyState=="loading"&&addEventListener("DOMContentLoaded",function(){show(text,end)});` +
   `b.firstChild.textContent=text;b.lastChild.hidden=!end;b.setAttribute("role",end?"alert":"status");b.hidden=!1;` +
-  `b.lastChild.onclick=function(){try{sessionStorage.removeItem(K)}catch(e){}location.reload()}},` +
+  `b.lastChild.onclick=function(){try{sessionStorage.removeItem(K)}catch(e){}R()}},` +
+  `hide=function(){var b=D.getElementById("${BOOT_ALERT_ID}");b&&(b.hidden=!0)},` +
+  // A call is up: it takes the reload and asks first.
+  `held=function(){var h=W.__yapCallHold;if(h&&h(R))return hide(),1},` +
   // A script failed: hand it to a call, or reload within the budget.
-  `fail=function(){if(timer)return 1;var h=W.__yapCallHold,pre=!W.__yapBooted,now=Date.now(),v;` +
-  `if(h&&h(function(){location.reload()}))return 2;` +
+  `fail=function(){if(timer)return 1;var pre=!W.__yapBooted,now=Date.now(),v;` +
+  `if(held())return 2;` +
   `try{v=JSON.parse(sessionStorage.getItem(K))||0;if(!v.f||now-v.f>6e5)v={f:now,n:0};` +
   `if(now-v.f>=18e4)throw 0;sessionStorage.setItem(K,JSON.stringify({f:v.f,n:v.n+1,l:now}))}` +
   `catch(e){(v||pre)&&show("Yap could not load.",1);return 0}` +
   `show("Yap was just updated, loading\\u2026");` +
-  `timer=setTimeout(function(){timer=0;pre&&W.__yapBooted||location.reload()},wait(v.n));return 1},` +
+  `timer=setTimeout(function(){timer=0;pre&&W.__yapBooted||held()||R()},wait(v.n));return 1},` +
   // A stylesheet failed: load it again in place.
   `css=function(t){var r=t._yr||{f:Date.now(),n:0};Date.now()-r.f<18e4&&setTimeout(function(){` +
   `var c=t.cloneNode();c._yr={f:r.f,n:++r.n};c.href=t.href.split("?")[0]+"?retry="+r.n;t.replaceWith(c)},wait(r.n))};` +

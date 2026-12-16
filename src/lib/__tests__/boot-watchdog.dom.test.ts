@@ -118,8 +118,8 @@ afterEach(() => {
 describe("deploy recovery script", () => {
   it("stays under its size budget", () => {
     const bytes = new TextEncoder().encode(bootWatchdogScript());
-    expect(bytes.length).toBeLessThan(1_800);
-    expect(gzipSync(bytes).length).toBeLessThan(950);
+    expect(bytes.length).toBeLessThan(2_300);
+    expect(gzipSync(bytes).length).toBeLessThan(1_150);
   });
 
   it("reloads after a second when an entry asset fails to load", () => {
@@ -455,6 +455,26 @@ describe("in a voice call", () => {
     dm.move("idle");
     expect(reload).not.toHaveBeenCalled();
     channel.move("idle");
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not reload into a call that started while the reload waited", () => {
+    const session = fakeSession("standby");
+    holdReloadDuringCall(session);
+    start();
+    window.__yapBooted = 1;
+    preloadError();
+    expect(alertEl().hidden).toBe(false);
+    // Auto-join connects during the wait.
+    session.move("connecting");
+    vi.advanceTimersByTime(1_000);
+    expect(reload).not.toHaveBeenCalled();
+    expect(alertEl().hidden).toBe(true);
+    expect(document.getElementById(CALL_RELOAD_NOTICE_ID)).not.toBeNull();
+    session.move("joined");
+    vi.advanceTimersByTime(180_000);
+    expect(reload).not.toHaveBeenCalled();
+    session.move("idle");
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
