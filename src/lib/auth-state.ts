@@ -190,7 +190,12 @@ function namesItsAccount(
       : current.state === "signed-in" &&
           !current.userId &&
           current.token === next.token;
-  return true;
+  // One bearer is one account: the same bearer named as another is refused.
+  return !(
+    current?.userId &&
+    current.token === next.token &&
+    current.userId !== next.userId
+  );
 }
 
 export async function transition(

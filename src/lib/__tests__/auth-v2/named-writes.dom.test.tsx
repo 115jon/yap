@@ -21,6 +21,7 @@ vi.mock("@/lib/kova-auth-config", () => ({
 }));
 
 import { AppAuthProvider } from "@/lib/app-auth-provider";
+import { noteVerifiedAppSession } from "@/lib/app-session-recovery";
 import {
   beginAuthCodeExchangeForTests,
   beginKovaAttempt,
@@ -239,6 +240,24 @@ describe("a sign-in sent out over an older build's bearer", () => {
 
     expect(adopted.ok).toBe(false);
     expect(readAuthState()).toMatchObject({ token: "tok_a", userId: "user-1" });
+  });
+});
+
+describe("one bearer", () => {
+  it("is never named as another account", async () => {
+    expect(await acceptExplicitSignIn("tok_a", "user-1")).toBe(true);
+    const owner = accountSignal();
+
+    const renamed = await transition(readAuthState()!.rev, {
+      state: "signed-in",
+      token: "tok_a",
+      userId: "user-2",
+    });
+    await noteVerifiedAppSession("tok_a", "user-2");
+
+    expect(renamed.ok).toBe(false);
+    expect(readAuthState()).toMatchObject({ token: "tok_a", userId: "user-1" });
+    expect(owner.aborted).toBe(false);
   });
 });
 
