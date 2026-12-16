@@ -72,8 +72,17 @@ function watchSignOut(record: AuthState) {
   if (record.state !== "signing-out") return;
   watchedSignOut = record.nonce;
   signOutDeadline = setTimeout(() => {
-    if (readAuthState()?.nonce === record.nonce)
-      void transition(record.rev, { state: "signed-out", cause: "signed-out" });
+    if (readAuthState()?.nonce !== record.nonce) return;
+    void transition(record.rev, {
+      state: "signed-out",
+      cause: "signed-out",
+    }).then(() => {
+      // A write that lost the lock wait leaves the sign-out running: watch it
+      // again rather than let it hang.
+      if (readAuthState()?.nonce !== record.nonce) return;
+      watchedSignOut = undefined;
+      watchSignOut(record);
+    });
   }, SIGN_OUT_DEADLINE_MS);
 }
 

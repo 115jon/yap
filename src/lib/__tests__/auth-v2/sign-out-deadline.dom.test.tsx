@@ -7,6 +7,7 @@ import {
   loadAuthTab,
   publishableKey,
   readAuthRecord,
+  secondToken,
 } from "./legacy-baseline";
 import { signedInTabs } from "./sdk-user-menu";
 import { installTwoTabs } from "./two-tabs";
@@ -120,4 +121,53 @@ it("lets another tab finish a sign-out whose own tab died", async () => {
       other.features!.beginKovaAttempt("credentials"),
     ),
   ).toBeInstanceOf(AbortSignal);
+});
+
+/** One tab, signed in, whose record is now signing out. */
+async function signingOutTab() {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const harness = installTwoTabs();
+  const tab = await loadAuthTab(harness, "first", async () => ({
+    state: await import("../../auth-state"),
+  }));
+  await harness.run("first", () => tab.signIn(firstToken, "user-first"));
+  const { rev } = readAuthRecord()!;
+  await harness.run("first", () =>
+    tab.features!.state.transition(rev, {
+      state: "signing-out",
+      token: firstToken,
+    }),
+  );
+  return { harness, tab };
+}
+
+it("leaves alone a sign-in that replaced the sign-out it was watching", async () => {
+  const { harness, tab } = await signingOutTab();
+  expect(
+    await harness.run("first", () =>
+      tab.desktop.acceptExplicitSignIn(secondToken, "user-second"),
+    ),
+  ).toBe(true);
+  const signedIn = readAuthRecord();
+
+  await vi.advanceTimersByTimeAsync(12_000);
+
+  expect(readAuthRecord()).toEqual(signedIn);
+  expect(signedIn).toMatchObject({ state: "signed-in", token: secondToken });
+});
+
+it("watches a sign-out again when finishing it lost the wait for the lock", async () => {
+  const { harness } = await signingOutTab();
+  // Another tab holds the record through the deadline and the write's wait.
+  const release = harness.holdLock("yap:auth");
+  await vi.advanceTimersByTimeAsync(12_000 + 3_000);
+  release();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(readAuthRecord()?.state).toBe("signing-out");
+
+  await vi.advanceTimersByTimeAsync(12_000);
+
+  await vi.waitFor(() =>
+    expect(readAuthRecord()).toMatchObject({ state: "signed-out" }),
+  );
 });
