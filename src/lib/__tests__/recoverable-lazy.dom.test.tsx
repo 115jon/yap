@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -170,6 +170,28 @@ describe("a lazy surface whose chunk is gone", () => {
     expect(document.getElementById(BOOT_ALERT_ID)?.hidden).toBe(false);
   });
 
+  it("without the head script, only shows the placeholder", async () => {
+    // A voice hold is set, but the recovery script never ran (a test page,
+    // or the script was blocked): nothing reloads, nothing throws.
+    const hold = vi.fn(() => true);
+    window.__yapCallHold = hold;
+    expect(window.__yapRecover).toBeUndefined();
+    const Broken = lazy(missingChunk);
+    render(
+      <Suspense fallback={null}>
+        <p>chat</p>
+        <Broken />
+      </Suspense>,
+    );
+    expect(
+      await screen.findByRole("button", { name: "Reload to finish loading" }),
+    ).toBeTruthy();
+    expect(screen.getByText("chat")).toBeTruthy();
+    expect(hold).not.toHaveBeenCalled();
+    expect(document.getElementById(BOOT_ALERT_ID)?.hidden).toBe(true);
+    expect(document.getElementById(CALL_RELOAD_NOTICE_ID)).toBeNull();
+  });
+
   it("renders the surface when its chunk loads", async () => {
     startRecovery();
     const Fine = lazy(async () => ({ default: () => <p>surface</p> }));
@@ -207,6 +229,49 @@ describe("lazy surfaces", () => {
       },
     );
   }
+
+  /** Files `file` imports statically (type-only imports left out). */
+  function staticImports(file: string): string[] {
+    const text = readFileSync(path.join(root, file), "utf8");
+    const specs = [
+      ...text.matchAll(
+        /^\s*(?:import|export)\s+(?!type\s)(?:[^;'"]*?\sfrom\s+)?["']([^"']+)["']/gm,
+      ),
+    ].map((match) => match[1] ?? "");
+    return specs.flatMap((spec) => {
+      const base = spec.startsWith("@/")
+        ? path.join("src", spec.slice(2))
+        : spec.startsWith(".")
+          ? path.join(path.dirname(file), spec)
+          : null;
+      if (!base) return [];
+      const found = ["", ".ts", ".tsx", "/index.ts", "/index.tsx"]
+        .map((ext) => (base + ext).split(path.sep).join("/"))
+        .find((candidate) => {
+          const full = path.join(root, candidate);
+          return existsSync(full) && /\.(ts|tsx)$/.test(candidate);
+        });
+      return found ? [found] : [];
+    });
+  }
+
+  it("keep the voice code out of the entry chunk", () => {
+    // The wrapper and the entry's own lazy surface load with the entry; the
+    // reload notice belongs to the voice code and is reached through window.
+    const seen = new Set<string>();
+    const queue = [
+      "src/lib/recoverable-lazy.tsx",
+      "src/components/DeferredToaster.tsx",
+    ];
+    while (queue.length > 0) {
+      const file = queue.pop()!;
+      if (seen.has(file)) continue;
+      seen.add(file);
+      queue.push(...staticImports(file));
+    }
+    expect(seen.has("src/lib/recoverable-lazy.tsx")).toBe(true);
+    expect([...seen]).not.toContain("src/lib/call-reload.ts");
+  });
 
   it("all go through lib/recoverable-lazy, never React's lazy", () => {
     const bare = sources("src").filter((file) => {

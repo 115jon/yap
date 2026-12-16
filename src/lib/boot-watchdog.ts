@@ -74,6 +74,11 @@ declare global {
      * a reload is on its way, 2 when a call took it, 0 when nothing reloads.
      */
     __yapRecover?: () => number;
+    /**
+     * Set by the voice code (lib/call-reload) once it has loaded: the user
+     * asked to reload; in a call it asks first, otherwise it reloads.
+     */
+    __yapReloadRequest?: () => void;
   }
 }
 

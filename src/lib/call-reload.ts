@@ -49,6 +49,7 @@ export function holdReloadDuringCall(session: CallPhaseSource): void {
   if (tracked.has(session)) return;
   tracked.add(session);
   window.__yapCallHold ??= hold;
+  window.__yapReloadRequest ??= requestReload;
   const sync = (phase: string) => {
     if (isCallPhase(phase)) {
       live.add(session);
@@ -66,8 +67,9 @@ export function holdReloadDuringCall(session: CallPhaseSource): void {
 }
 
 /**
- * The user asked to reload (lib/recoverable-lazy's button): in a call, ask
- * first, as for any failure; otherwise reload now.
+ * The user asked to reload (lib/recoverable-lazy's button, through
+ * `window.__yapReloadRequest`): in a call, ask first, as for any failure;
+ * otherwise reload now.
  */
 export function requestReload(): void {
   if (live.size === 0) {
