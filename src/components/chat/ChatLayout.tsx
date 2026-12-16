@@ -87,48 +87,42 @@ type AccountVerdict = "same" | "changed" | "unknown";
 
 /**
  * Whether the record still holds the account this view showed, and what the
- * view now knows of it. A route that named its user compares against that
- * id. A "web" route (the document request carried no credentials, so the
- * browser's record decides) compares against the first signed-in record it
- * showed, learning the user id once that account is verified. A new account
- * generation with no user id yet is "unknown" until it is identified. Once
- * found to be another account, the view stays "changed" until a reload.
+ * view now knows of it. A route that named its user starts from that id; a
+ * "web" route (the document request carried no credentials, so the browser's
+ * record decides) learns it once the first signed-in record it showed is
+ * verified. A new account generation with no user id yet is "unknown" until
+ * it is identified, on every route. Once found to be another account, the
+ * view stays "changed" until a reload.
  */
 function shownAccountVerdict(
   shown: ShownAccount,
-  userId: string,
   record: AuthState | null,
 ): [ShownAccount, AccountVerdict] {
   if (shown.changed) return [shown, "changed"];
   if (record?.state !== "signed-in") return [shown, "same"];
-  const changed: [ShownAccount, AccountVerdict] = [
-    { ...shown, changed: true },
-    "changed",
-  ];
-  if (userId !== "web")
-    return record.userId && record.userId !== userId
-      ? changed
-      : [shown, "same"];
   const epoch = epochOf(record);
-  if (shown.epoch === undefined)
-    return [{ epoch, userId: record.userId }, "same"];
-  if (epoch === shown.epoch)
+  if (record.userId) {
+    if (shown.userId && shown.userId !== record.userId)
+      return [{ ...shown, changed: true }, "changed"];
     return [
-      shown.userId || !record.userId
+      shown.epoch === epoch && shown.userId === record.userId
         ? shown
-        : { ...shown, userId: record.userId },
+        : { ...shown, epoch, userId: record.userId },
       "same",
     ];
-  if (!record.userId) return [shown, "unknown"];
-  return record.userId === shown.userId
-    ? [{ ...shown, epoch }, "same"]
-    : changed;
+  }
+  // The generation this view showed (or the first it sees): the account it
+  // showed, even before the record names it.
+  if (shown.epoch === undefined) return [{ ...shown, epoch }, "same"];
+  return [shown, shown.epoch === epoch ? "same" : "unknown"];
 }
 
 function ChatSessionView({ userId }: { userId: string }) {
   const cachedChat = useRef<HTMLDivElement>(null);
   // Kept for this mount only: a back/forward cache restore keeps it too.
-  const [shownAccount, setShownAccount] = useState<ShownAccount>({});
+  const [shownAccount, setShownAccount] = useState<ShownAccount>(() =>
+    userId === "web" ? {} : { userId },
+  );
   const [restoring, setRestoring] = useState(false);
   const session = useAppSessionState();
   const record = useSyncExternalStore(
@@ -136,7 +130,7 @@ function ChatSessionView({ userId }: { userId: string }) {
     readAuthState,
     () => null,
   );
-  const [shown, verdict] = shownAccountVerdict(shownAccount, userId, record);
+  const [shown, verdict] = shownAccountVerdict(shownAccount, record);
   if (shown !== shownAccount) setShownAccount(shown);
   const accountChanged = verdict === "changed";
   const suspended = useAppSuspended();

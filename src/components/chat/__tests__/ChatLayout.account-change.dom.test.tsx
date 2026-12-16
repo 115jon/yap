@@ -220,3 +220,41 @@ it("holds a web view's chat while a new account is unidentified, and shows it ag
   ).toBeInTheDocument();
   expect(screen.queryByText("Signed in as someone else")).toBeNull();
 });
+
+it("holds a named route's chat while a new account is unidentified, and shows it again once it is the same user", async () => {
+  const { ChatLayout } = await signedInAs("user-a", "tok_a");
+  render(<ChatLayout userId="user-a" />);
+  expect(screen.getByRole("list", { name: "Messages" })).toBeInTheDocument();
+
+  writeFromAnotherTab({ state: "signed-in", token: "tok_c" });
+
+  expect(await screen.findByText("Checking your session…")).toBeInTheDocument();
+  expectFirstAccountChatGone();
+
+  writeFromAnotherTab(
+    { state: "signed-in", token: "tok_c", userId: "user-a" },
+    true,
+  );
+
+  expect(
+    await screen.findByRole("list", { name: "Messages" }),
+  ).toBeInTheDocument();
+  expect(screen.queryByText("Signed in as someone else")).toBeNull();
+});
+
+it("refuses a named route's chat once the new account is identified as another user", async () => {
+  const { ChatLayout } = await signedInAs("user-a", "tok_a");
+  render(<ChatLayout userId="user-a" />);
+
+  writeFromAnotherTab({ state: "signed-in", token: "tok_c" });
+  await screen.findByText("Checking your session…");
+  writeFromAnotherTab(
+    { state: "signed-in", token: "tok_c", userId: "user-b" },
+    true,
+  );
+
+  expect(
+    await screen.findByText("Signed in as someone else"),
+  ).toBeInTheDocument();
+  expectFirstAccountChatGone();
+});
