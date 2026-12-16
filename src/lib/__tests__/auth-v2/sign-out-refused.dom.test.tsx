@@ -2,8 +2,14 @@
 
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { firstToken, publishableKey, readAuthRecord } from "./legacy-baseline";
+import {
+  firstToken,
+  loadAuthTab,
+  publishableKey,
+  readAuthRecord,
+} from "./legacy-baseline";
 import { signedInTabs } from "./sdk-user-menu";
+import { installTwoTabs } from "./two-tabs";
 
 vi.mock("@/lib/kova-auth-config", () => ({
   KOVA_AUTH_PUBLISHABLE_KEY: publishableKey,
@@ -24,6 +30,7 @@ afterEach(() => {
   window.history.replaceState({}, "", "/");
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -53,4 +60,36 @@ it("tells the user when the SDK's sign-out could not start", async () => {
   expect(requests.map(({ path }) => path)).not.toContain(
     "/auth/revoke-session",
   );
+});
+
+it("tells the user when the app's own sign-out could not start", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const harness = installTwoTabs();
+  const tab = await loadAuthTab(
+    harness,
+    "first",
+    () => import("../../sign-out-to-sign-in"),
+  );
+  await harness.run("first", () => tab.signIn(firstToken, "user-first"));
+  const { toast } = await import("@/components/ui/toast");
+  const replace = vi.fn();
+  vi.stubGlobal("location", { ...window.location, replace });
+  const release = harness.holdLock("yap:auth");
+  const signOut = vi.fn(async () => {});
+
+  harness.run("first", () => tab.features!.signOutToSignIn(signOut));
+  await vi.advanceTimersByTimeAsync(3_000);
+  release();
+
+  await vi.waitFor(() =>
+    expect(toast.error).toHaveBeenCalledWith("Couldn't sign out. Try again.", {
+      id: "rm-sign-out",
+    }),
+  );
+  expect(signOut).not.toHaveBeenCalled();
+  expect(replace).not.toHaveBeenCalled();
+  expect(readAuthRecord()).toMatchObject({
+    state: "signed-in",
+    token: firstToken,
+  });
 });

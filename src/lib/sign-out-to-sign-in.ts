@@ -1,4 +1,5 @@
 import { getStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
+import { sayNotSignedOut } from "@/lib/sign-out-refused";
 import {
   accountIsCurrent,
   accountSignal,
@@ -39,8 +40,11 @@ export function signOutToSignIn(
   signOut: (callbackURL?: string | false) => Promise<void>,
 ): void {
   void finishDesktopSignOut(signOut).then((finished) => {
+    if (!finished) {
+      sayNotSignedOut();
+      return;
+    }
     if (
-      finished &&
       typeof window !== "undefined" &&
       readAuthState()?.state === "signed-out"
     ) {
