@@ -238,3 +238,17 @@ it("draws none of the first account's dialogs while a session that came back fro
   expect(await screen.findByText("Checking your session…")).toBeInTheDocument();
   expectNothingOfTheFirstAccount();
 });
+
+it("takes the first account's dialogs out of the body before the page goes into the back/forward cache", async () => {
+  await firstAccountChat();
+  await openFirstAccountDialogs();
+
+  pageTransition("pagehide");
+
+  // What the cache snapshot holds: nothing of the first account.
+  expectNothingOfTheFirstAccount();
+
+  pageTransition("pageshow");
+
+  expect(await screen.findByText("The first account's chat")).toBeVisible();
+});

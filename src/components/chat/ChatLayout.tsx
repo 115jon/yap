@@ -25,6 +25,7 @@ import { ensureMediaGrant } from "@/lib/media-grant";
 import { useAuthExchangeStatus } from "@/lib/auth-code-exchange";
 import { useChatStore } from "@/stores/chat-store";
 import { Navigate, useNavigate } from "@tanstack/react-router";
+import { flushSync } from "react-dom";
 import {
   Suspense,
   lazy,
@@ -127,6 +128,8 @@ function ChatSessionView({ userId }: { userId: string }) {
     userId === "web" ? {} : { userId },
   );
   const [restoring, setRestoring] = useState(false);
+  // Parked in the back/forward cache: the snapshot keeps nothing of the chat.
+  const [parked, setParked] = useState(false);
   const session = useAppSessionState();
   const record = useSyncExternalStore(
     subscribeAuthState,
@@ -144,7 +147,8 @@ function ChatSessionView({ userId }: { userId: string }) {
   // of the chat is drawn: no view, no dialog in the body. Its state and a call
   // stay, so the same account gets them back without a reconnect. Once only a
   // reload helps, the chat goes entirely, a call with it.
-  const checking = !reloadable && (restoring || verdict === "unknown");
+  const checking =
+    !reloadable && (restoring || parked || verdict === "unknown");
   const blocked = reloadable || checking;
   const check = useCallback(async () => {
     if (await recheckAppSession()) setRestoring(false);
@@ -178,22 +182,21 @@ function ChatSessionView({ userId }: { userId: string }) {
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const onHide = (event: PageTransitionEvent) => {
-      if (!event.persisted || !cachedChat.current) return;
-      cachedChat.current.hidden = true;
+      if (!event.persisted) return;
+      // Before the snapshot is taken: the chat and the dialogs it put in the
+      // body go now, so a page restored for someone else shows none of them.
+      flushSync(() => setParked(true));
     };
     const onShow = (event: PageTransitionEvent) => {
       if (!event.persisted) return;
+      setParked(false);
       const record = readAuthState();
       if (
         record?.state === "signed-in" &&
         (!record.expiresAt || record.expiresAt > Date.now()) &&
         getAppSessionState() === "active"
-      ) {
-        // A blocked verdict keeps the chat inert: never show it from here.
-        if (cachedChat.current && !cachedChat.current.hasAttribute("inert"))
-          cachedChat.current.hidden = false;
+      )
         return;
-      }
       setRestoring(true);
       void check();
       clearTimeout(timer);
@@ -207,8 +210,21 @@ function ChatSessionView({ userId }: { userId: string }) {
       window.removeEventListener("pageshow", onShow);
     };
   }, [check]);
+  const panel = useRef<HTMLElement>(null);
+  const wasBlocked = useRef(false);
   useEffect(() => {
-    if (!blocked && cachedChat.current) cachedChat.current.hidden = false;
+    if (blocked) {
+      // Focus goes with the chat to the screen that replaced it (a Reload
+      // there takes it when it mounts).
+      if (panel.current && !panel.current.contains(document.activeElement))
+        panel.current.focus({ preventScroll: true });
+    } else if (wasBlocked.current && document.activeElement === document.body) {
+      // Back from a check: into the chat, at its message box if it has one.
+      cachedChat.current
+        ?.querySelector<HTMLElement>("textarea, [contenteditable='true']")
+        ?.focus({ preventScroll: true });
+    }
+    wasBlocked.current = blocked;
   }, [blocked]);
   useEffect(() => {
     void loadBlockedPanel().catch(() => {});
@@ -223,7 +239,9 @@ function ChatSessionView({ userId }: { userId: string }) {
     <>
       {blocked ? (
         <section
-          className="grid min-h-dvh place-content-center bg-[var(--rm-bg-primary)]"
+          ref={panel}
+          tabIndex={-1}
+          className="grid min-h-dvh place-content-center bg-[var(--rm-bg-primary)] outline-none"
           aria-label="Session recovery"
         >
           <Suspense fallback={<p role="status">Checking your session…</p>}>

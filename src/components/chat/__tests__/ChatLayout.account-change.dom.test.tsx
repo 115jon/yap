@@ -24,9 +24,12 @@ vi.mock("@/components/chat/ChatPageClient", () => ({
   // The real one draws nothing while it is concealed.
   default: ({ concealed }: { concealed?: boolean }) =>
     concealed ? null : (
-      <ul aria-label="Messages">
-        <li>A message only the first account may read</li>
-      </ul>
+      <>
+        <ul aria-label="Messages">
+          <li>A message only the first account may read</li>
+        </ul>
+        <textarea aria-label="Message" />
+      </>
     ),
 }));
 vi.mock("@/components/chat/ConnectionReturn", () => ({
@@ -349,4 +352,25 @@ it("offers Reload when the server can't say who the new generation is, and Retry
   ).toBeInTheDocument();
   // A real request each time, not the failure backoff's cached answer.
   expect(grants).toHaveLength(2);
+});
+
+it("moves focus to the checking screen when the chat hides, and into the chat's message box when it returns", async () => {
+  const { ChatLayout } = await signedInAs("user-a", "tok_a");
+  render(<ChatLayout userId="user-a" />);
+  screen.getByRole("textbox", { name: "Message" }).focus();
+
+  writeFromAnotherTab({ state: "signed-in", token: "tok_c" });
+
+  await screen.findByText("Checking your session…");
+  expect(document.activeElement).toBe(
+    screen.getByRole("region", { name: "Session recovery" }),
+  );
+
+  writeFromAnotherTab(
+    { state: "signed-in", token: "tok_c", userId: "user-a" },
+    true,
+  );
+
+  const message = await screen.findByRole("textbox", { name: "Message" });
+  expect(document.activeElement).toBe(message);
 });
