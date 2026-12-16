@@ -16,6 +16,7 @@ import {
   BOOT_ALERT_HTML,
   BOOT_ALERT_ID,
   BOOT_ALERT_STYLE,
+  BOOT_ALERT_TEXT_ID,
   bootWatchdogScript,
 } from "@/lib/boot-watchdog";
 import { installMediaCapRepair } from "@/lib/media-repair";
@@ -129,7 +130,8 @@ function RootDocument({ children }: { children: React.ReactNode }) {
             after a deploy, or when the app cannot load. */}
         <div
           id={BOOT_ALERT_ID}
-          role="alert"
+          role="status"
+          aria-labelledby={BOOT_ALERT_TEXT_ID}
           hidden
           style={BOOT_ALERT_STYLE}
           dangerouslySetInnerHTML={{ __html: BOOT_ALERT_HTML }}

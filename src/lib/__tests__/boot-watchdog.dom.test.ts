@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   BOOT_ALERT_HTML,
   BOOT_ALERT_ID,
+  BOOT_ALERT_STYLE,
   RECOVERY_KEY,
   bootWatchdogScript,
   markBooted,
@@ -215,8 +216,10 @@ describe("deploy recovery script", () => {
     // Out of budget: no reload, the message and its button instead.
     vi.advanceTimersByTime(60_000);
     expect(reload).not.toHaveBeenCalled();
-    expect(alertEl().getAttribute("role")).toBe("alert");
+    expect(alertEl().getAttribute("role")).toBe("alertdialog");
+    expect(alertEl().getAttribute("aria-modal")).toBe("true");
     expect(alertEl().textContent).toContain("Yap could not load.");
+    expect(document.activeElement).toBe(alertEl().querySelector("button"));
     // The button starts a new budget.
     (alertEl().querySelector("button") as HTMLButtonElement).click();
     expect(reload).toHaveBeenCalledTimes(1);
@@ -329,6 +332,31 @@ describe("deploy recovery script", () => {
     window.dispatchEvent(new Event("load"));
     vi.advanceTimersByTime(60_000);
     expect(reload).not.toHaveBeenCalled();
+  });
+});
+
+describe("the overlay", () => {
+  it("sits above everything, a status while loading", () => {
+    expect(BOOT_ALERT_STYLE.zIndex).toBe(2147483647);
+    start();
+    window.__yapBooted = 1;
+    preloadError();
+    expect(alertEl().hidden).toBe(false);
+    expect(alertEl().getAttribute("role")).toBe("status");
+    expect(alertEl().hasAttribute("aria-modal")).toBe(false);
+    expect(alertEl().querySelector("button")!.hidden).toBe(true);
+    expect(document.activeElement).not.toBe(alertEl().querySelector("button"));
+  });
+
+  it("turns into a modal dialog with focus on Reload when only that can help", () => {
+    start(null);
+    vi.advanceTimersByTime(15_000);
+    const button = alertEl().querySelector("button")!;
+    expect(alertEl().getAttribute("role")).toBe("alertdialog");
+    expect(alertEl().getAttribute("aria-modal")).toBe("true");
+    expect(button.hidden).toBe(false);
+    expect(document.activeElement).toBe(button);
+    expect(alertEl().querySelector("p")!.id).toBe("yap-boot-text");
   });
 });
 
@@ -459,16 +487,23 @@ describe("in a voice call", () => {
     expect(budget()).toBeNull();
 
     const notice = document.getElementById(CALL_RELOAD_NOTICE_ID)!;
-    expect(notice.getAttribute("role")).toBe("alert");
-    expect(notice.textContent).toContain("drops your call");
+    expect(notice.getAttribute("role")).toBe("alertdialog");
+    const label = document.getElementById(
+      notice.getAttribute("aria-labelledby")!,
+    );
+    expect(label?.textContent).toContain("drops your call");
+    expect(notice.style.zIndex).toBe("2147483647");
     const buttons = [...notice.querySelectorAll("button")];
     expect(buttons.map((b) => b.textContent)).toEqual([
       "Reload now",
       "Reload after the call",
     ]);
+    // Focus goes to the choice that keeps the call.
+    expect(document.activeElement).toBe(buttons[1]);
     buttons[1]!.click();
     expect(reload).not.toHaveBeenCalled();
     expect(notice.textContent).toContain("when your call ends");
+    expect(notice.getAttribute("role")).toBe("status");
 
     session.move("reconnecting");
     session.move("leaving");

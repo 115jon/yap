@@ -45,8 +45,12 @@ describe("root document boot watchdog", () => {
 
   it("renders the hidden overlay with its message and Reload button", () => {
     const html = renderShell();
-    expect(html).toMatch(/<div id="yap-boot" role="alert" hidden=""/);
-    expect(html).toContain('<p></p><button type="button" hidden style=');
+    expect(html).toMatch(
+      /<div id="yap-boot" role="status" aria-labelledby="yap-boot-text" hidden=""/,
+    );
+    expect(html).toContain(
+      '<p id="yap-boot-text"></p><button type="button" hidden style=',
+    );
     expect(html.indexOf('id="yap-boot"')).toBeLessThan(html.indexOf("<main>"));
   });
 });

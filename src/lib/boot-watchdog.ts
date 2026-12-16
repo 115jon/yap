@@ -80,20 +80,24 @@ export const RECOVERY_KEY = "yap:asset-recovery";
 /**
  * The overlay the script reveals. The root document renders it hidden, with
  * the message in the first child and the Reload button last; the script fills
- * in the text and wires the button.
+ * in the text and wires the button. While loading it is a status; once only
+ * the Reload button can help it is a modal alert dialog, named by its message,
+ * with focus on the button. It sits above everything.
  */
 export const BOOT_ALERT_ID = "yap-boot";
+export const BOOT_ALERT_TEXT_ID = "yap-boot-text";
 export const BOOT_ALERT_STYLE = {
   position: "fixed",
   inset: 0,
-  zIndex: 9,
+  zIndex: 2147483647,
   padding: "40vh 1em",
   background: "#111",
   color: "#eee",
   textAlign: "center",
 } as const;
 export const BOOT_ALERT_HTML =
-  '<p></p><button type="button" hidden style="display:block;margin:1em auto 0;padding:.5em 1em;border:1px solid;font:inherit;color:inherit;background:none">Reload</button>';
+  `<p id="${BOOT_ALERT_TEXT_ID}"></p>` +
+  '<button type="button" hidden style="display:block;margin:1em auto 0;padding:.5em 1em;border:1px solid;font:inherit;color:inherit;background:none">Reload</button>';
 
 const SCRIPT =
   `!function(){var K="${RECOVERY_KEY}",W=window,D=document,timer=0,R=function(){location.reload()},` +
@@ -101,8 +105,9 @@ const SCRIPT =
   `wait=function(n){return n<4?1e3<<n:15e3},` +
   `show=function(text,end){var b=D.getElementById("${BOOT_ALERT_ID}");` +
   `if(!b)return D.readyState=="loading"&&addEventListener("DOMContentLoaded",function(){show(text,end)});` +
-  `b.firstChild.textContent=text;b.lastChild.hidden=!end;b.setAttribute("role",end?"alert":"status");b.hidden=!1;` +
-  `b.lastChild.onclick=function(){try{sessionStorage.removeItem(K)}catch(e){}R()}},` +
+  `b.firstChild.textContent=text;b.lastChild.hidden=!end;b.setAttribute("role",end?"alertdialog":"status");` +
+  `end?b.setAttribute("aria-modal","true"):b.removeAttribute("aria-modal");b.hidden=!1;` +
+  `b.lastChild.onclick=function(){try{sessionStorage.removeItem(K)}catch(e){}R()};end&&b.lastChild.focus()},` +
   `hide=function(){var b=D.getElementById("${BOOT_ALERT_ID}");b&&(b.hidden=!0)},` +
   // A call is up: it takes the reload and asks first.
   `held=function(){var h=W.__yapCallHold;if(h&&h(R))return hide(),1},` +

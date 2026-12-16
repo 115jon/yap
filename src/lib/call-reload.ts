@@ -9,7 +9,10 @@
  * the page reloads as soon as the last call has ended, since the page is still
  * missing what failed.
  *
- * Plain DOM, like the script: the React tree may be what failed to load.
+ * Plain DOM, like the script: the React tree may be what failed to load. The
+ * notice is an alert dialog, named by its text, and takes focus on "Reload
+ * after the call", the choice that keeps the call; once that is chosen it is
+ * only a status line.
  */
 
 /** What this needs of a voice session (packages/voice VoiceSession). */
@@ -89,7 +92,8 @@ function showNotice(): void {
   document.getElementById(CALL_RELOAD_NOTICE_ID)?.remove();
   const box = document.createElement("div");
   box.id = CALL_RELOAD_NOTICE_ID;
-  box.setAttribute("role", "alert");
+  box.setAttribute("role", "alertdialog");
+  box.setAttribute("aria-labelledby", `${CALL_RELOAD_NOTICE_ID}-text`);
   box.setAttribute(
     "style",
     "position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:2147483647;" +
@@ -99,6 +103,7 @@ function showNotice(): void {
       "font:14px/1.4 system-ui,sans-serif",
   );
   const text = document.createElement("p");
+  text.id = `${CALL_RELOAD_NOTICE_ID}-text`;
   text.style.margin = "0";
   text.textContent =
     "Yap was just updated. Reload to finish loading it; reloading now drops your call.";
@@ -119,6 +124,7 @@ function showNotice(): void {
   later.setAttribute("style", BUTTON_STYLE);
   later.onclick = () => {
     text.textContent = "Yap will reload when your call ends.";
+    box.setAttribute("role", "status");
     row.remove();
   };
   row.appendChild(now);
@@ -126,4 +132,5 @@ function showNotice(): void {
   box.appendChild(text);
   box.appendChild(row);
   document.body.appendChild(box);
+  later.focus();
 }
