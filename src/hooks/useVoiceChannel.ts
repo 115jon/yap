@@ -60,6 +60,7 @@ import {
   type SharedSpatialAudioState,
 } from "@/lib/voice/spatial-audio";
 import type { SilentAudioTrack } from "@/lib/voice/standby-audio";
+import { noteStandbyInteraction } from "@/lib/voice/standby-gate";
 import {
   claimVoiceStandby,
   dropVoiceStandby,
@@ -70,7 +71,7 @@ import {
   setClaimedVoiceAudible,
   useVoiceStandbyActive,
 } from "@/lib/voice/voice-standby";
-import { prewarmAudioContext } from "@/lib/voice/audio-pipeline";
+import { prewarmAudioContext } from "@/lib/voice/prewarm-audio-context";
 import { markVoice } from "@/lib/voice/latency-marks";
 import { prefetchVoiceChannelJoin } from "@/lib/voice/voice-admission-client";
 import { prewarmWebRtc } from "@/lib/voice/webrtc-prewarm";
@@ -818,6 +819,9 @@ export function useVoiceChannel({
   // cleared by the teardown's releaseClient step; sfuRef is used for all
   // imperative calls.
   const [sfuInstance, setSfuInstance] = useState<SFUClient | null>(null);
+  const [cameraReadyFor, setCameraReadyFor] = useState<SFUClient | null>(null);
+  const [micCapturedFor, setMicCapturedFor] = useState<SFUClient | null>(null);
+  const capturedMicTrackRef = useRef<MediaStreamTrack | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const publishedAudioProcessorRef = useRef<LocalAudioProcessorHandle | null>(
     null,
@@ -1072,7 +1076,7 @@ export function useVoiceChannel({
   const uuidToUserIdRef = useRef<Map<string, string>>(new Map());
   const speakingByParticipantRef = useRef<Record<string, boolean>>({});
   const {
-    hasMicrophone,
+    hasMicrophone: enumeratedMicrophone,
     hasCamera,
     audioInputs = NO_DEVICES,
     audioOutputs = NO_DEVICES,
@@ -1307,6 +1311,9 @@ export function useVoiceChannel({
     }
   }, [joined]);
 
+  const hasMicrophone =
+    enumeratedMicrophone ||
+    (sfuInstance !== null && micCapturedFor === sfuInstance);
   const isMicOn = !settingsMuted && hasMicrophone;
   const publishMic = !settingsMuted;
   const isMicOnRef = useRef(publishMic);
@@ -1626,8 +1633,8 @@ export function useVoiceChannel({
       return;
     }
     const claimedStandby =
-      mode === "channel" && channelId && serverId
-        ? claimVoiceStandby(channelId, serverId, isMicOnRef.current)
+      mode === "channel" && channelId && serverId && user?.id
+        ? claimVoiceStandby(channelId, serverId, user.id, isMicOnRef.current)
         : null;
     if (claimedStandby) markVoice("standby-claimed", { channelId });
     const adoptingStandby = claimedStandby !== null || voiceSession.isStandby;
@@ -2778,7 +2785,7 @@ export function useVoiceChannel({
     !!channelId &&
     !!serverId &&
     (!channelHasOtherMembers || !standbyActive || isVoiceStandbyDisabled());
-  const prefetchJoin = useCallback(() => {
+  const prefetchJoinTickets = useCallback(() => {
     if (!canPrefetchJoin || sfuRef.current || !channelId || !serverId) return;
     prewarmWebRtc();
     prefetchVoiceChannelJoin({
@@ -2788,8 +2795,15 @@ export function useVoiceChannel({
     });
   }, [canPrefetchJoin, channelId, resolvedRoomSlug, serverId]);
   useEffect(() => {
-    prefetchJoin();
-  }, [prefetchJoin]);
+    prefetchJoinTickets();
+  }, [prefetchJoinTickets]);
+  // Pointing at Join is use of the page, as with the sidebar's join intent:
+  // an untouched tab's standby comes back for the channel in reach. Only
+  // the gesture counts; landing on the channel does not.
+  const prefetchJoin = useCallback(() => {
+    noteStandbyInteraction();
+    prefetchJoinTickets();
+  }, [prefetchJoinTickets]);
 
   useEffect(() => {
     if (
@@ -2959,11 +2973,7 @@ export function useVoiceChannel({
         customCameraBackgrounds,
       );
 
-      // Always attempt audio — useMediaDevices() takes ~8s to set hasMicrophone
-      // via its useEffect enumeration. Depending on that flag for the early-exit
-      // means the initial publish is delayed. Instead, we always call getUserMedia
-      // and let it throw NotFoundError if there's genuinely no mic (caught below).
-      // hasMicrophone remains a dep so the effect re-runs when a mic is plugged in.
+      // Capture can succeed before device enumeration exposes the microphone.
       try {
         // Skip if the current stream already uses the requested devices
         // AND the same audio processing settings. This prevents a redundant
@@ -3161,7 +3171,23 @@ export function useVoiceChannel({
 
         const displayStream = new MediaStream(newStream.getAudioTracks());
         const rawAudioTrack = newStream.getAudioTracks()[0];
-        if (rawAudioTrack) rawAudioTrack.enabled = isMicOnRef.current;
+        if (rawAudioTrack) {
+          setMicCapturedFor(sfu);
+          capturedMicTrackRef.current = rawAudioTrack;
+          // A capture that ends (device unplugged) is no microphone any more.
+          rawAudioTrack.addEventListener(
+            "ended",
+            () => {
+              if (capturedMicTrackRef.current !== rawAudioTrack) return;
+              capturedMicTrackRef.current = null;
+              setMicCapturedFor((current) =>
+                current === sfu ? null : current,
+              );
+            },
+            { once: true },
+          );
+          rawAudioTrack.enabled = isMicOnRef.current;
+        }
         const previousAudioProcessor = publishedAudioProcessorRef.current;
 
         const oldAudio = oldStream?.getAudioTracks()[0];
@@ -3196,7 +3222,6 @@ export function useVoiceChannel({
         if (keepStandbySilence) {
           vcLog.info("Publisher kept standby silence", {
             settingsMuted: !isMicOnRef.current,
-            hasMicrophone,
             trackName: microphoneTrackName,
           });
           if (rawAudioTrack) rawAudioTrack.enabled = false;
@@ -3413,6 +3438,7 @@ export function useVoiceChannel({
 
     void swapDevices().finally(() => {
       run.done = true;
+      if (isCall && isCurrent()) setCameraReadyFor(session);
     });
     // No cleanup: the next run cancels this one (unless it is the first
     // capture asking for the same thing), and the teardown releases what
@@ -3420,7 +3446,7 @@ export function useVoiceChannel({
   }, [
     // Capture-sync triggers (packages/voice/DEVICES.md, "When to capture
     // again"): device intent and fallback retry per kind, camera state,
-    // processing settings, a microphone appearing, the unmute retry, and
+    // processing settings, the capture retry, and
     // a new client.
     microphoneIntent,
     inputFallbackRetryId,
@@ -3431,9 +3457,9 @@ export function useVoiceChannel({
     customCameraBackgrounds,
     isCameraActive,
     audioProcessingSettings,
-    hasMicrophone,
     captureRetryNonce,
     sfuInstance,
+    isCall,
     setDevice,
     stopCameraBackgroundEffect,
     localMediaOwner,
@@ -3442,6 +3468,29 @@ export function useVoiceChannel({
     publicationFor,
     committedPublicationTrack,
     voiceSession,
+  ]);
+
+  const previouslyEnumeratedMic = useRef(enumeratedMicrophone);
+  useEffect(() => {
+    const appeared = enumeratedMicrophone && !previouslyEnumeratedMic.current;
+    previouslyEnumeratedMic.current = enumeratedMicrophone;
+    if (
+      appeared &&
+      sfuInstance &&
+      !localStreamRef.current
+        ?.getAudioTracks()
+        .some((track) => track.readyState === "live") &&
+      !isCaptureInFlight(sfuInstance) &&
+      desiredCameraStateRef.current === isCameraActive
+    ) {
+      setCaptureRetryNonce((nonce) => nonce + 1);
+    }
+  }, [
+    enumeratedMicrophone,
+    isCaptureInFlight,
+    sfuInstance,
+    isCameraActive,
+    desiredCameraStateRef,
   ]);
 
   // Unmount: drop whatever capture is still in flight.
@@ -3990,21 +4039,25 @@ export function useVoiceChannel({
   const toggleCamera = useCallback(async () => {
     const session = sfuRef.current;
     const stream = localStreamRef.current;
-    if (!stream || !session) return;
+    if (!stream || !session) return false;
     // The session's first capture is on its way: leave it alone (cancelling
     // it here would withdraw its publication and push it again). The stream
     // exists from the join on, so it says nothing about the capture.
     if (isCaptureInFlight(session, { initialOnly: true })) {
       devicesLog.info("Camera toggle ignored during the first capture");
-      return;
+      return false;
     }
     cancelPendingLocalStreamAcquisition(localMediaOwner);
     const generation = ++captureGenerationRef.current;
     const publication = publicationFor(session);
 
+    const participantId = myIdRef.current;
+    const clientParticipantId = session.getParticipantId();
     const isCurrent = () =>
       captureGenerationRef.current === generation &&
       sfuRef.current === session &&
+      myIdRef.current === participantId &&
+      session.getParticipantId() === clientParticipantId &&
       localStreamRef.current === stream;
     const discardStaleCapture = (
       capture: MediaStream,
@@ -4147,6 +4200,7 @@ export function useVoiceChannel({
         desiredCameraStateRef.current = isCameraActive;
       }
     }
+    return true;
   }, [
     isCameraActive,
     videoDeviceId,
@@ -4637,6 +4691,7 @@ export function useVoiceChannel({
     toggleMic,
     toggleDeafen,
     toggleCamera,
+    cameraReady: sfuInstance !== null && cameraReadyFor === sfuInstance,
     toggleScreenShare,
     onToggleStreamAudio,
     togglePreviewHidden,

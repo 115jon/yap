@@ -18,7 +18,7 @@ import { resumeSoundContext } from "@/lib/sounds";
 import {
   disposePrewarmedAudioContext,
   prewarmAudioContext,
-} from "@/lib/voice/audio-pipeline";
+} from "@/lib/voice/prewarm-audio-context";
 import { useChatStore } from "@/stores/chat-store";
 import { useCallStore } from "@/stores/useCallStore";
 import { Icon } from "@/components/ui/icon";
@@ -82,7 +82,7 @@ export function IncomingCallModal() {
   if (!activeCall) return null;
 
   const handleAccept = () => {
-    // Prewarm AudioContext during this user gesture (see audio-pipeline.ts)
+    // Prewarm AudioContext during this user gesture.
     prewarmAudioContext();
     resumeSoundContext();
     window.dispatchEvent(new CustomEvent("force-voice-disconnect"));

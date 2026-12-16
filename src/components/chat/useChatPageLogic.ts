@@ -5,7 +5,7 @@ import {
   getDesktopAuthHandoffToken,
   subscribeDesktopTokenChanges,
 } from "@/lib/desktop-auth";
-import { prewarmAudioContext } from "@/lib/voice/audio-pipeline";
+import { prewarmAudioContext } from "@/lib/voice/prewarm-audio-context";
 import type { StartupPlace } from "@/stores/chat-actions";
 import { useChatActions, useChatStore } from "@/stores/chat-store";
 import { useCallStore } from "@/stores/useCallStore";
@@ -18,6 +18,7 @@ import {
   useReducer,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { useShallow } from "zustand/shallow";
 
@@ -178,6 +179,9 @@ export function useChatPageLogic() {
   const navigate = useNavigate();
   const {
     bootstrapChat,
+    peekVerifiedBootstrapSession,
+    subscribeVerifiedBootstrap,
+    reverifyThemeSession,
     loadChannels,
     loadMembers,
     subscribeChannel,
@@ -263,9 +267,10 @@ export function useChatPageLogic() {
     uiRef.current = ui;
   }, [ui]);
 
-  const [authReady, setAuthReady] = useState(
-    () => !!getDesktopAuthHandoffToken(),
-  );
+  const [authToken, setAuthToken] = useState(getDesktopAuthHandoffToken);
+  const authReady = !!authToken;
+  const previousThemeToken = useRef(authToken);
+  const themeUserId = user?.id ?? chatUser?.id;
 
   const getRestorableChannelId = useCallback(
     (serverId: string, candidateId: string | null) => {
@@ -290,35 +295,6 @@ export function useChatPageLogic() {
   }, [authReady]);
 
   useEffect(() => {
-    if (authReady) return;
-
-    const check = () => {
-      if (getDesktopAuthHandoffToken()) {
-        setAuthReady(true);
-        return true;
-      }
-      return false;
-    };
-    if (check()) return;
-    // Every token write announces itself (subscribeDesktopTokenChanges),
-    // including the Kova SDK's own pk-scoped write: the SDK reports each one
-    // through onSessionTokenChange, and rememberKovaSessionToken re-announces
-    // it even when the slot is already filled. No poll. A token another tab
-    // wrote arrives as a storage event; focus and visibility re-check too.
-    const unsubscribe = subscribeDesktopTokenChanges(check);
-    const onReturn = () => void check();
-    window.addEventListener("storage", onReturn);
-    window.addEventListener("focus", onReturn);
-    document.addEventListener("visibilitychange", onReturn);
-    return () => {
-      unsubscribe();
-      window.removeEventListener("storage", onReturn);
-      window.removeEventListener("focus", onReturn);
-      document.removeEventListener("visibilitychange", onReturn);
-    };
-  }, [authReady]);
-
-  useEffect(() => {
     if (!authReady) return;
     bootstrapChat({
       expectedUserId: user?.id,
@@ -330,7 +306,37 @@ export function useChatPageLogic() {
   }, [authReady, bootstrapChat, slug, user?.id]);
 
   useEffect(() => {
-    resetReadStateTracking(user?.id ?? null);
+    const check = () => setAuthToken(getDesktopAuthHandoffToken());
+    const unsubscribe = subscribeDesktopTokenChanges(check);
+    window.addEventListener("storage", check);
+    window.addEventListener("focus", check);
+    document.addEventListener("visibilitychange", check);
+    check();
+    return () => {
+      unsubscribe();
+      window.removeEventListener("storage", check);
+      window.removeEventListener("focus", check);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, []);
+
+  useEffect(() => {
+    const previous = previousThemeToken.current;
+    previousThemeToken.current = authToken;
+    if (previous && authToken && previous !== authToken && themeUserId)
+      void reverifyThemeSession(themeUserId);
+  }, [authToken, reverifyThemeSession, themeUserId]);
+
+  // Whether chat bootstrap has verified this profile's session. Read through
+  // a subscription, so render never touches the store's proof handling.
+  const shouldSyncTheme = useSyncExternalStore(
+    subscribeVerifiedBootstrap,
+    () => !!themeUserId && !!peekVerifiedBootstrapSession(themeUserId),
+    () => false,
+  );
+
+  useEffect(() => {
+    resetReadStateTracking(user?.id ?? chatUser?.id ?? null);
     if (!user) return;
     const existingAvatar = chatUser?.avatar_url;
     const isR2Avatar = existingAvatar?.startsWith("/api/avatars/");
@@ -747,6 +753,8 @@ export function useChatPageLogic() {
     onVoiceJoin,
     onVoiceLeave,
     isDmMode,
+    shouldSyncTheme,
+    bootstrapSettled: dmChannelsLoaded,
     setProfileUser,
   };
 }

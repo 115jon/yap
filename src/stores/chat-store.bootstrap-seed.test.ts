@@ -12,8 +12,11 @@ vi.mock("@/lib/desktop-auth", () => ({
   waitForDesktopToken: vi.fn(async () => "test-token"),
 }));
 vi.mock("@/lib/app-session-recovery", () => ({
-  getAppSessionState: () => "active",
+  captureActiveSessionProof: (token: string) => ({ token, version: "test" }),
+  isActiveSessionProof: () => true,
   recoverAppSession: async () => null,
+  getAppSessionState: () => "active",
+  subscribeAppSessionState: () => () => undefined,
 }));
 vi.mock("@/lib/platform", () => ({
   apiUrl: (path: string) => `https://meet.test${path}`,

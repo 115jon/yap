@@ -245,7 +245,9 @@ export function useMessageInput({
     const ta = textareaRef.current;
     if (ta) {
       ta.style.height = `${COMPOSER_MIN_HEIGHT_PX}px`;
-      const newHeight = Math.min(ta.scrollHeight, 200);
+      const newHeight = ta.value
+        ? Math.min(ta.scrollHeight, 200)
+        : COMPOSER_MIN_HEIGHT_PX;
       ta.style.height = newHeight + "px";
       if (twinRef.current) {
         twinRef.current.style.height = newHeight + "px";
@@ -253,31 +255,23 @@ export function useMessageInput({
     }
   }, []);
 
+  const hasText = value.length > 0;
   useEffect(() => {
-    syncHeight();
-
-    const raf1 = requestAnimationFrame(() => syncHeight());
-    const raf2 = requestAnimationFrame(() => syncHeight());
-
+    // The empty composer already has a one-line height in CSS.
+    if (!hasText) return;
     const observed = textareaRef.current?.parentElement;
-    if (!observed || typeof ResizeObserver === "undefined") {
-      return () => {
-        cancelAnimationFrame(raf1);
-        cancelAnimationFrame(raf2);
-      };
-    }
+    if (!observed || typeof ResizeObserver === "undefined") return;
 
-    const observer = new ResizeObserver(() => {
+    let width: number | undefined;
+    const observer = new ResizeObserver(([entry]) => {
+      const nextWidth = entry?.contentRect.width;
+      if (nextWidth === undefined || nextWidth === width) return;
+      width = nextWidth;
       syncHeight();
     });
-
     observer.observe(observed);
-    return () => {
-      cancelAnimationFrame(raf1);
-      cancelAnimationFrame(raf2);
-      observer.disconnect();
-    };
-  }, [syncHeight]);
+    return () => observer.disconnect();
+  }, [hasText, syncHeight]);
 
   const hoveredMember = hoveredMention
     ? members.find(
@@ -879,10 +873,6 @@ export function useMessageInput({
   useEffect(() => {
     handleReplyChange();
   }, [handleReplyChange]);
-
-  useEffect(() => {
-    syncHeight();
-  }, [syncHeight]);
 
   const cancelUpload = useCallback((tempId: string) => {
     setLocalState((prev: { pendingUploads: PendingUpload[] }) => {

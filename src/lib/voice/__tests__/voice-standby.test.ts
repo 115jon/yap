@@ -22,6 +22,7 @@ const { instances, FakeSFU, micTrack, silenceTrack } = vi.hoisted(() => {
     stop: vi.fn(),
   };
   class FakeSFU {
+    static publishFails = false;
     readonly connect = vi.fn();
     readonly disconnect = vi.fn();
     readonly published = new Map<string, { enabled: boolean; id: string }>();
@@ -33,6 +34,7 @@ const { instances, FakeSFU, micTrack, silenceTrack } = vi.hoisted(() => {
         _prefix: string,
         stillCurrent: () => boolean,
       ) => {
+        if (FakeSFU.publishFails) throw new Error("publish failed");
         if (!stillCurrent()) return false;
         const track = stream.getAudioTracks()[0];
         if (track) this.published.set("cam-audio-self", track);
@@ -72,6 +74,18 @@ const { instances, FakeSFU, micTrack, silenceTrack } = vi.hoisted(() => {
   return { instances, FakeSFU, micTrack, silenceTrack };
 });
 
+const appSession = vi.hoisted(() => ({
+  state: "active" as "active" | "unverified" | "signed-out",
+  listeners: new Set<() => void>(),
+}));
+
+vi.mock("@/lib/app-session-recovery", () => ({
+  getAppSessionState: () => appSession.state,
+  subscribeAppSessionState: (listener: () => void) => {
+    appSession.listeners.add(listener);
+    return () => appSession.listeners.delete(listener);
+  },
+}));
 vi.mock("@/lib/sfu-client", () => ({ SFUClient: FakeSFU }));
 vi.mock("@/lib/console-logger", () => ({
   clog: () => ({
@@ -133,9 +147,25 @@ import {
   resetVoiceStandbyForTests,
   setClaimedVoiceAudible,
   useOccupiedVoiceStandby,
-  STANDBY_HIDDEN_GRACE_MS,
   VOICE_STANDBY_STORAGE_KEY,
 } from "@/lib/voice/voice-standby";
+import { isStandbyWarm } from "@/lib/voice/standby-registry";
+import {
+  noteStandbyInteraction,
+  resetStandbyGateForTests,
+  STANDBY_HIDDEN_GRACE_MS,
+  STANDBY_INTERACTION_WINDOW_MS,
+  STANDBY_REOPEN_COOLDOWN_MS,
+} from "@/lib/voice/standby-gate";
+import {
+  clearLastJoinedVoiceChannelsForTests,
+  rememberJoinedVoiceChannel,
+} from "@/lib/voice/voice-standby-targets";
+
+function setAppSessionState(state: typeof appSession.state): void {
+  appSession.state = state;
+  for (const listener of [...appSession.listeners]) listener();
+}
 
 const profile = {
   channelId: "channel",
@@ -153,10 +183,16 @@ async function flush(): Promise<void> {
 
 describe("voice standby", () => {
   beforeEach(() => {
+    appSession.state = "active";
+    FakeSFU.publishFails = false;
     resetVoiceStandbyForTests();
     instances.length = 0;
     micTrack.enabled = true;
     vi.clearAllMocks();
+    localStorage.clear();
+    clearLastJoinedVoiceChannelsForTests();
+    resetStandbyGateForTests();
+    noteStandbyInteraction();
   });
 
   it("warms with published silence and never opens the microphone", async () => {
@@ -197,7 +233,7 @@ describe("voice standby", () => {
     const held = holdVoiceStandby(profile);
     await flush();
 
-    const claimed = claimVoiceStandby("channel", "server", true);
+    const claimed = claimVoiceStandby("channel", "server", "user-1", true);
     expect(claimed?.sfu).toBe(instances[0]);
     expect(silenceResume).toHaveBeenCalledOnce();
     expect(startEarlyMic).not.toHaveBeenCalled();
@@ -235,7 +271,7 @@ describe("voice standby", () => {
       await flush();
       now += PUBLICATION_STALE_AFTER_MS - 1;
 
-      claimVoiceStandby("channel", "server", true);
+      claimVoiceStandby("channel", "server", "user-1", true);
 
       expect(silenceResume).toHaveBeenCalledOnce();
       expect(instances[0]?.republishTrack).not.toHaveBeenCalled();
@@ -248,7 +284,7 @@ describe("voice standby", () => {
       // Browsing the landing for longer than the SFU keeps a silent track.
       now += SFU_TRACK_INACTIVITY_GC_MS + 15_000;
 
-      const claimed = claimVoiceStandby("channel", "server", true);
+      const claimed = claimVoiceStandby("channel", "server", "user-1", true);
 
       expect(claimed?.sfu).toBe(instances[0]);
       expect(silenceResume).toHaveBeenCalledOnce();
@@ -270,7 +306,7 @@ describe("voice standby", () => {
       expect(silencePause).toHaveBeenCalledOnce();
       now += PUBLICATION_STALE_AFTER_MS - 1;
 
-      claimVoiceStandby("channel", "server", true);
+      claimVoiceStandby("channel", "server", "user-1", true);
 
       expect(instances[0]?.republishTrack).not.toHaveBeenCalled();
       held.release();
@@ -280,7 +316,7 @@ describe("voice standby", () => {
   it("mutes the microphone the join published without swapping back to silence", async () => {
     const held = holdVoiceStandby(profile);
     await flush();
-    claimVoiceStandby("channel", "server", true);
+    claimVoiceStandby("channel", "server", "user-1", true);
     const sfu = instances[0];
     sfu?.published.set("cam-audio-self", micTrack);
 
@@ -299,7 +335,7 @@ describe("voice standby", () => {
   it("retiring a claim releases its media owner and stops the silence", async () => {
     const held = holdVoiceStandby(profile);
     await flush();
-    claimVoiceStandby("channel", "server", true);
+    claimVoiceStandby("channel", "server", "user-1", true);
     retireVoiceStandby("channel", "server");
 
     expect(releaseLocalStream).toHaveBeenCalled();
@@ -321,7 +357,7 @@ describe("voice standby", () => {
   });
 
   it("does not block warming when nothing was claimed", () => {
-    expect(claimVoiceStandby("channel", "server", true)).toBeNull();
+    expect(claimVoiceStandby("channel", "server", "user-1", true)).toBeNull();
     const held = holdVoiceStandby(profile);
     expect(held.session).not.toBeNull();
     held.release();
@@ -334,17 +370,86 @@ describe("voice standby", () => {
     expect(holdVoiceStandby(profile).session).not.toBeNull();
   });
 
-  it("does not drop a warm session when the active channel moves to the front", async () => {
+  describe("which channel stays warm", () => {
     const member = { user_id: "other", connected: true };
     const input = {
       serverId: "server",
       joinedChannelId: null as string | null,
-      activeChannelId: "b",
+      activeChannelId: "b" as string | null,
       channels: [
         { id: "a", server_id: "server", channel_type: "voice" },
         { id: "b", server_id: "server", channel_type: "voice" },
+        { id: "c", server_id: "server", channel_type: "voice" },
       ],
-      voiceChannelStates: { a: [member], b: [member] },
+      voiceChannelStates: { a: [member], b: [member], c: [member] },
+      user: { id: "user-1", username: "ada" },
+    };
+    const warmedChannel = (index: number) =>
+      (
+        instances[index]?.connect.mock.calls[0]?.[6] as
+          | { channelId?: string }
+          | undefined
+      )?.channelId;
+
+    it("keeps one warm session, for the occupied channel open here", async () => {
+      const hook = renderHook(
+        (props: typeof input) => useOccupiedVoiceStandby(props),
+        { initialProps: input },
+      );
+      await flush();
+      expect(instances).toHaveLength(1);
+      expect(warmedChannel(0)).toBe("b");
+
+      hook.rerender({ ...input, activeChannelId: "c" });
+      await flush();
+
+      expect(instances[0]?.disconnect).toHaveBeenCalledWith(
+        "component-unmount",
+      );
+      expect(instances).toHaveLength(2);
+      expect(warmedChannel(1)).toBe("c");
+      hook.unmount();
+    });
+
+    it("warms the channel last joined here from a text route", async () => {
+      rememberJoinedVoiceChannel("user-1", "server", "c");
+      const hook = renderHook(() =>
+        useOccupiedVoiceStandby({ ...input, activeChannelId: "text" }),
+      );
+      await flush();
+
+      expect(instances).toHaveLength(1);
+      expect(warmedChannel(0)).toBe("c");
+      hook.unmount();
+    });
+    it("ranks only the signed-in account's last joined channel", async () => {
+      rememberJoinedVoiceChannel("user-2", "server", "c");
+      const textRoute = { ...input, activeChannelId: "text" };
+      const hook = renderHook(
+        (props: typeof textRoute) => useOccupiedVoiceStandby(props),
+        { initialProps: textRoute },
+      );
+      await flush();
+      expect(warmedChannel(0)).toBe("a");
+
+      hook.rerender({
+        ...textRoute,
+        user: { id: "user-2", username: "bea" },
+      });
+      await flush();
+      expect(warmedChannel(1)).toBe("c");
+      hook.unmount();
+    });
+  });
+
+  it("hands a warm channel to a different account only through a new session", async () => {
+    const member = { user_id: "other", connected: true };
+    const input = {
+      serverId: "server",
+      joinedChannelId: null as string | null,
+      activeChannelId: null as string | null,
+      channels: [{ id: "a", server_id: "server", channel_type: "voice" }],
+      voiceChannelStates: { a: [member] },
       user: { id: "user-1", username: "ada" },
     };
     const hook = renderHook(
@@ -352,15 +457,130 @@ describe("voice standby", () => {
       { initialProps: input },
     );
     await flush();
-    expect(instances).toHaveLength(2);
+    expect(instances).toHaveLength(1);
 
-    hook.rerender({ ...input, activeChannelId: "a" });
+    hook.rerender({ ...input, user: { id: "user-2", username: "bob" } });
     await flush();
 
+    expect(instances[0]?.disconnect).toHaveBeenCalledWith("component-unmount");
     expect(instances).toHaveLength(2);
-    expect(instances[0]?.disconnect).not.toHaveBeenCalled();
-    expect(instances[1]?.disconnect).not.toHaveBeenCalled();
+    expect(instances[1]?.connect).toHaveBeenCalledWith(
+      "bob",
+      undefined,
+      "user-2",
+      "bob",
+      null,
+      undefined,
+      expect.objectContaining({ standby: true }),
+    );
     hook.unmount();
+  });
+
+  it("tells the sidebar which channels are warm", async () => {
+    expect(isStandbyWarm("channel", "server")).toBe(false);
+    const held = holdVoiceStandby(profile);
+    await flush();
+    expect(isStandbyWarm("channel", "server")).toBe(true);
+    held.release();
+    expect(isStandbyWarm("channel", "server")).toBe(false);
+
+    holdVoiceStandby(profile);
+    await flush();
+    claimVoiceStandby("channel", "server", "user-1", true);
+    expect(isStandbyWarm("channel", "server")).toBe(true);
+    retireVoiceStandby("channel", "server");
+    expect(isStandbyWarm("channel", "server")).toBe(false);
+  });
+
+  it("is warm only once negotiated, and not after a failed warm-up", async () => {
+    const held = holdVoiceStandby(profile);
+    // Connecting is not warm yet: a join intent still fetches its tickets.
+    expect(isStandbyWarm("channel", "server")).toBe(false);
+    await flush();
+    expect(isStandbyWarm("channel", "server")).toBe(true);
+    held.release();
+
+    FakeSFU.publishFails = true;
+    try {
+      const failing = holdVoiceStandby({ ...profile, channelId: "other" });
+      await flush();
+      expect(failing.session).not.toBeNull();
+      // A dead standby must not stop a join intent from fetching tickets.
+      expect(isStandbyWarm("other", "server")).toBe(false);
+      failing.release();
+    } finally {
+      FakeSFU.publishFails = false;
+    }
+  });
+
+  it("never hands one account's warm session to another", async () => {
+    const first = holdVoiceStandby(profile);
+    await flush();
+    expect(instances).toHaveLength(1);
+
+    const other = holdVoiceStandby({ ...profile, userId: "user-2" });
+
+    expect(instances[0]?.disconnect).toHaveBeenCalledWith("component-unmount");
+    expect(instances).toHaveLength(2);
+    expect(other.session?.sfu).toBe(instances[1]);
+    expect(instances[1]?.connect).toHaveBeenCalledWith(
+      "Ada",
+      undefined,
+      "user-2",
+      "ada",
+      null,
+      undefined,
+      expect.objectContaining({ standby: true }),
+    );
+    first.release();
+    other.release();
+  });
+
+  it("never lets another account claim a warm session", async () => {
+    const held = holdVoiceStandby(profile);
+    await flush();
+
+    expect(claimVoiceStandby("channel", "server", "user-2", true)).toBeNull();
+    expect(silenceResume).not.toHaveBeenCalled();
+    // Still the warming account's to claim.
+    expect(claimVoiceStandby("channel", "server", "user-1", true)?.sfu).toBe(
+      instances[0],
+    );
+    held.release();
+  });
+
+  it("drops a standby on sign-out even after the session listeners were reset", async () => {
+    holdVoiceStandby(profile).release();
+    // What the app-session test reset does: every subscriber is forgotten.
+    appSession.listeners.clear();
+    const held = holdVoiceStandby(profile);
+    await flush();
+
+    setAppSessionState("signed-out");
+
+    expect(instances[1]?.disconnect).toHaveBeenCalledWith("component-unmount");
+    expect(isStandbyWarm("channel", "server")).toBe(false);
+    held.release();
+  });
+
+  it("drops unclaimed sessions the moment the app session stops being active", async () => {
+    const held = holdVoiceStandby(profile);
+    await flush();
+    const claimedProfile = { ...profile, channelId: "joined" };
+    holdVoiceStandby(claimedProfile);
+    await flush();
+    claimVoiceStandby("joined", "server", "user-1", true);
+
+    setAppSessionState("unverified");
+
+    expect(instances[0]?.disconnect).toHaveBeenCalledWith("component-unmount");
+    expect(isStandbyWarm("channel", "server")).toBe(false);
+    // A join in progress is not standby's to end.
+    expect(instances[1]?.disconnect).not.toHaveBeenCalled();
+    // And nothing warms again while the session is unverified.
+    expect(holdVoiceStandby(profile).session).toBeNull();
+    expect(instances).toHaveLength(2);
+    held.release();
   });
 
   describe("page activity", () => {
@@ -389,19 +609,138 @@ describe("voice standby", () => {
       vi.restoreAllMocks();
     });
 
-    it("drops standby after a hidden tab's grace period and rewarms on return", async () => {
-      vi.useFakeTimers();
+    const setVisibility = (next: DocumentVisibilityState) => {
+      visibility = next;
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+    };
+    const advance = async (ms: number) => {
+      await act(async () => {
+        vi.advanceTimersByTime(ms);
+        await flush();
+      });
+    };
+    const touch = async () => {
+      await act(async () => {
+        window.dispatchEvent(new Event("pointerdown"));
+        await flush();
+      });
+    };
+
+    it("drops standby once the tab stays hidden past the grace and waits for a touch to rewarm", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
       try {
+        noteStandbyInteraction();
         const hook = renderHook(() => useOccupiedVoiceStandby(input));
         await act(async () => flush());
         expect(instances).toHaveLength(1);
 
-        visibility = "hidden";
+        setVisibility("hidden");
+        await advance(STANDBY_HIDDEN_GRACE_MS - 1);
+        expect(instances[0]?.disconnect).not.toHaveBeenCalled();
+        await advance(1);
+        expect(instances[0]?.disconnect).toHaveBeenCalledWith(
+          "component-unmount",
+        );
+
+        setVisibility("visible");
+        await advance(STANDBY_REOPEN_COOLDOWN_MS);
+        expect(instances).toHaveLength(1);
+
+        await touch();
+        expect(instances).toHaveLength(2);
+        hook.unmount();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("keeps the session through an alt-tab shorter than the grace", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        noteStandbyInteraction();
+        const hook = renderHook(() => useOccupiedVoiceStandby(input));
+        await act(async () => flush());
+        expect(instances).toHaveLength(1);
+
+        for (let round = 0; round < 3; round += 1) {
+          setVisibility("hidden");
+          await advance(STANDBY_HIDDEN_GRACE_MS - 1_000);
+          setVisibility("visible");
+          await advance(1_000);
+        }
+
+        expect(instances).toHaveLength(1);
+        expect(instances[0]?.disconnect).not.toHaveBeenCalled();
+        hook.unmount();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("rebuilds at most once per cooldown when the tab is toggled rapidly", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        noteStandbyInteraction();
+        const hook = renderHook(() => useOccupiedVoiceStandby(input));
+        await act(async () => flush());
+        expect(instances).toHaveLength(1);
+
+        // Hidden past the grace: dropped. Straight back and touched.
+        setVisibility("hidden");
+        await advance(STANDBY_HIDDEN_GRACE_MS);
+        expect(instances[0]?.disconnect).toHaveBeenCalled();
+        setVisibility("visible");
+        await touch();
+        // Offline and back, touched again, all within the cooldown.
+        online = false;
         act(() => {
-          document.dispatchEvent(new Event("visibilitychange"));
+          window.dispatchEvent(new Event("offline"));
         });
+        online = true;
         act(() => {
-          vi.advanceTimersByTime(STANDBY_HIDDEN_GRACE_MS - 1);
+          window.dispatchEvent(new Event("online"));
+        });
+        await touch();
+        await advance(STANDBY_REOPEN_COOLDOWN_MS - 1);
+        expect(instances).toHaveLength(1);
+
+        await advance(1);
+        expect(instances).toHaveLength(2);
+
+        // Dropped again at once (offline), back online and touched: the
+        // next rebuild still waits a full cooldown.
+        online = false;
+        act(() => {
+          window.dispatchEvent(new Event("offline"));
+        });
+        expect(instances[1]?.disconnect).toHaveBeenCalled();
+        online = true;
+        act(() => {
+          window.dispatchEvent(new Event("online"));
+        });
+        await touch();
+        await advance(STANDBY_REOPEN_COOLDOWN_MS - 1);
+        expect(instances).toHaveLength(2);
+        await advance(1);
+        expect(instances).toHaveLength(3);
+        hook.unmount();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("drops standby after a minute without use and rewarms on the next touch", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        noteStandbyInteraction();
+        const hook = renderHook(() => useOccupiedVoiceStandby(input));
+        await act(async () => flush());
+        expect(instances).toHaveLength(1);
+
+        act(() => {
+          vi.advanceTimersByTime(STANDBY_INTERACTION_WINDOW_MS - 1);
         });
         expect(instances[0]?.disconnect).not.toHaveBeenCalled();
         act(() => {
@@ -411,12 +750,18 @@ describe("voice standby", () => {
           "component-unmount",
         );
 
-        visibility = "visible";
         await act(async () => {
-          document.dispatchEvent(new Event("visibilitychange"));
+          window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+          await flush();
+        });
+        // The touch reopens the gate once the cooldown since the drop ends.
+        expect(instances).toHaveLength(1);
+        await act(async () => {
+          vi.advanceTimersByTime(STANDBY_REOPEN_COOLDOWN_MS);
           await flush();
         });
         expect(instances).toHaveLength(2);
+        expect(instances[1]?.disconnect).not.toHaveBeenCalled();
         hook.unmount();
       } finally {
         vi.useRealTimers();

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { KOVA_AUTH_PUBLISHABLE_KEY } from "@/lib/kova-auth-config";
 import { clog } from "@/lib/console-logger";
+import { clearLastJoinedVoiceChannels } from "@/lib/voice/voice-standby-targets";
 
 const TOKEN_EVENT = "yap:session-token-change";
 const LOGOUT_INTENT_KEY = "yap:logout-intent";
@@ -152,6 +153,8 @@ function notifyDesktopTokenChanged(token: string | null) {
 
 export function clearDesktopAuthSession() {
   clearStoredKovaAuthSessionToken();
+  // Which voice channel an account last joined is that account's to keep.
+  clearLastJoinedVoiceChannels();
 }
 
 /**
@@ -203,6 +206,7 @@ export function markAuthLogoutIntent() {
 /** Like markAuthLogoutIntent, without telling the other tabs. */
 export function markAuthLogoutIntentInThisTab() {
   if (typeof window === "undefined") return;
+  invalidateSessionProofs();
   window.sessionStorage.setItem(LOGOUT_INTENT_KEY, String(Date.now()));
 }
 
@@ -243,9 +247,27 @@ export function consumeAuthLogoutIntent(): boolean {
 // token is dead for good; see app-session-recovery.
 
 const rejectedSessionTokens = new Set<string>();
+const tokenRejectionVersions = new Map<string, number>();
+let sessionProofVersion = 0;
+
+export function invalidateSessionProofs(): void {
+  sessionProofVersion++;
+}
+
+export function readSessionProofVersion(token: string): string {
+  const logout =
+    typeof localStorage === "undefined"
+      ? null
+      : localStorage.getItem(LOGOUT_BROADCAST_KEY);
+  return `${sessionProofVersion}:${tokenRejectionVersions.get(token) ?? 0}:${logout ?? ""}`;
+}
 
 export function markSessionTokenRejected(token: string): void {
   rejectedSessionTokens.add(token);
+  tokenRejectionVersions.set(
+    token,
+    (tokenRejectionVersions.get(token) ?? 0) + 1,
+  );
 }
 
 export function isSessionTokenRejected(token: string): boolean {
@@ -259,6 +281,7 @@ export function clearSessionTokenRejected(token: string): void {
 
 export function resetRejectedSessionTokensForTests(): void {
   rejectedSessionTokens.clear();
+  tokenRejectionVersions.clear();
 }
 
 export function useKovaAuthTokenSync(

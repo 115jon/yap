@@ -1,9 +1,19 @@
 // @vitest-environment jsdom
 
-import { render, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { lazy, Suspense } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { TooltipProvider } from "@/components/ui/tooltip";
 import type { VoiceActions } from "@/components/voice/types";
+import { useCallStore } from "@/stores/useCallStore";
+import { useCallVoiceStore } from "@/stores/useCallVoiceStore";
 
 const mocks = vi.hoisted(() => {
   const togglePreviewHidden = vi.fn();
@@ -58,6 +68,16 @@ const mocks = vi.hoisted(() => {
 
   return {
     callVoice,
+    voice: {
+      ...callVoice,
+      joined: false,
+      roomSlug: callVoice.roomSlug,
+      connectionState: "connecting",
+      currentScreenQuality: callVoice.screenQuality,
+      voiceSessionId: null as string | null,
+      cameraReady: false,
+      toggleCamera: vi.fn(async () => {}),
+    },
     currentUser: { id: "user-1" },
     voiceGrid,
     togglePreviewHidden,
@@ -74,6 +94,7 @@ const mocks = vi.hoisted(() => {
     },
     chatState: {
       gateway: null,
+      relationships: [],
       user: { id: "user-1" },
       voiceChannelStates: {
         "channel-1": [{ user_id: "user-1" }],
@@ -88,21 +109,13 @@ const mocks = vi.hoisted(() => {
   };
 });
 
-vi.mock("@/stores/useCallStore", () => {
-  const useCallStore = Object.assign(() => mocks.callStore, {
-    getState: () => mocks.callStore,
-    setState: vi.fn(),
-  });
-  return { useCallStore };
-});
+vi.mock("@/hooks/useVoiceChannel", () => ({
+  useVoiceChannel: () => mocks.voice,
+}));
 
-vi.mock("@/stores/useCallVoiceStore", () => {
-  const useCallVoiceStore = Object.assign(() => mocks.callVoice, {
-    getState: () => mocks.callVoice,
-    subscribe: () => () => {},
-  });
-  return { useCallVoiceStore };
-});
+vi.mock("@/components/chat/VoiceMediaManager", () => ({
+  VoiceMediaManager: () => null,
+}));
 
 vi.mock("@/stores/chat-store", () => ({
   useChatStore: (selector: (state: typeof mocks.chatState) => unknown) =>
@@ -115,6 +128,7 @@ vi.mock("@/stores/useVoiceSettingsStore", () => ({
 }));
 
 vi.mock("@/hooks/useUserResolution", () => ({
+  findCachedMember: () => undefined,
   useUserResolution: () => ({
     displayName: "User",
     username: "user",
@@ -141,7 +155,7 @@ vi.mock("@/lib/sounds", () => ({
   resumeSoundContext: vi.fn(),
 }));
 
-vi.mock("@/lib/voice/audio-pipeline", () => ({
+vi.mock("@/lib/voice/prewarm-audio-context", () => ({
   disposePrewarmedAudioContext: vi.fn(),
   prewarmAudioContext: vi.fn(),
 }));
@@ -155,10 +169,19 @@ vi.mock("@/lib/voice-presence", () => ({
 }));
 
 import { DMCallRegion } from "@/components/chat/DMCallRegion";
+import { DMCallRegionHost } from "@/components/chat/ChatArea";
 
 describe("DMCallRegion preview actions", () => {
   beforeEach(() => {
     mocks.voiceGrid.mockClear();
+    useCallStore.setState({
+      ...mocks.callStore,
+      status: "active",
+      remoteUser: { id: "user-2", username: "User" },
+      joinSFU: useCallStore.getInitialState().joinSFU,
+      endCall: useCallStore.getInitialState().endCall,
+    });
+    useCallVoiceStore.getState().update(mocks.callVoice);
   });
 
   it("forwards the preview state and toggle callback to VoiceGrid", async () => {
@@ -175,5 +198,159 @@ describe("DMCallRegion preview actions", () => {
     expect(props.voiceActions?.togglePreviewHidden).toBe(
       mocks.togglePreviewHidden,
     );
+  });
+});
+
+describe("DMCallRegion video joins", () => {
+  const channelId = "channel-1";
+  const roomSlug = "dm-call-user-1-user-2";
+
+  function ring(callId: string) {
+    useCallStore.getState().setIncomingCall({
+      callId,
+      channelId,
+      voiceRoomId: roomSlug,
+      remoteUser: { id: "user-2", username: "remote" },
+    });
+  }
+
+  function renderCall(Region = DMCallRegion) {
+    const loaded = Promise.withResolvers<void>();
+    const Manager = lazy(async () => {
+      await loaded.promise;
+      const { CallVoiceManager } = await import("../CallVoiceManager");
+      return { default: CallVoiceManager };
+    });
+    function Call({ showRegion = true }: { showRegion?: boolean }) {
+      const active = useCallStore((s) => s.status === "active");
+      return (
+        <TooltipProvider>
+          {showRegion && <Region channelId={channelId} />}
+          <Suspense fallback={null}>{active && <Manager />}</Suspense>
+        </TooltipProvider>
+      );
+    }
+    return { ...render(<Call />), loaded, Call };
+  }
+
+  beforeEach(() => {
+    useCallStore.getState().reset();
+    useCallVoiceStore.getState().reset();
+    mocks.chatState.voiceChannelStates[channelId] = [{ user_id: "user-1" }];
+    Object.assign(mocks.voice, {
+      joined: false,
+      voiceSessionId: null,
+      cameraReady: false,
+      connectionState: "connecting",
+    });
+    mocks.voice.toggleCamera.mockClear();
+    ring("first-call");
+  });
+
+  it("starts video through the call host before the voice roster arrives", async () => {
+    mocks.chatState.voiceChannelStates[channelId] = [];
+    const { loaded } = renderCall(DMCallRegionHost);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Join with video" }),
+    );
+    act(() => useCallStore.getState().acceptCall());
+    Object.assign(mocks.voice, {
+      joined: true,
+      voiceSessionId: "first-session",
+      cameraReady: true,
+      connectionState: "connected",
+    });
+    await act(async () => loaded.resolve());
+
+    await waitFor(() => expect(useCallVoiceStore.getState().joined).toBe(true));
+    expect(mocks.voice.toggleCamera).toHaveBeenCalledOnce();
+  });
+
+  it("does not start video on a later voice-only call when the first join was cancelled during loading", async () => {
+    const { loaded } = renderCall();
+    fireEvent.click(screen.getByRole("button", { name: "Join with video" }));
+    act(() => useCallStore.getState().acceptCall());
+
+    act(() => {
+      useCallStore.getState().endCall("cancelled");
+      ring("second-call");
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Join voice" }));
+    act(() => useCallStore.getState().acceptCall());
+    Object.assign(mocks.voice, {
+      joined: true,
+      voiceSessionId: "second-session",
+      cameraReady: true,
+      connectionState: "connected",
+    });
+    await act(async () => loaded.resolve());
+
+    await waitFor(() => expect(useCallVoiceStore.getState().joined).toBe(true));
+    expect(mocks.voice.toggleCamera).not.toHaveBeenCalled();
+  });
+
+  it("starts video once the first call's delayed voice session is ready", async () => {
+    const { loaded, rerender, Call } = renderCall();
+    fireEvent.click(screen.getByRole("button", { name: "Join with video" }));
+    act(() => useCallStore.getState().acceptCall());
+    await act(async () => loaded.resolve());
+    await waitFor(() =>
+      expect(useCallVoiceStore.getState().toggleCamera).toBe(
+        mocks.voice.toggleCamera,
+      ),
+    );
+    expect(mocks.voice.toggleCamera).not.toHaveBeenCalled();
+
+    Object.assign(mocks.voice, {
+      joined: true,
+      voiceSessionId: "first-session",
+      connectionState: "connected",
+    });
+    rerender(<Call />);
+    expect(mocks.voice.toggleCamera).not.toHaveBeenCalled();
+    mocks.voice.cameraReady = true;
+    rerender(<Call />);
+    await waitFor(() =>
+      expect(mocks.voice.toggleCamera).toHaveBeenCalledOnce(),
+    );
+    rerender(<Call />);
+    expect(mocks.voice.toggleCamera).toHaveBeenCalledOnce();
+  });
+
+  it("drops the video request when the call region unmounts during loading", async () => {
+    const { loaded, rerender, Call } = renderCall();
+    fireEvent.click(screen.getByRole("button", { name: "Join with video" }));
+    act(() => useCallStore.getState().acceptCall());
+    rerender(<Call showRegion={false} />);
+    Object.assign(mocks.voice, {
+      joined: true,
+      voiceSessionId: "first-session",
+      cameraReady: true,
+    });
+    await act(async () => loaded.resolve());
+
+    await waitFor(() => expect(useCallVoiceStore.getState().joined).toBe(true));
+    expect(mocks.voice.toggleCamera).not.toHaveBeenCalled();
+  });
+
+  it("drops the video request if the voice session changes inside the same call", async () => {
+    const { loaded, rerender, Call } = renderCall();
+    fireEvent.click(screen.getByRole("button", { name: "Join with video" }));
+    act(() => useCallStore.getState().acceptCall());
+    Object.assign(mocks.voice, {
+      joined: true,
+      voiceSessionId: "first-session",
+    });
+    await act(async () => loaded.resolve());
+    await waitFor(() =>
+      expect(useCallVoiceStore.getState().voiceSessionId).toBe("first-session"),
+    );
+
+    Object.assign(mocks.voice, {
+      voiceSessionId: "replacement-session",
+      cameraReady: true,
+    });
+    rerender(<Call />);
+    expect(mocks.voice.toggleCamera).not.toHaveBeenCalled();
   });
 });

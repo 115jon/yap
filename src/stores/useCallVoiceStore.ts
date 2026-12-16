@@ -65,7 +65,7 @@ export interface CallVoiceState {
   handleLeave: (() => void | Promise<void>) | null;
   toggleMic: (() => void) | null;
   toggleDeafen: (() => void) | null;
-  toggleCamera: (() => Promise<void>) | null;
+  toggleCamera: (() => Promise<boolean>) | null;
   toggleScreenShare: ((options?: ScreenShareOptions) => void) | null;
   onToggleStreamAudio: (() => void) | null;
   onToggleWatch: ((streamId: string) => void) | null;
@@ -106,7 +106,7 @@ const initialState = {
   handleLeave: null as (() => void) | null,
   toggleMic: null as (() => void) | null,
   toggleDeafen: null as (() => void) | null,
-  toggleCamera: null as (() => Promise<void>) | null,
+  toggleCamera: null as (() => Promise<boolean>) | null,
   toggleScreenShare: null as ((options?: ScreenShareOptions) => void) | null,
   onToggleStreamAudio: null as (() => void) | null,
   onToggleWatch: null as ((streamId: string) => void) | null,

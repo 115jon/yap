@@ -6,6 +6,7 @@ import { readBootstrapPayload } from "@/lib/bootstrap-payload";
 vi.mock("@/lib/desktop-auth", () => ({
   getDesktopAuthHandoffToken: vi.fn(() => null),
   getStoredKovaAuthSessionToken: vi.fn(() => "test-token"),
+  subscribeDesktopTokenChanges: vi.fn(() => () => undefined),
   waitForDesktopToken: vi.fn(async () => "test-token"),
 }));
 
@@ -13,11 +14,19 @@ const recovery = vi.hoisted(() => ({
   recoverAppSession: vi.fn<(token: string | null) => Promise<string | null>>(
     async () => null,
   ),
+  state: "active" as "active" | "unverified" | "signed-out",
+  listeners: new Set<() => void>(),
 }));
 
 vi.mock("@/lib/app-session-recovery", () => ({
-  getAppSessionState: () => "active",
+  captureActiveSessionProof: (token: string) => ({ token, version: "test" }),
+  isActiveSessionProof: () => true,
   recoverAppSession: recovery.recoverAppSession,
+  getAppSessionState: () => recovery.state,
+  subscribeAppSessionState: (listener: () => void) => {
+    recovery.listeners.add(listener);
+    return () => recovery.listeners.delete(listener);
+  },
 }));
 
 vi.mock("@/lib/platform", () => ({
@@ -196,6 +205,8 @@ function setup() {
 beforeEach(() => {
   requested = [];
   bootstrapAnswers = [];
+  recovery.state = "active";
+  recovery.listeners.clear();
   recovery.recoverAppSession.mockReset();
   recovery.recoverAppSession.mockResolvedValue(null);
   vi.stubGlobal(
@@ -223,6 +234,78 @@ afterEach(() => {
 });
 
 describe("bootstrapChat from /api/bootstrap", () => {
+  it("verifies theme identity only after bootstrap succeeds in the current generation", async () => {
+    const { actions } = setup();
+    const response = Promise.withResolvers<Response>();
+    bootstrapAnswers.push(() => response.promise);
+    const options = {
+      expectedUserId: "user-1",
+      startup: { serverId: null, channelId: null },
+    };
+    const bootstrap = actions.bootstrapChat(options);
+
+    expect(actions.getVerifiedBootstrapSession("user-1")).toBeUndefined();
+    response.resolve(json(bootBody()));
+    await bootstrap;
+    const verified = actions.getVerifiedBootstrapSession("user-1")?.signal;
+    expect(verified?.aborted).toBe(false);
+
+    const staleResponse = Promise.withResolvers<Response>();
+    bootstrapAnswers.push(() => staleResponse.promise);
+    const staleBootstrap = actions.bootstrapChat(options);
+    actions.resetReadStateTracking("user-2");
+    staleResponse.resolve(json(bootBody()));
+    await staleBootstrap;
+    expect(actions.getVerifiedBootstrapSession("user-1")).toBeUndefined();
+    expect(verified?.aborted).toBe(true);
+  });
+
+  it("drops the verified session at once when the app session leaves active", async () => {
+    const { actions } = setup();
+    bootstrapAnswers.push(() => json(bootBody()));
+    await actions.bootstrapChat({
+      expectedUserId: "user-1",
+      startup: { serverId: null, channelId: null },
+    });
+    const verified = actions.peekVerifiedBootstrapSession("user-1");
+    expect(verified).toBeDefined();
+    const heard = vi.fn();
+    actions.subscribeVerifiedBootstrap(heard);
+
+    recovery.state = "unverified";
+    for (const listener of [...recovery.listeners]) listener();
+
+    // Whatever waits on the verification (warm voice standby, held theme
+    // writes) hears it is gone now, not on its next read.
+    expect(heard).toHaveBeenCalled();
+    expect(verified?.signal.aborted).toBe(true);
+    recovery.state = "active";
+    expect(actions.peekVerifiedBootstrapSession("user-1")).toBeUndefined();
+  });
+
+  it("starts a new verification when the same user returns in a later generation", async () => {
+    const { actions } = setup();
+    const response = Promise.withResolvers<Response>();
+    bootstrapAnswers.push(
+      () => response.promise,
+      () => json(bootBody()),
+    );
+    const options = {
+      expectedUserId: "user-1",
+      startup: { serverId: null, channelId: null },
+    };
+    const first = actions.bootstrapChat(options);
+    actions.resetReadStateTracking("user-2");
+    const second = actions.bootstrapChat(options);
+    response.resolve(json(bootBody()));
+    await Promise.all([first, second]);
+
+    expect(paths().filter((path) => path === "/api/bootstrap")).toHaveLength(2);
+    expect(actions.getVerifiedBootstrapSession("user-1")?.signal.aborted).toBe(
+      false,
+    );
+  });
+
   it("seeds every store from one request and calls none of the endpoints it replaces", async () => {
     bootstrapAnswers.push(() => json(bootBody()));
     const { actions, state } = setup();

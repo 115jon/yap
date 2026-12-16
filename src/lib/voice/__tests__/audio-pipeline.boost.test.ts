@@ -6,8 +6,8 @@ import {
   BOOST_LIMITER_LINGER_MS,
   BOOST_TRIM,
   createBoostLimiter,
-  disposePrewarmedAudioContext,
 } from "../audio-pipeline";
+import { disposePrewarmedAudioContext } from "../prewarm-audio-context";
 
 vi.mock("@/lib/sounds", () => ({
   resumeSoundContext: vi.fn().mockResolvedValue(undefined),

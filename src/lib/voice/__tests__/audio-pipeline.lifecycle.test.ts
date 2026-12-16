@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { AudioPipeline } from "../audio-pipeline";
 import {
-  AudioPipeline,
   disposePrewarmedAudioContext,
   prewarmAudioContext,
-} from "../audio-pipeline";
+} from "../prewarm-audio-context";
 import { prewarmCaptureAudioContext } from "../capture-audio-context";
 
 vi.mock("@/lib/sounds", () => ({

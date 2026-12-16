@@ -36,11 +36,13 @@ import {
   clearSessionTokenRejected,
   getDesktopAuthHandoffToken,
   hasRecentAuthLogoutIntent,
+  invalidateSessionProofs,
   isSessionTokenRejected,
   isSessionTokenStorageKey,
   LOGOUT_BROADCAST_KEY,
   markAuthLogoutIntentInThisTab,
   markSessionTokenRejected,
+  readSessionProofVersion,
   resetRejectedSessionTokensForTests,
   setDesktopAuthSession,
   subscribeDesktopTokenChanges,
@@ -117,6 +119,7 @@ function setState(
     stopWatchingTokens?.();
     stopWatchingTokens = null;
   } else {
+    invalidateSessionProofs();
     // Any usable token (a sign-in in this tab, another tab's mint landing on
     // a wake) ends the problem state.
     stopWatchingTokens ??= subscribeDesktopTokenChanges((token) => {
@@ -130,10 +133,39 @@ export function getAppSessionState(): AppSessionState {
   return state;
 }
 
+export interface ActiveSessionProof {
+  readonly token: string;
+  readonly version: string;
+}
+
+export function captureActiveSessionProof(
+  token: string,
+): ActiveSessionProof | undefined {
+  if (
+    state === "active" &&
+    !hasRecentAuthLogoutIntent() &&
+    !isSessionTokenRejected(token) &&
+    token === getDesktopAuthHandoffToken()
+  ) {
+    return { token, version: readSessionProofVersion(token) };
+  }
+}
+
+export function isActiveSessionProof(proof: ActiveSessionProof): boolean {
+  return (
+    state === "active" &&
+    !isSessionTokenRejected(proof.token) &&
+    proof.token === getDesktopAuthHandoffToken() &&
+    proof.version === readSessionProofVersion(proof.token)
+  );
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
+
+export const subscribeAppSessionState = subscribe;
 
 export function useAppSessionState(): AppSessionState {
   return useSyncExternalStore(subscribe, getAppSessionState, () => "active");

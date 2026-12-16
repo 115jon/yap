@@ -16,6 +16,10 @@ import {
   setStoredKovaAuthSessionToken,
   subscribeDesktopTokenChanges,
 } from "../desktop-auth";
+import {
+  rememberJoinedVoiceChannel,
+  selectStandbyChannelIds,
+} from "@/lib/voice/voice-standby-targets";
 
 const CURRENT = "kova-auth:pk_live_new:session-token";
 const OLD = "kova-auth:pk_dev_old:session-token";
@@ -77,6 +81,32 @@ describe("stored Kova session token", () => {
 
     expect(localStorage.length).toBe(0);
     expect(getDesktopAuthHandoffToken()).toBeNull();
+  });
+
+  it("forgets the voice channels this browser last joined on sign-out", () => {
+    const member = { user_id: "other", connected: true };
+    const standby = {
+      serverId: "server",
+      joinedChannelId: null,
+      activeChannelId: "text",
+      channels: [
+        { id: "a", server_id: "server", channel_type: "voice" },
+        { id: "c", server_id: "server", channel_type: "voice" },
+      ],
+      voiceChannelStates: { a: [member], c: [member] },
+      user: { id: "user-1", username: "ada" },
+    };
+    rememberJoinedVoiceChannel("user-1", "server", "c");
+    localStorage.setItem("ralph:voice-standby", "off");
+    expect(selectStandbyChannelIds(standby)).toEqual(["c"]);
+
+    clearDesktopAuthSession();
+
+    expect(localStorage.getItem("ralph:last-voice-channel:user-1:server")).toBe(
+      null,
+    );
+    expect(localStorage.getItem("ralph:voice-standby")).toBe("off");
+    expect(selectStandbyChannelIds(standby)).toEqual(["a"]);
   });
 
   it("drops other keys' tokens when a new one is stored", () => {
