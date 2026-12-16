@@ -30,6 +30,9 @@ function readExpiry(value: string | number | null | undefined) {
   return time !== undefined && Number.isFinite(time) ? time : undefined;
 }
 
+/** The auth service's answer, with a 403, for an app it has suspended. */
+export const APP_SUSPENDED_ERROR = "Application suspended";
+
 type SessionPayload = {
   sessionToken?: string;
   userId?: string;
@@ -90,7 +93,7 @@ async function mintOwned(
     if (!accountIsCurrent(owner)) return null;
     // A suspended app: asking again before a reload or a new sign-in won't
     // change it. Any other refusal is just unverified.
-    if (status === 403 && data?.error === "Application suspended") {
+    if (status === 403 && data?.error === APP_SUSPENDED_ERROR) {
       unverified(rev, true);
       return null;
     }
