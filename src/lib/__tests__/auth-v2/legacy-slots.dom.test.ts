@@ -274,3 +274,35 @@ it("signs out as it starts, without a mint, when an older build signed out while
   expect(mints()).toEqual([]);
   expect(localStorage.getItem(slot)).toBeNull();
 });
+
+it("still signs this build's tab out when a renewed expiry lands first as it follows an older build's sign-out", async () => {
+  const { harness, old, mints } = await withOldBuildTab();
+  const second = await loadAuthTab(harness, "second");
+  harness.deliverStorage("second");
+
+  // Both writes wait for the record; another tab's renewal of the same
+  // account is ahead of the sign-out.
+  const release = harness.holdLock("yap:auth");
+  const renewed = harness.run("second", () =>
+    second.recovery.noteVerifiedAppSession(
+      firstToken,
+      "user-first",
+      Date.now() + 3_600_000,
+    ),
+  );
+  harness.run("third", () => {
+    old.desktop.markAuthLogoutIntent();
+    old.desktop.clearDesktopAuthSession();
+  });
+  harness.deliverStorage("first");
+  release();
+  await renewed;
+
+  await vi.waitFor(() =>
+    expect(readAuthRecord()).toMatchObject({
+      state: "signed-out",
+      cause: "signed-out",
+    }),
+  );
+  expect(mints()).toEqual([]);
+});

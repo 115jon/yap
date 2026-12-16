@@ -3,6 +3,7 @@ import { KOVA_AUTH_PUBLISHABLE_KEY } from "@/lib/kova-auth-config";
 import {
   AUTH_STORAGE_KEY,
   authStorageUnavailable,
+  epochOf,
   readAuthState,
   subscribeAuthState,
   transition,
@@ -158,8 +159,27 @@ function followLegacySignOut(event: StorageEvent) {
   // account signed in is not about it.
   const sent = Number(event.newValue);
   if (record?.at && Number.isFinite(sent) && sent < record.at) return;
-  if (record?.state === "signed-in")
-    void transition(record.rev, { state: "signed-out", cause: "signed-out" });
+  void signOutAccount(record);
+}
+
+/**
+ * Signs out the account `record` holds. A write that keeps the account (a
+ * renewed expiry, a verified user) may land first: it tries again, a few
+ * times, while the same account is still signed in.
+ */
+async function signOutAccount(record: AuthState | null) {
+  if (record?.state !== "signed-in") return;
+  const epoch = epochOf(record);
+  let current: AuthState | null = record;
+  for (let tries = 0; tries < 3; tries++) {
+    if (current?.state !== "signed-in" || epochOf(current) !== epoch) return;
+    const result = await transition(current.rev, {
+      state: "signed-out",
+      cause: "signed-out",
+    });
+    if (result.ok) return;
+    current = result.current;
+  }
 }
 
 /**
@@ -218,8 +238,7 @@ export function initializeDesktopAuth() {
   const record = readAuthState();
   const token = record ? null : legacyToken();
   // The sign-out's write reconciles the slots as it lands.
-  if (signedOutByOlderBuild(record))
-    void transition(record.rev, { state: "signed-out", cause: "signed-out" });
+  if (signedOutByOlderBuild(record)) void signOutAccount(record);
   else if (token)
     void transition(0, { state: "signed-in", token }).then(
       reconcileLegacyTokens,
