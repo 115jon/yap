@@ -10,8 +10,7 @@ import {
   shouldShowVoiceMemberStreamState,
 } from "@/lib/voice-presence";
 import { resolveVoiceIdentity } from "@/lib/voice-identity";
-import { prefetchVoiceChannelJoin } from "@/lib/voice/voice-admission-client";
-import { prewarmWebRtc } from "@/lib/voice/webrtc-prewarm";
+import { startVoiceJoinIntent } from "./voice-join-intent";
 import type {
   Category,
   Channel,
@@ -735,8 +734,7 @@ const SortableChannelItem = memo(function SortableChannelItem({
   const onVoiceJoinIntent = useCallback(() => {
     // Crossing rows while dragging a member is not join intent.
     if (!voiceJoinIntentServerId || voiceMove?.draggingRef.current) return;
-    prewarmWebRtc();
-    prefetchVoiceChannelJoin({
+    startVoiceJoinIntent({
       serverId: voiceJoinIntentServerId,
       channelId: channel.id,
     });

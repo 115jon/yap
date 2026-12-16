@@ -14,6 +14,8 @@ import ProfileStudioHost from "@/components/chat/ProfileStudioHost";
 import { MobileNavigationSheet } from "@/components/chat/MobileNavigationSheet";
 import ServerList from "@/components/chat/ServerList";
 import UserPanel from "@/components/chat/UserPanel";
+import { VoiceStandbyLauncher } from "@/components/chat/VoiceStandbyLauncher";
+import { loadVoiceChannelView } from "@/components/chat/voice-channel-view-chunk";
 import {
   silentPush,
   useChatPageLogic,
@@ -81,9 +83,7 @@ const StartCallModal = lazy(() =>
     default: mod.StartCallModal,
   })),
 );
-const VoiceChannelView = lazy(
-  () => import("@/components/chat/VoiceChannelView"),
-);
+const VoiceChannelView = lazy(loadVoiceChannelView);
 const VoiceSwitchModal = lazy(() =>
   import("@/components/chat/VoiceSwitchModal").then((mod) => ({
     default: mod.VoiceSwitchModal,
@@ -213,6 +213,7 @@ export default function ChatPage() {
     onVoiceLeave,
     isDmMode,
     shouldSyncTheme,
+    bootstrapSettled,
     setProfileUser,
   } = useChatPageLogic();
   useEffect(() => warmLazyPanels(), []);
@@ -1313,6 +1314,19 @@ export default function ChatPage() {
               renders in ChatArea's slot under the header; here only for a
               view without one. On the voice stage its slot carries both. */}
           <AppConnectionBanner stageOnScreen={!!showVoiceAsMain} />
+          {/* Warm sessions for the server's occupied voice channels, from any
+              route: a join from a text channel claims one instead of dialing. */}
+          <VoiceStandbyLauncher
+            bootstrapSettled={bootstrapSettled}
+            standby={{
+              serverId: activeServerId,
+              joinedChannelId: voiceState.joined ? voiceState.channelId : null,
+              activeChannelId,
+              channels,
+              voiceChannelStates,
+              user,
+            }}
+          />
           {/* Unified Voice Session: survives navigation by staying mounted (hidden when not active) */}
           {(voiceState.joined || showVoiceAsMain) && (
             <div

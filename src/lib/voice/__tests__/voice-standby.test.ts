@@ -136,6 +136,7 @@ import {
   STANDBY_HIDDEN_GRACE_MS,
   VOICE_STANDBY_STORAGE_KEY,
 } from "@/lib/voice/voice-standby";
+import { isStandbyWarm } from "@/lib/voice/standby-registry";
 
 const profile = {
   channelId: "channel",
@@ -361,6 +362,55 @@ describe("voice standby", () => {
     expect(instances[0]?.disconnect).not.toHaveBeenCalled();
     expect(instances[1]?.disconnect).not.toHaveBeenCalled();
     hook.unmount();
+  });
+
+  it("hands a warm channel to a different account only through a new session", async () => {
+    const member = { user_id: "other", connected: true };
+    const input = {
+      serverId: "server",
+      joinedChannelId: null as string | null,
+      activeChannelId: null as string | null,
+      channels: [{ id: "a", server_id: "server", channel_type: "voice" }],
+      voiceChannelStates: { a: [member] },
+      user: { id: "user-1", username: "ada" },
+    };
+    const hook = renderHook(
+      (props: typeof input) => useOccupiedVoiceStandby(props),
+      { initialProps: input },
+    );
+    await flush();
+    expect(instances).toHaveLength(1);
+
+    hook.rerender({ ...input, user: { id: "user-2", username: "bob" } });
+    await flush();
+
+    expect(instances[0]?.disconnect).toHaveBeenCalledWith("component-unmount");
+    expect(instances).toHaveLength(2);
+    expect(instances[1]?.connect).toHaveBeenCalledWith(
+      "bob",
+      undefined,
+      "user-2",
+      "bob",
+      null,
+      undefined,
+      expect.objectContaining({ standby: true }),
+    );
+    hook.unmount();
+  });
+
+  it("tells the sidebar which channels are warm", async () => {
+    expect(isStandbyWarm("channel", "server")).toBe(false);
+    const held = holdVoiceStandby(profile);
+    await flush();
+    expect(isStandbyWarm("channel", "server")).toBe(true);
+    held.release();
+    expect(isStandbyWarm("channel", "server")).toBe(false);
+
+    holdVoiceStandby(profile);
+    claimVoiceStandby("channel", "server", true);
+    expect(isStandbyWarm("channel", "server")).toBe(true);
+    retireVoiceStandby("channel", "server");
+    expect(isStandbyWarm("channel", "server")).toBe(false);
   });
 
   describe("page activity", () => {

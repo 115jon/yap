@@ -1,13 +1,19 @@
 import { useEffect, useRef, useState } from "react";
 import { clog } from "@/lib/console-logger";
-import type { VoiceChannelMember } from "@/lib/chat-reducer";
 import {
   createLocalMediaOwner,
   releaseLocalStream,
   type LocalMediaOwner,
 } from "@/lib/local-media-manager";
 import { SFUClient } from "@/lib/sfu-client";
-import type { User } from "@/lib/types";
+import {
+  clearStandbyRegistryForTests,
+  setStandbyWarm,
+} from "@/lib/voice/standby-registry";
+import {
+  selectStandbyChannelIds,
+  type OccupiedVoiceStandbyInput,
+} from "@/lib/voice/voice-standby-targets";
 import {
   createPublicationLiveness,
   type PublicationLiveness,
@@ -18,7 +24,6 @@ import {
 } from "@/lib/voice/standby-audio";
 
 const standbyLog = clog("VoiceStandby");
-const MAX_STANDBY_CHANNELS = 2;
 
 export interface VoiceStandbyProfile {
   channelId: string;
@@ -41,6 +46,8 @@ export interface VoiceStandbySession {
 
 interface StandbyRecord extends VoiceStandbySession {
   readonly key: string;
+  readonly channelId: string;
+  readonly serverId: string;
   holds: number;
   claimed: boolean;
   disposed: boolean;
@@ -85,6 +92,7 @@ function dispose(record: StandbyRecord): void {
   record.disposed = true;
   sessions.delete(record.key);
   liveClaims.delete(record.key);
+  setStandbyWarm(record.channelId, record.serverId, false);
   record.sfu.disconnect("component-unmount");
   if (!record.claimed) stopStandbyCapture(record);
 }
@@ -98,6 +106,8 @@ function createRecord(profile: VoiceStandbyProfile): StandbyRecord {
   }
   return {
     key: sessionKey(profile.channelId, profile.serverId),
+    channelId: profile.channelId,
+    serverId: profile.serverId,
     sfu: new SFUClient(profile.roomSlug),
     mediaOwner: createLocalMediaOwner(),
     silence,
@@ -174,6 +184,7 @@ export function holdVoiceStandby(profile: VoiceStandbyProfile): {
   if (!record || record.disposed) {
     record = createRecord(profile);
     sessions.set(key, record);
+    setStandbyWarm(profile.channelId, profile.serverId, true);
     void warm(record, profile);
   }
   record.holds += 1;
@@ -268,6 +279,7 @@ export function retireVoiceStandby(channelId: string, serverId: string): void {
   joining.delete(key);
   const claimed = liveClaims.get(key);
   liveClaims.delete(key);
+  setStandbyWarm(channelId, serverId, false);
   if (!claimed) return;
   claimed.disposed = true;
   claimed.audible = false;
@@ -290,15 +302,7 @@ export function resetVoiceStandbyForTests(): void {
   sessions.clear();
   liveClaims.clear();
   joining.clear();
-}
-
-function isOccupiedBySomeoneElse(
-  members: readonly { user_id?: string; connected?: boolean }[],
-  userId: string,
-): boolean {
-  return members.some(
-    (member) => member.user_id !== userId && member.connected !== false,
-  );
+  clearStandbyRegistryForTests();
 }
 
 /** How long a hidden tab keeps its standby sessions before dropping them. */
@@ -348,47 +352,16 @@ export function useVoiceStandbyActive(): boolean {
   return active;
 }
 
-export function useOccupiedVoiceStandby(input?: {
-  serverId: string | null;
-  joinedChannelId: string | null;
-  activeChannelId: string | null;
-  channels: readonly {
-    id: string;
-    server_id?: string;
-    channel_type: string;
-  }[];
-  voiceChannelStates: Record<
-    string,
-    readonly Pick<VoiceChannelMember, "user_id" | "connected">[] | undefined
-  >;
-  user: User | null | undefined;
-}): void {
+export function useOccupiedVoiceStandby(
+  input?: OccupiedVoiceStandbyInput,
+): void {
   const userId = input?.user?.id ?? "";
-  const occupiedIds: string[] = [];
-  if (input?.serverId && input.serverId !== "@me" && userId) {
-    for (const channel of input.channels) {
-      if (
-        channel.server_id !== input.serverId ||
-        channel.channel_type !== "voice" ||
-        channel.id === input.joinedChannelId
-      ) {
-        continue;
-      }
-      const members = input.voiceChannelStates[channel.id] ?? [];
-      if (isOccupiedBySomeoneElse(members, userId)) {
-        occupiedIds.push(channel.id);
-      }
-    }
-    occupiedIds.sort((left, right) => {
-      if (left === input.activeChannelId) return -1;
-      if (right === input.activeChannelId) return 1;
-      return left < right ? -1 : left > right ? 1 : 0;
-    });
-  }
-  const standbyIds = occupiedIds.slice(0, MAX_STANDBY_CHANNELS);
+  const standbyIds = selectStandbyChannelIds(input);
   const standbyKey = [...standbyIds].sort().join(",");
   const latestRef = useRef({ input, standbyIds });
   const holdsRef = useRef(new Map<string, () => void>());
+  // Whose sessions the holds are: a standby carries its account's identity.
+  const holdsOwnerRef = useRef("");
   const active = useVoiceStandbyActive();
   const targetKey = `${active ? "on" : "off"}|${input?.serverId ?? ""}|${userId}|${input?.joinedChannelId ?? ""}|${standbyKey}`;
 
@@ -401,6 +374,11 @@ export function useOccupiedVoiceStandby(input?: {
     const current = latestRef.current.input;
     const profile = current?.user;
     const desired = new Set(latestRef.current.standbyIds);
+    if (holdsOwnerRef.current !== (profile?.id ?? "")) {
+      for (const release of holds.values()) release();
+      holds.clear();
+      holdsOwnerRef.current = profile?.id ?? "";
+    }
     const releaseMissing = () => {
       for (const [channelId, release] of holds) {
         if (desired.has(channelId)) continue;
