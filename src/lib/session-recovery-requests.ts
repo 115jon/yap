@@ -124,6 +124,8 @@ async function mintOwned(
       token,
       userId,
       expiresAt,
+      // A sign-in sent out from this account still returns to it.
+      attempt: record?.userId === userId ? record.attempt : undefined,
     });
     return result.ok &&
       token !== bearer &&

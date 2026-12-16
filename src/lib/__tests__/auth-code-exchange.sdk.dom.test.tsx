@@ -294,6 +294,48 @@ describe("an exchange answer the record moved past", () => {
     expect(revokedBearers()).toEqual([]);
   });
 
+  /** The cookie mints a session for `userId` while the sign-in is out. */
+  async function recoveryMintBetween(userId: string) {
+    mintAnswer = () =>
+      Response.json({
+        sessionToken: "tok_minted",
+        userId,
+        expiresAt: Date.now() + 3_600_000,
+      });
+    await act(async () => {
+      expect(await recoverAppSession("tok_live")).toBe("tok_minted");
+    });
+    expect(mintCalls()).toHaveLength(1);
+  }
+
+  it("is kept when a recovery mint for the same account landed between leaving and returning", async () => {
+    expect(await acceptExplicitSignIn("tok_live", "user-1")).toBe(true);
+    sentStates("st1");
+    await leaveForProvider("st1");
+    await recoveryMintBetween("user-1");
+
+    await returnWithCode("st1");
+    await waitFor(() => expect(exchangeCalls()).toHaveLength(1));
+    await act(async () => releaseExchange());
+
+    await waitFor(() => expect(getAuthExchangeStatus()).toBe("succeeded"));
+    expect(getStoredKovaAuthSessionToken()).toBe("tok_new");
+    expect(revokedBearers()).toEqual([]);
+  });
+
+  it("is refused before the code is spent when a recovery mint for another account landed between leaving and returning", async () => {
+    expect(await acceptExplicitSignIn("tok_live", "user-1")).toBe(true);
+    sentStates("st1");
+    await leaveForProvider("st1");
+    await recoveryMintBetween("user-2");
+
+    await returnWithCode("st1");
+
+    await waitFor(() => expect(getAuthExchangeStatus()).toBe("failed"));
+    expect(exchangeCalls()).toHaveLength(0);
+    expect(getStoredKovaAuthSessionToken()).toBe("tok_minted");
+  });
+
   it("is refused before the code is spent when another account signed in between leaving and returning", async () => {
     expect(await acceptExplicitSignIn("tok_live", "user-1")).toBe(true);
     sentStates("st1");
