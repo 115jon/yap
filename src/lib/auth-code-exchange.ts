@@ -8,7 +8,9 @@ import {
   subscribeAuthState,
   transition,
 } from "@/lib/auth-state";
+import { withAuthDeadline } from "@/lib/auth-deadline";
 import { getStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
+import { sayNotSignedOut } from "@/lib/sign-out-refused";
 
 export const EXCHANGE_TIMEOUT_MS = 15_000;
 type ExchangeStatus = "idle" | "pending" | "failed" | "succeeded";
@@ -133,17 +135,22 @@ export async function beginKovaAttempt(
     });
     if (!pending.ok || readAuthState()?.nonce !== pending.current.nonce) {
       // The SDK's menu waits on this sign-out: say it did not happen.
-      void import("@/components/ui/toast").then(({ toast }) =>
-        toast.error("Couldn't sign out. Try again.", { id: "rm-sign-out" }),
-      );
+      sayNotSignedOut();
       return false;
     }
     sdkSignOut = pending.current.nonce;
     const owner = accountSignal();
-    // As the app's own sign-out does: tell Yap first, while the bearer works.
-    await import("./yap-sign-out")
-      .then((yap) => yap.reportSignOutToYap(current.token ?? null))
-      .catch(() => {});
+    // As the app's own sign-out does: tell Yap first, while the bearer works,
+    // within the same budget and tied to the sign-out.
+    await withAuthDeadline(
+      2_000,
+      async (signal) =>
+        (await import("./yap-sign-out")).reportSignOutToYap(
+          current.token ?? null,
+          signal,
+        ),
+      owner,
+    ).catch(() => {});
     return owner;
   }
 

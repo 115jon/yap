@@ -3,8 +3,11 @@ import { expect, vi } from "vitest";
 import { firstToken, inspectFetch, loadAuthTab } from "./legacy-baseline";
 import { installTwoTabs } from "./two-tabs";
 
-/** Two tabs signed in, the first showing the SDK's own user menu. */
-export async function signedInTabs() {
+/**
+ * Two tabs signed in, the first showing the SDK's own user menu. Revocation
+ * never answers; with `yapHangs`, neither does the report to Yap.
+ */
+export async function signedInTabs({ yapHangs = false } = {}) {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   const harness = installTwoTabs();
   const other = await loadAuthTab(
@@ -32,7 +35,10 @@ export async function signedInTabs() {
       const request = inspectFetch(input, init);
       requests.push({ ...request, aborted: () => !!signal && signal.aborted });
       // Revocation never answers; only an abort ends it.
-      if (request.path === "/auth/revoke-session")
+      if (
+        request.path === "/auth/revoke-session" ||
+        (yapHangs && request.path === "/api/auth/sign-out" && request.bearer)
+      )
         return new Promise<Response>((_, reject) =>
           signal
             ? signal.addEventListener("abort", () => reject(signal.reason))
