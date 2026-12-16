@@ -398,10 +398,16 @@ export async function syncCarriedAssets({
       })),
   ];
 
+  // What a checkpoint records: the stored index, the files uploaded so far,
+  // and this build, which those files name as their last build.
+  const thisBuild = next.builds.find((build) => build.id === buildId);
   /** @type {StoreIndex} */
   const progress = {
     version: INDEX_VERSION,
-    builds: [...index.builds],
+    builds:
+      index.builds.some((build) => build.id === buildId) || !thisBuild
+        ? [...index.builds]
+        : [...index.builds, thisBuild],
     files: { ...index.files },
   };
   let sinceCheckpoint = 0;

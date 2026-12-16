@@ -67,13 +67,21 @@ function lastLine(output) {
   );
 }
 
+/** Pauses before the second and third try of an upload. */
+const RETRY_DELAYS_MS = [1_000, 3_000];
+
 /**
  * The store, as lib/carry-assets.mjs wants it.
  *
  * @param {string} bucket
  * @param {Run} run
+ * @param {(ms: number) => Promise<void>} [wait] pauses between upload tries
  */
-export function wranglerStore(bucket, run) {
+export function wranglerStore(
+  bucket,
+  run,
+  wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+) {
   const object = (/** @type {string} */ key) => `${bucket}/${key}`;
   return {
     async readIndex() {
@@ -95,8 +103,10 @@ export function wranglerStore(bucket, run) {
     },
     async put(/** @type {string} */ name, /** @type {string} */ file) {
       let output = "";
-      // A failed upload is tried twice more before it is left to the next run.
+      // A failed upload is tried twice more, 1 s and then 3 s later, before
+      // it is left to the next run.
       for (let attempt = 0; attempt < 3; attempt++) {
+        if (attempt > 0) await wait(RETRY_DELAYS_MS[attempt - 1] ?? 0);
         const result = await run([
           "put",
           object(`${CARRIED_ASSETS_PREFIX}${name}`),

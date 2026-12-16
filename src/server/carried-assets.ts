@@ -32,8 +32,9 @@ const IMMUTABLE = "public, max-age=31536000, immutable";
 
 /**
  * The content type comes from the name alone, never from what was stored with
- * the object: only these types are ever served as what they are, and anything
- * else is a download.
+ * the object: only these types are ever served as what they are. Anything else
+ * goes out as application/octet-stream with nosniff, which a browser neither
+ * runs as a script nor applies as a stylesheet.
  */
 const CONTENT_TYPES = {
   js: "text/javascript; charset=utf-8",

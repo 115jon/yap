@@ -352,6 +352,10 @@ describe("a run that is cut short", () => {
     });
     await vi.waitFor(() => expect(indexed(store)).toHaveLength(50));
     expect(stored(store)).toHaveLength(50);
+    // The files it lists name this build, so the index lists the build too.
+    expect(
+      parseIndex(store.index).index.builds.map((build) => build.id),
+    ).toEqual(["build-1"]);
 
     store.put = put;
     store.calls.put.length = 0;
@@ -382,12 +386,17 @@ describe("the store over the wrangler CLI", () => {
       }
       return { ok: true, output: "" };
     };
+    const waits: number[] = [];
     const result = await syncCarriedAssets({
       distDir: dist,
-      store: wranglerStore("carried", run),
+      store: wranglerStore("carried", run, async (ms) => {
+        waits.push(ms);
+      }),
       buildId: "build-1",
       now: new Date(T0),
     });
+    // 1 s before the second try and 3 s before the third, for each file.
+    expect(waits.sort((x, y) => x - y)).toEqual([1_000, 1_000, 3_000, 3_000]);
     expect(attempts.get("carried/assets/a-AAAAAAAA.js")).toBe(3);
     expect(attempts.get("carried/assets/b-BBBBBBBB.js")).toBe(3);
     expect(result.uploaded).toBe(1);
