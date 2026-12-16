@@ -1,5 +1,6 @@
 import { AUTH_CARD_APPEARANCE } from "@/components/auth/auth-card-appearance";
 import { AuthSplitLayout } from "@/components/auth/AuthSplitLayout";
+import { ErrorNotice } from "@/components/auth/PublicFrame";
 import { DeviceWaitingNotice } from "@/components/auth/DeviceWaitingNotice";
 import { SplashScreen } from "@/components/SplashScreen";
 import { getStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
@@ -100,13 +101,13 @@ function WebSignInPage() {
         ) : undefined
       }
     >
-      {sessionState === "storage-unavailable" ? (
-        <p role="alert">
-          Session storage is unavailable. Reload the page to try again.
-        </p>
-      ) : failed ? (
-        <p role="alert">Sign-in failed. Start a new sign-in to continue.</p>
-      ) : null}
+      <ErrorNotice className="mb-4">
+        {sessionState === "storage-unavailable"
+          ? "Session storage is unavailable. Reload the page to try again."
+          : failed
+            ? "Sign-in failed. Start a new sign-in to continue."
+            : null}
+      </ErrorNotice>
       <SignIn
         afterSignInUrl={oauthCallbackUrl}
         signUpUrl={signUpUrl}

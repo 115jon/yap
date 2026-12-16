@@ -6,6 +6,8 @@ import {
 import { readAuthState } from "@/lib/auth-state";
 import { signInFromHere } from "@/lib/sign-in-here";
 import CommandMenu from "@/components/CommandMenu";
+import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { ChatGateway } from "@/components/chat/ChatGateway";
 import ChatPageClient from "@/components/chat/ChatPageClient";
 import { ConnectionReturn } from "@/components/chat/ConnectionReturn";
@@ -89,38 +91,47 @@ function ChatSessionView({ userId }: { userId: string }) {
     !!readAuthState()?.userId &&
     userId !== "web" &&
     userId !== readAuthState()?.userId;
-  const blocked =
-    restoring || session === "storage-unavailable" || accountChanged;
+  const reloadable = session === "storage-unavailable" || accountChanged;
+  const blocked = restoring || reloadable;
   return (
     <>
       {blocked ? (
         <section
-          className="grid min-h-dvh place-content-center gap-4 text-center"
+          className="grid min-h-dvh place-content-center bg-[var(--rm-bg-primary)]"
           aria-label="Session recovery"
         >
-          <p role="status">
-            {session === "storage-unavailable"
-              ? "Session storage is unavailable."
-              : session === "signed-out"
-                ? "Signed out"
-                : "Checking your session…"}
-          </p>
-          {session === "signed-out" ? (
-            <button type="button" onClick={signInFromHere}>
-              Sign in
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() =>
-                session === "storage-unavailable" || accountChanged
-                  ? window.location.reload()
-                  : void check()
-              }
-            >
-              Retry
-            </button>
-          )}
+          <EmptyState
+            motif={session === "signed-out" ? "empty" : "mark"}
+            loading={session !== "signed-out" && !reloadable}
+            title={
+              session === "storage-unavailable"
+                ? "Session storage is unavailable"
+                : session === "signed-out"
+                  ? "Signed out"
+                  : accountChanged
+                    ? "Signed in as someone else"
+                    : "Checking your session…"
+            }
+            description={
+              session === "signed-out"
+                ? "Sign in again to pick up where you left off."
+                : undefined
+            }
+            action={
+              session === "signed-out" ? (
+                <Button onClick={signInFromHere}>Sign in</Button>
+              ) : (
+                <Button
+                  variant="secondary"
+                  onClick={() =>
+                    reloadable ? window.location.reload() : void check()
+                  }
+                >
+                  {reloadable ? "Reload" : "Retry"}
+                </Button>
+              )
+            }
+          />
         </section>
       ) : null}
       <div ref={cachedChat} hidden={blocked} inert={blocked}>
