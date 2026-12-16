@@ -17,14 +17,25 @@ async function runDesktopSignOut(
     state: "signing-out",
     token: bearer ?? undefined,
   });
-  if (!pending.ok) return "refused";
+  // Another tab finished a sign-out first: this one is done too.
+  if (!pending.ok)
+    return pending.current?.state === "signed-out" ? "finished" : "refused";
   const owner = accountSignal();
   const current = () =>
     accountIsCurrent(owner) && readAuthState()?.nonce === pending.current.nonce;
   // A step module that won't load (offline, or a deploy removed it) can't
   // reach the network; the deadline would end the sign-out here anyway, so
-  // end it now.
-  const steps = await import("./sign-out-steps").catch(() => undefined);
+  // end it now. One that hangs gives way to the deadline, which aborts the
+  // owner's signal.
+  const steps = await Promise.race([
+    import("./sign-out-steps").catch(() => undefined),
+    new Promise<undefined>((resolve) => {
+      if (owner.aborted) resolve(undefined);
+      owner.addEventListener("abort", () => resolve(undefined), {
+        once: true,
+      });
+    }),
+  ]);
   if (steps && current())
     await steps.runSignOutSteps(bearer, owner, current, () => signOut(false));
   if (
