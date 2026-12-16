@@ -234,6 +234,15 @@ describe("api-client 401 recovery (web)", () => {
       "a null expiry",
       { sessionToken: "tok_fresh", userId: USER, expiresAt: null },
     ],
+    [
+      "a user id that is a string",
+      {
+        sessionToken: "tok_fresh",
+        userId: 42,
+        expiresAt: "2099-01-01T00:00:00.000Z",
+      },
+    ],
+    ["anything at all", {}],
   ])(
     "B1 stays unverified, with no retry, when the mint lacks %s",
     async (_, body) => {

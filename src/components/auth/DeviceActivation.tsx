@@ -519,7 +519,10 @@ export function DeviceActivation({
     // Only a reviewed code is claimed by this account. Release it with the
     // current session, before signing out, so the next account can claim it.
     const released = view.kind === "review" ? await releaseClaim(code) : true;
-    if (!(await finishDesktopSignOut(signOut))) return;
+    if (!(await finishDesktopSignOut(signOut))) {
+      setBusy(null);
+      return;
+    }
     if (released) {
       goSignIn();
       return;

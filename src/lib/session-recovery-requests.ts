@@ -102,7 +102,7 @@ async function mintOwned(
     // either can't be trusted, so the session stays unverified. A different
     // user starts a new account generation (transition aborts the old one).
     const token = data?.sessionToken?.trim() ? data.sessionToken : undefined;
-    const userId = data?.userId;
+    const userId = typeof data?.userId === "string" ? data.userId : undefined;
     const expiresAt = readExpiry(data?.expiresAt);
     if (verdict !== "ok" || !token || !userId || !expiresAt) {
       unverified(rev);

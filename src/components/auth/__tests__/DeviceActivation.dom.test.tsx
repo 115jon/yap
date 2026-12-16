@@ -587,6 +587,23 @@ describe("DeviceActivation", () => {
       );
     });
 
+    it("lets the switch be tried again when the sign-out could not finish", async () => {
+      // Another tab signs in while this sign-out is under way.
+      mocks.endKovaBrowserSession.mockImplementationOnce(async () => {
+        expect(await acceptExplicitSignIn("tok_other", "user_2")).toBe(true);
+      });
+      await clickNotYou();
+
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: /Not you?/ })).toBeEnabled(),
+      );
+      expect(mocks.navigate).not.toHaveBeenCalled();
+      expect(readAuthState()).toMatchObject({
+        state: "signed-in",
+        token: "tok_other",
+      });
+    });
+
     it("treats not_claimed as nothing to release", async () => {
       mocks.releaseDeviceRequest.mockResolvedValue({
         ok: false,
