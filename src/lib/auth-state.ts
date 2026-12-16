@@ -59,13 +59,14 @@ function publish(value: string, record: AuthState) {
 
 /** How long any tab lets a sign-out run before it finishes it itself. */
 export const SIGN_OUT_DEADLINE_MS = 12_000;
+const SIGN_OUT_RETRY_MS = 1_000;
 let signOutDeadline: ReturnType<typeof setTimeout> | undefined;
 let watchedSignOut: string | undefined;
 
 // Every tab that sees a sign-out start gives it a deadline, so a hung network
 // or a closed owner tab can't leave sign-ins refused until a reload. Ending it
 // aborts the owner's account signal, and with it the sign-out's requests.
-function watchSignOut(record: AuthState) {
+function watchSignOut(record: AuthState, after = SIGN_OUT_DEADLINE_MS) {
   if (record.state === "signing-out" && watchedSignOut === record.nonce) return;
   clearTimeout(signOutDeadline);
   watchedSignOut = undefined;
@@ -77,13 +78,13 @@ function watchSignOut(record: AuthState) {
       state: "signed-out",
       cause: "signed-out",
     }).then(() => {
-      // A write that lost the lock wait leaves the sign-out running: watch it
-      // again rather than let it hang.
+      // A write that lost the lock wait leaves the sign-out past its
+      // deadline: try again shortly rather than let it hang.
       if (readAuthState()?.nonce !== record.nonce) return;
       watchedSignOut = undefined;
-      watchSignOut(record);
+      watchSignOut(record, SIGN_OUT_RETRY_MS);
     });
-  }, SIGN_OUT_DEADLINE_MS);
+  }, after);
 }
 
 function notify() {

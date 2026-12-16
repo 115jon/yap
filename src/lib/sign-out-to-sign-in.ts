@@ -7,21 +7,26 @@ import {
   transition,
 } from "@/lib/auth-state";
 
-export async function finishDesktopSignOut(
+type SignOutOutcome = "finished" | "refused" | "superseded";
+
+async function runDesktopSignOut(
   signOut: (callbackURL?: string | false) => Promise<void>,
-): Promise<boolean> {
+): Promise<SignOutOutcome> {
   const bearer = getStoredKovaAuthSessionToken();
   const pending = await transition(readAuthState()?.rev ?? 0, {
     state: "signing-out",
     token: bearer ?? undefined,
   });
-  if (!pending.ok) return false;
+  if (!pending.ok) return "refused";
   const owner = accountSignal();
   const current = () =>
     accountIsCurrent(owner) && readAuthState()?.nonce === pending.current.nonce;
-  const { runSignOutSteps } = await import("./sign-out-steps");
-  if (current())
-    await runSignOutSteps(bearer, owner, current, () => signOut(false));
+  // A step module that won't load (offline, or a deploy removed it) can't
+  // reach the network; the deadline would end the sign-out here anyway, so
+  // end it now.
+  const steps = await import("./sign-out-steps").catch(() => undefined);
+  if (steps && current())
+    await steps.runSignOutSteps(bearer, owner, current, () => signOut(false));
   if (
     current() &&
     (
@@ -31,20 +36,30 @@ export async function finishDesktopSignOut(
       })
     ).ok
   )
-    return true;
-  // The sign-out deadline, or another tab, may have finished it meanwhile.
-  return readAuthState()?.state === "signed-out";
+    return "finished";
+  // The sign-out deadline, or another tab, may have finished it meanwhile,
+  // or a sign-in replaced it.
+  const record = readAuthState();
+  if (record?.state === "signed-out") return "finished";
+  return record && record.nonce !== pending.current.nonce
+    ? "superseded"
+    : "refused";
+}
+
+export async function finishDesktopSignOut(
+  signOut: (callbackURL?: string | false) => Promise<void>,
+): Promise<boolean> {
+  return (await runDesktopSignOut(signOut)) === "finished";
 }
 
 export function signOutToSignIn(
   signOut: (callbackURL?: string | false) => Promise<void>,
 ): void {
-  void finishDesktopSignOut(signOut).then((finished) => {
-    if (!finished) {
-      sayNotSignedOut();
-      return;
-    }
+  void runDesktopSignOut(signOut).then((outcome) => {
+    // A sign-in that replaced this sign-out is not a failure to report.
+    if (outcome === "refused") sayNotSignedOut();
     if (
+      outcome === "finished" &&
       typeof window !== "undefined" &&
       readAuthState()?.state === "signed-out"
     ) {

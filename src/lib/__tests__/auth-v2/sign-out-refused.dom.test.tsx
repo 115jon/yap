@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   firstToken,
+  secondToken,
   loadAuthTab,
   publishableKey,
   readAuthRecord,
@@ -91,5 +92,38 @@ it("tells the user when the app's own sign-out could not start", async () => {
   expect(readAuthRecord()).toMatchObject({
     state: "signed-in",
     token: firstToken,
+  });
+});
+
+it("says nothing when a sign-in replaced the app's own sign-out", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(null)),
+  );
+  const harness = installTwoTabs();
+  const tab = await loadAuthTab(
+    harness,
+    "first",
+    () => import("../../sign-out-to-sign-in"),
+  );
+  await harness.run("first", () => tab.signIn(firstToken, "user-first"));
+  const { toast } = await import("@/components/ui/toast");
+  const replace = vi.fn();
+  vi.stubGlobal("location", { ...window.location, replace });
+  // The SDK's own sign-out never answers.
+  const signOut = vi.fn(() => new Promise<void>(() => {}));
+
+  harness.run("first", () => tab.features!.signOutToSignIn(signOut));
+  await vi.waitFor(() => expect(signOut).toHaveBeenCalled());
+  expect(
+    await harness.run("first", () => tab.signIn(secondToken, "user-second")),
+  ).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+
+  expect(toast.error).not.toHaveBeenCalled();
+  expect(replace).not.toHaveBeenCalled();
+  expect(readAuthRecord()).toMatchObject({
+    state: "signed-in",
+    token: secondToken,
   });
 });

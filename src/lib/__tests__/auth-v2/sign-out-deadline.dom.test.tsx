@@ -156,7 +156,7 @@ it("leaves alone a sign-in that replaced the sign-out it was watching", async ()
   expect(signedIn).toMatchObject({ state: "signed-in", token: secondToken });
 });
 
-it("watches a sign-out again when finishing it lost the wait for the lock", async () => {
+it("tries a sign-out again shortly when finishing it lost the wait for the lock", async () => {
   const { harness } = await signingOutTab();
   // Another tab holds the record through the deadline and the write's wait.
   const release = harness.holdLock("yap:auth");
@@ -165,7 +165,7 @@ it("watches a sign-out again when finishing it lost the wait for the lock", asyn
   await vi.advanceTimersByTimeAsync(0);
   expect(readAuthRecord()?.state).toBe("signing-out");
 
-  await vi.advanceTimersByTimeAsync(12_000);
+  await vi.advanceTimersByTimeAsync(1_000);
 
   await vi.waitFor(() =>
     expect(readAuthRecord()).toMatchObject({ state: "signed-out" }),
