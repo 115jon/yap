@@ -52,7 +52,7 @@ async function finishTerminal(record: AuthState | null, elsewhere: boolean) {
 async function mintOwned(
   rev: number,
   bearer: string | null,
-  unverified: (rev: number) => void,
+  unverified: (rev: number, suspended?: boolean) => void,
   verified: (rev: number) => void,
 ) {
   const record = readAuthState();
@@ -88,6 +88,12 @@ async function mintOwned(
       owner,
     );
     if (!accountIsCurrent(owner)) return null;
+    // A first-party app's only refusal is a suspension: asking again before
+    // a reload or a new sign-in won't change it.
+    if (status === 403) {
+      unverified(rev, true);
+      return null;
+    }
     const verdict = authVerdict(status, "session");
     if (verdict === "terminal")
       return finishTerminal(record, data?.error === "app_session_revoked");
@@ -130,7 +136,7 @@ async function mintOwned(
 export function requestRecovery(
   rev: number,
   bearer: string | null,
-  unverified: (rev: number) => void,
+  unverified: (rev: number, suspended?: boolean) => void,
   verified: (rev: number) => void,
 ): Promise<string | null> {
   if (!matches(rev)) return Promise.resolve(null);

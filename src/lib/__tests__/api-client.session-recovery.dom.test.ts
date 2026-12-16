@@ -201,6 +201,29 @@ describe("api-client 401 recovery (web)", () => {
     expect(mintCalls()).toHaveLength(0);
   });
 
+  it("stops asking once the account service turns the app away", async () => {
+    mint = () =>
+      Response.json({ error: "Application suspended" }, { status: 403 });
+    const { api, state } = await freshClient();
+    const before = state.readAuthState();
+    const recovery = await import("@/lib/app-session-recovery");
+
+    await expect(api.apiGet("/api/users/me")).rejects.toBeDefined();
+    expect(recovery.getAppSuspended()).toBe(true);
+    // Past the cooldown, refused calls still send no mint.
+    const later = Date.now() + 60_000;
+    vi.spyOn(Date, "now").mockReturnValue(later);
+    try {
+      await expect(api.apiGet("/api/users/me")).rejects.toBeDefined();
+      await expect(recovery.recheckAppSession()).resolves.toBeNull();
+    } finally {
+      vi.mocked(Date.now).mockRestore();
+    }
+    expect(mintCalls()).toHaveLength(1);
+    expect(recovery.getAppSessionState()).toBe("unverified");
+    expect(state.readAuthState()).toEqual(before);
+  });
+
   it.each([
     [
       "the user",

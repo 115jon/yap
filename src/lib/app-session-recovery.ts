@@ -21,6 +21,8 @@ export type SignedOutCause = "elsewhere" | "signed-out" | "expired";
 export const SESSION_RECOVERY_COOLDOWN_MS = 15_000;
 
 let unavailableRev: number | undefined;
+/** The rev whose mint the account service refused outright (403). */
+let suspendedRev: number | undefined;
 let loadedRecovery: typeof import("./session-recovery-requests") | undefined;
 let expiryTimer: ReturnType<typeof setTimeout> | undefined;
 const listeners = new Set<() => void>();
@@ -74,18 +76,35 @@ export function useSignedOutElsewhere() {
   return useSyncExternalStore(subscribe, getSignedOutElsewhere, () => false);
 }
 
-export function markAppSessionUnverified(rev: number) {
-  if ((readAuthState()?.rev ?? 0) === rev && unavailableRev !== rev) {
-    unavailableRev = rev;
+export function markAppSessionUnverified(rev: number, suspended = false) {
+  if ((readAuthState()?.rev ?? 0) !== rev) return;
+  const changed = unavailableRev !== rev || (suspended && suspendedRev !== rev);
+  unavailableRev = rev;
+  if (suspended) suspendedRev = rev;
+  if (changed) emit();
+}
+
+export function markAppSessionVerified(rev: number) {
+  if (unavailableRev === rev || suspendedRev === rev) {
+    unavailableRev = undefined;
+    suspendedRev = undefined;
     emit();
   }
 }
 
-export function markAppSessionVerified(rev: number) {
-  if (unavailableRev === rev) {
-    unavailableRev = undefined;
-    emit();
-  }
+/**
+ * The account service turned this app away (its only refusal for a
+ * first-party app is a suspension). Asking again won't change that before a
+ * reload or a new sign-in, so nothing asks.
+ */
+export function getAppSuspended(): boolean {
+  return (
+    suspendedRev !== undefined && suspendedRev === (readAuthState()?.rev ?? 0)
+  );
+}
+
+export function useAppSuspended() {
+  return useSyncExternalStore(subscribe, getAppSuspended, () => false);
 }
 
 export function recoverAppSession(
@@ -110,6 +129,7 @@ export function recoverAppSession(
   const expired = !!record?.expiresAt && record.expiresAt <= Date.now();
   if (!rejectedToken && !expired && bearer && getAppSessionState() === "active")
     return Promise.resolve(bearer);
+  if (getAppSuspended()) return Promise.resolve(null);
   return getRecovery()
     .then((recovery) =>
       recovery.requestRecovery(
@@ -200,6 +220,7 @@ if (typeof window !== "undefined") {
 
 export function resetAppSessionRecoveryForTests() {
   unavailableRev = undefined;
+  suspendedRev = undefined;
   clearTimeout(expiryTimer);
   loadedRecovery?.resetSessionRequestsForTests();
   listeners.clear();
