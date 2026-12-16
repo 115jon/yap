@@ -14,12 +14,19 @@ const recovery = vi.hoisted(() => ({
   recoverAppSession: vi.fn<(token: string | null) => Promise<string | null>>(
     async () => null,
   ),
+  state: "active" as "active" | "unverified" | "signed-out",
+  listeners: new Set<() => void>(),
 }));
 
 vi.mock("@/lib/app-session-recovery", () => ({
   captureActiveSessionProof: (token: string) => ({ token, version: "test" }),
   isActiveSessionProof: () => true,
   recoverAppSession: recovery.recoverAppSession,
+  getAppSessionState: () => recovery.state,
+  subscribeAppSessionState: (listener: () => void) => {
+    recovery.listeners.add(listener);
+    return () => recovery.listeners.delete(listener);
+  },
 }));
 
 vi.mock("@/lib/platform", () => ({
@@ -198,6 +205,8 @@ function setup() {
 beforeEach(() => {
   requested = [];
   bootstrapAnswers = [];
+  recovery.state = "active";
+  recovery.listeners.clear();
   recovery.recoverAppSession.mockReset();
   recovery.recoverAppSession.mockResolvedValue(null);
   vi.stubGlobal(
@@ -249,6 +258,29 @@ describe("bootstrapChat from /api/bootstrap", () => {
     await staleBootstrap;
     expect(actions.getVerifiedBootstrapSession("user-1")).toBeUndefined();
     expect(verified?.aborted).toBe(true);
+  });
+
+  it("drops the verified session at once when the app session leaves active", async () => {
+    const { actions } = setup();
+    bootstrapAnswers.push(() => json(bootBody()));
+    await actions.bootstrapChat({
+      expectedUserId: "user-1",
+      startup: { serverId: null, channelId: null },
+    });
+    const verified = actions.peekVerifiedBootstrapSession("user-1");
+    expect(verified).toBeDefined();
+    const heard = vi.fn();
+    actions.subscribeVerifiedBootstrap(heard);
+
+    recovery.state = "unverified";
+    for (const listener of [...recovery.listeners]) listener();
+
+    // Whatever waits on the verification (warm voice standby, held theme
+    // writes) hears it is gone now, not on its next read.
+    expect(heard).toHaveBeenCalled();
+    expect(verified?.signal.aborted).toBe(true);
+    recovery.state = "active";
+    expect(actions.peekVerifiedBootstrapSession("user-1")).toBeUndefined();
   });
 
   it("starts a new verification when the same user returns in a later generation", async () => {

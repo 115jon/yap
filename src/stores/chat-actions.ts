@@ -3,6 +3,7 @@ import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from "@/lib/api-client";
 import {
   getAppSessionState,
   isActiveSessionProof,
+  subscribeAppSessionState,
   type ActiveSessionProof,
 } from "@/lib/app-session-recovery";
 import {
@@ -427,6 +428,13 @@ export function createChatActions(
     previous?.abort();
     if (previous) notifyVerifiedBootstrap();
   };
+
+  // A session that stops being active takes its verification with it at
+  // once, so whatever waits on it (warm voice sessions, held theme writes)
+  // hears about it now rather than on its next read.
+  subscribeAppSessionState(() => {
+    if (getAppSessionState() !== "active") clearVerifiedBootstrap();
+  });
 
   const peekVerifiedBootstrapSession = (userId: string) => {
     const verified = verifiedBootstrap;

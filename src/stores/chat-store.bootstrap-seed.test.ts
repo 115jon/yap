@@ -15,6 +15,8 @@ vi.mock("@/lib/app-session-recovery", () => ({
   captureActiveSessionProof: (token: string) => ({ token, version: "test" }),
   isActiveSessionProof: () => true,
   recoverAppSession: async () => null,
+  getAppSessionState: () => "active",
+  subscribeAppSessionState: () => () => undefined,
 }));
 vi.mock("@/lib/platform", () => ({
   apiUrl: (path: string) => `https://meet.test${path}`,
