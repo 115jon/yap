@@ -28,7 +28,7 @@ describe("root document boot watchdog", () => {
     const scripts = [...html.matchAll(/<script>(.*?)<\/script>/gs)];
     expect(scripts).toHaveLength(1);
     const body = scripts[0][1];
-    expect(body).toContain("yap-boot-reload:");
+    expect(body).toContain("yap:asset-recovery");
     expect(html.indexOf("<script>")).toBeLessThan(
       html.indexOf('data-at="head-content"'),
     );
@@ -40,13 +40,13 @@ describe("root document boot watchdog", () => {
   it("keeps the script under its size budget", () => {
     const html = renderShell();
     const body = /<script>(.*?)<\/script>/s.exec(html)?.[1] ?? "";
-    expect(new TextEncoder().encode(body).length).toBeLessThan(600);
+    expect(new TextEncoder().encode(body).length).toBeLessThan(1_800);
   });
 
-  it("renders the hidden alert with a real Reload button", () => {
+  it("renders the hidden overlay with its message and Reload button", () => {
     const html = renderShell();
     expect(html).toMatch(/<div id="yap-boot" role="alert" hidden=""/);
-    expect(html).toContain('<button onclick="location.reload()"');
+    expect(html).toContain('<p></p><button type="button" hidden style=');
     expect(html.indexOf('id="yap-boot"')).toBeLessThan(html.indexOf("<main>"));
   });
 });
