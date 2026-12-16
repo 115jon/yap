@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/kova-auth-config", () => ({
   KOVA_AUTH_PUBLISHABLE_KEY: "pk_live_new",
@@ -14,7 +14,7 @@ import {
   consumeAuthLogoutIntent,
   getDesktopAuthHandoffToken,
   getStoredKovaAuthSessionToken,
-  initializeDesktopAuth,
+  initializeDesktopAuth as startDesktopAuth,
   setStoredKovaAuthSessionToken,
   subscribeDesktopTokenChanges,
 } from "../desktop-auth";
@@ -24,6 +24,15 @@ const OLD = "kova-auth:pk_dev_old:session-token";
 const LEGACY_CURRENT = "ralph-auth:pk_live_new:session-token";
 const LEGACY_OLD = "ralph-auth:pk_dev_old:session-token";
 
+const stops: Array<() => void> = [];
+function initializeDesktopAuth() {
+  const stop = startDesktopAuth();
+  if (stop) stops.push(stop);
+}
+afterEach(() => {
+  for (const stop of stops.splice(0)) stop();
+});
+
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
@@ -32,7 +41,8 @@ beforeEach(() => {
 
 // Until the first v2 record exists, a token an older build left under a
 // publishable-key slot is read as the bearer; initializeDesktopAuth moves it
-// into the record once and removes every slot.
+// into the record once. A slot stays only while the record is signed in with
+// that same token.
 describe("stored Kova session token", () => {
   it("prefers the current publishable key's token", () => {
     localStorage.setItem(CURRENT, "tok_current");
@@ -101,7 +111,7 @@ describe("stored Kova session token", () => {
     expect(getDesktopAuthHandoffToken()).toBeNull();
   });
 
-  it("removes every slot once the record holds the token", async () => {
+  it("keeps only the slot that matches the record's token", async () => {
     localStorage.setItem(CURRENT, "tok_current");
     localStorage.setItem(OLD, "tok_old");
     localStorage.setItem(LEGACY_OLD, "tok_legacy");
@@ -114,7 +124,8 @@ describe("stored Kova session token", () => {
         token: "tok_current",
       }),
     );
-    for (const key of [CURRENT, OLD, LEGACY_OLD])
+    expect(localStorage.getItem(CURRENT)).toBe("tok_current");
+    for (const key of [OLD, LEGACY_OLD])
       expect(localStorage.getItem(key)).toBeNull();
   });
 

@@ -131,22 +131,32 @@ export function useKovaAuthTokenSync(
   };
 }
 
-/** The record is the only bearer store; a rollback re-mints from the cookie. */
-function dropLegacyTokens() {
+/**
+ * Older builds read these slots and take a removal as a dead token, so a slot
+ * stays while the record is signed in with that same token and goes once the
+ * token differs or the record leaves signed-in. A rollback keeps a slot that
+ * still matches; users without one, and without a usable cookie, must sign in
+ * again.
+ */
+function reconcileLegacyTokens() {
+  const record = readAuthState();
+  const live = record?.state === "signed-in" ? record.token : undefined;
   try {
-    for (const key of legacyKeys()) localStorage.removeItem(key);
+    for (const key of legacyKeys())
+      if (localStorage.getItem(key) !== live) localStorage.removeItem(key);
   } catch {}
 }
 
 export function initializeDesktopAuth() {
   if (authStorageUnavailable()) return;
-  if (readAuthState()) {
-    dropLegacyTokens();
-    return;
-  }
-  const token = legacyToken();
+  const stop = subscribeAuthState(reconcileLegacyTokens);
+  const token = readAuthState() ? null : legacyToken();
   if (token)
-    void transition(0, { state: "signed-in", token }).then((result) => {
-      if (result.ok) dropLegacyTokens();
-    });
+    void transition(0, { state: "signed-in", token }).then(
+      reconcileLegacyTokens,
+    );
+  else reconcileLegacyTokens();
+  return () => {
+    stop();
+  };
 }
