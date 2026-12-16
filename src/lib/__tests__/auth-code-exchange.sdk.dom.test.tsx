@@ -155,6 +155,51 @@ async function leaveForProvider(state: string) {
   expect(await beginKovaAttempt("outbound", state)).toBeInstanceOf(AbortSignal);
 }
 
+describe("blank answers", () => {
+  it("shows an invalid code, settles failed and never retries it", async () => {
+    exchangeBlank = true;
+    sentStates("st1");
+    await leaveForProvider("st1");
+
+    await returnWithCode("st1");
+
+    await waitFor(() =>
+      expect(screen.getByTestId("error")).toHaveTextContent("INVALID_CODE"),
+    );
+    expect(getAuthExchangeStatus()).toBe("failed");
+    expect(getStoredKovaAuthSessionToken()).toBeNull();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(exchangeCalls()).toHaveLength(1);
+  });
+  it("leave the record as it was: a code the server cannot trade, and a mint with nothing in it", async () => {
+    expect(await acceptExplicitSignIn("tok_live", "user-1")).toBe(true);
+    exchangeBlank = true;
+    sentStates("st1");
+    await leaveForProvider("st1");
+    const before = readAuthState()!;
+
+    await returnWithCode("st1");
+    await waitFor(() =>
+      expect(screen.getByTestId("error")).toHaveTextContent("INVALID_CODE"),
+    );
+    mintAnswer = () => Response.json({});
+    await act(async () => {
+      expect(await recoverAppSession("tok_live")).toBeNull();
+    });
+
+    expect(mintCalls()).toHaveLength(1);
+    expect(getAppSessionState()).toBe("unverified");
+    expect(readAuthState()).toMatchObject({
+      state: "signed-in",
+      token: "tok_live",
+      userId: "user-1",
+      epoch: before.epoch ?? before.rev,
+    });
+  });
+});
+
 describe("first sign-in with a Kova code", () => {
   it("lands signed in, not 'session expired', when the cookie mint fails", async () => {
     localStorage.setItem(
