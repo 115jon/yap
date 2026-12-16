@@ -187,6 +187,7 @@ it("warms nothing while no channel is occupied", async () => {
     />,
   );
   await runIdle();
+  await runIdle();
   expect(idle).toHaveLength(0);
   expect(instances).toHaveLength(0);
 });
@@ -213,9 +214,22 @@ it("warms at most one session, for the channel open here", async () => {
   expect(instances[0]?.roomSlug).toBe("voice-server-voice-2");
 });
 
-it("warms nothing on a tab nobody has touched", async () => {
+it("after a load in a hidden tab, waits for a touch", async () => {
   resetStandbyGateForTests();
+  let visibility: DocumentVisibilityState = "hidden";
+  vi.spyOn(document, "visibilityState", "get").mockImplementation(
+    () => visibility,
+  );
   render(<VoiceStandbyLauncher standby={standby} bootstrapSettled />);
+  await runIdle();
+  await runIdle();
+  expect(instances).toHaveLength(0);
+
+  // Showing the tab later is not use of the page.
+  visibility = "visible";
+  await act(async () => {
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
   await runIdle();
   expect(instances).toHaveLength(0);
 
@@ -226,6 +240,7 @@ it("warms nothing on a tab nobody has touched", async () => {
   expect(instances).toHaveLength(0);
   await runIdle();
   await waitFor(() => expect(instances).toHaveLength(1));
+  vi.restoreAllMocks();
 });
 
 it("drops the warm session once the tab stays hidden past the grace", async () => {
@@ -286,4 +301,92 @@ it("drops the warm session after a minute untouched and rewarms on the next touc
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("warms an occupied server right after boot, with no interaction", async () => {
+  resetStandbyGateForTests();
+  render(<VoiceStandbyLauncher standby={standby} bootstrapSettled />);
+  expect(instances).toHaveLength(0);
+  // The load counts on an idle moment after the bootstrap, not before it.
+  await runIdle();
+  await runIdle();
+  await waitFor(() => expect(instances).toHaveLength(1));
+  expect(instances[0]?.roomSlug).toBe("voice-server-voice-1");
+});
+
+it("drops the boot warm-up after a minute with no interaction, and counts the load once", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    resetStandbyGateForTests();
+    const view = render(
+      <VoiceStandbyLauncher standby={standby} bootstrapSettled />,
+    );
+    await runIdle();
+    await runIdle();
+    await vi.waitFor(() => expect(instances).toHaveLength(1));
+
+    // vi.waitFor above already moved the fake clock by its polling steps.
+    await act(async () => {
+      vi.advanceTimersByTime(STANDBY_INTERACTION_WINDOW_MS - 1_000);
+    });
+    expect(instances[0]?.disconnect).not.toHaveBeenCalled();
+    await act(async () => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(instances[0]?.disconnect).toHaveBeenCalledWith("component-unmount");
+
+    // Remounting the shell (a later bootstrap) is not another page load.
+    view.unmount();
+    render(<VoiceStandbyLauncher standby={standby} bootstrapSettled />);
+    await act(async () => {
+      vi.advanceTimersByTime(STANDBY_REOPEN_COOLDOWN_MS);
+    });
+    await runIdle();
+    await runIdle();
+    expect(instances).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("does not count a load while offline", async () => {
+  resetStandbyGateForTests();
+  vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+  try {
+    render(<VoiceStandbyLauncher standby={standby} bootstrapSettled />);
+    await runIdle();
+    await runIdle();
+    expect(instances).toHaveLength(0);
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
+it("counts the load only once the account is verified", async () => {
+  resetStandbyGateForTests();
+  verified.userId = undefined;
+  render(<VoiceStandbyLauncher standby={standby} bootstrapSettled />);
+  await runIdle();
+  expect(idle).toHaveLength(0);
+  expect(instances).toHaveLength(0);
+
+  await setVerified("user-1");
+  await runIdle();
+  await runIdle();
+  await waitFor(() => expect(instances).toHaveLength(1));
+});
+
+it("counts nothing before the chat bootstrap settles", async () => {
+  resetStandbyGateForTests();
+  const view = render(
+    <VoiceStandbyLauncher standby={standby} bootstrapSettled={false} />,
+  );
+  await runIdle();
+  expect(idle).toHaveLength(0);
+  expect(instances).toHaveLength(0);
+
+  view.rerender(<VoiceStandbyLauncher standby={standby} bootstrapSettled />);
+  await runIdle();
+  await runIdle();
+  await waitFor(() => expect(instances).toHaveLength(1));
 });

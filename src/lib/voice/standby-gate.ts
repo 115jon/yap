@@ -6,8 +6,9 @@ import {
 /**
  * When warm voice standby sessions may exist: the tab is visible and online,
  * the app session is active, and someone used the page in the last
- * {@link STANDBY_INTERACTION_WINDOW_MS}. A tab left open and untouched holds
- * no session; the next pointer, key or touch opens the gate again. Light on
+ * {@link STANDBY_INTERACTION_WINDOW_MS}. A visible page load counts once
+ * (see {@link noteStandbyPageLoad}). A tab left open and untouched holds no
+ * session; the next pointer, key or touch opens the gate again. Light on
  * purpose: the shell reads it before any voice code loads.
  */
 export const STANDBY_INTERACTION_WINDOW_MS = 60_000;
@@ -27,6 +28,7 @@ let hiddenAt: number | undefined;
 let hiddenTimer: ReturnType<typeof setTimeout> | undefined;
 let closedAt = Number.NEGATIVE_INFINITY;
 let reopenTimer: ReturnType<typeof setTimeout> | undefined;
+let pageLoadNoted = false;
 const listeners = new Set<() => void>();
 let stopWatching: (() => void) | undefined;
 
@@ -94,6 +96,23 @@ export function noteStandbyInteraction(): void {
   lastInteractionAt = Date.now();
   scheduleExpiry();
   update();
+}
+
+/**
+ * The page finished loading for a verified account: once per page, and
+ * only while the tab is visible, online and signed in, the load counts as
+ * use of the page. The shell calls it on an idle moment after the chat
+ * bootstrap, so an occupied channel warms right after boot and is dropped
+ * a minute later unless the page is used. A load in a hidden tab does not
+ * count; showing the tab later is not use of the page either.
+ */
+export function noteStandbyPageLoad(): void {
+  if (pageLoadNoted || typeof document === "undefined") return;
+  pageLoadNoted = true;
+  if (document.visibilityState !== "visible") return;
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+  if (getAppSessionState() !== "active") return;
+  noteStandbyInteraction();
 }
 
 /** A tab hidden past the grace drops its sessions and needs a touch again. */
@@ -174,6 +193,7 @@ export function isStandbyGateOpen(): boolean {
 
 export function resetStandbyGateForTests(): void {
   lastInteractionAt = Number.NEGATIVE_INFINITY;
+  pageLoadNoted = false;
   clearTimeout(expiryTimer);
   expiryTimer = undefined;
   clearTimeout(hiddenTimer);
