@@ -56,6 +56,11 @@ import {
   type EmbedWidth,
   getDirectMediaBox,
   getLinkEmbedVariant,
+  getXMediaGridHeightClass,
+  getXPostMedia,
+  X_COMPACT_SINGLE_MEDIA,
+  X_QUOTE_BODY,
+  X_QUOTE_FRAME,
   getSpotifyEmbedUrl,
   getSpotifyPlayerHeight,
   getXSingleImageBoxStyle,
@@ -2315,38 +2320,7 @@ const XEmbed = memo(
       () => getXAuthorParts(embed.author),
       [embed.author],
     );
-    const mainMedia = useMemo<EmbedMedia[]>(() => {
-      if (Array.isArray(embed.media) && embed.media.length > 0) {
-        return embed.media;
-      }
-
-      if (embed.video?.url && embed.video.kind !== "player") {
-        return [
-          {
-            type: "video" as const,
-            url: embed.video.url,
-            width: embed.video.width,
-            height: embed.video.height,
-            thumbnailUrl: embed.thumbnail?.url,
-            contentType: embed.video.contentType,
-            durationSeconds: embed.video.durationSeconds,
-          },
-        ];
-      }
-
-      if (embed.thumbnail?.url) {
-        return [
-          {
-            type: "image" as const,
-            url: embed.thumbnail.url,
-            width: embed.thumbnail.width,
-            height: embed.thumbnail.height,
-          },
-        ];
-      }
-
-      return [];
-    }, [embed.media, embed.thumbnail, embed.video]);
+    const mainMedia = useMemo(() => getXPostMedia(embed), [embed]);
     const hasMainMedia = mainMedia.length > 0;
     const externalCardDomain = getXExternalCardDomain(embed.externalCard);
     const singleMediaOverlay =
@@ -2474,8 +2448,8 @@ const XReferencedTweetCard = memo(
     return (
       // A quote inside the card is a ruled block, not a second card: line
       // edge at radius 8 (concentric inside the 10 card), no fill.
-      <div className="overflow-hidden rounded-md border border-line">
-        <div className="flex flex-col gap-2 p-3">
+      <div className={X_QUOTE_FRAME}>
+        <div className={X_QUOTE_BODY}>
           {tweet.author && (
             <div className="flex min-w-0 items-center gap-2">
               {tweet.author.iconURL ? (
@@ -2883,9 +2857,7 @@ const XMediaGrid = memo(
       );
     }
 
-    const heightClass = compact
-      ? "h-[140px] md:h-[180px]"
-      : "h-[220px] md:h-[300px]";
+    const heightClass = getXMediaGridHeightClass(compact);
     const gridClass =
       count === 2
         ? cn("grid-cols-2", heightClass)
@@ -3055,7 +3027,10 @@ const XMediaTile = memo(
             filename={attachment.filename}
             maxWidth={single ? singleMaxWidth : 520}
             maxHeight={single ? singleMaxHeight : 300}
-            aspectRatio={getAspectRatio(attachment.width, attachment.height)}
+            aspectRatio={
+              getAspectRatio(attachment.width, attachment.height) ??
+              (single ? 16 / 9 : undefined)
+            }
             poster={posterUrl}
             fallbackToPosterOnError={!!posterUrl}
             referrerPolicy="no-referrer"
@@ -3113,7 +3088,8 @@ const XMediaTile = memo(
       single
         ? compact
           ? cn(
-              "block h-[180px] max-w-[240px]",
+              "block",
+              X_COMPACT_SINGLE_MEDIA,
               usesFramedSingleChrome &&
                 "rounded-md border border-line bg-tint-1",
             )

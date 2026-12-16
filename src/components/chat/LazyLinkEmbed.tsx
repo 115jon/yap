@@ -8,13 +8,21 @@ import {
   type CSSProperties,
   type Ref,
 } from "react";
-import type { EmbedInfo } from "@/lib/types";
+import type { EmbedInfo, EmbedMedia } from "@/lib/types";
+import { EmbedFrame } from "./EmbedFrame";
 import {
   DIRECT_MEDIA_MAX_WIDTH,
   EMBED_PORTRAIT_MAX_HEIGHT,
   EMBED_WIDTH,
   getDirectMediaBox,
+  getLinkEmbedVariant,
   getSpotifyPlayerHeight,
+  getXMediaGridHeightClass,
+  getXPostMedia,
+  getXSingleImageBoxStyle,
+  X_COMPACT_SINGLE_MEDIA,
+  X_QUOTE_BODY,
+  X_QUOTE_FRAME,
 } from "./embed-layout";
 
 function mediaRatio(item?: { width?: number | null; height?: number | null }) {
@@ -25,32 +33,29 @@ const LinkEmbed = lazy(() =>
   import("./LinkEmbed").then((module) => ({ default: module.LinkEmbed })),
 );
 
-function getPlaceholderLayout(embed: EmbedInfo) {
-  const provider = embed.provider?.name?.toLowerCase();
+function getPlaceholderLayout(
+  embed: EmbedInfo,
+  variant: ReturnType<typeof getLinkEmbedVariant>,
+) {
   const thumbnail = embed.thumbnail;
-  const portrait = provider === "tiktok" || provider === "instagram";
-  const x =
-    provider === "x" ||
-    provider === "twitter" ||
-    embed.footer?.text?.toLowerCase() === "x";
-  const player = provider === "youtube" && !!embed.video?.url;
-  const video = embed.type === "video";
-  const wide = video || embed.type === "rich";
+  const portrait = variant === "tiktok" || variant === "instagram";
+  const player = variant === "youtube";
+  const video = variant === "video";
+  const wide = video || variant === "rich";
   const sideThumbnail =
     !!thumbnail?.url &&
     !player &&
     !portrait &&
-    !x &&
     !wide &&
     embed.imageLayout === "thumbnail";
   const bareHeight =
-    provider === "spotify" && !embed.unavailable && !embed.direct
+    variant === "spotify"
       ? Math.max(104, getSpotifyPlayerHeight(embed.url))
       : undefined;
 
   const artwork = player
     ? embed.video
-    : ((portrait || x ? (embed.media?.[0] ?? embed.video) : null) ?? thumbnail);
+    : ((portrait ? (embed.media?.[0] ?? embed.video) : null) ?? thumbnail);
   const ratio = mediaRatio(artwork) ?? mediaRatio(thumbnail);
   const width =
     player && (ratio ?? 16 / 9) >= 1
@@ -60,7 +65,7 @@ function getPlaceholderLayout(embed: EmbedInfo) {
           bareHeight ||
           embed.unavailable ||
           sideThumbnail ||
-          (!wide && !x && !thumbnail?.url)
+          (!wide && !thumbnail?.url)
         ? EMBED_WIDTH.compact
         : EMBED_WIDTH.standard;
 
@@ -85,38 +90,29 @@ function getPlaceholderLayout(embed: EmbedInfo) {
   } else if (
     !embed.restricted &&
     !sideThumbnail &&
-    (player || artwork || provider === "tiktok")
+    (player || artwork || variant === "tiktok")
   ) {
     media = {
       aspectRatio:
         ratio ??
-        (provider === "tiktok"
+        (variant === "tiktok"
           ? 9 / 16
           : portrait
             ? 1
-            : player || x
+            : player
               ? 16 / 9
               : wide
                 ? undefined
                 : 1.91),
       minHeight:
-        !ratio && wide && !x && !portrait && !player
+        !ratio && wide && !portrait && !player
           ? video
             ? 180
             : 160
           : undefined,
       maxHeight:
-        portrait || player
-          ? EMBED_PORTRAIT_MAX_HEIGHT
-          : x
-            ? 420
-            : video
-              ? 400
-              : 300,
+        portrait || player ? EMBED_PORTRAIT_MAX_HEIGHT : video ? 400 : 300,
     };
-    if (x && artwork?.width && (embed.media?.length ?? 0) <= 1) {
-      media.width = artwork.width;
-    }
   }
 
   return {
@@ -125,8 +121,81 @@ function getPlaceholderLayout(embed: EmbedInfo) {
     sideThumbnail,
     bareHeight,
     direct,
-    social: portrait || x,
+    social: portrait,
   };
+}
+
+function XMediaPlaceholder({
+  media,
+  compact = false,
+}: {
+  media: EmbedMedia[];
+  compact?: boolean;
+}) {
+  const item = media[0];
+  if (!item) return null;
+  if (media.length > 1) {
+    return (
+      <div
+        className={`rounded-md bg-tint-1 ${getXMediaGridHeightClass(compact)}`}
+      />
+    );
+  }
+  return (
+    <div
+      className={`mx-auto rounded-md bg-tint-1 ${compact ? `w-full ${X_COMPACT_SINGLE_MEDIA}` : ""}`}
+      style={
+        compact ? undefined : getXSingleImageBoxStyle(item.width, item.height)
+      }
+    />
+  );
+}
+
+function XPostPlaceholder({ embed }: { embed: EmbedInfo }) {
+  const media = getXPostMedia(embed);
+  const quote = embed.referencedTweet;
+  const { replies, retweets, likes, impressions } = embed.metrics ?? {};
+  const hasMetrics = [replies, retweets, likes, impressions].some(
+    (value) => value !== undefined,
+  );
+  const textClass =
+    "invisible text-ui-sm leading-5 text-pretty whitespace-pre-wrap break-words";
+  return (
+    <EmbedFrame>
+      <div className="flex flex-col gap-2 p-3">
+        <div className="h-5 w-20 rounded-md bg-tint-1" />
+        {embed.author && (
+          <div className={embed.author.iconURL ? "h-8" : "h-5"} />
+        )}
+        {embed.rawDescription && (
+          <div className={`line-clamp-5 ${textClass}`}>
+            {embed.rawDescription}
+          </div>
+        )}
+        <XMediaPlaceholder media={media} />
+        {media.length > 0 && embed.externalCard?.url && <div className="h-4" />}
+        {quote && (
+          <div className={X_QUOTE_FRAME}>
+            <div className={X_QUOTE_BODY}>
+              {quote.author && (
+                <div className="h-5 w-24 rounded-md bg-tint-1" />
+              )}
+              {quote.rawDescription && (
+                <div className={`line-clamp-4 ${textClass}`}>
+                  {quote.rawDescription}
+                </div>
+              )}
+              <XMediaPlaceholder
+                media={quote.media ?? []}
+                compact={media.length > 0}
+              />
+            </div>
+          </div>
+        )}
+        {hasMetrics && <div className="h-[25px] border-t border-line" />}
+      </div>
+    </EmbedFrame>
+  );
 }
 
 function EmbedPlaceholder({
@@ -136,8 +205,20 @@ function EmbedPlaceholder({
   embed: EmbedInfo;
   placeholderRef: Ref<HTMLDivElement>;
 }) {
+  const variant = getLinkEmbedVariant(embed);
+  if (variant === "x") {
+    return (
+      <div
+        ref={placeholderRef}
+        aria-hidden="true"
+        className="mt-2 inline-block max-w-full"
+      >
+        <XPostPlaceholder embed={embed} />
+      </div>
+    );
+  }
   const { width, media, sideThumbnail, bareHeight, direct, social } =
-    getPlaceholderLayout(embed);
+    getPlaceholderLayout(embed, variant);
   const header = embed.provider || embed.timestamp || social;
 
   const surface = direct

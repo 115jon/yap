@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import type { EmbedInfo } from "@/lib/types";
+import type { EmbedInfo, EmbedMedia } from "@/lib/types";
 
 export function getLinkEmbedVariant(embed: EmbedInfo) {
   if (embed.unavailable) return "unavailable";
@@ -83,8 +83,10 @@ export function getSpotifyPlayerHeight(rawUrl: string): number {
 export function getXSingleImageBoxStyle(
   width?: number,
   height?: number,
-): CSSProperties | undefined {
-  if (!width || !height || width <= 0 || height <= 0) return undefined;
+): CSSProperties {
+  if (!width || !height || width <= 0 || height <= 0) {
+    return { aspectRatio: "16 / 9", width: "100%" };
+  }
   const aspectRatio = width / height;
   const boxWidth = Math.round(
     Math.min(width, EMBED_WIDTH.standard, 420 * aspectRatio),
@@ -94,6 +96,43 @@ export function getXSingleImageBoxStyle(
     width: `min(100%, ${boxWidth}px)`,
   };
 }
+
+export function getXPostMedia(embed: EmbedInfo): EmbedMedia[] {
+  if (embed.media?.length) return embed.media;
+  const { video, thumbnail } = embed;
+  if (video?.url && video.kind !== "player") {
+    return [
+      {
+        type: "video",
+        url: video.url,
+        width: video.width,
+        height: video.height,
+        thumbnailUrl: thumbnail?.url,
+        contentType: video.contentType,
+        durationSeconds: video.durationSeconds,
+      },
+    ];
+  }
+  if (thumbnail?.url) {
+    return [
+      {
+        type: "image",
+        url: thumbnail.url,
+        width: thumbnail.width,
+        height: thumbnail.height,
+      },
+    ];
+  }
+  return [];
+}
+
+export function getXMediaGridHeightClass(compact: boolean): string {
+  return compact ? "h-[140px] md:h-[180px]" : "h-[220px] md:h-[300px]";
+}
+
+export const X_COMPACT_SINGLE_MEDIA = "h-[180px] max-w-[240px]";
+export const X_QUOTE_FRAME = "overflow-hidden rounded-md border border-line";
+export const X_QUOTE_BODY = "flex flex-col gap-2 p-3";
 
 /** Inline media (direct links, single attachments) fits this box. */
 export const DIRECT_MEDIA_MAX_WIDTH = EMBED_WIDTH.media;

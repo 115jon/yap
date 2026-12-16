@@ -456,7 +456,10 @@ describe("x single image", () => {
       width: "min(100%, 336px)",
     });
     expect(getXSingleImageBoxStyle(2000, 1000)?.width).toBe("min(100%, 520px)");
-    expect(getXSingleImageBoxStyle(undefined, 100)).toBeUndefined();
+    expect(getXSingleImageBoxStyle(undefined, 100)).toEqual({
+      aspectRatio: "16 / 9",
+      width: "100%",
+    });
   });
 });
 
