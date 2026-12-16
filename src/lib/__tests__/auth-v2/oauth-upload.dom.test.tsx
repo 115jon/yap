@@ -321,8 +321,15 @@ it("drops the SDK cookie sign-out step when bearer revocation finishes under a n
       await started.mock.calls[0]?.[0];
     }),
   );
-  expect(requests.filter(({ path }) => path === "/api/auth/sign-out")).toEqual(
-    [],
+  // Only Yap's report, sent with the bearer before revocation: the SDK's
+  // cookie step never went out.
+  expect(
+    requests.filter(({ path }) => path === "/api/auth/sign-out"),
+  ).toMatchObject([{ bearer: firstToken }]);
+  expect(
+    requests.findIndex(({ path }) => path === "/api/auth/sign-out"),
+  ).toBeLessThan(
+    requests.findIndex(({ path }) => path === "/auth/revoke-session"),
   );
 });
 

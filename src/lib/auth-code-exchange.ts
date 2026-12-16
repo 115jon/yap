@@ -131,10 +131,20 @@ export async function beginKovaAttempt(
       state: "signing-out",
       token: current.token,
     });
-    if (!pending.ok || readAuthState()?.nonce !== pending.current.nonce)
+    if (!pending.ok || readAuthState()?.nonce !== pending.current.nonce) {
+      // The SDK's menu waits on this sign-out: say it did not happen.
+      void import("@/components/ui/toast").then(({ toast }) =>
+        toast.error("Couldn't sign out. Try again.", { id: "rm-sign-out" }),
+      );
       return false;
+    }
     sdkSignOut = pending.current.nonce;
-    return accountSignal();
+    const owner = accountSignal();
+    // As the app's own sign-out does: tell Yap first, while the bearer works.
+    await import("./yap-sign-out")
+      .then((yap) => yap.reportSignOutToYap(current.token ?? null))
+      .catch(() => {});
+    return owner;
   }
 
   if (kind === "outbound") {

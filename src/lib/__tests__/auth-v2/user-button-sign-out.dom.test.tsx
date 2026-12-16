@@ -15,7 +15,7 @@ import {
   publishableKey,
   readAuthRecord,
 } from "./legacy-baseline";
-import { installTwoTabs } from "./two-tabs";
+import { deferred, installTwoTabs } from "./two-tabs";
 
 vi.mock("@/lib/kova-auth-config", () => ({
   KOVA_AUTH_PUBLISHABLE_KEY: publishableKey,
@@ -39,7 +39,11 @@ afterEach(() => {
 
 it("records a sign-out from the SDK's own user menu, for this tab and the others, even when revocation fails", async () => {
   const harness = installTwoTabs();
-  const other = await loadAuthTab(harness, "second");
+  const other = await loadAuthTab(
+    harness,
+    "second",
+    () => import("../../auth-code-exchange"),
+  );
   const tab = await loadAuthTab(harness, "first", async () => ({
     app: await import("../../app-auth-provider"),
     sdk: await import("@kova/react"),
@@ -48,6 +52,7 @@ it("records a sign-out from the SDK's own user menu, for this tab and the others
     await harness.run("first", () => tab.signIn(firstToken, "user-first")),
   ).toBe(true);
   const requests: ReturnType<typeof inspectFetch>[] = [];
+  const revoked = deferred<void>();
   vi.stubGlobal(
     "fetch",
     vi.fn<typeof fetch>(async (input, init) => {
@@ -56,8 +61,10 @@ it("records a sign-out from the SDK's own user menu, for this tab and the others
       if (signal && signal.aborted) throw signal.reason;
       const request = inspectFetch(input, init);
       requests.push(request);
-      if (request.path === "/auth/revoke-session")
+      if (request.path === "/auth/revoke-session") {
+        await revoked.promise;
         return new Response(null, { status: 500 });
+      }
       if (request.path === "/api/auth/get-session" && request.bearer) {
         return Response.json({
           session: {
@@ -92,19 +99,40 @@ it("records a sign-out from the SDK's own user menu, for this tab and the others
     }),
   );
 
+  // While the SDK waits on revocation, the other tab already follows it.
+  await vi.waitFor(() =>
+    expect(requests.map(({ path }) => path)).toContain("/auth/revoke-session"),
+  );
+  harness.deliverStorage("second");
+  expect(readAuthRecord()).toMatchObject({ state: "signing-out" });
+  expect(
+    harness.run("second", () => other.desktop.getStoredKovaAuthSessionToken()),
+  ).toBeNull();
+  expect(harness.run("second", () => other.recovery.getAppSessionState())).toBe(
+    "signed-out",
+  );
+  expect(
+    await harness.run("second", () =>
+      other.features!.beginKovaAttempt("outbound"),
+    ),
+  ).toBe(false);
+  revoked.resolve();
+
   await vi.waitFor(() => expect(window.location.hash).toBe("#signed-out"));
   await vi.waitFor(() =>
     expect(readAuthRecord()).toMatchObject({ state: "signed-out" }),
   );
   expect(readAuthRecord()?.token).toBeUndefined();
-  // The SDK ran every step of its sign-out under the record, none cut short.
+  // The SDK ran every step of its sign-out under the record, none cut short,
+  // after Yap heard of it while the bearer still worked.
   expect(
     requests.filter(({ path }) =>
       ["/auth/revoke-session", "/api/auth/sign-out"].includes(path),
     ),
   ).toMatchObject([
+    { path: "/api/auth/sign-out", bearer: firstToken },
     { path: "/auth/revoke-session", bearer: firstToken },
-    { path: "/api/auth/sign-out" },
+    { path: "/api/auth/sign-out", bearer: null },
   ]);
   harness.deliverStorage("second");
   expect(
