@@ -373,13 +373,6 @@ impl VoiceSettings {
             && self.noise_reduction_provider == NOISE_REDUCTION_PROVIDERS[0]
     }
 
-    /// A processing switch turned to `on`, with the switches it turns off
-    /// as the web's settings panel turns them (`handleVoiceToggle`):
-    /// high fidelity and spatial audio turn WebRTC's noise suppression and
-    /// echo cancellation off (spatial audio turns high fidelity on); RNNoise
-    /// turns WebRTC's noise suppression off; WebRTC's noise suppression
-    /// turns RNNoise and high fidelity off; echo cancellation and gain
-    /// control turn high fidelity off. `false` for an unknown key.
     /// One of the call view's settings by its UI key: `callLayout` (one of
     /// [`CALL_LAYOUTS`]), `callShowAudioTiles` or `callShowOwnTile` (`"1"` is
     /// on, anything else off). False for another key or a bad layout, and
@@ -394,6 +387,13 @@ impl VoiceSettings {
         true
     }
 
+    /// A processing switch turned to `on`, with the switches it turns off
+    /// as the web's settings panel turns them (`handleVoiceToggle`):
+    /// high fidelity and spatial audio turn WebRTC's noise suppression and
+    /// echo cancellation off (spatial audio turns high fidelity on); RNNoise
+    /// turns WebRTC's noise suppression off; WebRTC's noise suppression
+    /// turns RNNoise and high fidelity off; echo cancellation and gain
+    /// control turn high fidelity off. `false` for an unknown key.
     pub fn set_switch(&mut self, key: &str, on: bool) -> bool {
         match key {
             "noiseSuppression" => self.noise_suppression = on,
@@ -543,9 +543,10 @@ mod tests {
         }
         .normalized();
         assert_eq!(odd.call_layout, "grid");
-        let mosaic: VoiceSettings =
-            serde_json::from_value(serde_json::json!({ "callLayout": "mosaic", "callShowOwnTile": false }))
-                .expect("parses");
+        let mosaic: VoiceSettings = serde_json::from_value(
+            serde_json::json!({ "callLayout": "mosaic", "callShowOwnTile": false }),
+        )
+        .expect("parses");
         assert!(!mosaic.call_show_own_tile);
         assert_eq!(mosaic.normalized().call_layout, "mosaic");
     }

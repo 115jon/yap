@@ -386,6 +386,65 @@ Squared. Every corner in the app is a 2px key corner: keys, fields, plates, menu
 
 `IconButton` sizes 24, 28, 32, 40, 48 with 16 to 24px Phosphor glyphs, 2px corners. Idle is a Bold glyph, bare until hovered; toggled is `tint-2` with the Fill glyph. Call keys are 48px squares: rest `tint-1`, open `tint-3` + Fill, muted `muted-state-tint` + danger ink + the "off" Fill glyph, live `live-tint` + live ink + Fill. Leave (`danger-fill`) is the only solid fill in any call surface and sits at the trailing end.
 
+### Mobile call screen
+
+The phone's call page (`native/mobile/rust/qml`: `CallPage`, `CallHeader`, `CallVideo`, `CallDock`, `CallLayoutSheet`, `CallConnectionSheet`, `ListenTogetherSheet`). One bar, the people, five keys. Everything else the call can do is one tap away in More options. Sizes are dp.
+
+**Regions, top to bottom**
+
+| Region | Size | What it holds |
+| --- | --- | --- |
+| Header (`CallHeader`) | 56 under the status bar inset; 48 beside the rail | Back (40 key, 8 from the edge), the vibe's thumb (32 in a 40 slot, only when the channel has one), the title (`columnTitle`) with one line under it, the link chip at the trailing end. 1px `line` under it. |
+| Trouble strip (`CallHealth`) | By its text, only when something is wrong | A failed call's reason, a camera or share that would not start, reconnecting, audio stalled one way, a poor link. |
+| Video (`CallVideo`) | 8 side margins, 8 gaps, 16:9 tiles | The list's header: Grid (one tile to a row while a portrait phone shows one or two, else two), Speaker, or Mosaic. Speaker's stage with its strip and a Mosaic end at the list's foot. |
+| Roster | 56 rows, 8 top and bottom margin | 40 avatar at 16, the name, the state glyphs, the talk LED 20 from the trailing edge. |
+| Listen Together strip | 40, only while the room plays | On the dock's ply (`ply-2`) with a 1px `line` top: 28 art, "Title · artist or state" in one line, one 32 key (stop on this phone, or listen). A tap opens its sheet. |
+| Dock (`CallDock`) | 64 plus the bottom inset | `ply-2`, 1px `line` top. Five keys. |
+
+**The dock.** Mic, deafen, camera, More options, leave, in that order; leave is last and is the page's only solid fill (`danger-fill`). Keys are 48 high and share the width: 12 side padding, 8 gaps, each 56 to 72 wide (60 on a 360 phone, 71 on 412). Tones are the call keys' above: rest `tint-1`, muted and deafened "off", camera on "live", More "toggled" while its sheet is up. While we share our screen the More key carries a `live` LED at its top trailing corner (8 in) and its name becomes "More options, sharing your screen": the share's key is in the sheet, its lamp never leaves the page. Ringing someone, the dock is one wide Danger key, lg, "Cancel call"; after a call that failed, one "Close" key. The key sets trade places on opacity over dur-2; nothing in the dock moves.
+
+**The rail.** A landscape phone (height under 480 and wider than tall) turns the dock into a 64 wide rail at the trailing edge (plus the trailing inset), 1px `line` on its leading side: the same five keys as 48 squares, centred, 8 to 16 apart, leave last (36 high at the least on a very short window). The header drops to 48 and stops at the rail, as do the trouble strip, the list and the Listen Together strip; the video keeps the height. Ringing and ended are one 48 key there.
+
+**Header states.** One LED is lit in the bar at a time: the state word's until the call settles, the link chip's after.
+
+| Call | Line under the title | Link chip |
+| --- | --- | --- |
+| Connecting, Reconnecting, Ringing | `idle` LED + the word in silkscreen, `warning-ink` | None |
+| Call ended (failed) | Dark LED + "CALL ENDED" in `danger-ink` | None |
+| Settled, status set | The status, caption `ink-2`; a 12px pencil after it when it is ours to edit | Shown |
+| Settled, no status, ours to edit | "Set a status", caption `ink-3`, with the pencil | Shown |
+| Settled, no status, not ours | Nothing: the title centres | Shown |
+
+The link chip is a 28 high `tint-1` plate (10 inside each end): an LED and a silkscreen readout. Good: `talk` LED, "95 MS" in `ink-2`. Weak: `idle` LED, "WEAK · 180 MS" in `warning-ink`. Poor: `muted-state` LED, "POOR · 420 MS" in `danger-ink`. Its touch target is the bar's full height. A tap opens the Connection sheet (`CallConnectionSheet`): silkscreen label and Num value rows, 44 each, for Status, Link, Round trip, Jitter, Packet loss, Bitrate. A tap on the title block edits the status, one on the thumb the vibe, only when the channel is ours to change.
+
+**More options** (`CallLayoutSheet`, a bottom sheet with a scrolling body). Three groups, 16 side padding:
+
+1. **Six labelled keys**, two to a row, 8 apart, 56 high, `tint-1`: a 20 glyph at 12, the label (`row`, `ink-1`) and its state under it (caption, `ink-3`). Rows: Share screen | Flip camera, Audio output | Soundboard, Listen Together | Connection. A key that is on (sharing) is `live-tint` with `live-ink` and the Fill glyph; one with nothing to act on (Flip with the camera off, Audio output with one route) is drawn at 45 percent and inert, and its state line says why ("Camera is off").
+2. **Layout**: a silkscreen heading, the Segmented rail (48: Grid, Speaker, Mosaic; a tap on the one in use still counts and takes a pinned tile off the stage), then two 48 switch rows, "Show people without video" and "Show my own tile".
+3. **Channel**, only when the status is ours to change: Status | Vibe, the same labelled keys.
+
+Share screen and Flip camera act in place and leave the sheet open, so the result shows on the key. The other four close More first, then open their own sheet. For a screen reader the state is part of the key's name ("Share screen, Off"): on Android the description is read only when the name is empty.
+
+**Keys on a tile.** Flip camera (our camera's tile), Stop sharing (our share) and Stop watching (a watched share) are one key: 32, 4 from the tile's top trailing corner, a white glyph on the nameplate's chip (black at 60 percent, 78 pressed), so it reads over any picture in both themes. Never on a tile in the strip.
+
+**What moved**
+
+| Was | Now |
+| --- | --- |
+| A status strip under the header ("Voice connected", "Good link · 95 ms") | The header: the state word until the call settles, the link chip after; the numbers in the Connection sheet |
+| A row for the channel's status and vibe | The header's line and thumb; Status and Vibe under More options, Channel |
+| Dock keys: flip camera, share screen, audio output, soundboard (up to nine 36 keys) | More options; flip is also on our camera's tile, and a share lights the More key's LED |
+| Listen Together: a 56 card floating above the dock | A 40 strip attached to the dock, and a key in More options |
+| The More key opened the layout only | More options: the six keys, Layout, Channel |
+
+**Rules**
+
+- The dock has five keys. A new call action is a labelled key in More options, with its state in its line; never a sixth dock key.
+- One lit LED in the header, one solid fill (leave) on the page.
+- A labelled key says what is, not what a tap does: "Sharing", "Front camera", "Speaker", "Nothing playing".
+- Do not hide an action that cannot run now; dim it and say why in its line.
+- Motion is opacity only: key sets and the More LED over dur-2, press overlays over dur-1. A tile that changes place is not animated yet; if it gets a settle it is dur-3 on opacity and scale, never on first paint, and only after a check on a phone that the video layer follows it.
+
 ### Fields
 
 - **C2 legend plate** (`Input` / `Textarea` / `SelectTrigger` inside `FieldPlate`): a `ply-2` plate, 1px `line-field` edge (3:1 on ply-2), 2px corners, 48px (`inputSize="lg"`, `size="lg"`) in settings and dialogs, 40 elsewhere; the label is printed across the top edge in silkscreen on a backing of the ground it sits on. Hover lifts the edge to `ink-2`; focus turns it `ink-1` and the global ring joins it.

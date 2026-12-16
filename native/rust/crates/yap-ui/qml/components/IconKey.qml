@@ -101,5 +101,12 @@ T.Button {
         }
     }
 
-    HoverHandler { cursorShape: Qt.PointingHandCursor }
+    // The margin widens the item's event-handling bounds, which Qt 6.11's
+    // delivery checks before it asks the containment mask. Zero off touch
+    // (Theme.hitMin is 0 there), so desktop is unchanged.
+    HoverHandler {
+        cursorShape: Qt.PointingHandCursor
+        margin: Math.max(0, (Math.max(control.hitWidth, Theme.hitMin) - control.width) / 2,
+                         (Theme.hitMin - control.height) / 2)
+    }
 }

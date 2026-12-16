@@ -8,9 +8,10 @@ import Yap.Ui
 // Listen Together in a call (ListenTogetherPanel.tsx and the now-playing
 // card at phone size, over the desktop's logic: Yap.Ui's ListenCore). Two
 // faces:
-// - A bar over the call's dock while the room plays something: the
-//   artwork, the title, how it plays here (or that it is stopped on this
-//   phone), and Listen or Stop. A tap opens the sheet.
+// - A one-line strip attached above the call's dock while the room plays
+//   something: the artwork, the title, the artist or how it plays here
+//   (paused, stopped on this phone), and Listen or Stop. A tap opens the
+//   sheet.
 // - The sheet: what plays (artwork, title, artist or Live Radio, who asked
 //   for it, the clock for a track with a length), Listen or Stop here
 //   (this phone only; the room plays on for everyone else), play or pause
@@ -22,15 +23,24 @@ import Yap.Ui
 Item {
     id: root
 
-    // The bar shows while this is set (the call page: in the call).
+    // The strip shows while this is set (the call page: in the call).
     property bool shown: true
-    // The dock's height under the bar.
+    // The dock's height under the strip.
     property real dockHeight: 0
 
     readonly property bool up: sheet.up
-    // What the bar takes above the dock, for the page to leave free. Kept
+    // What the strip takes above the dock, for the page to leave free. Kept
     // while the sheet is up, so the page under it does not jump.
-    readonly property real barSpace: shown && core.now !== null ? bar.height + 16 : 0
+    readonly property real barSpace: shown && core.now !== null ? bar.height : 0
+    // Room kept free at the trailing edge (the call's landscape rail).
+    property real trailing: 0
+    // What plays, in a line for the call's More options ("" when nothing
+    // does): the title and how it plays here.
+    readonly property string summary: core.now !== null
+        ? qsTr("%1 \u00b7 %2").arg(core.now.title ?? "").arg(stateWord()) : ""
+    // The strip's second half: the artist while it simply plays here.
+    readonly property string barWord: core.listening && !core.paused && core.nowArtist.length > 0
+        ? core.nowArtist : stateWord()
 
     ListenCore {
         id: core
@@ -220,24 +230,34 @@ Item {
         }
     }
 
-    // ---- The bar over the dock -------------------------------------------
+    // ---- The strip over the dock -----------------------------------------
 
+    // One line, 40 high, attached to the dock's top edge (its ply, a
+    // hairline between): the artwork, the title, then the artist or how it
+    // plays here when it does not simply play, and the one key.
     Rectangle {
         id: bar
         visible: root.shown && core.now !== null && !sheet.up
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: root.dockHeight + 8
-        x: 12 + SafeArea.margins.left
-        width: parent.width - 24 - SafeArea.margins.left - SafeArea.margins.right
-        height: 56
-        radius: Theme.radius
-        color: barTap.pressed ? Theme.tint2 : Theme.ply3
-        border.width: 1
-        border.color: Theme.line
+        anchors.bottomMargin: root.dockHeight
+        width: parent.width - root.trailing
+        height: 40
+        color: Theme.ply2
         Accessible.role: Accessible.Button
         Accessible.name: qsTr("Listen Together: %1, %2").arg(core.now?.title ?? "").arg(root.stateWord())
         Accessible.onPressAction: root.open()
 
+        Rectangle {
+            width: parent.width
+            height: 1
+            color: Theme.line
+        }
+        Rectangle {
+            anchors.fill: parent
+            color: Theme.ink1
+            opacity: barTap.pressed ? 0.08 : 0
+            Behavior on opacity { NumberAnimation { duration: Theme.dur1 } }
+        }
         TapHandler {
             id: barTap
             onTapped: {
@@ -247,19 +267,20 @@ Item {
         }
         Art {
             id: barArt
-            x: 8
+            x: 12 + SafeArea.margins.left
             anchors.verticalCenter: parent.verticalCenter
+            size: 28
             source: core.now?.artwork ?? ""
         }
-        Column {
+        Row {
             anchors.left: barArt.right
             anchors.leftMargin: 10
             anchors.right: barKey.left
             anchors.rightMargin: 8
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 2
             Text {
-                width: parent.width
+                id: barTitle
+                width: Math.min(implicitWidth, parent.width - Math.min(barState.implicitWidth, Math.round(parent.width * 0.4)))
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
                 text: core.now?.title ?? ""
@@ -267,25 +288,24 @@ Item {
                 font: Theme.type.row
             }
             Text {
-                width: parent.width
+                id: barState
+                width: Math.max(0, parent.width - barTitle.width)
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
-                text: core.listening && !core.paused && core.nowArtist.length > 0
-                    ? core.nowArtist : root.stateWord()
+                text: " \u00b7 " + root.barWord
                 color: core.listening ? Theme.ink3 : Theme.ink2
-                font: Theme.type.caption
+                font: Theme.type.row
             }
         }
         IconKey {
             id: barKey
             anchors.right: parent.right
-            anchors.rightMargin: 4
+            anchors.rightMargin: 8 + (root.trailing > 0 ? 0 : SafeArea.margins.right)
             anchors.verticalCenter: parent.verticalCenter
-            size: 48
+            size: 32
             iconName: core.listening ? "stop" : "headphones"
             tone: core.listening ? "ghost" : "toggled"
             tip: core.listening ? qsTr("Stop on this phone") : qsTr("Listen")
-            Accessible.name: tip
             onClicked: root.setListening(!core.listening)
         }
     }

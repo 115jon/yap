@@ -9,6 +9,9 @@ Rectangle {
     property var options: []
     property int current: 0
     property string accessibleName
+    // A tap on the chosen cell counts too (the call's layout: picking the
+    // one in use takes a pinned tile off the stage).
+    property bool repick: false
     signal picked(int index)
     height: 48
     radius: Theme.radius
@@ -65,7 +68,7 @@ Rectangle {
                 TapHandler {
                     id: cellTap
                     onTapped: {
-                        if (cell.on)
+                        if (cell.on && !rail.repick)
                             return
                         Native.haptic(Native.Tick)
                         rail.picked(cell.index)

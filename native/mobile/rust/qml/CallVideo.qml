@@ -10,13 +10,19 @@ import Yap.Ui
 // front camera) and our own share as it is sent, as tiles from the shared
 // VoiceTileModel, in the layout the More options sheet sets (CallLayout,
 // shared with the desktop's call view, VoiceView.qml): Grid, two to a row
-// at 16:9, Speaker, whoever is talking on stage full width with the rest in
-// a strip, or Mosaic, every tile edge to edge over the room the list has.
+// at 16:9 (one to a row while a portrait phone has one or two), Speaker,
+// whoever is talking on stage with the rest in a strip (alone, our own
+// tile), or Mosaic, every tile edge to edge over the room the list has.
 // A tap puts a tile on stage, full width above the rest (Grid: the rest
-// below it, else in the strip), and a second tap takes it off. A camera is
-// cropped to its tile, a share letterboxed on black. A share
+// below it, else in the strip), and a second tap takes it off; picking a
+// layout takes it off too (`clearStage`). A stage with a strip takes the
+// room the list has, as a Mosaic does. A camera is cropped to its tile, a
+// share letterboxed on black. A share
 // nobody here watches yet shows its owner's still under a scrim with
 // Watch; a watched one has a key to stop, and ours a key to stop sharing.
+// Our camera's tile has the key that flips it; a muted person's nameplate
+// says so; a long press on someone else asks for their volume
+// (`peerRequested`).
 // The roster below still lists everyone; nothing shows here until a video
 // does, then the tiles are everyone, or only those with video (`showAudio`)
 // and without ours (`showOwn`). What is pulled, at which
@@ -29,24 +35,56 @@ Item {
     property string layoutMode: "grid"
     property bool showAudio: true
     property bool showOwn: true
+    // The page is taller than wide (the Grid's one tile to a row).
+    property bool portrait: true
     // The tile on stage (`person:<seat>`, `screen:<seat>`) by a tap, or none.
     property string staged: ""
     readonly property real gap: 8
+
+    // A long press on someone else's tile: their volume (the roster's long
+    // press; the page opens the one sheet for both).
+    signal peerRequested(string memberId, string name)
+
+    // A key on a tile's picture (stop sharing, stop watching, flip the
+    // camera): 32 at the tile's top trailing corner, white on the
+    // nameplate's dark chip, so it reads over any picture in both themes.
+    component MediaKey: IconKey {
+        id: mediaKey
+        anchors.top: parent.top
+        anchors.right: parent.right
+        // 8 in: the tile clips, and the 48 answer reaches 8 past the face.
+        anchors.margins: 8
+        size: 32
+        tone: "onMedia"
+        background: Rectangle {
+            radius: Theme.radius
+            color: Qt.rgba(0, 0, 0, mediaKey.down ? 0.78 : 0.6)
+        }
+    }
     // The height the list has for video (0: by width alone). A tile and the
     // stage are never taller than it, down to a floor, so a landscape phone
     // sees one whole; a wider row then holds three, and the rows below stay
     // a scroll away.
     property real maxStage: 0
     readonly property real fitHeight: maxStage > 0 ? Math.max(96, Math.round(maxStage)) : 0
+    // The Grid: one tile to a row while a portrait phone shows one or two
+    // (two half-width tiles leave most of the page empty), else two.
+    readonly property bool oneUp: portrait && count <= 2
     readonly property real cell: {
-        const half = Math.floor((width - gap) / 2)
-        return fitHeight > 0 ? Math.min(half, Math.round(fitHeight * 16 / 9)) : half
+        const most = oneUp ? width : Math.floor((width - gap) / 2)
+        return fitHeight > 0 ? Math.min(most, Math.round(fitHeight * 16 / 9)) : most
     }
+    // The stage. With a strip (Speaker, a tap in Mosaic) it takes the room
+    // the list has above the strip, full width, so no row of the roster is
+    // cut at the foot; the Grid's is 16:9, as its cells are.
+    readonly property real stripRoom: useStrip && others.length > 0 ? stripHeight + gap : 0
     readonly property real stageHeight: {
         const natural = Math.round(width * 9 / 16)
-        return fitHeight > 0 ? Math.min(natural, fitHeight) : natural
+        if (fitHeight <= 0)
+            return natural
+        return useStrip ? Math.max(96, fitHeight - stripRoom) : Math.min(natural, fitHeight)
     }
-    readonly property real stageWidth: Math.min(width, Math.round(stageHeight * 16 / 9))
+    readonly property real stageWidth: useStrip ? width : Math.min(width, Math.round(stageHeight * 16 / 9))
 
     // The strip of the others under the stage (Speaker, and a tap's stage in
     // Mosaic), 16:9, and a Mosaic's room and seams (the desktop's 2 px).
@@ -113,12 +151,16 @@ Item {
         if (staged.length > 0 && (!plan.anyVideo || plan.index[staged] === undefined))
             staged = ""
     }
-    // A new layout takes the tap's stage off.
+    // A new layout takes the tap's stage off, and so does picking the one
+    // in use (the page calls this on every pick, as the desktop's menu does).
     onLayoutModeChanged: staged = ""
+    function clearStage() {
+        staged = ""
+    }
 
     // Speaker: who is on stage follows the voices (CallLayout.speakerStep),
-    // never us; it goes on under a tap's stage (which wins), so taking that
-    // off lands on the current speaker.
+    // never us while someone else is here; it goes on under a tap's stage
+    // (which wins), so taking that off lands on the current speaker.
     property var follow: layout.emptyFollow()
     function followStep() {
         follow = layout.speakerStep(follow, layout.speakerCandidates(rows(true), plan.ids), Date.now())
@@ -132,7 +174,17 @@ Item {
         onRunningChanged: if (!running) root.follow = layout.emptyFollow()
         onTriggered: root.followStep()
     }
-    readonly property string autoStage: layoutMode === "speaker" && anyVideo ? follow.current : ""
+    // Nobody else to follow (alone in the call): our own tile takes the
+    // stage, the camera before our share, so Speaker never looks like Grid.
+    readonly property string soloStage: {
+        if (layoutMode !== "speaker" || !anyVideo || layout.speakerCandidates(tileRows, plan.ids).length > 0)
+            return ""
+        const mine = tileRows.filter(r => r.me && plan.index[r.tileId] !== undefined && layout.hasVideo(r))
+        const camera = mine.find(r => r.kind !== "screen")
+        return camera ? camera.tileId : mine.length > 0 ? mine[0].tileId : ""
+    }
+    readonly property string autoStage: layoutMode === "speaker" && anyVideo
+        ? (follow.current.length > 0 ? follow.current : soloStage) : ""
     readonly property string stageId: staged.length > 0 ? staged : autoStage
     readonly property bool hasStage: stageId.length > 0 && count > 0
     onStageIdChanged: Qt.callLater(root.syncStage)
@@ -207,7 +259,8 @@ Item {
         Flickable {
             id: strip
             width: parent.width
-            height: root.useStrip ? root.stripHeight : 0
+            // None under a stage that holds the only tile.
+            height: root.useStrip && root.others.length > 0 ? root.stripHeight : 0
             visible: height > 0
             clip: true
             contentWidth: stripContent.width
@@ -244,6 +297,7 @@ Item {
 
                     required property string tileId
                     required property string kind
+                    required property string memberId
                     required property string participantId
                     required property string name
                     required property string initials
@@ -272,6 +326,8 @@ Item {
                     readonly property bool showsVideo: shown && (screen || cameraOn) && videoKey.length > 0 && (!screen || me || watching)
                     readonly property bool playing: showsVideo && surface.item !== null && surface.item.hasFrame
                     readonly property bool talking: speaking && !muted
+                    // A person whose mic is off (a share has no mic).
+                    readonly property bool micOff: muted && !screen
 
                     onTileIdChanged: Qt.callLater(root.refreshRows)
                     onKindChanged: Qt.callLater(root.refreshRows)
@@ -306,6 +362,9 @@ Item {
                         Accessible.name: tile.screen ? (tile.me ? qsTr("Your screen") : qsTr("%1's screen").arg(tile.name))
                             : !tile.cameraOn ? (tile.me ? qsTr("%1 (you)").arg(tile.name) : tile.name)
                             : tile.me ? qsTr("Your camera") : qsTr("%1's camera").arg(tile.name)
+                        Accessible.description: [tile.micOff ? qsTr("Muted") : "",
+                            tile.me || tile.screen ? "" : qsTr("Touch and hold for their volume")]
+                            .filter(s => s.length > 0).join(". ")
 
                         // Before the first frame, and for a share not watched:
                         // the owner's face, or their share's still.
@@ -364,6 +423,12 @@ Item {
                                 else
                                     root.stage(tile.tileId)
                             }
+                            // Someone else: their volume (no tap follows a
+                            // long press).
+                            onLongPressed: {
+                                if (!tile.me && !tile.screen)
+                                    root.peerRequested(tile.memberId, tile.name)
+                            }
                         }
 
                         // A share nobody here watches: Watch. Above the nameplate's
@@ -403,14 +468,9 @@ Item {
                         }
 
                         // Our share: stop sharing.
-                        IconKey {
+                        MediaKey {
                             visible: tile.screen && tile.me && !tile.inStrip
-                            anchors.top: parent.top
-                            anchors.right: parent.right
-                            anchors.margins: 4
-                            size: 32
                             iconName: "close"
-                            tone: "rest"
                             tip: qsTr("Stop sharing")
                             onClicked: {
                                 Native.haptic(Native.Tick)
@@ -421,14 +481,9 @@ Item {
                         }
 
                         // A watched share: stop watching.
-                        IconKey {
+                        MediaKey {
                             visible: tile.screen && !tile.me && tile.watching && !tile.inStrip
-                            anchors.top: parent.top
-                            anchors.right: parent.right
-                            anchors.margins: 4
-                            size: 32
                             iconName: "close"
-                            tone: "rest"
                             tip: qsTr("Stop watching")
                             onClicked: {
                                 Native.haptic(Native.Tick)
@@ -438,9 +493,28 @@ Item {
                             }
                         }
 
-                        // The nameplate: talk LED and name on a dark chip. The
-                        // strip it takes at the foot is `plateStrip` (the Watch
-                        // prompt stays above it).
+                        // Our camera: the other one (front or back). On the
+                        // tile it changes, not in the dock; not in the strip,
+                        // where a tile is too small for a key.
+                        MediaKey {
+                            readonly property bool shown: tile.me && !tile.screen && tile.cameraOn && !tile.inStrip
+                            visible: opacity > 0
+                            opacity: shown ? 1 : 0
+                            Behavior on opacity { NumberAnimation { duration: Theme.dur2 } }
+                            iconName: "refresh"
+                            tip: Native.cameraFront ? qsTr("Switch to the back camera") : qsTr("Switch to the front camera")
+                            onClicked: {
+                                Native.haptic(Native.Tick)
+                                Native.flipCamera()
+                            }
+                        }
+
+                        // The nameplate: the talk LED (a muted person: the
+                        // mic-off glyph in its place) and the name on a dark
+                        // chip. The chip is dark in both themes, so its inks are
+                        // fixed: white, and the dark theme's muted-state red.
+                        // The strip it takes at the foot is `plateStrip` (the
+                        // Watch prompt stays above it).
                         Rectangle {
                             id: nameplate
                             x: 6
@@ -455,18 +529,33 @@ Item {
                                 x: 6
                                 anchors.verticalCenter: parent.verticalCenter
                                 spacing: 6
-                                Led {
-                                    id: plateLed
+                                Item {
+                                    id: plateState
                                     anchors.verticalCenter: parent.verticalCenter
-                                    lit: tile.talking
-                                    color: Theme.talk
+                                    width: tile.micOff ? Theme.iconSm : plateLed.width
+                                    height: Theme.iconSm
+                                    Led {
+                                        id: plateLed
+                                        anchors.centerIn: parent
+                                        visible: !tile.micOff
+                                        lit: tile.talking
+                                        color: Theme.talk
+                                    }
+                                    Icon {
+                                        anchors.centerIn: parent
+                                        visible: tile.micOff
+                                        name: "mic"
+                                        variant: "off"
+                                        size: Theme.iconSm
+                                        color: "#ff6b6b"
+                                    }
                                 }
                                 Text {
                                     id: plateName
                                     anchors.verticalCenter: parent.verticalCenter
                                     // Inside the chip: its 6 px sides and the Led.
                                     width: Math.max(0, Math.min(implicitWidth,
-                                        face.width - 12 - 12 - plateLed.width - plate.spacing))
+                                        face.width - 12 - 12 - plateState.width - plate.spacing))
                                     elide: Text.ElideRight
                                     textFormat: Text.PlainText
                                     text: tile.name
