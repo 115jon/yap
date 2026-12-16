@@ -26,6 +26,7 @@ import { Icon } from "@/components/ui/icon";
 import { HIT } from "@/components/ui/interaction";
 import { Led, type LedState } from "@/components/ui/led";
 import { useIsMobile } from "@/hooks/useMediaQuery";
+import { accountSignal } from "@/lib/auth-state";
 import { cn } from "@/lib/utils";
 
 export const TOAST_DURATION_MS = 4000;
@@ -50,14 +51,37 @@ export type ToastOptions = {
   led?: LedState;
   /**
    * It carries the signed-in account's content (a name, a message, a call)
-   * or acts on it: toast.dismissAccount() takes it down when that account
-   * goes. App-level toasts (updates, connection) leave it unset.
+   * or acts on it: it goes when that account does (a sign-out, another
+   * account, a page put away in the back/forward cache), on any route.
+   * App-level toasts (updates, connection) leave it unset.
    */
   account?: boolean;
 };
 
 /** The visible toasts that carry the signed-in account's content. */
 const accountToasts = new Set<string | number>();
+/** The account generation the visible account toasts belong to. */
+let watchedAccount: AbortSignal | undefined;
+
+/** Takes down every toast that carries the signed-in account's content. */
+function dismissAccountToasts() {
+  for (const id of accountToasts) sonner.dismiss(id);
+  accountToasts.clear();
+}
+
+// Watched from the first account toast on, whichever route is showing it.
+function watchAccount() {
+  const signal = accountSignal();
+  if (signal === watchedAccount) return;
+  if (!watchedAccount)
+    window.addEventListener("pagehide", (event) => {
+      // Before the snapshot is taken: a page restored for someone else
+      // shows none of them.
+      if (event.persisted) dismissAccountToasts();
+    });
+  watchedAccount = signal;
+  signal.addEventListener("abort", dismissAccountToasts, { once: true });
+}
 
 const KIND: Record<ToastKind, { led: LedState; duration: number }> = {
   success: { led: "talk", duration: TOAST_DURATION_MS },
@@ -241,8 +265,10 @@ function show(kind: ToastKind, message: React.ReactNode, opts?: ToastOptions) {
     },
   );
   // A repeat under the same id takes the new toast's tag.
-  if (opts?.account) accountToasts.add(id);
-  else accountToasts.delete(id);
+  if (opts?.account) {
+    accountToasts.add(id);
+    watchAccount();
+  } else accountToasts.delete(id);
   return id;
 }
 

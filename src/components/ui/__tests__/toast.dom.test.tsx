@@ -117,3 +117,65 @@ describe("toast", () => {
     expect(await screen.findByText(/Couldn't copy/)).toBeInTheDocument();
   });
 });
+
+describe("toast for the signed-in account", () => {
+  /** The account's toast and an app-level one, with no chat on screen. */
+  async function showToasts() {
+    const state = await import("@/lib/auth-state");
+    localStorage.clear();
+    state.resetAuthStateForTests();
+    const signedIn = await state.transition(0, {
+      state: "signed-in",
+      token: "tok_a",
+      userId: "user-a",
+    });
+    expect(signedIn.ok).toBe(true);
+    render(<Toaster />);
+    act(() => {
+      toast.info("A mention only this account may read", { account: true });
+      toast.info("A new version of Yap is ready");
+    });
+    await screen.findByText("A mention only this account may read");
+    return state;
+  }
+
+  it("goes when the account does, on any route, and leaves the app's", async () => {
+    const state = await showToasts();
+
+    await act(async () => {
+      await state.transition(state.readAuthState()!.rev, {
+        state: "signed-in",
+        token: "tok_b",
+        userId: "user-b",
+      });
+    });
+
+    await waitFor(() =>
+      expect(
+        screen.queryByText("A mention only this account may read"),
+      ).toBeNull(),
+    );
+    expect(
+      screen.getByText("A new version of Yap is ready"),
+    ).toBeInTheDocument();
+  });
+
+  it("goes before the page is put away in the back/forward cache", async () => {
+    await showToasts();
+
+    act(() => {
+      window.dispatchEvent(
+        new PageTransitionEvent("pagehide", { persisted: true }),
+      );
+    });
+
+    await waitFor(() =>
+      expect(
+        screen.queryByText("A mention only this account may read"),
+      ).toBeNull(),
+    );
+    expect(
+      screen.getByText("A new version of Yap is ready"),
+    ).toBeInTheDocument();
+  });
+});
