@@ -14,6 +14,7 @@
  * after the call", the choice that keeps the call; once that is chosen it is
  * only a status line.
  */
+import { hideBootAlert } from "@/lib/boot-watchdog";
 
 /** What this needs of a voice session (packages/voice VoiceSession). */
 export interface CallPhaseSource {
@@ -53,6 +54,9 @@ export function holdReloadDuringCall(session: CallPhaseSource): void {
   const sync = (phase: string) => {
     if (isCallPhase(phase)) {
       live.add(session);
+      // The recovery overlay never covers a call (auto-join can bring one up
+      // under it); a reload still waiting asks first when it is due.
+      hideBootAlert();
       return;
     }
     live.delete(session);

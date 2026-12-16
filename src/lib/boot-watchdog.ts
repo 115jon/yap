@@ -115,7 +115,9 @@ const SCRIPT =
   `if(!b)return D.readyState=="loading"&&addEventListener("DOMContentLoaded",function(){W.__yapBooted||show(text,end)});` +
   `b.firstChild.textContent=text;b.lastChild.hidden=!end;b.setAttribute("role",end?"alertdialog":"status");` +
   `end?b.setAttribute("aria-modal","true"):b.removeAttribute("aria-modal");b.hidden=!1;` +
-  `b.lastChild.onclick=function(){try{sessionStorage.removeItem(K)}catch(e){}R()};end&&b.lastChild.focus()},` +
+  // The Reload button starts a new budget; a call that came up meanwhile still
+  // takes the reload and asks first.
+  `b.lastChild.onclick=function(){try{sessionStorage.removeItem(K)}catch(e){}held()||R()};end&&b.lastChild.focus()},` +
   `hide=function(){var b=D.getElementById("${BOOT_ALERT_ID}");b&&(b.hidden=!0)},` +
   // A call is up: it takes the reload and asks first.
   `held=function(){var h=W.__yapCallHold;if(h&&h(R))return hide(),1},` +
@@ -148,6 +150,15 @@ export function bootWatchdogScript(): string {
   return SCRIPT;
 }
 
+/**
+ * Hides the overlay if it shows: once the app runs, or when a call comes up
+ * under it (lib/call-reload), which then takes any reload still waiting.
+ */
+export function hideBootAlert(): void {
+  const alert = document.getElementById(BOOT_ALERT_ID);
+  if (alert) alert.hidden = true;
+}
+
 /** How long the app must run without a failure to end the retry budget. */
 const HEALTHY_MS = 30_000;
 
@@ -158,8 +169,7 @@ const HEALTHY_MS = 30_000;
  */
 export function markBooted(): void {
   window.__yapBooted = 1;
-  const alert = document.getElementById(BOOT_ALERT_ID);
-  if (alert) alert.hidden = true;
+  hideBootAlert();
   setTimeout(() => {
     try {
       const state = JSON.parse(

@@ -75,6 +75,9 @@ function budget(): { f: number; n: number; l: number } | null {
   return JSON.parse(window.sessionStorage.getItem(RECOVERY_KEY) ?? "null");
 }
 
+/** Every stand-in session, ended after each test (call-reload keeps state). */
+const sessions: { move(next: string): void }[] = [];
+
 /** A stand-in voice session whose phase the test moves. */
 function fakeSession(phase = "idle") {
   const subscribers = new Set<(phase: string) => void>();
@@ -90,6 +93,7 @@ function fakeSession(phase = "idle") {
         for (const listener of subscribers) listener(next);
       },
     };
+  sessions.push(session);
   return session;
 }
 
@@ -111,6 +115,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  for (const session of sessions.splice(0)) session.move("idle");
   vi.restoreAllMocks();
   for (const args of listeners) globalThis.removeEventListener(...args);
   vi.useRealTimers();
@@ -641,6 +646,40 @@ describe("in a voice call", () => {
     expect(reload).not.toHaveBeenCalled();
     session.move("idle");
     expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("hands the Reload button's reload to a call that is up", () => {
+    start();
+    window.__yapBooted = 1;
+    window.sessionStorage.setItem(
+      RECOVERY_KEY,
+      JSON.stringify({ f: Date.now() - 180_000, n: 9, l: Date.now() }),
+    );
+    preloadError();
+    const button = alertEl().querySelector("button")!;
+    expect(button.hidden).toBe(false);
+    const callHold = vi.fn(() => true);
+    window.__yapCallHold = callHold;
+    button.click();
+    expect(callHold).toHaveBeenCalledTimes(1);
+    expect(reload).not.toHaveBeenCalled();
+    expect(alertEl().hidden).toBe(true);
+  });
+
+  it("hides the overlay as soon as a call comes up under it", () => {
+    const session = fakeSession("standby");
+    holdReloadDuringCall(session);
+    start();
+    window.__yapBooted = 1;
+    window.sessionStorage.setItem(
+      RECOVERY_KEY,
+      JSON.stringify({ f: Date.now() - 180_000, n: 9, l: Date.now() }),
+    );
+    preloadError();
+    expect(alertEl().hidden).toBe(false);
+    session.move("connecting");
+    expect(alertEl().hidden).toBe(true);
+    expect(reload).not.toHaveBeenCalled();
   });
 
   it("recovers as usual when no call is up", () => {
