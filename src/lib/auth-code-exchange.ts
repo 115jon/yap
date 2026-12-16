@@ -175,6 +175,9 @@ export async function beginKovaAttempt(
       callback?.error)
   )
     return false;
+  // A sign-out in progress finishes first: the cookie sign-out already sent
+  // would end a password sign-in made over it.
+  if (kind === "credentials" && current?.state === "signing-out") return false;
   return accountSignal();
 }
 

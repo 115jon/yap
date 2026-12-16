@@ -496,3 +496,51 @@ describe("an emailed sign-in while a sign-out is finishing", () => {
     expect(readAuthState()?.attempt).toBeUndefined();
   });
 });
+
+describe("a password sign-in while a sign-out is finishing", () => {
+  const password: { signIn?: () => Promise<unknown> } = {};
+  function PasswordProbe() {
+    const { signIn, error } = useSignIn();
+    Object.assign(password, {
+      signIn: () =>
+        signIn.email({ email: "a@test", password: "Password-123!" }),
+    });
+    return <output data-testid="password-error">{error ?? ""}</output>;
+  }
+
+  it("is refused, sends nothing, and says so on the card", async () => {
+    expect(await acceptExplicitSignIn("tok_live", "user-1")).toBe(true);
+    expect(
+      (
+        await transition(readAuthState()!.rev, {
+          state: "signing-out",
+          token: "tok_live",
+        })
+      ).ok,
+    ).toBe(true);
+    render(
+      <AppAuthProvider>
+        <PasswordProbe />
+      </AppAuthProvider>,
+    );
+    await waitFor(() => expect(password.signIn).toBeDefined());
+    fetchMock.mockClear();
+
+    await act(async () => {
+      await expect(password.signIn!()).rejects.toThrow();
+    });
+
+    expect(screen.getByTestId("password-error").textContent).not.toBe("");
+    expect(
+      fetchMock.mock.calls.filter(([input]) =>
+        /sign-in\/email/.test(
+          String(input instanceof Request ? input.url : input),
+        ),
+      ),
+    ).toHaveLength(0);
+    expect(readAuthState()).toMatchObject({
+      state: "signing-out",
+      token: "tok_live",
+    });
+  });
+});
