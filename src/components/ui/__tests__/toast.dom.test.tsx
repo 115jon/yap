@@ -139,8 +139,19 @@ describe("toast for the signed-in account", () => {
     return state;
   }
 
+  /** Whether the account's toast is on screen as the event reaches `target`. */
+  function shownDuring(target: EventTarget, type: string) {
+    const seen: { shown?: boolean } = {};
+    target.addEventListener(type, () => {
+      seen.shown =
+        screen.queryByText("A mention only this account may read") !== null;
+    });
+    return seen;
+  }
+
   it("goes when the account does, on any route, and leaves the app's", async () => {
     const state = await showToasts();
+    const during = shownDuring(state.accountSignal(), "abort");
 
     await act(async () => {
       await state.transition(state.readAuthState()!.rev, {
@@ -150,11 +161,11 @@ describe("toast for the signed-in account", () => {
       });
     });
 
-    await waitFor(() =>
-      expect(
-        screen.queryByText("A mention only this account may read"),
-      ).toBeNull(),
-    );
+    // Gone as the account goes, not after an exit animation.
+    expect(during.shown).toBe(false);
+    expect(
+      screen.queryByText("A mention only this account may read"),
+    ).toBeNull();
     expect(
       screen.getByText("A new version of Yap is ready"),
     ).toBeInTheDocument();
@@ -162,6 +173,7 @@ describe("toast for the signed-in account", () => {
 
   it("goes before the page is put away in the back/forward cache", async () => {
     await showToasts();
+    const during = shownDuring(window, "pagehide");
 
     act(() => {
       window.dispatchEvent(
@@ -169,11 +181,11 @@ describe("toast for the signed-in account", () => {
       );
     });
 
-    await waitFor(() =>
-      expect(
-        screen.queryByText("A mention only this account may read"),
-      ).toBeNull(),
-    );
+    // Gone as the account goes, not after an exit animation.
+    expect(during.shown).toBe(false);
+    expect(
+      screen.queryByText("A mention only this account may read"),
+    ).toBeNull();
     expect(
       screen.getByText("A new version of Yap is ready"),
     ).toBeInTheDocument();

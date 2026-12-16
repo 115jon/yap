@@ -19,6 +19,7 @@
  */
 
 import * as React from "react";
+import { flushSync } from "react-dom";
 import { toast as sonner, Toaster as SonnerToaster } from "sonner";
 
 import { DitherDots } from "@/components/ui/dither";
@@ -63,8 +64,49 @@ const accountToasts = new Set<string | number>();
 /** The account generation the visible account toasts belong to. */
 let watchedAccount: AbortSignal | undefined;
 
-/** Takes down every toast that carries the signed-in account's content. */
+/** Account toasts taken down: they draw nothing while sonner removes them. */
+const goneToasts = new Set<string | number>();
+const goneListeners = new Set<() => void>();
+
+function subscribeGone(listener: () => void) {
+  goneListeners.add(listener);
+  return () => goneListeners.delete(listener);
+}
+
+/** An account toast's card, until it is taken down. */
+function AccountToast({
+  id,
+  children,
+}: {
+  id: string | number;
+  children: React.ReactNode;
+}) {
+  const gone = React.useSyncExternalStore(
+    subscribeGone,
+    () => goneToasts.has(id),
+    () => false,
+  );
+  // Removed for good: the id may come back as a new toast.
+  React.useEffect(
+    () => () => {
+      goneToasts.delete(id);
+    },
+    [id],
+  );
+  return gone ? null : children;
+}
+
+/**
+ * Takes down every toast that carries the signed-in account's content, at
+ * once: the cards are emptied before this returns, with no exit animation,
+ * so nothing of the account is on screen (or in a cached page) after it.
+ */
 function dismissAccountToasts() {
+  if (!accountToasts.size) return;
+  for (const id of accountToasts) goneToasts.add(id);
+  flushSync(() => {
+    for (const listener of goneListeners) listener();
+  });
   for (const id of accountToasts) sonner.dismiss(id);
   accountToasts.clear();
 }
@@ -245,18 +287,22 @@ function show(kind: ToastKind, message: React.ReactNode, opts?: ToastOptions) {
   measureToastClearance();
   const duration = opts?.duration ?? KIND[kind].duration;
   const forget = (t: { id: string | number }) => accountToasts.delete(t.id);
+  if (opts?.id !== undefined) goneToasts.delete(opts.id);
   const id = sonner.custom(
-    (id) => (
-      <ToastCard
-        id={id}
-        kind={kind}
-        message={message}
-        description={opts?.description}
-        action={opts?.action}
-        led={opts?.led}
-        duration={duration}
-      />
-    ),
+    (id) => {
+      const card = (
+        <ToastCard
+          id={id}
+          kind={kind}
+          message={message}
+          description={opts?.description}
+          action={opts?.action}
+          led={opts?.led}
+          duration={duration}
+        />
+      );
+      return opts?.account ? <AccountToast id={id}>{card}</AccountToast> : card;
+    },
     {
       id: opts?.id,
       duration,
