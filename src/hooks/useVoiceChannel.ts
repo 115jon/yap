@@ -820,6 +820,7 @@ export function useVoiceChannel({
   const [sfuInstance, setSfuInstance] = useState<SFUClient | null>(null);
   const [cameraReadyFor, setCameraReadyFor] = useState<SFUClient | null>(null);
   const [micCapturedFor, setMicCapturedFor] = useState<SFUClient | null>(null);
+  const capturedMicTrackRef = useRef<MediaStreamTrack | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const publishedAudioProcessorRef = useRef<LocalAudioProcessorHandle | null>(
     null,
@@ -3164,6 +3165,19 @@ export function useVoiceChannel({
         const rawAudioTrack = newStream.getAudioTracks()[0];
         if (rawAudioTrack) {
           setMicCapturedFor(sfu);
+          capturedMicTrackRef.current = rawAudioTrack;
+          // A capture that ends (device unplugged) is no microphone any more.
+          rawAudioTrack.addEventListener(
+            "ended",
+            () => {
+              if (capturedMicTrackRef.current !== rawAudioTrack) return;
+              capturedMicTrackRef.current = null;
+              setMicCapturedFor((current) =>
+                current === sfu ? null : current,
+              );
+            },
+            { once: true },
+          );
           rawAudioTrack.enabled = isMicOnRef.current;
         }
         const previousAudioProcessor = publishedAudioProcessorRef.current;

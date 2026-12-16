@@ -453,7 +453,14 @@ function publishedSpeakingUsers(): Record<string, boolean> {
 
 function createTrack(kind: "audio" | "video", deviceId: string) {
   const stop = vi.fn();
+  const endedListeners = new Set<() => void>();
   const track = {
+    addEventListener: (type: string, listener: () => void) => {
+      if (type === "ended") endedListeners.add(listener);
+    },
+    removeEventListener: (type: string, listener: () => void) => {
+      if (type === "ended") endedListeners.delete(listener);
+    },
     enabled: true,
     getSettings: vi.fn(() => ({
       autoGainControl: true,
@@ -470,7 +477,11 @@ function createTrack(kind: "audio" | "video", deviceId: string) {
   } as unknown as MediaStreamTrack;
   (track as { clone: () => MediaStreamTrack }).clone = () =>
     createTrack(kind, `${deviceId}-clone`).track;
-  return { stop, track };
+  const end = () => {
+    (track as { readyState: MediaStreamTrackState }).readyState = "ended";
+    for (const listener of [...endedListeners]) listener();
+  };
+  return { stop, track, end };
 }
 
 function createStream(tracks: MediaStreamTrack[] = []): MediaStream {
@@ -2048,6 +2059,28 @@ describe("useVoiceChannel SFU lifecycle", () => {
     expect(hook.result.current.isMicOn).toBe(true);
     act(() => hook.result.current.toggleMic());
     expect(settingsState.setIsMuted).toHaveBeenCalledWith(true);
+  });
+
+  it("stops showing a captured mic as available once its track ends", async () => {
+    mediaDevicesState.hasMicrophone = false;
+    const mic = createTrack("audio", "unplugged-mic");
+    vi.mocked(acquireLocalStream).mockResolvedValue(createStream([mic.track]));
+    const hook = renderHook(() =>
+      useVoiceChannel({ channelId: "channel", serverId: "server" }),
+    );
+    await act(async () => hook.result.current.handleJoin());
+    const sfu = sfuInstances[0];
+    await act(async () => {
+      sfu.emit("joined", { participantId: "self", participants: [] });
+    });
+    await waitFor(() => expect(sfu.publishTracks).toHaveBeenCalledOnce());
+    expect(hook.result.current.hasMicrophone).toBe(true);
+
+    act(() => mic.end());
+
+    expect(hook.result.current.hasMicrophone).toBe(false);
+    expect(hook.result.current.isMicOn).toBe(false);
+    hook.unmount();
   });
 
   it("stops a direct camera capture that resolves after teardown", async () => {
