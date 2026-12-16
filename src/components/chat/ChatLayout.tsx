@@ -22,6 +22,7 @@ import { SettingsHost } from "@/components/chat/SettingsHost";
 import { getStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
 import { ensureMediaGrant } from "@/lib/media-grant";
 import { useAuthExchangeStatus } from "@/lib/auth-code-exchange";
+import { useChatStore } from "@/stores/chat-store";
 import { Navigate, useNavigate } from "@tanstack/react-router";
 import { flushSync } from "react-dom";
 import {
@@ -258,9 +259,14 @@ function ChatSessionView({ userId }: { userId: string }) {
   useEffect(() => {
     void loadBlockedPanel().catch(() => {});
   }, []);
-  // Another account, or one not named yet, comes with a new account
-  // generation: the chat socket bound to the old one ends as it does, not
-  // after the grace an unmount leaves for a remount (chat-gateway.ts).
+  useEffect(() => {
+    // Another account: the socket goes now, not after the grace an unmount
+    // leaves for a remount. A new account generation already ends it
+    // (chat-gateway.ts), but some changes keep the generation: this route
+    // opened for someone other than the signed-in account, or a record not
+    // named yet is named as someone else.
+    if (accountChanged) useChatStore.getState().gateway.disconnectGateway();
+  }, [accountChanged]);
 
   return (
     <>

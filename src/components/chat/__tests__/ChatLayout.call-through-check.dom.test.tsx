@@ -286,3 +286,38 @@ it("leaves the call and stops its tracks at once when another account signs in",
   expect(call.left).toBe(true);
   expect(call.tracks.every((track) => track.stopped)).toBe(true);
 });
+
+it("ends the chat socket at once when a record not named yet is named as someone else in the same generation", async () => {
+  vi.resetModules();
+  const state = await import("@/lib/auth-state");
+  state.resetAuthStateForTests();
+  // An older build's bearer, adopted before any account was named.
+  const adopted = await state.transition(
+    0,
+    { state: "signed-in", token: "tok_a" },
+    { legacyAdoption: true },
+  );
+  expect(adopted.ok).toBe(true);
+  const { ChatLayout } = await import("../ChatLayout");
+  render(<ChatLayout userId="user-a" />);
+  const { gateway: chat } = (
+    await import("@/stores/chat-store")
+  ).useChatStore.getState();
+  act(() => chat.initGateway("user-a"));
+  endChat = chat.disconnectGateway;
+  await waitFor(() => expect(ChatSocket.instances).toHaveLength(1));
+  const socket = ChatSocket.instances[0]!;
+  const epoch = state.epochOf(state.readAuthState()!);
+
+  writeFromAnotherTab(
+    { state: "signed-in", token: "tok_a", userId: "user-b" },
+    true,
+  );
+  // The same generation: nothing aborts, and the socket still goes now.
+  expect(state.epochOf(state.readAuthState()!)).toBe(epoch);
+  expect(socket.readyState).toBe(ChatSocket.CLOSED);
+
+  expect(
+    await screen.findByText("Signed in as someone else"),
+  ).toBeInTheDocument();
+});
