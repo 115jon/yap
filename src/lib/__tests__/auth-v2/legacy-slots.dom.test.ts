@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { afterEach, expect, it, vi } from "vitest";
-import { installTwoTabs } from "./two-tabs";
+import { deferred, installTwoTabs } from "./two-tabs";
 import {
   firstToken,
   inspectFetch,
@@ -141,7 +141,10 @@ it("signs an old-build tab out, without a mint, while the SDK sign-out callback 
   const { harness, first, oldTab, settleOldTab, mints } =
     await withOldBuildTab();
 
-  void harness.run("first", () => first.signOut(() => new Promise(() => {})));
+  const hung = deferred<void>();
+  const signingOut = harness.run("first", () =>
+    first.signOut(() => hung.promise),
+  );
   await vi.waitFor(() => expect(readAuthRecord()?.state).toBe("signing-out"));
   await settleOldTab();
 
@@ -150,6 +153,10 @@ it("signs an old-build tab out, without a mint, while the SDK sign-out callback 
   expect(mints()).toEqual([]);
   // The broadcast the old tab took is tagged as this build's own.
   expect(localStorage.getItem(broadcastKey)).toMatch(/^\d+:auth-record$/);
+  // Let it end here: a sign-out left running would act on the next test's
+  // storage.
+  hung.resolve();
+  expect(await signingOut).toBe(true);
 });
 
 it("signs this build's tab out, without a mint, when an old-build tab signs out", async () => {
@@ -195,4 +202,28 @@ it("ignores its own build's sign-out broadcast once a sign-in replaced it", asyn
     state: "signed-in",
     token: secondToken,
   });
+});
+
+it("leaves older tabs signed in when this build's tab can no longer trust the record", async () => {
+  const { harness, oldTab, settleOldTab, mints } = await withOldBuildTab();
+
+  // A record older than the one this tab saw: it fails closed.
+  harness.run("second", () =>
+    localStorage.setItem(
+      "yap:auth",
+      JSON.stringify({
+        rev: 1,
+        nonce: "restored",
+        state: "signed-in",
+        token: firstToken,
+      }),
+    ),
+  );
+  harness.deliverStorage("first");
+  await settleOldTab();
+
+  expect(localStorage.getItem(slot)).toBe(firstToken);
+  expect(localStorage.getItem(broadcastKey)).toBeNull();
+  expect(oldTab()).toEqual({ state: "active", token: firstToken });
+  expect(mints()).toEqual([]);
 });

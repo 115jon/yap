@@ -167,6 +167,9 @@ function followLegacySignOut(event: StorageEvent) {
  */
 function reconcileLegacyTokens() {
   const record = readAuthState();
+  // A record this tab can't trust (unreadable, or older than one it saw)
+  // says nothing about the session: leave the older tabs as they are.
+  if (authStorageUnavailable()) return;
   const live = record?.state === "signed-in" ? record.token : undefined;
   try {
     const stale = legacyKeys().filter(
