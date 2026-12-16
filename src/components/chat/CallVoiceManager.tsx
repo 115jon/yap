@@ -100,6 +100,7 @@ function ActiveCallSession({
   } = voice;
   const videoJoinClient = useRef<typeof sfu>(null);
   const videoJoinSessionId = useRef<string | null>(null);
+  const startingVideo = useRef(false);
 
   useEffect(() => {
     if (!videoJoin) return;
@@ -114,15 +115,28 @@ function ActiveCallSession({
     videoJoinClient.current ??= sfu;
     videoJoinSessionId.current ??= voiceSessionId;
     if (
-      joined &&
-      voiceSessionId &&
-      roomSlug === voiceRoomId &&
-      cameraReady &&
-      consumeCallVideoJoin(videoJoin) &&
-      !isCameraActive
+      !joined ||
+      !voiceSessionId ||
+      roomSlug !== voiceRoomId ||
+      !cameraReady
     ) {
-      void toggleCamera();
+      return;
     }
+    if (isCameraActive) {
+      consumeCallVideoJoin(videoJoin);
+      return;
+    }
+    if (startingVideo.current) return;
+    // The intent is spent only once the camera toggle has started: one the
+    // session ignored (its first capture is still running) keeps it.
+    startingVideo.current = true;
+    void toggleCamera()
+      .then((started) => {
+        if (started) consumeCallVideoJoin(videoJoin);
+      })
+      .finally(() => {
+        startingVideo.current = false;
+      });
   }, [
     videoJoin,
     cameraReady,

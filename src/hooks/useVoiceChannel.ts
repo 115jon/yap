@@ -4017,13 +4017,13 @@ export function useVoiceChannel({
   const toggleCamera = useCallback(async () => {
     const session = sfuRef.current;
     const stream = localStreamRef.current;
-    if (!stream || !session) return;
+    if (!stream || !session) return false;
     // The session's first capture is on its way: leave it alone (cancelling
     // it here would withdraw its publication and push it again). The stream
     // exists from the join on, so it says nothing about the capture.
     if (isCaptureInFlight(session, { initialOnly: true })) {
       devicesLog.info("Camera toggle ignored during the first capture");
-      return;
+      return false;
     }
     cancelPendingLocalStreamAcquisition(localMediaOwner);
     const generation = ++captureGenerationRef.current;
@@ -4178,6 +4178,7 @@ export function useVoiceChannel({
         desiredCameraStateRef.current = isCameraActive;
       }
     }
+    return true;
   }, [
     isCameraActive,
     videoDeviceId,

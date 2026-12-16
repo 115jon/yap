@@ -5,6 +5,9 @@ import { useEffect } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const lifecycle = vi.hoisted(() => ({ mounts: 0, unmounts: 0 }));
+const voice = vi.hoisted(() => ({
+  toggleCamera: undefined as unknown as () => Promise<boolean>,
+}));
 
 vi.mock("@/hooks/useVoiceChannel", () => ({
   useVoiceChannel: () => {
@@ -19,9 +22,9 @@ vi.mock("@/hooks/useVoiceChannel", () => ({
       voiceSessionId: "session-1",
       roomSlug: "dm-call-room",
       sfu: null,
-      cameraReady: false,
+      cameraReady: true,
       isCameraActive: false,
-      toggleCamera: vi.fn(),
+      toggleCamera: voice.toggleCamera,
     };
   },
 }));
@@ -36,10 +39,12 @@ vi.mock("@/components/chat/VoiceMediaManager", () => ({
 
 import { CallVoiceManager } from "@/components/chat/CallVoiceManager";
 import { useCallStore } from "@/stores/useCallStore";
+import { getCallVideoJoin, requestCallVideoJoin } from "../call-video-join";
 
 beforeEach(() => {
   lifecycle.mounts = 0;
   lifecycle.unmounts = 0;
+  voice.toggleCamera = vi.fn().mockResolvedValue(true);
   vi.useFakeTimers({ toFake: ["Date"] });
 });
 
@@ -83,4 +88,31 @@ it("starts a fresh session when the user leaves the call and joins again", () =>
   act(() => useCallStore.getState().joinSFU());
 
   expect(lifecycle).toEqual({ mounts: 2, unmounts: 1 });
+});
+
+it("keeps the video intent until the camera toggle actually starts", async () => {
+  useCallStore.setState({
+    status: "active",
+    callId: "call-1",
+    voiceRoomId: "dm-call-room",
+    channelId: "channel-1",
+    startedAt: 1_000,
+    hasJoinedSFU: true,
+  });
+  const intent = requestCallVideoJoin("channel-1");
+  expect(intent).toBeDefined();
+  // The session ignores the first toggle: its first capture is still running.
+  const ignored = vi.fn().mockResolvedValue(false);
+  voice.toggleCamera = ignored;
+  const view = render(<CallVoiceManager />);
+  await act(async () => {});
+  expect(ignored).toHaveBeenCalledOnce();
+  expect(getCallVideoJoin()).toBe(intent);
+
+  const started = vi.fn().mockResolvedValue(true);
+  voice.toggleCamera = started;
+  view.rerender(<CallVoiceManager />);
+  await act(async () => {});
+  expect(started).toHaveBeenCalledOnce();
+  expect(getCallVideoJoin()).toBeUndefined();
 });
