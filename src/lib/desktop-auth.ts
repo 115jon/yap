@@ -133,6 +133,29 @@ export function useKovaAuthTokenSync(
 
 /** The key older builds write, and read, to announce a sign-out to other tabs. */
 const LEGACY_LOGOUT_BROADCAST_KEY = "yap:logout-broadcast";
+/**
+ * Ends this build's broadcasts, so it can tell them from an older build's.
+ * Older builds only need the value to be set and to change.
+ */
+const BROADCAST_TAG = ":auth-record";
+
+/**
+ * An older build's tab signed out of the session this record holds. It
+ * clears its own slot only, so without this a tab of this build would stay
+ * signed in, and a refusal before the cookie is ended would mint again.
+ */
+function followLegacySignOut(event: StorageEvent) {
+  if (
+    event.key !== LEGACY_LOGOUT_BROADCAST_KEY ||
+    event.storageArea !== localStorage ||
+    !event.newValue ||
+    event.newValue.endsWith(BROADCAST_TAG)
+  )
+    return;
+  const record = readAuthState();
+  if (record?.state === "signed-in")
+    void transition(record.rev, { state: "signed-out", cause: "signed-out" });
+}
 
 /**
  * Older builds read these slots. They adopt a new value as the session, and
@@ -150,8 +173,14 @@ function reconcileLegacyTokens() {
       (key) => localStorage.getItem(key) !== live,
     );
     if (!stale.length) return;
+    // A broadcast that can't be written leaves the slots in place: older tabs
+    // then keep a token the record no longer holds, which is safer than
+    // reading a silent removal as a dead token and minting.
     if (!live)
-      localStorage.setItem(LEGACY_LOGOUT_BROADCAST_KEY, String(Date.now()));
+      localStorage.setItem(
+        LEGACY_LOGOUT_BROADCAST_KEY,
+        `${Date.now()}${BROADCAST_TAG}`,
+      );
     for (const key of stale)
       if (live) localStorage.setItem(key, live);
       else localStorage.removeItem(key);
@@ -161,6 +190,7 @@ function reconcileLegacyTokens() {
 export function initializeDesktopAuth() {
   if (authStorageUnavailable()) return;
   const stop = subscribeAuthState(reconcileLegacyTokens);
+  window.addEventListener("storage", followLegacySignOut);
   const token = readAuthState() ? null : legacyToken();
   if (token)
     void transition(0, { state: "signed-in", token }).then(
@@ -169,5 +199,6 @@ export function initializeDesktopAuth() {
   else reconcileLegacyTokens();
   return () => {
     stop();
+    window.removeEventListener("storage", followLegacySignOut);
   };
 }

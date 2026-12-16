@@ -30,6 +30,7 @@ afterEach(() => {
 });
 
 const slot = `kova-auth:${publishableKey}:session-token`;
+const broadcastKey = "yap:logout-broadcast";
 
 /**
  * The third tab runs the build before the auth record: origin/main's own
@@ -79,7 +80,7 @@ async function withOldBuildTab() {
   }
   const mints = () =>
     requests.filter(({ path }) => path.endsWith("/session-token"));
-  return { harness, first, oldTab, settleOldTab, mints };
+  return { harness, first, old, oldTab, settleOldTab, mints };
 }
 
 it("leaves an old-build tab's session alone while the record keeps that token", async () => {
@@ -133,7 +134,10 @@ it("hands an old-build tab the account that switched in without a mint", async (
   expect(mints()).toEqual([]);
 });
 
-it("signs an old-build tab out, without a mint, while the cookie step never completes", async () => {
+// The old tab's sign-out intent keeps it from minting for 60 seconds (main's
+// LOGOUT_INTENT_MS). A wake after that may mint again from a cookie that is
+// still live: the older build's own behaviour, as it is on main.
+it("signs an old-build tab out, without a mint, while the SDK sign-out callback never completes", async () => {
   const { harness, first, oldTab, settleOldTab, mints } =
     await withOldBuildTab();
 
@@ -144,4 +148,51 @@ it("signs an old-build tab out, without a mint, while the cookie step never comp
   expect(oldTab()).toEqual({ state: "signed-out", token: null });
   expect(localStorage.getItem(slot)).toBeNull();
   expect(mints()).toEqual([]);
+  // The broadcast the old tab took is tagged as this build's own.
+  expect(localStorage.getItem(broadcastKey)).toMatch(/^\d+:auth-record$/);
+});
+
+it("signs this build's tab out, without a mint, when an old-build tab signs out", async () => {
+  const { harness, first, old, mints } = await withOldBuildTab();
+
+  // The first two steps of main's signOutToSignIn; its network steps after
+  // them have not finished, so the auth-domain cookie is still live.
+  harness.run("third", () => {
+    old.desktop.markAuthLogoutIntent();
+    old.desktop.clearDesktopAuthSession();
+  });
+  harness.deliverStorage("first");
+  await vi.waitFor(() =>
+    expect(readAuthRecord()).toMatchObject({
+      state: "signed-out",
+      cause: "signed-out",
+    }),
+  );
+
+  // A refusal now, before the cookie is ended, must not mint from it.
+  expect(
+    await harness.run("first", () =>
+      first.recovery.recoverAppSession(firstToken),
+    ),
+  ).toBeNull();
+  expect(mints()).toEqual([]);
+});
+
+it("ignores its own build's sign-out broadcast once a sign-in replaced it", async () => {
+  const { harness, first } = await withOldBuildTab();
+  const second = await loadAuthTab(harness, "second");
+  harness.deliverStorage("second");
+  harness.run("second", () => second.desktop.initializeDesktopAuth());
+
+  await harness.run("first", () => first.signOut());
+  await harness.run("first", () =>
+    first.desktop.acceptExplicitSignIn(secondToken, "user-second"),
+  );
+  harness.deliverStorage("second");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  expect(readAuthRecord()).toMatchObject({
+    state: "signed-in",
+    token: secondToken,
+  });
 });
