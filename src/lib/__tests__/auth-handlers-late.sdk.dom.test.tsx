@@ -37,6 +37,8 @@ vi.mock("@/lib/load-chunk", async (importOriginal) => {
   };
 });
 
+vi.mock("@/lib/sign-out-refused", () => ({ sayNotSignedOut: vi.fn() }));
+
 import { AppAuthProvider } from "@/lib/app-auth-provider";
 import {
   beginAuthCodeExchangeForTests,
@@ -45,7 +47,9 @@ import {
   resetAuthCodeExchangeForTests,
 } from "@/lib/auth-code-exchange";
 import { readAuthState, resetAuthStateForTests } from "@/lib/auth-state";
-import { useKovaAuth } from "@kova/react";
+import { acceptExplicitSignIn } from "@/lib/desktop-auth";
+import { sayNotSignedOut } from "@/lib/sign-out-refused";
+import { useAuth, useKovaAuth } from "@kova/react";
 
 /** Holds the exchange's answer back while set. */
 let answerGate: Promise<void> | null = null;
@@ -91,6 +95,7 @@ beforeEach(() => {
   chunks.gate = null;
   answerGate = null;
   fetchMock.mockClear();
+  vi.mocked(sayNotSignedOut).mockClear();
   vi.stubGlobal("fetch", fetchMock);
 });
 
@@ -196,4 +201,30 @@ it("fails a return whose handlers land after its budget, spends no code, and let
   expect(getAuthExchangeStatus()).toBe("failed");
   expect(readAuthState()?.state).not.toBe("signed-in");
   expect(await beginKovaAttempt("outbound", "st2")).toBeInstanceOf(AbortSignal);
+});
+
+function SignOutButton() {
+  const { signOut } = useAuth();
+  return (
+    <button type="button" onClick={() => void signOut(false)}>
+      Sign out
+    </button>
+  );
+}
+
+it("says a sign-out didn't happen when the handlers can't load", async () => {
+  expect(await acceptExplicitSignIn("tok_a", "user-1")).toBe(true);
+  chunks.fail = true;
+  render(
+    <AppAuthProvider>
+      <SignOutButton />
+    </AppAuthProvider>,
+  );
+
+  await act(async () =>
+    screen.getByRole("button", { name: "Sign out" }).click(),
+  );
+
+  await waitFor(() => expect(sayNotSignedOut).toHaveBeenCalledOnce());
+  expect(readAuthState()).toMatchObject({ state: "signed-in", token: "tok_a" });
 });

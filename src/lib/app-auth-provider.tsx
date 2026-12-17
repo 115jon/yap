@@ -8,6 +8,7 @@ import type {
 import { settleAuthCodeExchange } from "@/lib/auth-exchange-status";
 import { readAuthState } from "@/lib/auth-state";
 import { loadChunk } from "@/lib/load-chunk";
+import { sayNotSignedOut } from "@/lib/sign-out-refused";
 import {
   getDesktopAuthHandoffToken,
   initializeDesktopAuth,
@@ -28,12 +29,14 @@ function providerToken() {
 const loadHandlers = () => loadChunk(() => import("@/lib/auth-code-exchange"));
 
 // Handlers that can't load (offline, or a deploy removed them) refuse: no
-// write is made, and a return's exchange fails now rather than at its timeout.
+// write is made, a return's exchange fails now rather than at its timeout,
+// and a sign-out says it did not happen instead of looking stuck.
 const attemptStart: typeof beginKovaAttempt = (kind, state) =>
   loadHandlers().then(
     (handlers) => handlers.beginKovaAttempt(kind, state),
     () => {
       if (kind === "exchange") settleAuthCodeExchange();
+      if (kind === "signout") sayNotSignedOut();
       return false as const;
     },
   );
