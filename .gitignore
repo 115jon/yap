@@ -102,6 +102,8 @@ NUL
 /docs/*
 # docs/readme holds the images README.md shows.
 !/docs/readme/
+# The web sign-in rules the auth tests point at.
+!/docs/auth.md
 
 # MediaPipe local assets
 /public/mediapipe/
