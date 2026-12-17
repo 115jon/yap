@@ -13,6 +13,7 @@ import { subscribeAuthState } from "@/lib/auth-state";
 import { useAppSessionState } from "@/lib/app-session-recovery";
 import {
   buildAuthRouteUrl,
+  givenSearchParams,
   redirectOrigins,
   sanitizeRedirectUrl,
 } from "@/lib/auth-route-urls";
@@ -26,19 +27,25 @@ type SignInSearch = {
   ralph_auth_code?: string;
   error?: string;
   kova_auth_error?: string;
-  auth_failed?: boolean;
+  /** Set only when the URL says so: absent otherwise, never `false`. */
+  auth_failed?: true;
 };
 
 export const Route = createFileRoute("/sign-in")({
+  // Only what the URL holds: a key added here goes into the URL, and the
+  // server redirects a bare /sign-in to that form.
   validateSearch: (search: Record<string, unknown>): SignInSearch => {
-    return {
-      redirect_url: search.redirect_url as string | undefined,
-      kova_auth_code: search.kova_auth_code as string | undefined,
-      ralph_auth_code: search.ralph_auth_code as string | undefined,
-      error: search.error as string | undefined,
-      kova_auth_error: search.kova_auth_error as string | undefined,
-      auth_failed: search.auth_failed === true || search.auth_failed === "true",
-    };
+    const given = givenSearchParams<SignInSearch>(search, [
+      "redirect_url",
+      "kova_auth_code",
+      "ralph_auth_code",
+      "error",
+      "kova_auth_error",
+    ]);
+    if (search.auth_failed === true || search.auth_failed === "true") {
+      given.auth_failed = true;
+    }
+    return given;
   },
   // The card's chunk loads beside the page's own.
   loader: () => preloadCard(loadSignInCard),

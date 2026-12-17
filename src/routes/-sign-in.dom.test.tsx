@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(async (_options: unknown) => undefined),
-  search: {} as Record<string, string | undefined>,
+  search: {} as Record<string, unknown>,
   signInProps: null as Record<string, unknown> | null,
 }));
 
@@ -145,6 +145,47 @@ describe("/sign-in reached from /activate", () => {
     render(<SignInPage />);
     expect(screen.queryByText("A device is waiting to sign in")).toBeNull();
     expect(await screen.findByTestId("sign-in-form")).toBeInTheDocument();
+  });
+});
+
+describe("/sign-in search params", () => {
+  it("adds nothing to a bare /sign-in (the server would redirect to it)", () => {
+    expect(routeOptions.validateSearch({})).toEqual({});
+  });
+
+  it("keeps every auth param as the URL gave it", () => {
+    const given = {
+      redirect_url: "/room/standup",
+      kova_auth_code: "abc123",
+      ralph_auth_code: 123456,
+      error: "oauth",
+      kova_auth_error: "access_denied",
+      auth_failed: true,
+    };
+    expect(routeOptions.validateSearch(given)).toEqual(given);
+    expect(routeOptions.validateSearch({ auth_failed: "true" })).toEqual({
+      auth_failed: true,
+    });
+    expect(routeOptions.validateSearch({ auth_failed: "false" })).toEqual({});
+  });
+
+  it("says a sign-in failed when the URL does", async () => {
+    mocks.search = { auth_failed: true };
+    render(<SignInPage />);
+    expect(
+      await screen.findByText(
+        "Sign-in failed. Start a new sign-in to continue.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("says nothing failed on a bare /sign-in", async () => {
+    mocks.search = {};
+    render(<SignInPage />);
+    await screen.findByTestId("sign-in-form");
+    expect(
+      screen.queryByText("Sign-in failed. Start a new sign-in to continue."),
+    ).toBeNull();
   });
 });
 
