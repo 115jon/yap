@@ -1,4 +1,5 @@
 import { readdirSync, readFileSync } from "node:fs";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 // What the /chat boot loads of the auth code: a static import pulls a module
@@ -61,28 +62,43 @@ const CARD_ENTRY = /^@kova\/react\/(?:sign-in|sign-up|user-security)$/;
  * The imports and re-exports in `text` that would put an SDK card in the
  * chunk that holds them: a card (or the whole namespace) taken from the SDK
  * root, or any value import of a card's own entry. Type-only imports load
- * nothing and are allowed.
+ * nothing and are allowed. Read by TypeScript's own parser, so comments,
+ * strings and layout can't hide a statement or fake one.
  */
 function cardImportViolations(text: string): string[] {
-  const statements = text.matchAll(
-    /^(import|export)\s+(?:([^;"']*?)\s*from\s+)?["']([^"']+)["']/gm,
+  if (!text.includes("@kova/react")) return [];
+  const file = ts.createSourceFile(
+    "source.tsx",
+    text,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TSX,
   );
-  return [...statements].flatMap(([statement, , clause = "", module]) => {
-    if (/^type\s/.test(clause)) return [];
-    if (CARD_ENTRY.test(module!)) return [statement];
-    if (module !== "@kova/react") return [];
-    if (/(?:^|,)\s*\*/.test(clause)) return [statement];
-    const names = /\{([^}]*)\}/.exec(clause)?.[1] ?? "";
-    const takesCard = names
-      .split(",")
-      .map((name) =>
-        name
-          .trim()
-          .split(/\s+as\s+/)[0]!
-          .trim(),
-      )
-      .some((name) => CARDS.test(name));
-    return takesCard ? [statement] : [];
+  /** A specifier that takes a card's value (`SignIn`, `SignIn as Card`). */
+  const takesCard = (specifier: ts.ImportSpecifier | ts.ExportSpecifier) =>
+    !specifier.isTypeOnly &&
+    CARDS.test((specifier.propertyName ?? specifier.name).text);
+  return file.statements.flatMap((node) => {
+    if (!ts.isImportDeclaration(node) && !ts.isExportDeclaration(node))
+      return [];
+    const from = node.moduleSpecifier;
+    if (!from || !ts.isStringLiteral(from)) return [];
+    const statement = node.getText(file);
+    if (ts.isImportDeclaration(node)) {
+      const clause = node.importClause;
+      if (clause?.isTypeOnly) return [];
+      if (CARD_ENTRY.test(from.text)) return [statement];
+      if (from.text !== "@kova/react") return [];
+      const bindings = clause?.namedBindings;
+      if (bindings && ts.isNamespaceImport(bindings)) return [statement];
+      return bindings?.elements.some(takesCard) ? [statement] : [];
+    }
+    if (node.isTypeOnly) return [];
+    if (CARD_ENTRY.test(from.text)) return [statement];
+    if (from.text !== "@kova/react") return [];
+    const clause = node.exportClause;
+    if (!clause || ts.isNamespaceExport(clause)) return [statement];
+    return clause.elements.some(takesCard) ? [statement] : [];
   });
 }
 
@@ -126,6 +142,11 @@ describe("the SDK's cards", () => {
     'import "@kova/react/user-security";',
     "export { SignUp } from '@kova/react/sign-up';",
     'export * from "@kova/react/user-security";',
+    'import {\n  useAuth, // the hook; SignIn comes "later";\n  SignIn,\n} from "@kova/react";',
+    'import {\n  /* the card */ SignUp,\n} from "@kova/react";',
+    '  import { UserSecurity } from "@kova/react";',
+    '\timport * as Kova from "@kova/react";',
+    '/* a note */ import { SignIn } from "@kova/react";',
   ])("catches %j", (statement) => {
     expect(cardImportViolations(`// a module\n${statement}\n`)).toHaveLength(1);
   });
@@ -139,6 +160,9 @@ describe("the SDK's cards", () => {
     'export type { SignUp } from "@kova/react/sign-up";',
     'const load = () => import("@kova/react/sign-in");',
     ' * `import { SignIn } from "@kova/react"` in a comment',
+    '/*\nimport { SignIn } from "@kova/react";\n*/',
+    '// import { SignIn } from "@kova/react";',
+    "const note = \"import { SignIn } from '@kova/react'\";",
   ])("allows %j", (statement) => {
     expect(cardImportViolations(`// a module\n${statement}\n`)).toEqual([]);
   });
