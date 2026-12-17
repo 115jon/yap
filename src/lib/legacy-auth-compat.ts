@@ -145,8 +145,9 @@ export function startLegacyCompat(heard: StorageEvent[] = []): () => void {
   window.addEventListener("storage", followLegacySignOut);
   const record = readAuthState();
   const token = record ? null : legacyToken();
+  const storedSignOut = signedOutByOlderBuild(record);
   // The sign-out's write reconciles the slots as it lands.
-  if (signedOutByOlderBuild(record)) void followOlderBuildSignOut(record);
+  if (storedSignOut) void followOlderBuildSignOut(record);
   else if (token)
     void transition(
       0,
@@ -154,7 +155,10 @@ export function startLegacyCompat(heard: StorageEvent[] = []): () => void {
       { legacyAdoption: true },
     ).then(reconcileLegacyTokens);
   else reconcileLegacyTokens();
-  for (const event of heard) followLegacySignOut(event);
+  // The stored broadcast is the latest sign-out: following it answers the
+  // ones heard before. Otherwise the latest heard one is enough.
+  const latest = heard.at(-1);
+  if (!storedSignOut && latest) followLegacySignOut(latest);
   return () => {
     stop();
     window.removeEventListener("storage", followLegacySignOut);

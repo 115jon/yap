@@ -214,7 +214,10 @@ function retryCompatLater() {
 
 /** Starts waiting for the compat module, each with the sign-outs heard meanwhile. */
 const waiting = new Set<(legacy: Compat, heard: StorageEvent[]) => void>();
-/** Older builds' sign-outs heard before the compat module started. */
+/**
+ * The latest older-build sign-out heard before the compat module started:
+ * one answers every one before it, so no more are kept.
+ */
 const heard: StorageEvent[] = [];
 let running = 0;
 
@@ -242,7 +245,7 @@ function hearOlderBuild(event: StorageEvent) {
     !event.newValue.endsWith(BROADCAST_TAG);
   if (!signOut && !LEGACY_SLOT.test(event.key)) return;
   if (running && !waiting.size) return;
-  if (signOut) heard.push(event);
+  if (signOut) heard.splice(0, heard.length, event);
   if (waiting.size) startWaiting();
   else void loadCompat().catch(() => {});
 }
