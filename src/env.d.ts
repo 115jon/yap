@@ -65,7 +65,7 @@ declare global {
      * generic media proxy is off (server/media-proxy/signing.ts).
      */
     MEDIA_PROXY_SECRET?: string;
-    /** Egress proxy base URL; defaults to https://egress.115jon.com. */
+    /** Egress proxy base URL. Required for the proxy: unset, the proxy is off. */
     EGRESS_PROXY_URL?: string;
     /** Admin user ids ("id1, id2"): manual badges (POST /api/admin/badges). */
     COLLECTIBLES_ADMIN_USER_IDS?: string;

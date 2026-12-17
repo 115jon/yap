@@ -7,13 +7,13 @@ import { env } from "cloudflare:workers";
 import { vi } from "vitest";
 
 export const EGRESS_TEST_SECRET = "egress-test-secret-not-real";
-export const EGRESS_TEST_URL = "https://egress.115jon.com";
+export const EGRESS_TEST_URL = "https://egress.example.test";
 
 const workerEnv = env as unknown as Record<string, unknown>;
 
 export function enableEgress(secret = EGRESS_TEST_SECRET): void {
   workerEnv.EGRESS_PROXY_SECRET = secret;
-  delete workerEnv.EGRESS_PROXY_URL;
+  workerEnv.EGRESS_PROXY_URL = EGRESS_TEST_URL;
 }
 
 export function disableEgress(): void {

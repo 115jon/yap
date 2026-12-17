@@ -1,3 +1,4 @@
+import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fetchTikTokProxyLookup } from "../share-preview-proxy";
 import { resetUpstreamState, upstreamGuard } from "../upstream-guard";
@@ -12,6 +13,7 @@ import {
   jsonResponse,
 } from "../vendor-payloads/__tests__/fixtures/tiktok";
 import {
+  EGRESS_TEST_SECRET,
   disableEgress,
   enableEgress,
   proxyError,
@@ -70,6 +72,27 @@ describe("tikwm", () => {
 
   it("goes direct only when the proxy is disabled (local dev, Previews)", async () => {
     disableEgress();
+    const net = stubTikTokNetwork({
+      direct: {
+        player: () => jsonResponse(TIKTOK_FIXTURES.playerNilCoreData),
+        page: () => htmlResponse(TIKTOK_FIXTURES.pageContentClassified),
+        tikwm: () => jsonResponse(TIKTOK_FIXTURES.tikwmContentClassified),
+      },
+    });
+
+    const lookup = await fetchTikTokProxyLookup(CLASSIFIED_URL);
+
+    expect(net.count("egress")).toBe(0);
+    expect(net.proxyRequests).toHaveLength(0);
+    expect(net.count("direct", "tikwm.com/api/")).toBe(1);
+    expect(lookup.metadata?.videoUrl).toBeTruthy();
+  });
+
+  it("goes direct only when the secret is set but the URL is not", async () => {
+    disableEgress();
+    (env as unknown as Record<string, unknown>).EGRESS_PROXY_SECRET =
+      EGRESS_TEST_SECRET;
+    vi.spyOn(console, "warn").mockImplementation(() => {});
     const net = stubTikTokNetwork({
       direct: {
         player: () => jsonResponse(TIKTOK_FIXTURES.playerNilCoreData),
