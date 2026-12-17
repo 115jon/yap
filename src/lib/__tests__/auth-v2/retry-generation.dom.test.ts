@@ -10,7 +10,9 @@
 
 import { beforeEach, expect, it, vi } from "vitest";
 
-const recovery = vi.hoisted(() => ({ answer: async () => null as unknown }));
+const recovery = vi.hoisted(() => ({
+  answer: async (): Promise<string | null> => null,
+}));
 
 vi.mock("@/lib/kova-auth-config", () => ({
   KOVA_AUTH_PUBLISHABLE_KEY: "pk_live_retry_generation",
