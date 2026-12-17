@@ -1,18 +1,11 @@
-import {
-  accountIsCurrent,
-  accountSignal,
-  readAuthState,
-} from "@/lib/auth-state";
-import { withAuthDeadline } from "@/lib/auth-deadline";
-import { UnverifiedSessionError } from "@/lib/auth-verdict";
+import { assertAccount, sendAsAccount } from "@/lib/account-request";
+import { accountIsCurrent, accountSignal } from "@/lib/auth-state";
 // The call sockets' admission: one POST /api/voice/admission per join proves
 // the user once and returns the room ticket, the voice ticket and the
 // participant's voice token and TURN (realtime/ADMISSION.md). RoomGateway
 // and VoiceGateway each take their half of that one response; a reconnect
 // asks for only the socket that needs a new ticket.
 
-import { recoverAppSession } from "@/lib/app-session-recovery";
-import { getStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
 import { getApiBaseUrl } from "@/lib/platform";
 import type { IceServer } from "@/lib/types";
 import { buildSocketTicketProtocols } from "@/lib/voice/socket-ticket";
@@ -92,44 +85,15 @@ export async function requestVoiceAdmission(
     ...(options.participantId ? { participantId: options.participantId } : {}),
     ...(moveGrant ? { moveGrant } : {}),
   };
-  const owner = accountSignal();
-  const current = readAuthState();
-  if (current?.state === "signing-out" || current?.state === "signed-out") {
-    throw new SocketTicketError(401);
-  }
-  if (!accountIsCurrent(owner)) throw new UnverifiedSessionError();
-  const token = getStoredKovaAuthSessionToken();
-  let response = await withAuthDeadline(
+  const { response, owner } = await sendAsAccount(
+    (token, deadline) => postAdmission(body, token, deadline),
+    () => new SocketTicketError(401),
+    signal,
     8_000,
-    (deadline) => postAdmission(body, token, deadline),
-    signal ? AbortSignal.any([owner, signal]) : owner,
   );
-  if (!accountIsCurrent(owner)) throw new UnverifiedSessionError();
-  let resultOwner = owner;
-  if (response.status === 401) {
-    const freshToken = await recoverAppSession(token);
-    const accepted = readAuthState();
-    if (
-      freshToken &&
-      current?.userId &&
-      accepted?.userId === current.userId &&
-      accepted.token === freshToken
-    ) {
-      resultOwner = accountSignal();
-      response = await withAuthDeadline(
-        8_000,
-        (deadline) => postAdmission(body, freshToken, deadline),
-        signal ? AbortSignal.any([resultOwner, signal]) : resultOwner,
-      );
-    } else if (accepted?.state !== "signed-out") {
-      throw new UnverifiedSessionError();
-    }
-  }
-  if (response.status === 401 && readAuthState()?.state !== "signed-out")
-    throw new UnverifiedSessionError();
   if (!response.ok) throw new SocketTicketError(response.status);
   const admission = parseAdmission(await response.json(), options);
-  if (!accountIsCurrent(resultOwner)) throw new UnverifiedSessionError();
+  assertAccount(owner);
   return admission;
 }
 

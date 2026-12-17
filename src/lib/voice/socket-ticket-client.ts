@@ -1,11 +1,4 @@
-import {
-  accountIsCurrent,
-  accountSignal,
-  readAuthState,
-} from "@/lib/auth-state";
-import { UnverifiedSessionError } from "@/lib/auth-verdict";
-import { recoverAppSession } from "@/lib/app-session-recovery";
-import { getStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
+import { assertAccount, sendAsAccount } from "@/lib/account-request";
 import { getApiBaseUrl } from "@/lib/platform";
 import { buildSocketTicketProtocols } from "@/lib/voice/socket-ticket";
 
@@ -49,37 +42,11 @@ async function requestSocketTicket(
   request: SocketTicketRequest,
   signal?: AbortSignal,
 ): Promise<string> {
-  let owner = accountSignal();
-  const token = getStoredKovaAuthSessionToken();
-  const userId = readAuthState()?.userId;
-  const state = readAuthState()?.state;
-  if (state === "signing-out" || state === "signed-out")
-    throw new SocketTicketError(401);
-  if (!accountIsCurrent(owner)) throw new UnverifiedSessionError();
-  let response = await postSocketTicket(request, token, signal);
-
-  if (!accountIsCurrent(owner)) throw new UnverifiedSessionError();
-  if (response.status === 401) {
-    const freshToken = await recoverAppSession(token);
-    const current = readAuthState();
-    if (
-      freshToken &&
-      freshToken !== token &&
-      userId &&
-      current?.userId === userId &&
-      current.token === freshToken
-    ) {
-      owner = accountSignal();
-      response = await postSocketTicket(request, freshToken, signal);
-    } else if (current?.state !== "signed-out") {
-      throw new UnverifiedSessionError();
-    }
-  }
-
-  if (response.status === 401 && readAuthState()?.state !== "signed-out")
-    throw new UnverifiedSessionError();
-  if (!accountIsCurrent(owner) && readAuthState()?.state !== "signed-out")
-    throw new UnverifiedSessionError();
+  const { response, owner } = await sendAsAccount(
+    (token, sent) => postSocketTicket(request, token, sent),
+    () => new SocketTicketError(401),
+    signal,
+  );
   if (!response.ok) {
     throw new SocketTicketError(response.status);
   }
@@ -88,7 +55,7 @@ async function requestSocketTicket(
   if (typeof data.ticket !== "string" || data.ticket.length === 0) {
     throw new Error("Socket ticket response was invalid");
   }
-  if (!accountIsCurrent(owner)) throw new UnverifiedSessionError();
+  assertAccount(owner);
   return data.ticket;
 }
 
