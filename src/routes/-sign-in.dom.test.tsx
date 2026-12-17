@@ -17,7 +17,7 @@ vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => mocks.navigate,
 }));
 
-vi.mock("@kova/react", () => ({
+vi.mock("@kova/react/sign-in", () => ({
   SignIn: (props: Record<string, unknown>) => {
     mocks.signInProps = props;
     return <div data-testid="sign-in-form" />;
@@ -69,6 +69,7 @@ const SignInPage = routeOptions.component;
 
 beforeEach(() => {
   mocks.navigate.mockClear();
+  mocks.signInProps = null;
   localStorage.clear();
   resetAuthStateForTests();
 });
@@ -139,11 +140,11 @@ describe("/sign-in reached from /activate", () => {
     expect(screen.getByText("ABCD-EFGH")).toBeInTheDocument();
   });
 
-  it("stays generic for other return targets", () => {
+  it("stays generic for other return targets", async () => {
     mocks.search = { redirect_url: "/chat" };
     render(<SignInPage />);
     expect(screen.queryByText("A device is waiting to sign in")).toBeNull();
-    expect(screen.getByTestId("sign-in-form")).toBeInTheDocument();
+    expect(await screen.findByTestId("sign-in-form")).toBeInTheDocument();
   });
 });
 
@@ -154,9 +155,10 @@ describe("/sign-in reached from a guest room", () => {
     ).toMatchObject({ redirect_url: "/room/standup" });
   });
 
-  it("carries the room through the OAuth round trip", () => {
+  it("carries the room through the OAuth round trip", async () => {
     mocks.search = { redirect_url: "/room/standup" };
     render(<SignInPage />);
+    await screen.findByTestId("sign-in-form");
     // Kova sends the user back to this URL after Google; /sign-in then reads
     // redirect_url again and finishes the redirect above.
     expect(mocks.signInProps?.afterSignInUrl).toBe(

@@ -1,12 +1,16 @@
 import { AUTH_CARD_APPEARANCE } from "@/components/auth/auth-card-appearance";
 import { AuthSplitLayout } from "@/components/auth/AuthSplitLayout";
 import {
+  loadSignUpCard,
+  preloadCard,
+} from "@/components/auth/kova-card-loaders";
+import { SignUpCard } from "@/components/auth/kova-cards";
+import {
   buildAuthRouteUrl,
   buildPostAuthSignInUrl,
   redirectOrigins,
   sanitizeRedirectUrl,
 } from "@/lib/auth-route-urls";
-import { SignUp } from "@kova/react";
 import { createFileRoute } from "@tanstack/react-router";
 
 type SignUpSearch = {
@@ -19,6 +23,8 @@ export const Route = createFileRoute("/sign-up")({
       redirect_url: search.redirect_url as string | undefined,
     };
   },
+  // The card's chunk loads beside the page's own.
+  loader: () => preloadCard(loadSignUpCard),
   component: WebSignUpPage,
   head: () => ({
     meta: [
@@ -43,7 +49,7 @@ function WebSignUpPage() {
 
   return (
     <AuthSplitLayout>
-      <SignUp
+      <SignUpCard
         afterSignUpUrl={afterSignUpUrl}
         signInUrl={signInUrl}
         appearance={AUTH_CARD_APPEARANCE}

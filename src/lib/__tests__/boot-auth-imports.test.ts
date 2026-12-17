@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 // What the /chat boot loads of the auth code: a static import pulls a module
@@ -51,5 +51,48 @@ describe("auth code on the /chat boot path", () => {
       'import("@/lib/legacy-auth-compat")',
     );
     expect(source("lib/legacy-auth-compat.ts")).toMatch(/REMOVE 14 days after/);
+  });
+});
+
+describe("the SDK's cards", () => {
+  /** App source files, tests aside. */
+  function appSources(): string[] {
+    return readdirSync(new URL("../../", import.meta.url), {
+      recursive: true,
+      encoding: "utf8",
+    })
+      .map((file) => file.replaceAll("\\", "/"))
+      .filter(
+        (file) =>
+          /\.(?:ts|tsx)$/.test(file) &&
+          !/(?:^|\/)__tests__\//.test(file) &&
+          !/\.test\.tsx?$/.test(file),
+      );
+  }
+
+  it("never come from the SDK root, which would put them in the boot chunk", () => {
+    const rootImports = appSources().filter((file) =>
+      [
+        ...source(file).matchAll(
+          /^(?:import|export)\s+\{([^}]*)\}\s*from\s+"@kova\/react";/gm,
+        ),
+      ].some((match) =>
+        match[1]!
+          .split(",")
+          .some((name) =>
+            /^(?:SignIn|SignUp|UserSecurity)(?:\s|$)/.test(name.trim()),
+          ),
+      ),
+    );
+    expect(rootImports).toEqual([]);
+  });
+
+  it("load from their own SDK entries", () => {
+    const cards = source("components/auth/kova-card-loaders.ts");
+    expect(staticImports("components/auth/kova-card-loaders.ts")).not.toContain(
+      "@kova/react/sign-in",
+    );
+    expect(cards).toContain('import("@kova/react/sign-in")');
+    expect(cards).toContain('import("@kova/react/sign-up")');
   });
 });

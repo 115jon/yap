@@ -2,6 +2,11 @@ import { AUTH_CARD_APPEARANCE } from "@/components/auth/auth-card-appearance";
 import { AuthSplitLayout } from "@/components/auth/AuthSplitLayout";
 import { ErrorNotice } from "@/components/auth/PublicFrame";
 import { DeviceWaitingNotice } from "@/components/auth/DeviceWaitingNotice";
+import {
+  loadSignInCard,
+  preloadCard,
+} from "@/components/auth/kova-card-loaders";
+import { SignInCard } from "@/components/auth/kova-cards";
 import { SplashScreen } from "@/components/SplashScreen";
 import { getStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
 import { subscribeAuthState } from "@/lib/auth-state";
@@ -13,7 +18,6 @@ import {
 } from "@/lib/auth-route-urls";
 import { useAuthExchangeStatus } from "@/lib/auth-exchange-status";
 import { deviceCodeFromReturnPath } from "@/lib/device-code-format";
-import { SignIn } from "@kova/react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useSyncExternalStore } from "react";
 type SignInSearch = {
@@ -36,6 +40,8 @@ export const Route = createFileRoute("/sign-in")({
       auth_failed: search.auth_failed === true || search.auth_failed === "true",
     };
   },
+  // The card's chunk loads beside the page's own.
+  loader: () => preloadCard(loadSignInCard),
   component: WebSignInPage,
   head: () => ({
     meta: [
@@ -108,7 +114,7 @@ function WebSignInPage() {
             ? "Sign-in failed. Start a new sign-in to continue."
             : null}
       </ErrorNotice>
-      <SignIn
+      <SignInCard
         afterSignInUrl={oauthCallbackUrl}
         signUpUrl={signUpUrl}
         appearance={AUTH_CARD_APPEARANCE}

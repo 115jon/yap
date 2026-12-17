@@ -33,7 +33,7 @@ import {
 } from "@/lib/desktop-auth";
 import { setNativeAppLauncherForTests } from "@/lib/native-app-link";
 import { useFixtureSetup } from "@/components/dev/sp-fixtures/api-stub";
-import { SignIn } from "@kova/react";
+import { SignInCard } from "@/components/auth/kova-cards";
 import { useEffect, useState, type ReactNode } from "react";
 
 // ── shared helpers ───────────────────────────────────────────────────────────
@@ -222,7 +222,7 @@ function ActivateFixture({ surface }: { surface: string }) {
 function SignInDeviceFixture() {
   return (
     <AuthSplitLayout subtitle={<DeviceWaitingNotice code="KDRW-7QXN" />}>
-      <SignIn signUpUrl="/sign-up" appearance={AUTH_CARD_APPEARANCE} />
+      <SignInCard signUpUrl="/sign-up" appearance={AUTH_CARD_APPEARANCE} />
     </AuthSplitLayout>
   );
 }

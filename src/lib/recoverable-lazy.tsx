@@ -71,14 +71,26 @@ function failed<T>(): { default: T } {
   return { default: ReloadToFinish as unknown as T };
 }
 
+/**
+ * `loaded`: the surface if a preload already brought it in. It then renders
+ * at once instead of suspending for a tick, which would show the fallback.
+ */
 export function lazy<T extends ComponentType<any>>(
   load: () => Promise<{ default: T }>,
+  loaded?: () => T | undefined,
 ) {
-  return reactLazy(() =>
-    load().then(
+  return reactLazy(() => {
+    const ready = loaded?.();
+    // React reads a thenable that answers at once as already resolved.
+    if (ready)
+      return {
+        then: (resolve: (module: { default: T }) => void) =>
+          resolve({ default: ready }),
+      } as unknown as Promise<{ default: T }>;
+    return load().then(
       // Vite resolves to nothing when its report of the failure was cancelled.
       (module) => (module?.default ? module : failed<T>()),
       () => failed<T>(),
-    ),
-  );
+    );
+  });
 }
