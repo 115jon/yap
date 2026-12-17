@@ -10,13 +10,14 @@ import {
 import { loadChunk } from "@/lib/load-chunk";
 import { clearLastJoinedVoiceChannels } from "@/lib/voice/voice-standby-targets";
 
+const LEGACY_SLOT = /^(?:kova-auth|ralph-auth):[^:]+:session-token$/;
+
 /** Bearer slots from before the auth record. */
 export function legacyKeys(): string[] {
   const keys = [];
   for (let index = 0; index < localStorage.length; index++) {
     const key = localStorage.key(index);
-    if (key && /^(?:kova-auth|ralph-auth):[^:]+:session-token$/.test(key))
-      keys.push(key);
+    if (key && LEGACY_SLOT.test(key)) keys.push(key);
   }
   return keys;
 }
@@ -171,7 +172,8 @@ function holdsOlderBuildState(): boolean {
   }
 }
 
-let compat: Promise<typeof import("@/lib/legacy-auth-compat")> | undefined;
+type Compat = typeof import("@/lib/legacy-auth-compat");
+let compat: Promise<Compat> | undefined;
 function loadCompat() {
   compat ??= loadChunk(() => import("@/lib/legacy-auth-compat")).catch(
     (error: unknown) => {
@@ -182,30 +184,67 @@ function loadCompat() {
   return compat;
 }
 
-// Older-build state to answer: the code that answers it starts loading with
-// the app, not after its first paint.
-if (
-  typeof window !== "undefined" &&
-  !authStorageUnavailable() &&
-  holdsOlderBuildState()
-)
-  void loadCompat().catch(() => {});
+/** Starts waiting for the compat module, each with the sign-outs heard meanwhile. */
+const waiting = new Set<(legacy: Compat, heard: StorageEvent[]) => void>();
+/** Older builds' sign-outs heard before the compat module started. */
+const heard: StorageEvent[] = [];
+let running = 0;
+
+function startWaiting() {
+  void loadCompat().then(
+    (legacy) => {
+      const events = heard.splice(0);
+      for (const start of [...waiting]) start(legacy, events);
+    },
+    () => {},
+  );
+}
+
+/**
+ * An older build's tab can open after this one started without the compat
+ * module, or after the module failed to load. Its sign-out or slot write
+ * loads the module, and a sign-out heard meanwhile is answered as it starts.
+ * Once started, the module listens itself.
+ */
+function hearOlderBuild(event: StorageEvent) {
+  if (!event.key || event.storageArea !== localStorage) return;
+  const signOut =
+    event.key === LEGACY_LOGOUT_BROADCAST_KEY &&
+    !!event.newValue &&
+    !event.newValue.endsWith(BROADCAST_TAG);
+  if (!signOut && !LEGACY_SLOT.test(event.key)) return;
+  if (running && !waiting.size) return;
+  if (signOut) heard.push(event);
+  if (waiting.size) startWaiting();
+  else void loadCompat().catch(() => {});
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", hearOlderBuild);
+  // Older-build state to answer: the code that answers it starts loading
+  // with the app, not after its first paint.
+  if (!authStorageUnavailable() && holdsOlderBuildState())
+    void loadCompat().catch(() => {});
+}
 
 export function initializeDesktopAuth() {
   if (authStorageUnavailable()) return;
   const stopForgetting = forgetOnSignOut();
   let stopCompat: (() => void) | undefined;
-  let stopped = false;
-  // A compat module that can't load leaves older builds' tabs as they are.
-  void loadCompat().then(
-    (legacy) => {
-      if (!stopped) stopCompat = legacy.startLegacyCompat();
-    },
-    () => {},
-  );
+  const start = (legacy: Compat, events: StorageEvent[]) => {
+    waiting.delete(start);
+    running++;
+    stopCompat = legacy.startLegacyCompat(events);
+  };
+  waiting.add(start);
+  // A compat module that can't load leaves older builds' tabs as they are,
+  // until one of them writes again.
+  startWaiting();
   return () => {
-    stopped = true;
+    waiting.delete(start);
     stopForgetting();
-    stopCompat?.();
+    if (!stopCompat) return;
+    running--;
+    stopCompat();
   };
 }

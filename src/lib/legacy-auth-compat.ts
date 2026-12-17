@@ -9,8 +9,9 @@
  *
  * Loaded off the boot path (desktop-auth.ts): at once when this browser holds
  * an older build's slot or unanswered sign-out, after the first paint
- * otherwise. Whatever an older tab did before it loads is still in storage,
- * and is answered as it starts.
+ * otherwise, or when an older tab writes. Whatever an older tab did before
+ * it loads is still in storage, and its sign-outs were heard: both are
+ * answered as it starts.
  */
 import {
   authStorageUnavailable,
@@ -135,8 +136,11 @@ function reconcileLegacyTokens() {
   } catch {}
 }
 
-/** Keeps older builds' tabs in step with the record, until the returned stop. */
-export function startLegacyCompat(): () => void {
+/**
+ * Keeps older builds' tabs in step with the record, until the returned stop.
+ * `heard`: older builds' sign-outs that arrived before this module started.
+ */
+export function startLegacyCompat(heard: StorageEvent[] = []): () => void {
   const stop = subscribeAuthState(reconcileLegacyTokens);
   window.addEventListener("storage", followLegacySignOut);
   const record = readAuthState();
@@ -150,6 +154,7 @@ export function startLegacyCompat(): () => void {
       { legacyAdoption: true },
     ).then(reconcileLegacyTokens);
   else reconcileLegacyTokens();
+  for (const event of heard) followLegacySignOut(event);
   return () => {
     stop();
     window.removeEventListener("storage", followLegacySignOut);
