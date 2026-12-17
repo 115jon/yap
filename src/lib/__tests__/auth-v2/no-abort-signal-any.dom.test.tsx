@@ -4,7 +4,7 @@
  * Browsers before Safari 17.4, Chrome 116 and Firefox 124 have no
  * `AbortSignal.any`. Every request that ties a cancellation to the account
  * (lib/any-signal) must still go out there, and a cancellation must still
- * stop it.
+ * stop it. See docs/auth.md I4.
  */
 
 import { act, renderHook } from "@testing-library/react";

@@ -101,7 +101,7 @@ describe("ensureMediaPass", () => {
     expect(storedExpiry()).toBeNull();
   });
 
-  it("keeps the pass through a renewed expiry, and asks again for a new sign-in", async () => {
+  it("keeps the pass through a renewed expiry, and asks again for a new sign-in (see docs/auth.md I2)", async () => {
     await acceptExplicitSignIn("session-token", "user-1");
     const fetchMock = stubPassEndpoint({ expiresIn: 3600 });
     await ensureMediaPass(true);

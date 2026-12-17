@@ -135,7 +135,7 @@ async function readFromFreshTab(harness: ReturnType<typeof installTwoTabs>) {
 }
 
 describe("durable authentication", () => {
-  it("B1 serializes competing sign-in and sign-out and preserves the winning credential", async () => {
+  it("serializes competing sign-in and sign-out and preserves the winning credential (see docs/auth.md I8)", async () => {
     const { harness, first, second } = await signedInTabs();
     const original = readAuthRecord();
     const release = harness.holdLock(authKey);
@@ -159,7 +159,7 @@ describe("durable authentication", () => {
     expect(fresh.record!.nonce).not.toBe(original!.nonce);
   });
 
-  it("B1 does not clear a newer sign-in when an older sign-out finishes", async () => {
+  it("does not clear a newer sign-in when an older sign-out finishes (see docs/auth.md I8)", async () => {
     const { harness, first, second } = await signedInTabs();
     const started = deferred<void>();
     const response = deferred<Response>();
@@ -197,7 +197,7 @@ describe("durable authentication", () => {
     });
   });
 
-  it("B1 rejects a sign-in whose snapshot loses the read-back race without Web Locks", async () => {
+  it("rejects a sign-in whose snapshot loses the read-back race without Web Locks (see docs/auth.md I8)", async () => {
     const { harness, first, second } = await signedInTabs({ locks: false });
     let winner: Promise<boolean> | undefined;
     harness.pauseAt(
@@ -227,7 +227,7 @@ describe("durable authentication", () => {
     });
   });
 
-  it("B2 fails closed when the durable sign-out write fails and storage remains readable", async () => {
+  it("fails closed when the durable sign-out write fails and storage remains readable (see docs/auth.md I1)", async () => {
     const { harness, first } = await signedInTabs();
     harness.failNext({
       tab: "first",
@@ -247,7 +247,7 @@ describe("durable authentication", () => {
     ).toBe("storage-unavailable");
   });
 
-  it("B2 fails closed when credential persistence fails during account replacement", async () => {
+  it("fails closed when credential persistence fails during account replacement (see docs/auth.md I1)", async () => {
     const { harness, first } = await signedInTabs();
     harness.failNext({
       tab: "first",
@@ -267,7 +267,7 @@ describe("durable authentication", () => {
     ).toBe("storage-unavailable");
   });
 
-  it("B2 refuses sign-in acceptance when the terminal snapshot cannot be replaced", async () => {
+  it("refuses sign-in acceptance when the terminal snapshot cannot be replaced (see docs/auth.md I1)", async () => {
     const { harness, first } = await signedInTabs();
     await harness.run("first", () => first.signOut());
     harness.failNext({
@@ -290,7 +290,7 @@ describe("durable authentication", () => {
     });
   });
 
-  it("B2 completes durable sign-out when session storage refuses the intent write", async () => {
+  it("completes durable sign-out when session storage refuses the intent write (see docs/auth.md I1)", async () => {
     const { harness, first } = await signedInTabs();
     harness.failNext({
       tab: "first",

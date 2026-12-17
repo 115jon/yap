@@ -105,7 +105,7 @@ const sessionLookups = () =>
     String(input).includes("/api/auth/get-session"),
   );
 
-it("B2 asks the mint on a bfcache restore after expiry, and a refusal shows signed out", async () => {
+it("asks the mint on a bfcache restore after expiry, and a refusal shows signed out (see docs/auth.md I3)", async () => {
   mint = () => Response.json({ error: "Not authenticated" }, { status: 401 });
   const { chat, state } = await restoreAfterExpiry();
 
@@ -121,7 +121,7 @@ it("B2 asks the mint on a bfcache restore after expiry, and a refusal shows sign
   expect(sessionLookups()).toHaveLength(0);
 });
 
-it("B2 keeps the cached chat covered while the mint is unreachable after expiry", async () => {
+it("keeps the cached chat covered while the mint is unreachable after expiry (see docs/auth.md I3)", async () => {
   mint = () => Response.json(null, { status: 503 });
   const { chat, state } = await restoreAfterExpiry();
 
@@ -140,7 +140,7 @@ it("B2 keeps the cached chat covered while the mint is unreachable after expiry"
   expect(sessionLookups()).toHaveLength(0);
 });
 
-it("B2 reveals the cached chat once the mint renews the session after expiry", async () => {
+it("reveals the cached chat once the mint renews the session after expiry (see docs/auth.md I3)", async () => {
   mint = () =>
     Response.json({
       sessionToken: "tok_renewed",

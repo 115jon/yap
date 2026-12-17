@@ -43,7 +43,7 @@ async function signedInTabs<T>(loadFeatures: () => Promise<T>) {
   return { harness, first, second };
 }
 
-it("B4 drops a queued sound-settings patch when its author is replaced", async () => {
+it("drops a queued sound-settings patch when its author is replaced (see docs/auth.md I2)", async () => {
   const { harness, first, second } = await signedInTabs(
     () => import("@/stores/useSoundSettingsStore"),
   );
@@ -114,7 +114,7 @@ class TestSocket {
   send() {}
 }
 
-it("B5 ignores late room credentials instead of admitting the old voice participant as the new account", async () => {
+it("ignores late room credentials instead of admitting the old voice participant as the new account (see docs/auth.md I2)", async () => {
   const { harness, first, second } = await signedInTabs(
     () => import("../../voice/gateways/voice-gateway"),
   );
@@ -169,7 +169,7 @@ it("B5 ignores late room credentials instead of admitting the old voice particip
   }
 });
 
-it("B6 retries a recovering ticket using mint identity without an extra session lookup", async () => {
+it("retries a recovering ticket using mint identity without an extra session lookup (see docs/auth.md I9)", async () => {
   const { harness, first } = await signedInTabs(
     () => import("../../voice/socket-ticket-client"),
   );
@@ -219,7 +219,7 @@ it.each([
     { sessionToken: secondToken, userId: "user-first", expiresAt: null },
   ],
 ])(
-  "B6 keeps a minted candidate unverified when the mint lacks %s",
+  "keeps a minted candidate unverified when the mint lacks %s (see docs/auth.md I2)",
   async (_, body) => {
     const { harness, first } = await signedInTabs(
       () => import("../../voice/socket-ticket-client"),
@@ -256,7 +256,7 @@ it.each([
   },
 );
 
-it("B7 keeps realtime reconnecting after a mint outage instead of reporting sign-out", async () => {
+it("keeps realtime reconnecting after a mint outage instead of reporting sign-out (see docs/auth.md I3)", async () => {
   const { harness, first } = await signedInTabs(
     () => import("../../voice/socket-ticket-client"),
   );

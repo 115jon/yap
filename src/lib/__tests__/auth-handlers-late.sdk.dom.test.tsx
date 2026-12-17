@@ -159,7 +159,7 @@ it("refuses the exchange, and spends no code, only when the handlers can't load"
   expect(readAuthState()?.state).not.toBe("signed-in");
 });
 
-it("gives the answer a full budget from when the handlers take the code", async () => {
+it("gives the answer a full budget from when the handlers take the code (see docs/auth.md I5)", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   let answer = () => {};
   answerGate = new Promise<void>((resolve) => {

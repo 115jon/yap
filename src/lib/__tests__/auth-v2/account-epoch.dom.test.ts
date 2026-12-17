@@ -80,7 +80,7 @@ async function sameUserSignOutThenSignIn(observe: boolean) {
   return requests.filter(({ path }) => path === "/api/users/me");
 }
 
-it("B3 drops queued work across a same-user sign-out and sign-in the tab observed", async () => {
+it("drops queued work across a same-user sign-out and sign-in the tab observed (see docs/auth.md I2)", async () => {
   expect(await sameUserSignOutThenSignIn(true)).toEqual([
     expect.objectContaining({
       bearer: firstToken,
@@ -89,7 +89,7 @@ it("B3 drops queued work across a same-user sign-out and sign-in the tab observe
   ]);
 });
 
-it("B3 drops queued work across a same-user sign-out and sign-in a frozen tab only sees as one change", async () => {
+it("drops queued work across a same-user sign-out and sign-in a frozen tab only sees as one change (see docs/auth.md I2)", async () => {
   expect(await sameUserSignOutThenSignIn(false)).toEqual([
     expect.objectContaining({
       bearer: firstToken,
@@ -98,7 +98,7 @@ it("B3 drops queued work across a same-user sign-out and sign-in a frozen tab on
   ]);
 });
 
-it("B3 keeps the account signal through a rotation confirmed for the same user", async () => {
+it("keeps the account signal through a rotation confirmed for the same user (see docs/auth.md I2)", async () => {
   const harness = installTwoTabs();
   const first = await loadAuthTab(harness, "first");
   const second = await loadAuthTab(harness, "second");

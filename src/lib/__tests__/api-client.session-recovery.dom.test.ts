@@ -244,7 +244,7 @@ describe("api-client 401 recovery (web)", () => {
     ],
     ["anything at all", {}],
   ])(
-    "B1 stays unverified, with no retry, when the mint lacks %s",
+    "stays unverified, with no retry, when the mint lacks %s (see docs/auth.md I2)",
     async (_, body) => {
       mint = () => Response.json(body);
       const { api, state } = await freshClient();
@@ -263,7 +263,7 @@ describe("api-client 401 recovery (web)", () => {
     },
   );
 
-  it("B1 starts a new account generation and drops the write when the mint names another user", async () => {
+  it("starts a new account generation and drops the write when the mint names another user (see docs/auth.md I2)", async () => {
     mint = () =>
       Response.json({
         sessionToken: "tok_fresh",
@@ -288,7 +288,7 @@ describe("api-client 401 recovery (web)", () => {
     });
   });
 
-  it("B1 keeps the generation and retries a write when the mint names the same user", async () => {
+  it("keeps the generation and retries a write when the mint names the same user (see docs/auth.md I2)", async () => {
     const { api, state } = await freshClient();
     const owner = state.accountSignal();
 

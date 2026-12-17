@@ -227,7 +227,7 @@ function otherTabSignsOutAndBackIn() {
   readAuthState();
 }
 
-it("ends a call's sockets, and says so, when another tab signs out and back in as the same user", async () => {
+it("ends a call's sockets, and says so, when another tab signs out and back in as the same user (see docs/auth.md I2)", async () => {
   const call = await inACall();
   const ended = vi.fn();
   call.room.on("account-ended", ended);

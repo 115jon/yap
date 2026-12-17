@@ -414,7 +414,7 @@ describe("chat gateway when the session's expiry passes", () => {
       String(input).includes("/api/auth/get-session"),
     );
 
-  it("B2 checks with the mint on wake, and a refusal ends the session as expired", async () => {
+  it("checks with the mint on wake, and a refusal ends the session as expired (see docs/auth.md I3)", async () => {
     mint = signedOutMint;
     const { gateway, dispatch, storedToken } = await connectedUntilExpiry();
 
@@ -433,7 +433,7 @@ describe("chat gateway when the session's expiry passes", () => {
     gateway.disconnectGateway();
   });
 
-  it("B2 stays unverified, never signed out, when the mint is unreachable at expiry", async () => {
+  it("stays unverified, never signed out, when the mint is unreachable at expiry (see docs/auth.md I3)", async () => {
     mint = () => Response.json(null, { status: 503 });
     const { gateway, dispatch, storedToken } = await connectedUntilExpiry();
 
@@ -450,7 +450,7 @@ describe("chat gateway when the session's expiry passes", () => {
     gateway.disconnectGateway();
   });
 
-  it("B2 keeps the socket and renews the bearer when the mint answers at expiry", async () => {
+  it("keeps the socket and renews the bearer when the mint answers at expiry (see docs/auth.md I3)", async () => {
     const { gateway, dispatch, storedToken } = await connectedUntilExpiry();
 
     await vi.advanceTimersByTimeAsync(60_000);

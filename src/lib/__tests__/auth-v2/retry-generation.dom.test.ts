@@ -68,7 +68,7 @@ it.each([
     () => apiPatch("/api/users/me", { status: "busy" }),
   ],
 ])(
-  "doesn't send %s again under a new sign-in of the same user",
+  "doesn't send %s again under a new sign-in of the same user (see docs/auth.md I2)",
   async (_, path, send) => {
     const bearers: Array<string | null> = [];
     vi.stubGlobal(

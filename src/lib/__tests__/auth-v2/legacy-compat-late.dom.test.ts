@@ -4,7 +4,7 @@
  * The mixed-build compat module (legacy-auth-compat.ts) loads off the boot
  * path. A tab of an older build can open, or sign out, only after this tab
  * started with no older-build state, while the module is still loading, or
- * after it failed to load. Its sign-out must still sign this tab out (I1),
+ * after it failed to load. Its sign-out must still sign this tab out (docs/auth.md I1),
  * and its slot write must still load the module.
  */
 

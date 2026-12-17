@@ -60,7 +60,7 @@ function BeginOAuth() {
   );
 }
 
-it("B3 rejects a real OAuth return when logout and the outbound attempt share a clock tick", async () => {
+it("rejects a real OAuth return when logout and the outbound attempt share a clock tick (see docs/auth.md I5)", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(10_000);
   const harness = installTwoTabs();
@@ -170,7 +170,7 @@ it("B3 rejects a real OAuth return when logout and the outbound attempt share a 
   }
 });
 
-it("B4 drops an attachment prepared by the old account while compression is pending", async () => {
+it("drops an attachment prepared by the old account while compression is pending (see docs/auth.md I2)", async () => {
   const harness = installTwoTabs();
   const first = await loadAuthTab(
     harness,
