@@ -40,6 +40,24 @@ export function sanitizeRedirectUrl(
   }
 }
 
+/**
+ * The named search params a URL holds, as the router parsed them. A key the
+ * URL lacks stays absent, not `undefined` or a default: the router writes
+ * every key a route's `validateSearch` returns into the URL, and the server
+ * answers a URL that differs from that form with a redirect.
+ */
+export function givenSearchParams<Search extends object>(
+  search: Record<string, unknown>,
+  keys: readonly (keyof Search & string)[],
+): Search {
+  // Kept as parsed (the router may parse `?code=123` to a number): turning
+  // it into a string would change the URL and redirect too.
+  const given = keys.flatMap((key) =>
+    search[key] === undefined ? [] : [[key, search[key]]],
+  );
+  return Object.fromEntries(given) as Search;
+}
+
 /** Origins an absolute redirect may point at: the app itself, wherever it runs. */
 export function redirectOrigins(): string[] {
   const origins = [getPublicWebUrl()];

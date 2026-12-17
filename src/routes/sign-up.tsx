@@ -8,6 +8,7 @@ import { SignUpCard } from "@/components/auth/kova-cards";
 import {
   buildAuthRouteUrl,
   buildPostAuthSignInUrl,
+  givenSearchParams,
   redirectOrigins,
   sanitizeRedirectUrl,
 } from "@/lib/auth-route-urls";
@@ -18,11 +19,9 @@ type SignUpSearch = {
 };
 
 export const Route = createFileRoute("/sign-up")({
-  validateSearch: (search: Record<string, unknown>): SignUpSearch => {
-    return {
-      redirect_url: search.redirect_url as string | undefined,
-    };
-  },
+  // Only what the URL holds (see /sign-in).
+  validateSearch: (search: Record<string, unknown>): SignUpSearch =>
+    givenSearchParams<SignUpSearch>(search, ["redirect_url"]),
   // The card's chunk loads beside the page's own.
   loader: () => preloadCard(loadSignUpCard),
   component: WebSignUpPage,
