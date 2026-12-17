@@ -40,8 +40,10 @@ socket starts again.
 Waiting for the record's lock, a sign-in return's code exchange, a fresh app
 token and a media pass is bounded by the client itself, whatever the auth
 library does. A wait that runs out releases what it shared and reads the
-record again. Nothing depends on `AbortSignal.timeout` or `AbortSignal.any`
-existing.
+record again. The client's own requests (the app token exchange, the sign-out
+report, every request tied to the account) keep their own clocks and combine
+signals through lib/any-signal, so none depends on `AbortSignal.timeout` or
+`AbortSignal.any` existing. Server code may use both.
 
 ## I5. A sign-in return belongs to its attempt
 

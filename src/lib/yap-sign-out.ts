@@ -1,3 +1,4 @@
+import { withAuthDeadline } from "@/lib/auth-deadline";
 import { apiUrl } from "@/lib/platform";
 import { getStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
 
@@ -18,12 +19,18 @@ export async function reportSignOutToYap(
   signal?: AbortSignal,
 ): Promise<void> {
   if (!token) return;
-  try {
-    await fetch(apiUrl("/api/auth/sign-out"), {
+  const report = (bounded: AbortSignal) =>
+    fetch(apiUrl("/api/auth/sign-out"), {
       method: "POST",
       headers: { Authorization: `Bearer ${token}` },
-      signal: signal ?? AbortSignal.timeout(YAP_SIGN_OUT_TIMEOUT_MS),
+      signal: bounded,
     });
+  try {
+    // Bounded by the caller's signal, or by its own clock (not
+    // `AbortSignal.timeout`, which older browsers lack: docs/auth.md I4).
+    await (signal
+      ? report(signal)
+      : withAuthDeadline(YAP_SIGN_OUT_TIMEOUT_MS, report));
   } catch {
     // The sign-out must not depend on it.
   }

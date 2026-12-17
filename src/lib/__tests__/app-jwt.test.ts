@@ -168,6 +168,49 @@ describe("getAppJwt", () => {
     fakeExchange(new Error("offline"));
     expect(await getAppJwt("session-1")).toBeNull();
   });
+
+  /** A browser without `AbortSignal.timeout` (before Safari 16, say). */
+  function withoutAbortSignalTimeout() {
+    vi.stubGlobal(
+      "AbortSignal",
+      new Proxy(AbortSignal, {
+        get: (target, key) =>
+          key === "timeout" ? undefined : target[key as keyof typeof target],
+      }),
+    );
+  }
+
+  it("exchanges where AbortSignal.timeout is missing (see docs/auth.md I4)", async () => {
+    withoutAbortSignalTimeout();
+    const kova = fakeExchange(minted("jwt-1"));
+
+    expect(await getAppJwt("session-1")).toBe("jwt-1");
+    expect(kova.calls).toHaveLength(1);
+  });
+
+  it("gives up on an exchange that never answers, where AbortSignal.timeout is missing", async () => {
+    withoutAbortSignalTimeout();
+    let aborted: AbortSignal | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>((_input, init) => {
+        aborted = init?.signal ?? undefined;
+        return new Promise<Response>(() => {});
+      }),
+    );
+
+    const pending = getAppJwt("session-1");
+    let settled: string | null | undefined;
+    void pending.then((jwt) => {
+      settled = jwt;
+    });
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(settled).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(settled).toBeNull();
+    expect(aborted?.aborted).toBe(true);
+  });
 });
 
 describe("sendWithApiBearer", () => {

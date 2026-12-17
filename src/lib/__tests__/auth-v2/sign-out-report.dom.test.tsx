@@ -75,3 +75,35 @@ it("stops waiting on a report to Yap that never answers after 2 seconds", async 
   const report = requests.find(({ path }) => path === "/api/auth/sign-out");
   expect(report?.aborted()).toBe(true);
 });
+
+it("bounds a report to Yap with no caller signal where AbortSignal.timeout is missing", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal(
+    "AbortSignal",
+    new Proxy(AbortSignal, {
+      get: (target, key) =>
+        key === "timeout" ? undefined : target[key as keyof typeof target],
+    }),
+  );
+  const sent: AbortSignal[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn<typeof fetch>((_input, init) => {
+      if (init?.signal) sent.push(init.signal);
+      return new Promise<Response>(() => {});
+    }),
+  );
+  const { reportSignOutToYap } = await import("@/lib/yap-sign-out");
+
+  let done = false;
+  void reportSignOutToYap(firstToken).then(() => {
+    done = true;
+  });
+  await vi.advanceTimersByTimeAsync(1_999);
+  expect(sent).toHaveLength(1);
+  expect(done).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);
+
+  expect(done).toBe(true);
+  expect(sent[0]!.aborted).toBe(true);
+});
