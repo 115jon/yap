@@ -221,6 +221,48 @@ describe("toast for the signed-in account", () => {
     }
   });
 
+  it("keeps a toast shown while the account's end is dispatched", async () => {
+    const state = await import("@/lib/auth-state");
+    localStorage.clear();
+    state.resetAuthStateForTests();
+    await state.transition(0, {
+      state: "signed-in",
+      token: "tok_a",
+      userId: "user-a",
+    });
+    render(<Toaster />);
+    // A call bound to the account before any account toast was shown, as a
+    // voice socket is: it hears the end first and says the call ended.
+    state.accountSignal().addEventListener("abort", () => {
+      toast.info("Voice disconnected", { account: true });
+    });
+    act(() => {
+      toast.info("A mention only this account may read", { account: true });
+    });
+    await screen.findByText("A mention only this account may read");
+
+    await act(async () => {
+      await state.transition(state.readAuthState()!.rev, {
+        state: "signed-in",
+        token: "tok_b",
+        userId: "user-b",
+      });
+    });
+
+    expect(
+      screen.queryByText("A mention only this account may read"),
+    ).toBeNull();
+    const notice = await screen.findByText("Voice disconnected");
+    expect(notice.closest("[hidden]")).toBeNull();
+    // Still there once React has emptied the old account's cards.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(
+      screen.getByText("Voice disconnected").closest("[hidden]"),
+    ).toBeNull();
+  });
+
   it("goes before the page is put away in the back/forward cache", async () => {
     await showToasts();
     const during = shownDuring(window, "pagehide");
