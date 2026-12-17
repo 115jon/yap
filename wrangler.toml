@@ -29,7 +29,8 @@ assets = { binding = "ASSETS" }
 #   wrangler secret put TURN_TOKEN_SECRET
 #   wrangler secret put RALPH_AUTH_WEBHOOK_SECRET  # only if /api/auth/sync webhooks are enabled
 #   wrangler secret put FCM_SERVICE_ACCOUNT < fcm-service-account.json  # mobile push; unset = off
-#   wrangler secret put EGRESS_PROXY_SECRET  # signs TikTok lookups sent via egress.115jon.com; unset = direct only
+#   wrangler secret put EGRESS_PROXY_SECRET  # signs TikTok lookups sent via the egress proxy; unset = direct only
+#   wrangler secret put EGRESS_PROXY_URL  # egress proxy base URL; unset = proxy off
 #   wrangler secret put MEDIA_PROXY_SECRET  # optional: signs /api/proxy-media URLs; unset = derived from REALTIME_TICKET_SECRET
 #   wrangler secret put SEARCH_ADMIN_USER_IDS  # Kova user ids (comma separated) that may use /api/admin/search/backfill; unset = nobody
 #   wrangler secret put CACHE_PURGE_TOKEN  # with CACHE_PURGE_ZONE: sign-outs reach every colo in ~2 s; either unset = revocations use KV markers only

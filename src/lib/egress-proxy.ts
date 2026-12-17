@@ -1,7 +1,6 @@
 // ── egress-proxy ────────────────────────────────────────────────────────────
-// Client for the house egress proxy (https://egress.115jon.com), a signed
-// relay on a US server. From Cloudflare's shared IP ranges TikTok's player API
-// sometimes answers 404 and tikwm answers "Free Api Limit" for everyone, so
+// Client for the house egress proxy, a signed relay. From shared Worker IP
+// ranges TikTok's player API sometimes answers 404 and tikwm answers "Free Api Limit" for everyone, so
 // the TikTok chain in `share-preview-proxy` asks the proxy instead.
 //
 // Wire contract (see docs/deploy.md):
@@ -34,8 +33,9 @@
 // `/stream`, no `X-Egress-Upstream-Status`. A non-JSON answer is a Cloudflare
 // error page in front of the proxy: transient.
 //
-// The client is off when `EGRESS_PROXY_SECRET` is unset (local dev, Worker
-// Previews); callers check `egressEnabled` and fetch directly instead.
+// The client is off when either `EGRESS_PROXY_SECRET` or `EGRESS_PROXY_URL` is
+// unset (local dev, Worker Previews); callers check `egressEnabled` and fetch
+// directly instead. There is no default URL: it comes from configuration only.
 //
 // SERVER-SIDE ONLY (Effect Schema; see `lenient-schema`).
 
@@ -57,8 +57,6 @@ import {
 } from "@/lib/upstream-guard";
 
 const log = clog("egress-proxy");
-
-export const DEFAULT_EGRESS_PROXY_URL = "https://egress.115jon.com";
 
 /** The proxy's own circuit: shared by every provider that goes through it. */
 export const EGRESS_PROXY_CIRCUIT = "egress-proxy";
@@ -155,18 +153,24 @@ interface EgressConfig {
   baseUrl: string;
 }
 
+/** The missing-URL warning is logged once per isolate, not per request. */
+let warnedMissingUrl = false;
+
 function readEgressConfig(env: EgressEnv): EgressConfig | null {
   const secret = env.EGRESS_PROXY_SECRET;
   if (typeof secret !== "string" || secret.trim() === "") return null;
   const configured = env.EGRESS_PROXY_URL;
-  const baseUrl =
-    typeof configured === "string" && configured.trim() !== ""
-      ? configured.trim()
-      : DEFAULT_EGRESS_PROXY_URL;
-  return { secret, baseUrl: baseUrl.replace(/\/+$/, "") };
+  if (typeof configured !== "string" || configured.trim() === "") {
+    if (!warnedMissingUrl) {
+      warnedMissingUrl = true;
+      log.warn("Egress proxy disabled: EGRESS_PROXY_URL is not set");
+    }
+    return null;
+  }
+  return { secret, baseUrl: configured.trim().replace(/\/+$/, "") };
 }
 
-/** True when the Worker has the secret, so the proxy path may be used. */
+/** True when the Worker has the secret and the URL, so the proxy path may be used. */
 export function egressEnabled(env: EgressEnv): boolean {
   return readEgressConfig(env) !== null;
 }

@@ -25,7 +25,10 @@ import {
   toEnvelope,
 } from "./egress-fakes";
 
-const config = { EGRESS_PROXY_SECRET: EGRESS_TEST_SECRET };
+const config = {
+  EGRESS_PROXY_SECRET: EGRESS_TEST_SECRET,
+  EGRESS_PROXY_URL: EGRESS_TEST_URL,
+};
 
 type Reply = Response | Error;
 
@@ -639,8 +642,46 @@ describe("disabled client", () => {
     },
   );
 
-  it("is on with a secret", () => {
+  it("is on with a secret and a URL", () => {
     expect(egressEnabled(config)).toBe(true);
+  });
+
+  it.each([
+    { EGRESS_PROXY_SECRET: EGRESS_TEST_SECRET },
+    { EGRESS_PROXY_SECRET: EGRESS_TEST_SECRET, EGRESS_PROXY_URL: "" },
+    { EGRESS_PROXY_SECRET: EGRESS_TEST_SECRET, EGRESS_PROXY_URL: "   " },
+  ])("is off when the secret is set but the URL is not", async (env) => {
+    const proxy = stubProxy(await upstreamEnvelope(200, "{}"));
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(egressEnabled(env)).toBe(false);
+    await expect(
+      egressFetch(env, { url: "https://tikwm.com/x" }),
+    ).rejects.toBeInstanceOf(EgressDisabledError);
+    expect(proxy.fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("warns once per isolate when the secret is set but the URL is not", async () => {
+    vi.resetModules();
+    const fresh = await import("../egress-proxy");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const env = { EGRESS_PROXY_SECRET: EGRESS_TEST_SECRET };
+
+    expect(fresh.egressEnabled(env)).toBe(false);
+    expect(fresh.egressEnabled(env)).toBe(false);
+
+    expect(warn).toHaveBeenCalledTimes(1);
+    const logged = JSON.stringify(warn.mock.calls);
+    expect(logged).toContain("EGRESS_PROXY_URL is not set");
+    expect(logged).not.toContain(EGRESS_TEST_SECRET);
+    expect(logged).not.toContain("http");
+  });
+
+  it("does not warn when the secret is unset", async () => {
+    vi.resetModules();
+    const fresh = await import("../egress-proxy");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(fresh.egressEnabled({})).toBe(false);
+    expect(warn).not.toHaveBeenCalled();
   });
 });
 
