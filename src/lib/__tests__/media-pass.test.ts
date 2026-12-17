@@ -1,11 +1,16 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readAuthState, resetAuthStateForTests } from "../auth-state";
+import {
+  readAuthState,
+  resetAuthStateForTests,
+  transition,
+} from "../auth-state";
 import { acceptExplicitSignIn } from "../desktop-auth";
 import {
   ensureMediaPass,
   localPassExpiry,
+  mediaPassKey,
   RENEW_MARGIN_MS,
 } from "../media-pass";
 
@@ -17,11 +22,12 @@ function stubPassEndpoint(body: Record<string, unknown>) {
   return fetchMock;
 }
 
-// The expiry is kept per sign-in: it belongs to the record it was stored for.
+// The expiry is kept per session: it belongs to the sign-in and bearer it
+// was stored for.
 function setExpiry(expiry: number) {
   window.localStorage.setItem(
     EXPIRY_KEY,
-    JSON.stringify({ nonce: readAuthState()?.nonce, expiry }),
+    JSON.stringify({ key: mediaPassKey(), expiry }),
   );
 }
 
@@ -93,6 +99,43 @@ describe("ensureMediaPass", () => {
     await ensureMediaPass(true);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(storedExpiry()).toBeNull();
+  });
+
+  it("keeps the pass through a renewed expiry, and asks again for a new sign-in", async () => {
+    await acceptExplicitSignIn("session-token", "user-1");
+    const fetchMock = stubPassEndpoint({ expiresIn: 3600 });
+    await ensureMediaPass(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // The session's expiry is renewed: same account, same bearer.
+    const record = readAuthState()!;
+    expect(
+      (
+        await transition(record.rev, {
+          state: "signed-in",
+          token: "session-token",
+          userId: "user-1",
+          expiresAt: Date.now() + 60 * 60_000,
+        })
+      ).ok,
+    ).toBe(true);
+    expect(readAuthState()!.nonce).not.toBe(record.nonce);
+    await ensureMediaPass();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Signed out and in again as the same user: a new sign-in's pass.
+    const signedIn = readAuthState()!;
+    expect(
+      (
+        await transition(signedIn.rev, {
+          state: "signed-out",
+          cause: "signed-out",
+        })
+      ).ok,
+    ).toBe(true);
+    await acceptExplicitSignIn("session-token", "user-1");
+    await ensureMediaPass();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it("asks for nothing without a session", async () => {

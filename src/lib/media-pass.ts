@@ -1,6 +1,7 @@
 import {
   accountIsCurrent,
   accountSignal,
+  epochOf,
   readAuthState,
 } from "@/lib/auth-state";
 import { withAuthDeadline } from "@/lib/auth-deadline";
@@ -37,23 +38,40 @@ function currentToken(): string | null {
   }
 }
 
-function readExpiry(nonce: string | undefined): number {
+/**
+ * Which session a stored expiry is for: the account generation and its
+ * bearer (as a short fingerprint, so no second copy of it is stored). A
+ * renewed expiry or a verified user keeps it; a new bearer or a new sign-in,
+ * even of the same user, does not.
+ */
+export function mediaPassKey(): string | undefined {
+  const record = readAuthState();
+  if (record?.state !== "signed-in" || !record.token) return undefined;
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < record.token.length; i++) {
+    hash ^= record.token.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `${epochOf(record)}:${(hash >>> 0).toString(36)}`;
+}
+
+function readExpiry(key: string | undefined): number {
   try {
     const entry = JSON.parse(
       localStorage.getItem(EXPIRY_STORAGE_KEY) ?? "null",
-    ) as { nonce?: string; expiry?: number } | null;
-    return entry?.nonce === nonce ? (entry?.expiry ?? 0) : 0;
+    ) as { key?: string; expiry?: number } | null;
+    return key && entry?.key === key ? (entry?.expiry ?? 0) : 0;
   } catch {
     return 0;
   }
 }
 
-function writeExpiry(expiresAtMs: number | null, nonce?: string): void {
+function writeExpiry(expiresAtMs: number | null, key?: string): void {
   try {
     if (expiresAtMs) {
       localStorage.setItem(
         EXPIRY_STORAGE_KEY,
-        JSON.stringify({ nonce, expiry: expiresAtMs }),
+        JSON.stringify({ key, expiry: expiresAtMs }),
       );
     } else {
       localStorage.removeItem(EXPIRY_STORAGE_KEY);
@@ -92,8 +110,8 @@ export function ensureMediaPass(force = false): Promise<void> {
   const token = currentToken();
   if (!token) return Promise.resolve();
   const owner = accountSignal();
-  const nonce = readAuthState()?.nonce;
-  if (!force && readExpiry(nonce) - Date.now() > RENEW_MARGIN_MS) {
+  const key = mediaPassKey();
+  if (!force && readExpiry(key) - Date.now() > RENEW_MARGIN_MS) {
     return Promise.resolve();
   }
   if (inflight?.owner === owner) return inflight.result;
@@ -114,7 +132,7 @@ export function ensureMediaPass(force = false): Promise<void> {
         expiresIn?: number;
       } | null;
       // Without a TTL the next check asks again (no expiry stored).
-      if (accountIsCurrent(owner)) writeExpiry(localPassExpiry(body), nonce);
+      if (accountIsCurrent(owner)) writeExpiry(localPassExpiry(body), key);
     })
     .catch(() => {
       // Offline or refused: images fall back to signed URLs where the
