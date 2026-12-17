@@ -62,7 +62,9 @@ function postAdmission(
 /**
  * One admission. A 401 asks Kova for a fresh app token (shared with every
  * other refused call, see app-session-recovery) and tries once more with it.
- * A 401 that survives that is the socket's to count (SocketTicketError).
+ * A 401 that survives that leaves the session unverified
+ * (UnverifiedSessionError); only once the account signed out is it the
+ * socket's to count (SocketTicketError).
  * `signal` is a socket's (RealtimeSocket aborts it when the attempt times
  * out or is dropped); a join's shared request and a prefetch take none.
  */
