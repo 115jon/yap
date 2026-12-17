@@ -1,4 +1,4 @@
-// Copied verbatim from origin/main 26e0c2566 src/lib/auth-code-exchange.ts; only its imports of
+// Copied verbatim from origin/main 1b3866e61 (unchanged since 26e0c2566) src/lib/auth-code-exchange.ts; only its imports of
 // sibling auth modules point here. Tests run it as an older build's tab.
 
 // ── Pending sign-in code exchange ───────────────────────────────────────────
