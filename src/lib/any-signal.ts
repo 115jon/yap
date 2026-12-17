@@ -2,20 +2,29 @@
  * `AbortSignal.any`: aborted as soon as any of `signals` is, with its reason.
  * Browsers before Safari 17.4, Chrome 116 and Firefox 124 lack it, and
  * calling it there throws on every request, so this falls back to a
- * controller that follows the signals and lets go of them once one fires.
+ * controller that listens on each signal. A long-lived one (the account's)
+ * would keep a listener per request, so the caller calls `release` once the
+ * work settles; the fallback also lets go as soon as one fires.
  */
-export function anySignal(signals: AbortSignal[]): AbortSignal {
-  if (typeof AbortSignal.any === "function") return AbortSignal.any(signals);
+export function anySignal(signals: AbortSignal[]): {
+  signal: AbortSignal;
+  release: () => void;
+} {
+  if (typeof AbortSignal.any === "function")
+    return { signal: AbortSignal.any(signals), release: () => {} };
   const controller = new AbortController();
   const fired = signals.find((signal) => signal.aborted);
   if (fired) {
     controller.abort(fired.reason);
-    return controller.signal;
+    return { signal: controller.signal, release: () => {} };
+  }
+  function release() {
+    for (const signal of signals) signal.removeEventListener("abort", onAbort);
   }
   function onAbort(this: AbortSignal) {
-    for (const signal of signals) signal.removeEventListener("abort", onAbort);
+    release();
     controller.abort(this.reason);
   }
   for (const signal of signals) signal.addEventListener("abort", onAbort);
-  return controller.signal;
+  return { signal: controller.signal, release };
 }

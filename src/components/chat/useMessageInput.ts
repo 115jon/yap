@@ -727,7 +727,7 @@ export function useMessageInput({
             ? URL.createObjectURL(file)
             : undefined;
         const abortController = new AbortController();
-        const signal = anySignal([abortController.signal, owner]);
+        const { signal, release } = anySignal([abortController.signal, owner]);
 
         const pending: PendingUpload = {
           owner,
@@ -825,6 +825,7 @@ export function useMessageInput({
             }
           }
         } finally {
+          release();
           const failed = failure;
           setLocalState((prev: { pendingUploads: PendingUpload[] }) => ({
             pendingUploads: failed

@@ -43,7 +43,9 @@ export function withTimeoutSignal(
 ): AbortSignal {
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
   if (!callerSignal) return timeoutSignal;
-  return anySignal([callerSignal, timeoutSignal]);
+  // No release needed: the timeout always fires, and the fallback lets go
+  // of the caller's signal then.
+  return anySignal([callerSignal, timeoutSignal]).signal;
 }
 
 /**

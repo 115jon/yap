@@ -39,14 +39,21 @@ export async function sendAsAccount(
     throw signedOut();
   assertAccount(owner);
   const token = getStoredKovaAuthSessionToken();
-  const attempt = (bearer: string | null) =>
-    deadlineMs
-      ? withAuthDeadline(
-          deadlineMs,
-          (deadline) => send(bearer, deadline),
-          signal ? anySignal([owner, signal]) : owner,
-        )
-      : send(bearer, signal);
+  const attempt = async (bearer: string | null) => {
+    if (!deadlineMs) return send(bearer, signal);
+    const linked = signal
+      ? anySignal([owner, signal])
+      : { signal: owner, release: () => {} };
+    try {
+      return await withAuthDeadline(
+        deadlineMs,
+        (deadline) => send(bearer, deadline),
+        linked.signal,
+      );
+    } finally {
+      linked.release();
+    }
+  };
   let response = await attempt(token);
   assertAccount(owner);
   if (response.status === 401) {

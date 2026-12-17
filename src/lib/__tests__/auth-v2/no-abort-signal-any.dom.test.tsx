@@ -23,9 +23,10 @@ vi.mock("@/lib/image-compress", () => ({
 }));
 
 import { useMessageInput } from "@/components/chat/useMessageInput";
+import { sendAsAccount } from "@/lib/account-request";
 import { anySignal } from "@/lib/any-signal";
 import { apiPost } from "@/lib/api-client";
-import { resetAuthStateForTests } from "@/lib/auth-state";
+import { accountSignal, resetAuthStateForTests } from "@/lib/auth-state";
 import { acceptExplicitSignIn } from "@/lib/desktop-auth";
 
 const native = Object.getOwnPropertyDescriptor(AbortSignal, "any");
@@ -113,10 +114,68 @@ it("uploads an attachment", async () => {
   ).toHaveLength(1);
 });
 
+/** The abort listeners on the account's signal, as added and removed. */
+function trackAccountListeners() {
+  const owner = accountSignal();
+  const listening = new Set<unknown>();
+  const add = owner.addEventListener.bind(owner);
+  const remove = owner.removeEventListener.bind(owner);
+  owner.addEventListener = (
+    type: string,
+    listener: EventListenerOrEventListenerObject | null,
+    options?: boolean | AddEventListenerOptions,
+  ) => {
+    if (!listener) return;
+    if (type === "abort") listening.add(listener);
+    add(type, listener, options);
+  };
+  owner.removeEventListener = (
+    type: string,
+    listener: EventListenerOrEventListenerObject | null,
+    options?: boolean | EventListenerOptions,
+  ) => {
+    if (!listener) return;
+    if (type === "abort") listening.delete(listener);
+    remove(type, listener, options);
+  };
+  return () => listening.size;
+}
+
+it("lets go of the account's signal once a request with a cancellation settles", async () => {
+  stubFetch((url) => url.endsWith("/sent") || url.endsWith("/messages/upload"));
+  const listening = trackAccountListeners();
+  const cancel = new AbortController();
+
+  await apiPost(
+    "/api/channels/c1/sent",
+    { content: "hi" },
+    { signal: cancel.signal },
+  );
+  expect(listening()).toBe(0);
+
+  await sendAsAccount(
+    (_token, signal) => fetch("/api/sent", { signal }),
+    () => new Error("signed out"),
+    cancel.signal,
+    5_000,
+  );
+  expect(listening()).toBe(0);
+
+  const hook = renderHook(() =>
+    useMessageInput({ channelId: "c1", onSend: () => {}, onTyping: () => {} }),
+  );
+  await act(async () => {
+    await hook.result.current.handleFileUpload([
+      new File(["note"], "note.txt", { type: "text/plain" }),
+    ]);
+  });
+  expect(listening()).toBe(0);
+});
+
 it("follows whichever signal aborts first, with its reason", () => {
   const first = new AbortController();
   const second = new AbortController();
-  const combined = anySignal([first.signal, second.signal]);
+  const { signal: combined } = anySignal([first.signal, second.signal]);
   expect(combined.aborted).toBe(false);
 
   second.abort("second");
@@ -127,7 +186,7 @@ it("follows whichever signal aborts first, with its reason", () => {
 
   const done = new AbortController();
   done.abort("already");
-  expect(anySignal([new AbortController().signal, done.signal]).reason).toBe(
-    "already",
-  );
+  expect(
+    anySignal([new AbortController().signal, done.signal]).signal.reason,
+  ).toBe("already");
 });

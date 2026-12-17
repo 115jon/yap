@@ -41,11 +41,32 @@ function assertOwned(owner: AbortSignal, cancellation?: AbortSignal | null) {
     throw new DOMException("Account changed", "AbortError");
 }
 
+/**
+ * The request's signal: the account's, and the caller's when it passed one.
+ * Combining them may listen on the account's signal (lib/any-signal), so the
+ * request lets go of each in `releases` once it has settled.
+ */
 function authenticatedSignal(
+  releases: (() => void)[],
   owner: AbortSignal,
   cancellation?: AbortSignal | null,
 ) {
-  return cancellation ? anySignal([owner, cancellation]) : owner;
+  if (!cancellation) return owner;
+  const linked = anySignal([owner, cancellation]);
+  releases.push(linked.release);
+  return linked.signal;
+}
+
+/** Runs a request, then lets go of the signals it combined. */
+async function releasingSignals<T>(
+  request: (releases: (() => void)[]) => Promise<T>,
+): Promise<T> {
+  const releases: (() => void)[] = [];
+  try {
+    return await request(releases);
+  } finally {
+    for (const release of releases) release();
+  }
 }
 
 function reportMissingBearer() {
@@ -159,7 +180,12 @@ function assertBoundSession(
     throw new DOMException("Session changed", "AbortError");
 }
 
-async function apiFetch<T>(
+function apiFetch<T>(input: RequestInfo | URL, init?: ApiFetchInit) {
+  return releasingSignals((releases) => apiFetchWith<T>(releases, input, init));
+}
+
+async function apiFetchWith<T>(
+  releases: (() => void)[],
   input: RequestInfo | URL,
   init?: ApiFetchInit,
 ): Promise<T> {
@@ -212,7 +238,7 @@ async function apiFetch<T>(
         ...fetchInit,
         signal: skipAuth
           ? fetchInit.signal
-          : authenticatedSignal(owner, fetchInit.signal),
+          : authenticatedSignal(releases, owner, fetchInit.signal),
         headers: {
           "Content-Type": "application/json",
           ...authHeaders,
@@ -474,7 +500,18 @@ export async function apiDelete<T, B = unknown>(
  * Does NOT set Content-Type header — the browser sets it automatically
  * with the correct boundary.
  */
-export async function apiUpload<T>(
+export function apiUpload<T>(
+  url: string,
+  formData: FormData,
+  opts?: ApiOptions,
+): Promise<T> {
+  return releasingSignals((releases) =>
+    uploadWith<T>(releases, url, formData, opts),
+  );
+}
+
+async function uploadWith<T>(
+  releases: (() => void)[],
   url: string,
   formData: FormData,
   opts?: ApiOptions,
@@ -500,7 +537,7 @@ export async function apiUpload<T>(
       return fetch(resolved, {
         method: "POST",
         body: formData,
-        signal: authenticatedSignal(owner, opts?.signal),
+        signal: authenticatedSignal(releases, owner, opts?.signal),
         headers,
       });
     });
@@ -631,16 +668,29 @@ function sendBlobOnce(
  * `fetch` can't report. Same auth and 401 recovery as the JSON helpers.
  * Errors carry `status`, `code` and, on a 429/503, `retryAfterMs`.
  */
-export async function apiSendBlob<T>(
+export function apiSendBlob<T>(
   url: string,
   body: Blob,
-  opts: {
-    method?: string;
-    signal?: AbortSignal;
-    onProgress?: (loaded: number) => void;
-    /** Default UPLOAD_STALL_TIMEOUT_MS. */
-    stallTimeoutMs?: number;
-  } = {},
+  opts: SendBlobOptions = {},
+): Promise<T> {
+  return releasingSignals((releases) =>
+    sendBlobWith<T>(releases, url, body, opts),
+  );
+}
+
+type SendBlobOptions = {
+  method?: string;
+  signal?: AbortSignal;
+  onProgress?: (loaded: number) => void;
+  /** Default UPLOAD_STALL_TIMEOUT_MS. */
+  stallTimeoutMs?: number;
+};
+
+async function sendBlobWith<T>(
+  releases: (() => void)[],
+  url: string,
+  body: Blob,
+  opts: SendBlobOptions,
 ): Promise<T> {
   const owner = accountSignal();
   const resolved = url.startsWith("/") ? apiUrl(url) : url;
@@ -661,7 +711,7 @@ export async function apiSendBlob<T>(
       assertOwned(owner, opts.signal);
       return sendBlobOnce(resolved, opts.method ?? "PUT", body, headers, {
         ...opts,
-        signal: authenticatedSignal(owner, opts.signal),
+        signal: authenticatedSignal(releases, owner, opts.signal),
       });
     });
   };
