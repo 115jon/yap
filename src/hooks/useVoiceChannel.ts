@@ -5,6 +5,7 @@ import {
   getCameraBackgroundEffectKey,
   type CameraBackgroundEffect,
 } from "@/lib/camera-background-effects";
+import { readAuthState } from "@/lib/auth-state";
 import { clog } from "@/lib/console-logger";
 import {
   VOICE_MOVE_EVENT,
@@ -2611,18 +2612,25 @@ export function useVoiceChannel({
       vcLog.warn("Voice moved to another device", { channelId, mode });
       toast.info("You joined this call on another device", {
         description: "Voice is connected there now.",
+        account: true,
       });
       window.dispatchEvent(new CustomEvent("force-voice-disconnect"));
     });
 
-    // The call sockets give up for good on these (tickets refused twice, or
-    // admission rejected): end this session as a forced disconnect would.
+    // The call sockets give up for good on these (tickets refused twice, the
+    // account the call was joined under ended, or admission rejected): end
+    // this session as a forced disconnect would.
     const endLostSession = (reason: "auth-failed" | "admission-rejected") => {
       if (sfuRef.current !== sfu) return;
       vcLog.warn("Voice session lost", { reason, channelId, mode });
-      toast.info("Voice disconnected", {
-        description: "Your voice session ended. Join again to reconnect.",
-      });
+      // A sign-out (this tab's or another's) ends the call as asked: no
+      // notice offering to join again.
+      const accountState = readAuthState()?.state;
+      if (accountState !== "signing-out" && accountState !== "signed-out")
+        toast.info("Voice disconnected", {
+          description: "Your voice session ended. Join again to reconnect.",
+          account: true,
+        });
       forceDisconnectRef.current?.();
     };
     onSfu("auth-failed", () => endLostSession("auth-failed"));
@@ -2642,6 +2650,7 @@ export function useVoiceChannel({
       });
       toast.call(
         `${move.moverName ?? "A moderator"} moved you to ${move.channelName ?? "another channel"}`,
+        { account: true },
       );
       const detail: VoiceMoveDetail = {
         serverId: move.serverId,

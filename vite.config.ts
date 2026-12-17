@@ -210,7 +210,10 @@ export default defineConfig(({ command, isPreview }) => {
       // (read by src/lib/prefetch.ts; see docs/performance.md).
       prefetchManifest({
         chat: ["src/routes/chat.tsx?tsr-split"],
-        "sign-in": ["src/routes/sign-in.tsx?tsr-split"],
+        "sign-in": [
+          "src/routes/sign-in.tsx?tsr-split",
+          "kova-react/dist/sign-in.js",
+        ],
         room: ["src/routes/room.$slug.tsx?tsr-split"],
         "room-voice": ["src/components/RoomVoiceView.tsx"],
       }),

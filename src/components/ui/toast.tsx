@@ -26,6 +26,7 @@ import { Icon } from "@/components/ui/icon";
 import { HIT } from "@/components/ui/interaction";
 import { Led, type LedState } from "@/components/ui/led";
 import { useIsMobile } from "@/hooks/useMediaQuery";
+import { accountSignal } from "@/lib/auth-state";
 import { cn } from "@/lib/utils";
 
 export const TOAST_DURATION_MS = 4000;
@@ -48,7 +49,123 @@ export type ToastOptions = {
   action?: { label: string; onClick: () => void };
   /** The toast's light; defaults by kind (talk, off, muted, idle for call). */
   led?: LedState;
+  /**
+   * It carries the signed-in account's content (a name, a message, a call)
+   * or acts on it: it goes when that account does (a sign-out, another
+   * account, a page put away in the back/forward cache), on any route.
+   * App-level toasts (updates, connection) leave it unset.
+   */
+  account?: boolean;
 };
+
+/**
+ * The visible toasts that carry the signed-in account's content, each with
+ * the account generation it was shown under.
+ */
+const accountToasts = new Map<string | number, AbortSignal>();
+/** The latest account generation watched. */
+let watchedAccount: AbortSignal | undefined;
+
+/** Account toasts taken down: they draw nothing while sonner removes them. */
+const goneToasts = new Set<string | number>();
+const goneListeners = new Set<() => void>();
+/** Each shown account toast's wrapper, hidden directly as the account goes. */
+const accountToastNodes = new Map<string | number, HTMLElement>();
+
+function subscribeGone(listener: () => void) {
+  goneListeners.add(listener);
+  return () => goneListeners.delete(listener);
+}
+
+/** An account toast's card, until it is taken down. */
+function AccountToast({
+  id,
+  children,
+}: {
+  id: string | number;
+  children: React.ReactNode;
+}) {
+  const gone = React.useSyncExternalStore(
+    subscribeGone,
+    () => goneToasts.has(id),
+    () => false,
+  );
+  const wrapper = React.useCallback(
+    (node: HTMLDivElement | null) => {
+      if (!node) return;
+      accountToastNodes.set(id, node);
+      return () => {
+        // A repeat under the same id may have mounted its own already.
+        if (accountToastNodes.get(id) === node) accountToastNodes.delete(id);
+      };
+    },
+    [id],
+  );
+  // Removed for good: the id may come back as a new toast.
+  React.useEffect(
+    () => () => {
+      goneToasts.delete(id);
+    },
+    [id],
+  );
+  return (
+    <div ref={wrapper} hidden={gone} className="contents">
+      {gone ? null : children}
+    </div>
+  );
+}
+
+/**
+ * Takes down every toast that carries the account's content, at once: the
+ * cards are hidden before this returns, with no exit animation, so nothing
+ * of the account is on screen (or in a cached page) after it. `ended`: only
+ * the toasts shown under that generation; one shown while its abort is
+ * dispatched (a call ending because the account went) belongs to the next.
+ * The cards are hidden in the DOM here; React empties them on its next
+ * render. `duringRender`: the account can be found gone while React
+ * renders (a component reading the record), so React hears of it after.
+ */
+function dismissAccountToasts(ended?: AbortSignal, duringRender = false) {
+  const ids = [...accountToasts].flatMap(([id, shownUnder]) =>
+    !ended || shownUnder === ended ? [id] : [],
+  );
+  if (!ids.length) return;
+  for (const id of ids) {
+    goneToasts.add(id);
+    const node = accountToastNodes.get(id);
+    if (node) node.hidden = true;
+  }
+  const emptyCards = () => {
+    for (const listener of goneListeners) listener();
+  };
+  if (duringRender) queueMicrotask(emptyCards);
+  else emptyCards();
+  for (const id of ids) {
+    sonner.dismiss(id);
+    accountToasts.delete(id);
+  }
+}
+
+/**
+ * Watched from the first account toast on, whichever route is showing it.
+ * Returns the current generation.
+ */
+function watchAccount(): AbortSignal {
+  const signal = accountSignal();
+  if (signal === watchedAccount) return signal;
+  if (!watchedAccount)
+    window.addEventListener("pagehide", (event) => {
+      // Before the snapshot is taken: a page restored for someone else
+      // shows none of them.
+      if (event.persisted) dismissAccountToasts();
+    });
+  watchedAccount = signal;
+  // An abort may come from a read inside a render.
+  signal.addEventListener("abort", () => dismissAccountToasts(signal, true), {
+    once: true,
+  });
+  return signal;
+}
 
 const KIND: Record<ToastKind, { led: LedState; duration: number }> = {
   success: { led: "talk", duration: TOAST_DURATION_MS },
@@ -211,23 +328,34 @@ export function ToastCard({
 function show(kind: ToastKind, message: React.ReactNode, opts?: ToastOptions) {
   measureToastClearance();
   const duration = opts?.duration ?? KIND[kind].duration;
-  return sonner.custom(
-    (id) => (
-      <ToastCard
-        id={id}
-        kind={kind}
-        message={message}
-        description={opts?.description}
-        action={opts?.action}
-        led={opts?.led}
-        duration={duration}
-      />
-    ),
+  const forget = (t: { id: string | number }) => accountToasts.delete(t.id);
+  if (opts?.id !== undefined) goneToasts.delete(opts.id);
+  const id = sonner.custom(
+    (id) => {
+      const card = (
+        <ToastCard
+          id={id}
+          kind={kind}
+          message={message}
+          description={opts?.description}
+          action={opts?.action}
+          led={opts?.led}
+          duration={duration}
+        />
+      );
+      return opts?.account ? <AccountToast id={id}>{card}</AccountToast> : card;
+    },
     {
       id: opts?.id,
       duration,
+      onDismiss: forget,
+      onAutoClose: forget,
     },
   );
+  // A repeat under the same id takes the new toast's tag.
+  if (opts?.account) accountToasts.set(id, watchAccount());
+  else accountToasts.delete(id);
+  return id;
 }
 
 export const toast = {

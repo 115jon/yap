@@ -534,7 +534,10 @@ export interface SFUEventMap {
     channelName: string | null;
     moverName: string | null;
   };
-  /** A call socket's ticket was refused twice: the session is gone. */
+  /**
+   * A call socket's ticket was refused twice, or the account the call was
+   * joined under ended: the session is gone.
+   */
   "auth-failed": never;
   /** A call socket was refused admission (AdmissionRejected): the session is gone. */
   "admission-rejected": never;

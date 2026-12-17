@@ -1195,7 +1195,7 @@ export function useChatArea({
         user_id: target.userId,
         reason: reason || undefined,
       });
-      toast.success(`Banned ${target.username}`);
+      toast.success(`Banned ${target.username}`, { account: true });
     },
     [state.activeServerId],
   );

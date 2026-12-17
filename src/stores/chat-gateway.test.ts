@@ -1,5 +1,9 @@
+// @vitest-environment jsdom
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initialState, type ChatState } from "@/lib/chat-reducer";
+import { readAuthState, resetAuthStateForTests } from "@/lib/auth-state";
+import { acceptExplicitSignIn } from "@/lib/desktop-auth";
 import type { ChatRestActions } from "./chat-actions";
 
 const mocks = vi.hoisted(() => ({
@@ -70,6 +74,18 @@ import {
   playOutgoingRingStop,
   playRingStop,
 } from "@/lib/sounds";
+
+// The gateway is bound to the signed-in account, so each test starts with one.
+beforeEach(async () => {
+  localStorage.clear();
+  resetAuthStateForTests();
+  await signInAs("user-1");
+});
+
+/** Another account takes over this browser, as a real switch does. */
+function signInAs(userId: string) {
+  return acceptExplicitSignIn(`token-${userId}`, userId);
+}
 
 class FakeWebSocket {
   static instances: FakeWebSocket[] = [];
@@ -260,6 +276,7 @@ describe("chat gateway continuity", () => {
     });
     first.disconnect();
 
+    await signInAs("user-2");
     gateway.setGatewayUserId("user-2");
     gateway.initGateway("user-2");
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -323,6 +340,8 @@ describe("chat gateway wake", () => {
     const { gateway, socket, dispatch } = await connected();
 
     gateway.wake();
+    // The wake first re-checks the session, then probes.
+    await vi.advanceTimersByTimeAsync(0);
     expect(sentMessages(socket)).toContainEqual({ op: 3 });
     socket.message({ op: 6 });
     await vi.advanceTimersByTimeAsync(6000);
@@ -447,6 +466,7 @@ describe("chat gateway wake", () => {
     const { gateway, socket } = await connected();
 
     gateway.retry();
+    await vi.advanceTimersByTimeAsync(0);
     expect(sentMessages(socket)).toContainEqual({ op: 3 });
     gateway.disconnectGateway();
   });
@@ -765,6 +785,7 @@ describe("chat gateway frame decoding", () => {
     first.message({ op: 6, d: { seq: 99 } });
 
     gateway.wake();
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(first.sent.at(-1)).toBe('{"op":3}');
     first.disconnect();
 
@@ -784,6 +805,7 @@ describe("chat gateway frame decoding", () => {
     const setIncomingCall = vi.fn();
     const setOutgoingCall = vi.fn();
     mocks.callState = { status: "idle", setIncomingCall, setOutgoingCall };
+    await signInAs("user-b");
     const { gateway } = createFixture({ withUser: false });
     gateway.initGateway("user-b");
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -836,6 +858,7 @@ describe("chat gateway frame decoding", () => {
     const setIncomingCall = vi.fn();
     mocks.callState = { status: "idle", setIncomingCall };
     // Store still holds the previous account ("user-1") after a switch.
+    await signInAs("user-b");
     const { gateway } = createFixture();
     gateway.initGateway("user-b");
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -973,7 +996,9 @@ describe("chat gateway CALL_RING_STOP", () => {
 
     expect(endCall).toHaveBeenCalledWith("blocked");
     expect(playCallEnd).not.toHaveBeenCalled();
-    expect(toast.error).toHaveBeenCalledWith("You can't call this user.");
+    expect(toast.error).toHaveBeenCalledWith("You can't call this user.", {
+      account: true,
+    });
     gateway.disconnectGateway();
   });
 
@@ -1000,6 +1025,7 @@ describe("chat gateway CALL_RING_STOP", () => {
     expect(playCallEnd).not.toHaveBeenCalled();
     expect(toast.error).toHaveBeenCalledWith(
       "Alex isn't accepting calls from you.",
+      { account: true },
     );
     gateway.disconnectGateway();
   });
@@ -1478,11 +1504,103 @@ describe("chat gateway user id going missing", () => {
 
   it("still switches to a different user at once", async () => {
     const { gateway, socket } = await connected();
+    await signInAs("user-2");
     gateway.setGatewayUserId("user-2");
     expect(socket.readyState).toBe(FakeWebSocket.CLOSED);
     gateway.initGateway("user-2");
     await vi.advanceTimersByTimeAsync(0);
     expect(FakeWebSocket.instances).toHaveLength(2);
+    gateway.disconnectGateway();
+  });
+});
+
+describe("chat gateway through an account check", () => {
+  beforeEach(() => {
+    FakeWebSocket.instances = [];
+    mocks.fetchSocketProtocols.mockResolvedValue([]);
+    mocks.bootstrapChat.mockResolvedValue(undefined);
+    vi.stubGlobal("WebSocket", FakeWebSocket);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function connectedAsUser1() {
+    const { gateway } = createFixture();
+    gateway.initGateway("user-1");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const socket = FakeWebSocket.instances[0]!;
+    socket.open();
+    return { gateway, socket };
+  }
+
+  /** Another tab's write to the record, as this tab reads it. */
+  function writeRecord(
+    next: { token: string; userId?: string },
+    sameAccount: boolean,
+  ) {
+    const current = JSON.parse(localStorage.getItem("yap:auth")!) as {
+      rev: number;
+      epoch?: number;
+    };
+    const rev = current.rev + 1;
+    localStorage.setItem(
+      "yap:auth",
+      JSON.stringify({
+        ...next,
+        state: "signed-in",
+        rev,
+        nonce: crypto.randomUUID(),
+        epoch: sameAccount ? (current.epoch ?? current.rev) : rev,
+      }),
+    );
+    readAuthState();
+  }
+
+  it("keeps the socket through a new bearer that names the same account", async () => {
+    const { gateway, socket } = await connectedAsUser1();
+
+    writeRecord({ token: "token-new", userId: "user-1" }, true);
+    gateway.initGateway("user-1");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(socket.readyState).toBe(FakeWebSocket.OPEN);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    gateway.disconnectGateway();
+  });
+
+  it("ends the socket at once when a new account generation isn't named", async () => {
+    const { gateway, socket } = await connectedAsUser1();
+
+    writeRecord({ token: "token-new" }, false);
+
+    expect(socket.readyState).toBe(FakeWebSocket.CLOSED);
+    gateway.disconnectGateway();
+  });
+
+  it("binds an unnamed generation only once it is named as the same account", async () => {
+    const { gateway } = await connectedAsUser1();
+    writeRecord({ token: "token-new" }, false);
+
+    // A wake or a retry still holds the old account's id.
+    gateway.initGateway("user-1");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(FakeWebSocket.instances).toHaveLength(1);
+
+    writeRecord({ token: "token-new", userId: "user-1" }, true);
+    gateway.initGateway("user-1");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    gateway.disconnectGateway();
+  });
+
+  it("ends the socket at once when a new generation names another account", async () => {
+    const { gateway, socket } = await connectedAsUser1();
+
+    writeRecord({ token: "token-user-2", userId: "user-2" }, false);
+
+    expect(socket.readyState).toBe(FakeWebSocket.CLOSED);
     gateway.disconnectGateway();
   });
 });

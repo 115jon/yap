@@ -117,3 +117,169 @@ describe("toast", () => {
     expect(await screen.findByText(/Couldn't copy/)).toBeInTheDocument();
   });
 });
+
+describe("toast for the signed-in account", () => {
+  /** The account's toast and an app-level one, with no chat on screen. */
+  async function showToasts() {
+    const state = await import("@/lib/auth-state");
+    localStorage.clear();
+    state.resetAuthStateForTests();
+    const signedIn = await state.transition(0, {
+      state: "signed-in",
+      token: "tok_a",
+      userId: "user-a",
+    });
+    expect(signedIn.ok).toBe(true);
+    render(<Toaster />);
+    act(() => {
+      toast.info("A mention only this account may read", { account: true });
+      toast.info("A new version of Yap is ready");
+    });
+    await screen.findByText("A mention only this account may read");
+    return state;
+  }
+
+  /** Whether the account's toast is on screen. */
+  function accountToastShown() {
+    const card = screen.queryByText("A mention only this account may read");
+    return card !== null && card.closest("[hidden]") === null;
+  }
+
+  /** Whether the account's toast is on screen as the event reaches `target`. */
+  function shownDuring(target: EventTarget, type: string) {
+    let shown: boolean | undefined;
+    target.addEventListener(type, () => {
+      shown = accountToastShown();
+    });
+    return () => shown;
+  }
+
+  it("goes when the account does, on any route, and leaves the app's", async () => {
+    const state = await showToasts();
+    const during = shownDuring(state.accountSignal(), "abort");
+
+    await act(async () => {
+      await state.transition(state.readAuthState()!.rev, {
+        state: "signed-in",
+        token: "tok_b",
+        userId: "user-b",
+      });
+    });
+
+    // Gone as the account goes, not after an exit animation.
+    expect(during()).toBe(false);
+    expect(
+      screen.queryByText("A mention only this account may read"),
+    ).toBeNull();
+    expect(
+      screen.getByText("A new version of Yap is ready"),
+    ).toBeInTheDocument();
+  });
+
+  it("goes when a render finds the account gone, without flushing React inside that render", async () => {
+    const state = await showToasts();
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    // Another tab's write whose storage event hasn't arrived yet: the next
+    // read of the record, here in a render, finds the new account.
+    const current = state.readAuthState()!;
+    localStorage.setItem(
+      "yap:auth",
+      JSON.stringify({
+        state: "signed-in",
+        token: "tok_b",
+        userId: "user-b",
+        rev: current.rev + 1,
+        nonce: crypto.randomUUID(),
+        epoch: current.rev + 1,
+      }),
+    );
+    let shownInRender: boolean | undefined;
+    function ReadsTheRecord() {
+      state.readAuthState();
+      shownInRender = accountToastShown();
+      return null;
+    }
+
+    try {
+      render(<ReadsTheRecord />);
+
+      // Hidden in the render that found it, not after an exit animation.
+      expect(shownInRender).toBe(false);
+      await waitFor(() =>
+        expect(
+          screen.queryByText("A mention only this account may read"),
+        ).toBeNull(),
+      );
+      expect(
+        screen.getByText("A new version of Yap is ready"),
+      ).toBeInTheDocument();
+      expect(
+        errors.mock.calls.filter((call) => /flushSync/.test(String(call[0]))),
+      ).toEqual([]);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it("keeps a toast shown while the account's end is dispatched", async () => {
+    const state = await import("@/lib/auth-state");
+    localStorage.clear();
+    state.resetAuthStateForTests();
+    await state.transition(0, {
+      state: "signed-in",
+      token: "tok_a",
+      userId: "user-a",
+    });
+    render(<Toaster />);
+    // A call bound to the account before any account toast was shown, as a
+    // voice socket is: it hears the end first and says the call ended.
+    state.accountSignal().addEventListener("abort", () => {
+      toast.info("Voice disconnected", { account: true });
+    });
+    act(() => {
+      toast.info("A mention only this account may read", { account: true });
+    });
+    await screen.findByText("A mention only this account may read");
+
+    await act(async () => {
+      await state.transition(state.readAuthState()!.rev, {
+        state: "signed-in",
+        token: "tok_b",
+        userId: "user-b",
+      });
+    });
+
+    expect(
+      screen.queryByText("A mention only this account may read"),
+    ).toBeNull();
+    const notice = await screen.findByText("Voice disconnected");
+    expect(notice.closest("[hidden]")).toBeNull();
+    // Still there once React has emptied the old account's cards.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(
+      screen.getByText("Voice disconnected").closest("[hidden]"),
+    ).toBeNull();
+  });
+
+  it("goes before the page is put away in the back/forward cache", async () => {
+    await showToasts();
+    const during = shownDuring(window, "pagehide");
+
+    act(() => {
+      window.dispatchEvent(
+        new PageTransitionEvent("pagehide", { persisted: true }),
+      );
+    });
+
+    // Gone as the account goes, not after an exit animation.
+    expect(during()).toBe(false);
+    expect(
+      screen.queryByText("A mention only this account may read"),
+    ).toBeNull();
+    expect(
+      screen.getByText("A new version of Yap is ready"),
+    ).toBeInTheDocument();
+  });
+});

@@ -23,6 +23,7 @@ import {
   getKovaAuthUrl,
   KOVA_AUTH_PUBLISHABLE_KEY,
 } from "@/lib/kova-auth-config";
+import { withAuthDeadline } from "@/lib/auth-deadline";
 import { clog } from "@/lib/console-logger";
 
 const log = clog("app-jwt");
@@ -82,12 +83,21 @@ async function exchange(sessionToken: string): Promise<CachedJwt | null> {
   if (!pk) return null;
   const startedAt = Date.now();
   try {
-    const response = await fetch(
-      `${getKovaAuthUrl()}/api/pub/apps/${encodeURIComponent(pk)}/token`,
-      {
-        method: "POST",
-        headers: { Authorization: `Bearer ${sessionToken}` },
-        signal: AbortSignal.timeout(EXCHANGE_TIMEOUT_MS),
+    // Bounded by its own clock, the body included (not `AbortSignal.timeout`,
+    // which older browsers lack: docs/auth.md I4).
+    const { response, body } = await withAuthDeadline(
+      EXCHANGE_TIMEOUT_MS,
+      async (signal) => {
+        const response = await fetch(
+          `${getKovaAuthUrl()}/api/pub/apps/${encodeURIComponent(pk)}/token`,
+          {
+            method: "POST",
+            headers: { Authorization: `Bearer ${sessionToken}` },
+            signal,
+          },
+        );
+        const body: unknown = response.ok ? await response.json() : undefined;
+        return { response, body };
       },
     );
     if (!response.ok) {
@@ -101,7 +111,6 @@ async function exchange(sessionToken: string): Promise<CachedJwt | null> {
       log.warn("Token exchange refused", { status: response.status });
       return null;
     }
-    const body: unknown = await response.json();
     if (
       typeof body !== "object" ||
       body === null ||

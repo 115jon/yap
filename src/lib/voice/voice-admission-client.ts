@@ -1,11 +1,11 @@
+import { assertAccount, sendAsAccount } from "@/lib/account-request";
+import { accountIsCurrent, accountSignal } from "@/lib/auth-state";
 // The call sockets' admission: one POST /api/voice/admission per join proves
 // the user once and returns the room ticket, the voice ticket and the
 // participant's voice token and TURN (realtime/ADMISSION.md). RoomGateway
 // and VoiceGateway each take their half of that one response; a reconnect
 // asks for only the socket that needs a new ticket.
 
-import { recoverAppSession } from "@/lib/app-session-recovery";
-import { getStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
 import { getApiBaseUrl } from "@/lib/platform";
 import type { IceServer } from "@/lib/types";
 import { buildSocketTicketProtocols } from "@/lib/voice/socket-ticket";
@@ -62,7 +62,9 @@ function postAdmission(
 /**
  * One admission. A 401 asks Kova for a fresh app token (shared with every
  * other refused call, see app-session-recovery) and tries once more with it.
- * A 401 that survives that is the socket's to count (SocketTicketError).
+ * A 401 that survives that leaves the session unverified
+ * (UnverifiedSessionError); only once the account signed out is it the
+ * socket's to count (SocketTicketError).
  * `signal` is a socket's (RealtimeSocket aborts it when the attempt times
  * out or is dropped); a join's shared request and a prefetch take none.
  */
@@ -85,16 +87,16 @@ export async function requestVoiceAdmission(
     ...(options.participantId ? { participantId: options.participantId } : {}),
     ...(moveGrant ? { moveGrant } : {}),
   };
-  const token = getStoredKovaAuthSessionToken();
-  let response = await postAdmission(body, token, signal);
-  if (response.status === 401) {
-    const freshToken = await recoverAppSession(token);
-    if (freshToken && freshToken !== token) {
-      response = await postAdmission(body, freshToken, signal);
-    }
-  }
+  const { response, owner } = await sendAsAccount(
+    (token, deadline) => postAdmission(body, token, deadline),
+    () => new SocketTicketError(401),
+    signal,
+    8_000,
+  );
   if (!response.ok) throw new SocketTicketError(response.status);
-  return parseAdmission(await response.json(), options);
+  const admission = parseAdmission(await response.json(), options);
+  assertAccount(owner);
+  return admission;
 }
 
 function parseAdmission(
@@ -186,7 +188,11 @@ function parseIceServers(value: unknown): IceServer[] {
  */
 export const PREFETCH_MAX_AGE_MS = 40_000;
 
-type Pending = { promise: Promise<VoiceAdmission>; fetchedAt: number };
+type Pending = {
+  promise: Promise<VoiceAdmission>;
+  fetchedAt: number;
+  owner: AbortSignal;
+};
 
 const prefetched = new Map<string, Pending>();
 
@@ -222,12 +228,17 @@ export function prefetchVoiceChannelJoin(target: {
 }
 
 export function prefetchVoiceAdmission(target: CallAdmissionTarget): void {
+  const owner = accountSignal();
   const key = targetKey(target);
   const now = Date.now();
   const existing = prefetched.get(key);
   if (existing && now - existing.fetchedAt < PREFETCH_MAX_AGE_MS) return;
   const promise = requestVoiceAdmission(target, JOIN);
-  prefetched.set(key, { promise, fetchedAt: now });
+  const entry = { promise, fetchedAt: now, owner };
+  prefetched.set(key, entry);
+  setTimeout(() => {
+    if (prefetched.get(key) === entry) prefetched.delete(key);
+  }, PREFETCH_MAX_AGE_MS);
   // A failed prefetch (no CONNECT, 429, 401) stays cached until it ages out,
   // so hovering again does not repeat it; the join falls back to a fresh
   // request.
@@ -238,12 +249,20 @@ export function prefetchVoiceAdmission(target: CallAdmissionTarget): void {
 function takePrefetched(target: CallAdmissionTarget): Pending | null {
   const key = targetKey(target);
   const entry = prefetched.get(key);
-  if (!entry) return null;
+  if (!entry || !accountIsCurrent(entry.owner)) return null;
   prefetched.delete(key);
   if (Date.now() - entry.fetchedAt >= PREFETCH_MAX_AGE_MS) return null;
   // A failed prefetch falls back to the join's own request.
   return {
-    promise: entry.promise.catch(() => requestVoiceAdmission(target, MOVED)),
+    owner: entry.owner,
+    promise: entry.promise.catch((error) => {
+      if (
+        !accountIsCurrent(entry.owner) ||
+        Date.now() - entry.fetchedAt >= PREFETCH_MAX_AGE_MS
+      )
+        throw error;
+      return requestVoiceAdmission(target, MOVED);
+    }),
     fetchedAt: entry.fetchedAt,
   };
 }
@@ -256,7 +275,7 @@ const MOVED: AdmissionOptions = { ...JOIN, withMoveGrant: true };
 type Join = {
   key: string;
   target: CallAdmissionTarget;
-  startedAt: number;
+  owner: AbortSignal;
   pending: Pending | null;
   taken: Set<CallSocket>;
 };
@@ -268,13 +287,17 @@ const joins = new Map<string, Join>();
  * for `target` come from one admission (prefetched if there is one).
  */
 export function beginCallAdmission(target: CallAdmissionTarget): void {
-  joins.set(target.roomSlug, {
+  const join: Join = {
     key: targetKey(target),
     target,
-    startedAt: Date.now(),
+    owner: accountSignal(),
     pending: null,
     taken: new Set(),
-  });
+  };
+  joins.set(target.roomSlug, join);
+  setTimeout(() => {
+    if (joins.get(target.roomSlug) === join) joins.delete(target.roomSlug);
+  }, PREFETCH_MAX_AGE_MS);
 }
 
 /** This target's join admission while `socket`'s half is fresh and untaken. */
@@ -283,10 +306,16 @@ function openJoin(
   socket: CallSocket,
 ): Pending | null {
   const join = joins.get(target.roomSlug);
-  if (!join || join.key !== targetKey(target) || join.taken.has(socket)) {
+  if (
+    !join ||
+    !accountIsCurrent(join.owner) ||
+    join.key !== targetKey(target) ||
+    join.taken.has(socket)
+  ) {
     return null;
   }
   join.pending ??= takePrefetched(target) ?? {
+    owner: join.owner,
     promise: requestVoiceAdmission(target, MOVED),
     fetchedAt: Date.now(),
   };

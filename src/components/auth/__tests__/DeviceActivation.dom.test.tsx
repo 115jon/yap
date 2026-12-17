@@ -17,7 +17,6 @@ const mocks = vi.hoisted(() => ({
   approveDeviceRequest: vi.fn(),
   denyDeviceRequest: vi.fn(),
   releaseDeviceRequest: vi.fn(),
-  markAuthLogoutIntent: vi.fn(),
   endKovaBrowserSession: vi.fn(async () => undefined),
   reportSignOutToYap: vi.fn(async () => undefined),
   launchNativeApp: vi.fn(),
@@ -43,10 +42,6 @@ vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => mocks.navigate,
 }));
 
-vi.mock("@/lib/desktop-auth", () => ({
-  markAuthLogoutIntent: mocks.markAuthLogoutIntent,
-}));
-
 vi.mock("@/lib/kova-sign-out", () => ({
   endKovaBrowserSession: mocks.endKovaBrowserSession,
 }));
@@ -61,6 +56,7 @@ vi.mock("@/lib/native-app-link", async (importOriginal) => ({
 }));
 
 vi.mock("@/lib/kova-auth-config", () => ({
+  KOVA_AUTH_PUBLISHABLE_KEY: "pk_test_device_activation",
   getKovaAuthUrl: () => "https://auth.test",
 }));
 
@@ -68,6 +64,8 @@ vi.mock("@/components/ThemeAwareSplashLogo", () => ({
   ThemeAwareSplashLogo: () => <span data-testid="logo" />,
 }));
 
+import { readAuthState, resetAuthStateForTests } from "@/lib/auth-state";
+import { acceptExplicitSignIn } from "@/lib/desktop-auth";
 import {
   DeviceActivation,
   OUTCOME_COPY,
@@ -87,7 +85,11 @@ const REQUEST = {
   expiresAt: null,
 };
 
-beforeEach(() => {
+beforeEach(async () => {
+  // The sign-out records its progress, so it needs a signed-in session.
+  localStorage.clear();
+  resetAuthStateForTests();
+  expect(await acceptExplicitSignIn("tok_session", "user_1")).toBe(true);
   mocks.auth.isLoaded = true;
   mocks.auth.isSignedIn = true;
   mocks.getDeviceRequest.mockReset();
@@ -100,7 +102,6 @@ beforeEach(() => {
   });
   mocks.navigate.mockReset();
   mocks.signOut.mockClear();
-  mocks.markAuthLogoutIntent.mockClear();
   mocks.endKovaBrowserSession.mockReset();
   mocks.endKovaBrowserSession.mockResolvedValue(undefined);
   // The launch is a passive effect, so a test that ends before it ran can
@@ -494,9 +495,6 @@ describe("DeviceActivation", () => {
   });
 
   describe("'Not you?'", () => {
-    const SIGN_IN_BACK_HERE =
-      "/sign-in?redirect_url=%2Factivate%3Fcode%3DABCD-EFGH";
-
     async function clickNotYou(code = "abcd-efgh") {
       mocks.getDeviceRequest.mockResolvedValue({ ok: true, request: REQUEST });
       render(<DeviceActivation initialCode={code} />);
@@ -509,7 +507,9 @@ describe("DeviceActivation", () => {
     it("releases the claim with the current session, then signs out", async () => {
       await clickNotYou();
       expect(mocks.releaseDeviceRequest).toHaveBeenCalledWith("ABCD-EFGH");
-      expect(mocks.markAuthLogoutIntent).toHaveBeenCalled();
+      await waitFor(() =>
+        expect(readAuthState()).toMatchObject({ state: "signed-out" }),
+      );
       expect(mocks.signOut).toHaveBeenCalledTimes(1);
       const [release] = mocks.releaseDeviceRequest.mock.invocationCallOrder;
       const [signOut] = mocks.signOut.mock.invocationCallOrder;
@@ -536,7 +536,7 @@ describe("DeviceActivation", () => {
       // Release still uses the current session, so it goes first.
       expect(release).toBeLessThan(endSession!);
       expect(endSession).toBeLessThan(signOut!);
-      expect(mocks.signOut).toHaveBeenCalledWith(SIGN_IN_BACK_HERE);
+      expect(mocks.signOut).toHaveBeenCalledWith(false);
     });
 
     it("ends the auth-domain session on a failed release too", async () => {
@@ -548,14 +548,12 @@ describe("DeviceActivation", () => {
       });
       await clickNotYou();
       expect(mocks.endKovaBrowserSession).toHaveBeenCalledTimes(1);
-      expect(mocks.signOut).toHaveBeenCalledWith(
-        "/activate?code=ABCD-EFGH&release=failed",
-      );
+      expect(mocks.signOut).toHaveBeenCalledWith(false);
     });
 
     it("signs out straight to sign-in with an encoded return to this code", async () => {
       await clickNotYou();
-      expect(mocks.signOut).toHaveBeenCalledWith(SIGN_IN_BACK_HERE);
+      expect(mocks.signOut).toHaveBeenCalledWith(false);
       await waitFor(() =>
         expect(mocks.navigate).toHaveBeenCalledWith({
           to: "/sign-in",
@@ -565,20 +563,45 @@ describe("DeviceActivation", () => {
       );
     });
 
-    it("lands on that URL even though the SDK hard-navigates after sign-out", async () => {
+    it("keeps the SDK's sign-out from navigating over the return to this code", async () => {
       // The SDK ends signOut with `location.href = callbackURL ??
-      // afterSignOutUrl` ("/sign-in", no query) — the original bug.
+      // afterSignOutUrl` ("/sign-in", no query) unless told `false`: the
+      // original bug dropped the return to this code.
       window.history.replaceState(null, "", "/activate?code=ABCD-EFGH");
-      mocks.signOut.mockImplementationOnce(async (callbackURL?: string) => {
-        window.history.replaceState(null, "", callbackURL ?? "/sign-in");
-      });
+      mocks.signOut.mockImplementationOnce(
+        async (callbackURL?: string | false) => {
+          if (callbackURL !== false)
+            window.history.replaceState(null, "", callbackURL ?? "/sign-in");
+        },
+      );
       await clickNotYou();
       expect(window.location.pathname + window.location.search).toBe(
-        SIGN_IN_BACK_HERE,
+        "/activate?code=ABCD-EFGH",
       );
-      expect(
-        new URLSearchParams(window.location.search).get("redirect_url"),
-      ).toBe("/activate?code=ABCD-EFGH");
+      await waitFor(() =>
+        expect(mocks.navigate).toHaveBeenCalledWith({
+          to: "/sign-in",
+          search: { redirect_url: "/activate?code=ABCD-EFGH" },
+          replace: true,
+        }),
+      );
+    });
+
+    it("lets the switch be tried again when the sign-out could not finish", async () => {
+      // Another tab signs in while this sign-out is under way.
+      mocks.endKovaBrowserSession.mockImplementationOnce(async () => {
+        expect(await acceptExplicitSignIn("tok_other", "user_2")).toBe(true);
+      });
+      await clickNotYou();
+
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: /Not you?/ })).toBeEnabled(),
+      );
+      expect(mocks.navigate).not.toHaveBeenCalled();
+      expect(readAuthState()).toMatchObject({
+        state: "signed-in",
+        token: "tok_other",
+      });
     });
 
     it("treats not_claimed as nothing to release", async () => {
@@ -589,7 +612,7 @@ describe("DeviceActivation", () => {
         message: "x",
       });
       await clickNotYou();
-      expect(mocks.signOut).toHaveBeenCalledWith(SIGN_IN_BACK_HERE);
+      expect(mocks.signOut).toHaveBeenCalledWith(false);
     });
 
     it.each([
@@ -615,9 +638,7 @@ describe("DeviceActivation", () => {
           mocks.auth.isSignedIn = false;
         });
         await clickNotYou();
-        expect(mocks.signOut).toHaveBeenCalledWith(
-          "/activate?code=ABCD-EFGH&release=failed",
-        );
+        expect(mocks.signOut).toHaveBeenCalledWith(false);
         const heading = await screen.findByRole("heading", {
           name: "Code in use",
         });
@@ -668,7 +689,7 @@ describe("DeviceActivation", () => {
         fireEvent.click(again);
       });
       expect(mocks.releaseDeviceRequest).not.toHaveBeenCalled();
-      expect(mocks.signOut).toHaveBeenCalledWith(SIGN_IN_BACK_HERE);
+      expect(mocks.signOut).toHaveBeenCalledWith(false);
     });
   });
 

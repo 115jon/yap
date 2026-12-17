@@ -214,7 +214,7 @@ describe("AccountPanel sign-in", () => {
       expect(mocks.reportSignOutToYap).toHaveBeenCalledOnce();
       expect(tellYap).toBeLessThan(endSession!);
       expect(endSession).toBeLessThan(signOut!);
-      expect(mocks.signOut).toHaveBeenCalledWith("/sign-in");
+      expect(mocks.signOut).toHaveBeenCalledWith(false);
     } finally {
       Object.defineProperty(window, "location", {
         configurable: true,

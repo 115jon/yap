@@ -1,18 +1,8 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+// @vitest-environment jsdom
 
-const hoisted = vi.hoisted(() => ({
-  order: [] as string[],
-  token: "session-token-1" as string | null,
-}));
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@/lib/desktop-auth", () => ({
-  getStoredKovaAuthSessionToken: () => hoisted.token,
-  clearDesktopAuthSession: () => {
-    hoisted.order.push("clear");
-    hoisted.token = null;
-  },
-  markAuthLogoutIntent: () => {},
-}));
+const hoisted = vi.hoisted(() => ({ order: [] as string[] }));
 
 vi.mock("@/lib/kova-sign-out", () => ({
   endKovaBrowserSession: async () => {
@@ -20,13 +10,20 @@ vi.mock("@/lib/kova-sign-out", () => ({
   },
 }));
 
+import { readAuthState, resetAuthStateForTests } from "@/lib/auth-state";
+import { acceptExplicitSignIn } from "@/lib/desktop-auth";
 import { signOutToSignIn } from "@/lib/sign-out-to-sign-in";
 import { reportSignOutToYap } from "@/lib/yap-sign-out";
+
+beforeEach(async () => {
+  localStorage.clear();
+  resetAuthStateForTests();
+  expect(await acceptExplicitSignIn("session-token-1", "user-1")).toBe(true);
+});
 
 afterEach(() => {
   vi.unstubAllGlobals();
   hoisted.order.length = 0;
-  hoisted.token = "session-token-1";
 });
 
 describe("reportSignOutToYap", () => {
@@ -71,6 +68,8 @@ describe("signOutToSignIn", () => {
       "fetch",
       vi.fn(async (_url: unknown, init?: RequestInit) => {
         seen.push(new Headers(init?.headers).get("authorization") ?? "none");
+        // The sign-out is on record before Yap is told, token still in it.
+        hoisted.order.push(`record:${readAuthState()?.state}`);
         hoisted.order.push("yap");
         throw new TypeError("offline");
       }),
@@ -85,10 +84,19 @@ describe("signOutToSignIn", () => {
       });
     });
 
+    const replace = vi.fn();
+    vi.stubGlobal("location", { ...window.location, replace });
+
     signOutToSignIn(signOut);
     await done;
+    await vi.waitFor(() => expect(replace).toHaveBeenCalledWith("/sign-in"));
 
     expect(seen).toEqual(["Bearer session-token-1"]);
-    expect(hoisted.order).toEqual(["clear", "yap", "kova-browser", "kova-sdk"]);
+    expect(hoisted.order).toEqual([
+      "record:signing-out",
+      "yap",
+      "kova-browser",
+      "kova-sdk",
+    ]);
   });
 });

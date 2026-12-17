@@ -15,6 +15,7 @@
 // flows through the capped readers, so large video playback is unaffected.
 
 import type { Schema } from "effect";
+import { anySignal } from "@/lib/any-signal";
 import { safeParse } from "@/lib/schema";
 
 /** Default request timeout for a single upstream fetch. */
@@ -34,8 +35,7 @@ export interface SafeFetchOptions {
 
 /**
  * Combine an optional caller signal with a timeout signal so either can abort
- * the request. Uses `AbortSignal.any` when available (workerd + modern
- * browsers), falling back to a manual controller.
+ * the request (lib/any-signal falls back where `AbortSignal.any` is missing).
  */
 export function withTimeoutSignal(
   callerSignal: AbortSignal | null | undefined,
@@ -43,25 +43,9 @@ export function withTimeoutSignal(
 ): AbortSignal {
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
   if (!callerSignal) return timeoutSignal;
-  if (typeof AbortSignal.any === "function") {
-    return AbortSignal.any([callerSignal, timeoutSignal]);
-  }
-  // Fallback: propagate whichever fires first into a fresh controller.
-  const controller = new AbortController();
-  const onAbort = (reason: unknown) => controller.abort(reason);
-  if (callerSignal.aborted) controller.abort(callerSignal.reason);
-  else
-    callerSignal.addEventListener("abort", () => onAbort(callerSignal.reason), {
-      once: true,
-    });
-  if (timeoutSignal.aborted) controller.abort(timeoutSignal.reason);
-  else
-    timeoutSignal.addEventListener(
-      "abort",
-      () => onAbort(timeoutSignal.reason),
-      { once: true },
-    );
-  return controller.signal;
+  // No release needed: the timeout always fires, and the fallback lets go
+  // of the caller's signal then.
+  return anySignal([callerSignal, timeoutSignal]).signal;
 }
 
 /**

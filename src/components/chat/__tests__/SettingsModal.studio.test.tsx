@@ -6,8 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   signOut: vi.fn(() => Promise.resolve()),
-  markAuthLogoutIntent: vi.fn(),
-  clearDesktopAuthSession: vi.fn(),
   endKovaBrowserSession: vi.fn(() => Promise.resolve()),
   reportSignOutToYap: vi.fn(() => Promise.resolve()),
 }));
@@ -35,8 +33,6 @@ vi.mock("@/lib/yap-sign-out", () => ({
 
 vi.mock("@/lib/desktop-auth", () => ({
   getStoredKovaAuthSessionToken: () => "session-token",
-  markAuthLogoutIntent: mocks.markAuthLogoutIntent,
-  clearDesktopAuthSession: mocks.clearDesktopAuthSession,
 }));
 
 vi.mock("@/lib/api-client", () => ({
@@ -47,6 +43,7 @@ vi.mock("@/lib/api-client", () => ({
 
 vi.mock("../SettingsAccountTab", () => ({ default: () => null }));
 
+import { readAuthState, resetAuthStateForTests } from "@/lib/auth-state";
 import SettingsModal from "../SettingsModal";
 
 function setViewport(width: number) {
@@ -85,6 +82,8 @@ describe("SettingsModal (Studio)", () => {
       value: originalLocation,
     });
     vi.clearAllMocks();
+    localStorage.clear();
+    resetAuthStateForTests();
   });
 
   describe("search", () => {
@@ -257,7 +256,7 @@ describe("SettingsModal (Studio)", () => {
       const confirm = within(content).getByRole("group", {
         name: /signed out on this device, and any call you're in will end/,
       });
-      expect(mocks.markAuthLogoutIntent).not.toHaveBeenCalled();
+      expect(readAuthState()).toBeNull();
       expect(
         within(confirm).getByRole("button", { name: "Cancel" }),
       ).toHaveFocus();
@@ -276,12 +275,10 @@ describe("SettingsModal (Studio)", () => {
         ).getByRole("button", { name: "Sign out" }),
       );
 
-      expect(mocks.markAuthLogoutIntent).toHaveBeenCalledOnce();
-      expect(mocks.clearDesktopAuthSession).toHaveBeenCalledOnce();
+      // The sign-out is recorded before any network step, then completed.
+      await waitFor(() => expect(readAuthState()?.state).toBe("signed-out"));
       expect(mocks.endKovaBrowserSession).toHaveBeenCalledOnce();
-      await waitFor(() =>
-        expect(mocks.signOut).toHaveBeenCalledWith("/sign-in"),
-      );
+      await waitFor(() => expect(mocks.signOut).toHaveBeenCalledWith(false));
       await waitFor(() =>
         expect(window.location.replace).toHaveBeenCalledWith("/sign-in"),
       );

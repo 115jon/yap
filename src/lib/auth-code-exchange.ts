@@ -1,93 +1,261 @@
-// ── Pending sign-in code exchange ───────────────────────────────────────────
-// Kova's hosted sign-ins (OAuth, magic link) come back with
-// `?kova_auth_code=…&state=…`. The Kova SDK strips those params from the URL
-// in its first effect and then trades the code for an app token
-// (`exchange-code`). Until that answers there is no token, and an empty
-// answer from anything else (get-session, the cookie mint, a 401) says
-// nothing about whether the user is signed in.
-//
-// This module reads the code at load, before the SDK can strip it, and
-// reports the exchange as pending until a token lands, the SDK reports an
-// auth error, or EXCHANGE_TIMEOUT_MS passes.
+import {
+  accountIsCurrent,
+  accountSignal,
+  authStorageUnavailable,
+  epochOf,
+  readAuthState,
+  transition,
+} from "@/lib/auth-state";
+import {
+  exchangeAccepted,
+  exchangeUnanswered,
+  finishExchange,
+  resetExchangeStatusForTests,
+  returnedFromSignIn,
+  settleAuthCodeExchange,
+} from "@/lib/auth-exchange-status";
+import { withAuthDeadline } from "@/lib/auth-deadline";
+import { clog } from "@/lib/console-logger";
+import { loadChunk } from "@/lib/load-chunk";
+import { getStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
+import { sayNotSignedOut } from "@/lib/sign-out-refused";
 
-import { useSyncExternalStore } from "react";
-import { subscribeDesktopTokenChanges } from "@/lib/desktop-auth";
+/**
+ * The SDK's attempt handlers. Only the auth provider loads them; the session
+ * checks that start before the app read the return's status from
+ * auth-exchange-status.ts, which stays clear of these handlers' sign-out steps.
+ */
+export {
+  EXCHANGE_TIMEOUT_MS,
+  beginAuthCodeExchangeForTests,
+  getAuthExchangeStatus,
+  hasAuthCode,
+  isAuthCodeExchangePending,
+  settleAuthCodeExchange,
+  useAuthCodeExchangePending,
+  useAuthExchangeStatus,
+  whenAuthCodeExchangeSettles,
+} from "@/lib/auth-exchange-status";
 
-/** A code exchange that has not answered by now is not coming. */
-export const EXCHANGE_TIMEOUT_MS = 15_000;
+const log = clog("auth-exchange");
 
-let pending = false;
-let timer: ReturnType<typeof setTimeout> | null = null;
-let stopWatchingTokens: (() => void) | null = null;
-const listeners = new Set<() => void>();
+type AttemptKind = "outbound" | "exchange" | "credentials" | "mint" | "signout";
 
-function emit() {
-  for (const listener of [...listeners]) listener();
-}
+type SessionSource = {
+  kind: AttemptKind;
+  signal?: AbortSignal;
+  userId?: string;
+  expiresAt?: string | number;
+};
 
-/** The exchange answered (a token landed or the SDK gave up), or timed out. */
-export function settleAuthCodeExchange(): void {
-  if (!pending) return;
-  pending = false;
-  if (timer) clearTimeout(timer);
-  timer = null;
-  stopWatchingTokens?.();
-  stopWatchingTokens = null;
-  emit();
-}
+/** The account generation this return's exchange started under. */
+let exchangeEpoch: number | undefined;
+/** The exchange started with nobody signed in. */
+let exchangeFromSignedOut = false;
+/** The exchange's answer is being recorded: its own write is no supersession. */
+let accepting = false;
 
-function begin(): void {
-  pending = true;
-  timer = setTimeout(settleAuthCodeExchange, EXCHANGE_TIMEOUT_MS);
-  stopWatchingTokens = subscribeDesktopTokenChanges((token) => {
-    if (token) settleAuthCodeExchange();
-  });
-}
+/** The record's signing-out write that the SDK's own sign-out started. */
+let sdkSignOut: string | undefined;
 
-/** True when `search` carries a Kova sign-in code for the SDK to exchange. */
-export function hasAuthCode(search: string): boolean {
-  return new URLSearchParams(search).has("kova_auth_code");
-}
-
-if (typeof window !== "undefined" && hasAuthCode(window.location.search)) {
-  begin();
-}
-
-export function isAuthCodeExchangePending(): boolean {
-  return pending;
-}
-
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
-}
-
-/** Resolves once no exchange is pending (at once if none is). */
-export function whenAuthCodeExchangeSettles(): Promise<void> {
-  if (!pending) return Promise.resolve();
-  return new Promise((resolve) => {
-    const unsubscribe = subscribe(() => {
-      if (pending) return;
-      unsubscribe();
-      resolve();
+export async function beginKovaAttempt(
+  kind: AttemptKind,
+  state?: string,
+): Promise<AbortSignal | false> {
+  const current = readAuthState();
+  const rev = current?.rev ?? 0;
+  if (authStorageUnavailable()) return false;
+  if (kind === "signout") {
+    // Every sign-out, the SDK's own included, goes through the record, so
+    // every tab follows it. The app's own flow has already recorded it.
+    if (current?.state !== "signed-in") return accountSignal();
+    const pending = await transition(rev, {
+      state: "signing-out",
+      token: current.token,
     });
-  });
+    if (!pending.ok || readAuthState()?.nonce !== pending.current.nonce) {
+      // The SDK's menu waits on this sign-out: say it did not happen.
+      sayNotSignedOut();
+      return false;
+    }
+    sdkSignOut = pending.current.nonce;
+    const owner = accountSignal();
+    // As the app's own sign-out does: tell Yap first, while the bearer works,
+    // within the same budget and tied to the sign-out.
+    await withAuthDeadline(
+      2_000,
+      async (signal) =>
+        (await loadChunk(() => import("./yap-sign-out"))).reportSignOutToYap(
+          current.token ?? null,
+          signal,
+        ),
+      owner,
+    ).catch(() => {});
+    return owner;
+  }
+
+  if (kind === "outbound") {
+    // A sign-out in progress finishes first: recording over it would strand it.
+    if (current?.state === "signing-out") return false;
+    const recorded = await transition(
+      rev,
+      {
+        state:
+          current?.state ??
+          (getStoredKovaAuthSessionToken() ? "signed-in" : "signed-out"),
+        token: current?.token ?? getStoredKovaAuthSessionToken() ?? undefined,
+        userId: current?.userId,
+        expiresAt: current?.expiresAt,
+        cause: current?.cause,
+        attempt: { rev: rev + 1, startedAt: Date.now(), state },
+      },
+      // With no record yet, an older build's bearer is taken over as it is.
+      { legacyAdoption: !current },
+    );
+    return recorded.ok && readAuthState()?.nonce === recorded.current.nonce
+      ? accountSignal()
+      : false;
+  }
+
+  if (kind === "exchange") {
+    if (!exchangeUnanswered()) return false;
+    // Only the record that recorded this return's attempt may take its
+    // answer, and only while the account it was recorded under is still the
+    // one signed in: a renewed expiry carries the attempt and keeps the
+    // account. Anything else would spend the code for nothing.
+    if (
+      !current?.attempt ||
+      current.attempt.state !== state ||
+      epochOf(current) > current.attempt.rev
+    ) {
+      settleAuthCodeExchange();
+      return false;
+    }
+    exchangeEpoch = epochOf(current);
+    exchangeFromSignedOut = current.state !== "signed-in";
+    const signal = accountSignal();
+    // The SDK drops a superseded exchange without a word: settle it now.
+    signal.addEventListener("abort", settleSuperseded, { once: true });
+    exchangeAccepted();
+    return signal;
+  }
+  if (
+    kind === "mint" &&
+    (current || getStoredKovaAuthSessionToken() || returnedFromSignIn())
+  )
+    return false;
+  // A sign-out in progress finishes first: the cookie sign-out already sent
+  // would end a password sign-in made over it.
+  if (kind === "credentials" && current?.state === "signing-out") return false;
+  return accountSignal();
 }
 
-export function useAuthCodeExchangePending(): boolean {
-  return useSyncExternalStore(
-    subscribe,
-    isAuthCodeExchangePending,
-    () => false,
+/** An exchange nobody accepted still made a server session: end it. */
+function revokeStale(token: string) {
+  // A step module that won't load (or a deploy removed: a ChunkLoadError)
+  // can't reach the server either: the session is left to expire.
+  void loadChunk(() => import("./sign-out-steps")).then(
+    (steps) => steps.revokeStaleSession(token),
+    () => {},
   );
 }
 
-export function beginAuthCodeExchangeForTests(): void {
-  settleAuthCodeExchange();
-  begin();
+function settleSuperseded() {
+  if (accepting || !exchangeUnanswered()) return;
+  // A return that started signed out ends signed in if any sign-in landed.
+  // One that started over a session was replacing it: superseded, it failed.
+  const token = exchangeFromSignedOut ? getStoredKovaAuthSessionToken() : null;
+  if (token) finishExchange("succeeded", token);
+  else finishExchange("failed");
+}
+
+export async function persistKovaToken(
+  token: string,
+  source: SessionSource,
+): Promise<boolean> {
+  const current = readAuthState();
+  if (source.kind === "exchange") {
+    // A write that keeps the account (a renewed expiry) is no supersession.
+    const obsolete =
+      !exchangeUnanswered() ||
+      exchangeEpoch === undefined ||
+      !current ||
+      epochOf(current) !== exchangeEpoch;
+    if (obsolete || !source.signal || !accountIsCurrent(source.signal)) {
+      settleAuthCodeExchange();
+      revokeStale(token);
+      return false;
+    }
+  }
+  if (!source.signal || !accountIsCurrent(source.signal)) return false;
+  if (source.kind === "mint" && current) return false;
+  if (current?.state === "signing-out" && current.token === token) return false;
+  if (!source.userId) {
+    // The record can't hold a bearer it can't name: the sign-in fails where
+    // it shows, with a line saying what answered (never the token or body).
+    // The SDK hands over only a successful answer, so its status is a 2xx.
+    log.warn("Kova's answer did not name the account", {
+      endpoint: source.kind === "exchange" ? "exchange-code" : "session-token",
+      status: "2xx",
+    });
+    if (source.kind === "exchange") settleAuthCodeExchange();
+    else finishExchange("failed");
+    revokeStale(token);
+    return false;
+  }
+
+  const expiry =
+    typeof source.expiresAt === "string"
+      ? Date.parse(source.expiresAt)
+      : source.expiresAt;
+  accepting = source.kind === "exchange";
+  const next = {
+    state: "signed-in" as const,
+    token,
+    userId: source.userId,
+    expiresAt: Number.isFinite(expiry) ? expiry : undefined,
+  };
+  // A person signing in (not a renewal from the cookie) starts the sign-in
+  // time again.
+  const how = { signIn: source.kind !== "mint" };
+  let accepted;
+  try {
+    accepted = await transition(current?.rev ?? 0, next, how);
+    // A renewed expiry that landed between the read and the lock keeps the
+    // account: take the answer over it, once.
+    if (
+      !accepted.ok &&
+      source.kind === "exchange" &&
+      accepted.current &&
+      epochOf(accepted.current) === exchangeEpoch
+    )
+      accepted = await transition(accepted.current.rev, next, how);
+  } finally {
+    accepting = false;
+  }
+  if (!accepted.ok || readAuthState()?.nonce !== accepted.current.nonce) {
+    if (source.kind === "exchange") {
+      settleAuthCodeExchange();
+      revokeStale(token);
+    }
+    return false;
+  }
+  if (source.kind === "exchange" || source.kind === "credentials") {
+    finishExchange("succeeded", token);
+  }
+  return true;
+}
+
+/** The SDK cleared its bearer: the end of a sign-out it started. */
+export function noteKovaTokenChange(token: string | null): void {
+  const current = readAuthState();
+  if (token !== null || !current || current.nonce !== sdkSignOut) return;
+  void transition(current.rev, { state: "signed-out", cause: "signed-out" });
 }
 
 export function resetAuthCodeExchangeForTests(): void {
-  settleAuthCodeExchange();
-  listeners.clear();
+  exchangeEpoch = undefined;
+  exchangeFromSignedOut = false;
+  sdkSignOut = undefined;
+  resetExchangeStatusForTests();
 }

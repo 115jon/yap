@@ -1,3 +1,8 @@
+import {
+  accountIsCurrent,
+  accountSignal,
+  readAuthState,
+} from "@/lib/auth-state";
 // ============================================================================
 // Sound Settings Store — Zustand + persist
 //
@@ -137,6 +142,7 @@ type TriggerField =
 type TriggerSyncPayload = Partial<Pick<SoundSettings, TriggerField>>;
 
 interface TriggerSyncQueue {
+  owner: AbortSignal;
   pending: TriggerSyncPayload;
   inFlight: Promise<void> | null;
 }
@@ -147,26 +153,38 @@ function queueTriggerSync(userId: string, updates: TriggerSyncPayload) {
   if (typeof window === "undefined") return;
   if (userId.startsWith("room-") || userId === "guest") return;
 
-  const queue = triggerSyncQueues.get(userId) ?? {
-    pending: {},
-    inFlight: null,
-  };
+  const owner = accountSignal();
+  const identity = readAuthState()?.userId;
+  if (identity && identity !== userId) return;
+  const existing = triggerSyncQueues.get(userId);
+  const queue: TriggerSyncQueue =
+    existing?.owner === owner
+      ? existing
+      : {
+          owner,
+          pending: {},
+          inFlight: null,
+        };
   queue.pending = { ...queue.pending, ...updates };
   triggerSyncQueues.set(userId, queue);
   if (queue.inFlight) return;
 
   const flush = async () => {
-    while (Object.keys(queue.pending).length > 0) {
+    while (accountIsCurrent(owner) && Object.keys(queue.pending).length > 0) {
       const payload = queue.pending;
       queue.pending = {};
       try {
-        await apiPatch("/api/users/me", { sound_settings: payload });
+        await apiPatch(
+          "/api/users/me",
+          { sound_settings: payload },
+          { signal: owner },
+        );
       } catch {
         // Local settings remain usable when the authenticated sync is offline.
       }
     }
     queue.inFlight = null;
-    if (Object.keys(queue.pending).length === 0) {
+    if (triggerSyncQueues.get(userId) === queue) {
       triggerSyncQueues.delete(userId);
     }
   };

@@ -8,6 +8,7 @@ import {
   noteSessionSignedOut,
   resetAppSessionRecoveryForTests,
 } from "@/lib/app-session-recovery";
+import { resetAuthStateForTests } from "@/lib/auth-state";
 import { LOGOUT_BROADCAST_KEY } from "@/lib/desktop-auth";
 import { GatewayConnectionBanner } from "../ConnectionBanner";
 import { ConnectionOverlay } from "../ConnectionOverlay";
@@ -57,6 +58,9 @@ afterEach(() => {
   chatState.gatewayFailure = null;
   chatState.gateway.retry.mockReset();
   document.documentElement.className = "";
+  // The signed-out record is durable: each case starts without one.
+  localStorage.clear();
+  resetAuthStateForTests();
 });
 
 describe("ConnectionOverlay (cold load)", () => {
@@ -274,8 +278,10 @@ describe("connection strip (after the first connection)", () => {
       render(<GatewayConnectionBanner initialHasConnected />);
     }
 
-    it("says another device only when one is confirmed", () => {
-      act(() => noteSessionSignedOut(true));
+    it("says another device only when one is confirmed", async () => {
+      await act(async () => {
+        await noteSessionSignedOut(true);
+      });
       dropSignedOut();
       expect(strip()).toHaveAttribute("data-state", "signed-out");
       expect(strip()).toHaveTextContent(
@@ -283,8 +289,10 @@ describe("connection strip (after the first connection)", () => {
       );
     });
 
-    it("stays neutral when the origin is unknown", () => {
-      act(() => noteSessionSignedOut(false));
+    it("stays neutral when the origin is unknown", async () => {
+      await act(async () => {
+        await noteSessionSignedOut(false);
+      });
       dropSignedOut();
       expect(strip()).toHaveTextContent(
         "You've been signed out. Sign in again to keep chatting. Everything on screen is kept.",
@@ -313,8 +321,10 @@ describe("connection strip (after the first connection)", () => {
       expect(strip()).not.toHaveTextContent("expired");
     });
 
-    it("the cold-load screen words the cause too", () => {
-      act(() => noteSessionSignedOut(true));
+    it("the cold-load screen words the cause too", async () => {
+      await act(async () => {
+        await noteSessionSignedOut(true);
+      });
       chatState.gatewayFailure = "auth";
       render(<ConnectionOverlay />);
       expect(screen.getByRole("status")).toHaveTextContent(

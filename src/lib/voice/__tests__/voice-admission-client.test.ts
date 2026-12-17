@@ -151,21 +151,52 @@ describe("a join's admission", () => {
   });
 
   it("passes a reconnect's signal to its request, never to the join's shared one", async () => {
+    // Each request's signal is derived (it also carries the account and a
+    // deadline), so what is checked is which caller's abort reaches it.
+    const signals: AbortSignal[] = [];
+    const answers: Array<() => void> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        (_url: string, init: RequestInit) =>
+          new Promise<Response>((resolve) => {
+            const body = JSON.parse(String(init.body)) as Body;
+            signals.push(init.signal as AbortSignal);
+            answers.push(() => resolve(respond(body)));
+          }),
+      ),
+    );
     const join = new AbortController();
     const room = new AbortController();
     const voice = new AbortController();
     beginCallAdmission(target);
-    await Promise.all([
+    const joined = Promise.all([
       takeRoomSocketTicket(target, join.signal),
       takeVoiceSocketTicket(target, null, join.signal),
     ]);
-    await takeRoomSocketTicket(target, room.signal);
-    await takeVoiceSocketTicket(target, "participant-1", voice.signal);
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
+    join.abort();
+    expect(signals[0].aborted).toBe(false);
+    answers[0]();
+    await joined;
 
-    const signals = vi
-      .mocked(fetch)
-      .mock.calls.map(([, init]) => (init as RequestInit).signal);
-    expect(signals).toEqual([undefined, room.signal, voice.signal]);
+    const roomReconnect = takeRoomSocketTicket(target, room.signal);
+    const voiceReconnect = takeVoiceSocketTicket(
+      target,
+      "participant-1",
+      voice.signal,
+    );
+    await vi.waitFor(() => expect(signals).toHaveLength(3));
+    room.abort();
+    expect(signals.map((signal) => signal.aborted)).toEqual([
+      false,
+      true,
+      false,
+    ]);
+    voice.abort();
+    expect(signals[2].aborted).toBe(true);
+    await expect(roomReconnect).rejects.toBeDefined();
+    await expect(voiceReconnect).rejects.toBeDefined();
   });
 
   it("does not hand the voice socket a ticket bound to another participant", async () => {

@@ -27,9 +27,10 @@
  *     event).
  *
  * What it does:
- *   - Scripts recover only by reloading the page. A failed module fetch stays
- *     failed for the page's lifetime, and importing it again under another URL
- *     would start a second copy of the app, so nothing is ever re-imported.
+ *   - Scripts recover only by reloading the page. A chunk a deploy removed
+ *     stays gone, WebKit keeps a module whose static import failed failed for
+ *     the page's lifetime, and importing it again under another URL would
+ *     start a second copy of the app, so this script never re-imports.
  *     Reloads follow a budget of 3 minutes from the first failure, waiting 1,
  *     2, 4 and 8 s, then 15 s between tries; each try is a fresh request that
  *     can reach the new build. While the browser is offline a due reload

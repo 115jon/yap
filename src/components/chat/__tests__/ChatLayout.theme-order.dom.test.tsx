@@ -9,11 +9,11 @@ import {
   resetAppSessionRecoveryForTests,
 } from "@/lib/app-session-recovery";
 import {
-  clearSessionTokenRejected,
-  LOGOUT_BROADCAST_KEY,
-  markSessionTokenRejected,
-  setDesktopAuthSession,
-} from "@/lib/desktop-auth";
+  AUTH_STORAGE_KEY,
+  readAuthState,
+  resetAuthStateForTests,
+} from "@/lib/auth-state";
+import { acceptExplicitSignIn } from "@/lib/desktop-auth";
 import { useChatStore } from "@/stores/chat-store";
 import { resetThemeWriteQueueForTests } from "@/stores/theme-write-queue";
 import { useAppearanceTheme } from "../useAppearanceTheme";
@@ -40,7 +40,6 @@ vi.mock("@/lib/platform", async (importOriginal) => ({
   apiUrl: (path: string) => path,
 }));
 
-const tokenKey = "kova-auth:pk_theme:session-token";
 const oldUser = { id: "old-user", username: "old", theme_sync_enabled: true };
 
 let serverTheme: string | null = null;
@@ -118,42 +117,54 @@ function bootstrap(userId = oldUser.id) {
   });
 }
 
-function signInFromOtherTab() {
-  const receivingTab = window.sessionStorage;
-  // Simulate a distinct tab's sessionStorage while sharing the same localStorage.
-  const entries = new Map<string, string>();
-  const signingInTab: Storage = {
-    getItem: (key) => entries.get(key) ?? null,
-    setItem: (key, value) => {
-      entries.set(key, value);
-    },
-    removeItem: (key) => {
-      entries.delete(key);
-    },
-    clear: () => entries.clear(),
-    key: (index) => [...entries.keys()][index] ?? null,
-    get length() {
-      return entries.size;
-    },
-  };
-  const oldValue = localStorage.getItem(tokenKey);
-  vi.stubGlobal("sessionStorage", signingInTab);
-  localStorage.setItem(tokenKey, "new-token");
-  vi.stubGlobal("sessionStorage", receivingTab);
-
+/**
+ * Another tab's write to the auth record, read here on this tab's next look
+ * at the record; the returned call delivers its storage event.
+ */
+function writeFromAnotherTab(
+  next:
+    | { state: "signed-in"; token: string; userId: string }
+    | { state: "signed-out"; cause: "signed-out" },
+) {
+  const current = readAuthState()!;
+  const rev = current.rev + 1;
+  const newValue = JSON.stringify({
+    ...next,
+    rev,
+    nonce: crypto.randomUUID(),
+    epoch: rev,
+    at: Date.now(),
+  });
+  localStorage.setItem(AUTH_STORAGE_KEY, newValue);
   return () =>
     window.dispatchEvent(
       new StorageEvent("storage", {
-        key: tokenKey,
-        oldValue,
-        newValue: "new-token",
+        key: AUTH_STORAGE_KEY,
+        newValue,
         storageArea: localStorage,
       }),
     );
 }
 
-beforeEach(() => {
+/** Another account signs in from another tab. */
+function signInFromOtherTab() {
+  return writeFromAnotherTab({
+    state: "signed-in",
+    token: "new-token",
+    userId: "new-user",
+  });
+}
+
+/** This account's bearer is renewed in this tab. */
+async function renewBearer() {
+  await act(async () => {
+    expect(await acceptExplicitSignIn("new-token", oldUser.id)).toBe(true);
+  });
+}
+
+beforeEach(async () => {
   localStorage.clear();
+  resetAuthStateForTests();
   sessionStorage.clear();
   fetchMock.mockClear();
   oldPatchResponse = undefined;
@@ -164,7 +175,7 @@ beforeEach(() => {
   serverTheme = null;
   profileFailures = 0;
   vi.stubGlobal("fetch", fetchMock);
-  localStorage.setItem(tokenKey, "old-token");
+  expect(await acceptExplicitSignIn("old-token", oldUser.id)).toBe(true);
   useChatStore.getState().actions.resetReadStateTracking(null);
   useChatStore.setState({ user: oldUser });
   bootstrapResponse = Promise.resolve(Response.json(bootstrapBody(oldUser.id)));
@@ -253,13 +264,13 @@ it("never sends the previous profile's theme PATCH after another tab changes acc
   }
 });
 
-it("aborts the bootstrap proof synchronously on a same-tab token change", async () => {
+it("aborts the bootstrap proof as a same-tab token change lands", async () => {
   await bootstrap();
   const actions = useChatStore.getState().actions;
   const proof = actions.getVerifiedBootstrapSession(oldUser.id)?.signal;
   expect(proof?.aborted).toBe(false);
 
-  setDesktopAuthSession("new-token");
+  await renewBearer();
   expect(proof?.aborted).toBe(true);
   expect(actions.getVerifiedBootstrapSession(oldUser.id)).toBeUndefined();
 });
@@ -267,7 +278,7 @@ it("aborts the bootstrap proof synchronously on a same-tab token change", async 
 it("sends a theme picked during the reverify window once it verifies, without reverting it", async () => {
   serverTheme = "dark";
   await bootstrap();
-  setDesktopAuthSession("new-token");
+  await renewBearer();
   const actions = useChatStore.getState().actions;
   const { result } = renderHook(() =>
     useAppearanceTheme({ enableBootstrap: true }),
@@ -295,7 +306,7 @@ it("sends a theme picked during the reverify window once it verifies, without re
 
 it("sends only the latest theme picked while waiting", async () => {
   await bootstrap();
-  setDesktopAuthSession("new-token");
+  await renewBearer();
   const { result } = renderHook(() => useAppearanceTheme());
   await act(async () => result.current.setAppearanceTheme("light"));
   await act(async () => result.current.setAppearanceTheme("dark"));
@@ -311,7 +322,7 @@ it("sends only the latest theme picked while waiting", async () => {
 
 it("retries a failed reverify with backoff, then sends the theme", async () => {
   await bootstrap();
-  setDesktopAuthSession("new-token");
+  await renewBearer();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   profileFailures = 1;
   const { result } = renderHook(() => useAppearanceTheme());
@@ -333,7 +344,7 @@ it("retries a failed reverify with backoff, then sends the theme", async () => {
 
 it("retries the reverify when the window regains focus", async () => {
   await bootstrap();
-  setDesktopAuthSession("new-token");
+  await renewBearer();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   profileFailures = 1;
   const { result } = renderHook(() => useAppearanceTheme());
@@ -350,7 +361,7 @@ it("retries the reverify when the window regains focus", async () => {
 
 it("drops a waiting theme when the account changes", async () => {
   await bootstrap();
-  setDesktopAuthSession("new-token");
+  await renewBearer();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const { result } = renderHook(() => useAppearanceTheme());
   await act(async () => result.current.setAppearanceTheme("light"));
@@ -420,21 +431,20 @@ it("drops the theme PATCH if the stored token changes during the bearer exchange
 });
 
 it.each([
+  ["recovery 503", () => recoverAppSession("old-token")],
   [
-    "recovery 503",
-    async () => {
-      await recoverAppSession("old-token");
-      clearSessionTokenRejected("old-token");
-    },
-  ],
-  [
-    "other-tab logout",
+    "other-tab sign-out",
     () => {
-      // The shared marker arrives before this tab's storage event.
-      localStorage.setItem(LOGOUT_BROADCAST_KEY, String(Date.now()));
+      // Read on this tab's next look at the record, before its storage event.
+      writeFromAnotherTab({ state: "signed-out", cause: "signed-out" });
     },
   ],
-  ["token rejection", () => markSessionTokenRejected("old-token")],
+  [
+    "a renewed bearer",
+    async () => {
+      expect(await acceptExplicitSignIn("new-token", oldUser.id)).toBe(true);
+    },
+  ],
 ] as const)(
   "drops a pending theme PATCH after %s",
   async (_reason, invalidate) => {

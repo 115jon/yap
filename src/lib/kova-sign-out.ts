@@ -19,11 +19,15 @@ const BROWSER_SIGN_OUT_TIMEOUT_MS = 4000;
  * Bearer, which would sign out that token instead of the cookie session.
  * Best effort and bounded: the SDK signs the cookie out again afterwards.
  */
-export async function endKovaBrowserSession(): Promise<void> {
+export async function endKovaBrowserSession(
+  signal?: AbortSignal,
+): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([
-      createKovaAuthClient(getKovaAuthConfig()).signOut(),
+      createKovaAuthClient(getKovaAuthConfig()).signOut(
+        signal ? { fetchOptions: { signal } } : undefined,
+      ),
       new Promise<void>((resolve) => {
         timer = setTimeout(resolve, BROWSER_SIGN_OUT_TIMEOUT_MS);
       }),
@@ -33,4 +37,14 @@ export async function endKovaBrowserSession(): Promise<void> {
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** Signs out the one app session `token` names, not the browser's cookie. */
+export async function revokeKovaToken(
+  token: string,
+  signal: AbortSignal,
+): Promise<void> {
+  await createKovaAuthClient(getKovaAuthConfig()).signOut({
+    fetchOptions: { signal, headers: { Authorization: `Bearer ${token}` } },
+  });
 }

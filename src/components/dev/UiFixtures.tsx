@@ -1239,7 +1239,8 @@ export function installListenSearchStub() {
   const placeholderSession = getStoredKovaAuthSessionToken()
     ? null
     : "ui-fixture-session";
-  if (placeholderSession) setStoredKovaAuthSessionToken(placeholderSession);
+  if (placeholderSession)
+    setStoredKovaAuthSessionToken(placeholderSession, "u-me");
   const original = window.fetch;
   window.fetch = async (input, init) => {
     const url =

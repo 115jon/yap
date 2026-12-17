@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { toast } from "@/components/ui/toast";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createCameraBackgroundEffect,
@@ -343,6 +344,21 @@ vi.mock("@/lib/stream-watchers", () => ({
     pendingIntents: {},
   })),
 }));
+/** The record's state as the hook reads it, when a test sets one. */
+const authRecord = vi.hoisted(() => ({
+  state: undefined as "signing-out" | "signed-out" | undefined,
+}));
+vi.mock("@/lib/auth-state", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/auth-state")>();
+  return {
+    ...real,
+    readAuthState: (): AuthState | null =>
+      authRecord.state
+        ? { rev: 7, nonce: "signing-out-here", state: authRecord.state }
+        : real.readAuthState(),
+  };
+});
+
 vi.mock("@/lib/voice-identity", () => ({
   resolveVoiceIdentity: vi.fn((primary, fallback) => ({
     name: primary?.display_name || primary?.name || fallback?.name || "Guest",
@@ -421,6 +437,7 @@ import {
   playScreenShareStop,
 } from "@/lib/sounds";
 import type { VoiceState, VoiceStateDelta } from "@/lib/types";
+import type { AuthState } from "@/lib/auth-state";
 
 class TestMediaStream {
   constructor(private readonly tracks: MediaStreamTrack[] = []) {}
@@ -989,9 +1006,11 @@ describe("useVoiceChannel SFU lifecycle", () => {
     "tears the session down when the call sockets give up (%s)",
     async (event) => {
       authUser.current = { id: "user-1" };
+      const mic = createTrack("audio", `${event}-mic`);
       vi.mocked(acquireLocalStream).mockResolvedValue(
-        createStream([createTrack("audio", `${event}-mic`).track]),
+        createStream([mic.track]),
       );
+      const said = vi.spyOn(toast, "info");
       const onLeft = vi.fn();
       const hook = renderHook(() =>
         useVoiceChannel({ channelId: "channel", serverId: "server", onLeft }),
@@ -1014,7 +1033,57 @@ describe("useVoiceChannel SFU lifecycle", () => {
       expect(hook.result.current.voiceSessionId).toBeNull();
       await waitFor(() => expect(onLeft).toHaveBeenCalledOnce());
       await waitFor(() => expect(sfu.disconnect).toHaveBeenCalled());
+      // Visibly: the microphone stops and the call says it ended.
+      await waitFor(() => expect(mic.stop).toHaveBeenCalled());
+      expect(said).toHaveBeenCalledWith(
+        "Voice disconnected",
+        expect.anything(),
+      );
+      said.mockRestore();
       hook.unmount();
+    },
+  );
+
+  it.each(["signing-out", "signed-out"] as const)(
+    "ends the call without a notice when the account is %s",
+    async (state) => {
+      authUser.current = { id: "user-1" };
+      const mic = createTrack("audio", `${state}-mic`);
+      vi.mocked(acquireLocalStream).mockResolvedValue(
+        createStream([mic.track]),
+      );
+      const said = vi.spyOn(toast, "info");
+      const hook = renderHook(() =>
+        useVoiceChannel({ channelId: "channel", serverId: "server" }),
+      );
+      await act(async () => {
+        await hook.result.current.handleJoin();
+      });
+      const sfu = sfuInstances[0];
+      if (!sfu) throw new Error("SFU was not created");
+      await act(async () => {
+        sfu.emit("joined", { participantId: "self", participants: [] });
+      });
+      await waitFor(() => expect(hook.result.current.joined).toBe(true));
+
+      try {
+        // The user's own sign-out (this tab's or another's) ends the call.
+        authRecord.state = state;
+        await act(async () => {
+          sfu.emit("auth-failed", undefined);
+        });
+
+        expect(hook.result.current.joined).toBe(false);
+        await waitFor(() => expect(mic.stop).toHaveBeenCalled());
+        expect(said).not.toHaveBeenCalledWith(
+          "Voice disconnected",
+          expect.anything(),
+        );
+      } finally {
+        authRecord.state = undefined;
+        said.mockRestore();
+        hook.unmount();
+      }
     },
   );
 

@@ -1,5 +1,4 @@
-import { recoverAppSession } from "@/lib/app-session-recovery";
-import { getStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
+import { assertAccount, sendAsAccount } from "@/lib/account-request";
 import { getApiBaseUrl } from "@/lib/platform";
 import { buildSocketTicketProtocols } from "@/lib/voice/socket-ticket";
 
@@ -43,16 +42,11 @@ async function requestSocketTicket(
   request: SocketTicketRequest,
   signal?: AbortSignal,
 ): Promise<string> {
-  const token = getStoredKovaAuthSessionToken();
-  let response = await postSocketTicket(request, token, signal);
-
-  if (response.status === 401) {
-    const freshToken = await recoverAppSession(token);
-    if (freshToken && freshToken !== token) {
-      response = await postSocketTicket(request, freshToken, signal);
-    }
-  }
-
+  const { response, owner } = await sendAsAccount(
+    (token, sent) => postSocketTicket(request, token, sent),
+    () => new SocketTicketError(401),
+    signal,
+  );
   if (!response.ok) {
     throw new SocketTicketError(response.status);
   }
@@ -61,6 +55,7 @@ async function requestSocketTicket(
   if (typeof data.ticket !== "string" || data.ticket.length === 0) {
     throw new Error("Socket ticket response was invalid");
   }
+  assertAccount(owner);
   return data.ticket;
 }
 

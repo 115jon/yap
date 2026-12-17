@@ -240,6 +240,19 @@ describe("a lazy surface whose chunk is gone", () => {
     expect(await screen.findByText("surface")).toBeTruthy();
     expect(document.getElementById(BOOT_ALERT_ID)?.hidden).toBe(true);
   });
+
+  it("renders a surface a preload already brought in without its fallback", () => {
+    const load = vi.fn(async () => ({ default: () => <p>surface</p> }));
+    const Preloaded = lazy(load, () => () => <p>surface</p>);
+    render(
+      <Suspense fallback={<p>loading</p>}>
+        <Preloaded />
+      </Suspense>,
+    );
+    expect(screen.getByText("surface")).toBeTruthy();
+    expect(screen.queryByText("loading")).toBeNull();
+    expect(load).not.toHaveBeenCalled();
+  });
 });
 
 /**
@@ -386,7 +399,9 @@ describe("lazy surfaces", () => {
     return readdirSync(path.join(root, dir), { withFileTypes: true }).flatMap(
       (entry) => {
         const rel = `${dir}/${entry.name}`;
-        if (entry.isDirectory()) return sources(rel);
+        // Test harnesses beside the tests never ship: no chunks to load.
+        if (entry.isDirectory())
+          return entry.name === "__tests__" ? [] : sources(rel);
         return /\.(ts|tsx)$/.test(entry.name) &&
           !/\.test\.tsx?$/.test(entry.name)
           ? [rel]

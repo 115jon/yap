@@ -1,15 +1,20 @@
-import { useSyncExternalStore } from "react";
-import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from "@/lib/api-client";
+import {
+  accountIsCurrent,
+  accountSignal,
+  readAuthState,
+  subscribeAuthState,
+} from "@/lib/auth-state";
 import {
   getAppSessionState,
   isActiveSessionProof,
+  noteVerifiedAppSession,
   subscribeAppSessionState,
   type ActiveSessionProof,
 } from "@/lib/app-session-recovery";
-import {
-  getStoredKovaAuthSessionToken,
-  subscribeDesktopTokenChanges,
-} from "@/lib/desktop-auth";
+import { UnverifiedSessionError } from "@/lib/auth-verdict";
+import { getStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
+import { useSyncExternalStore } from "react";
+import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from "@/lib/api-client";
 import { parseMediaContentFilter } from "@/lib/media-content-filter";
 import { parseUserBadges } from "@/lib/badges";
 import { parsePublicConnections } from "@/lib/connections";
@@ -44,8 +49,12 @@ import {
   type BootstrapPayload,
 } from "@/lib/bootstrap-payload";
 
-/** A request refused for auth: no token to send, or a 401 after recovery. */
+/**
+ * A request refused for auth: no token to send, a 401 after recovery, or a
+ * session recovery could not verify. None of them is helped by a fallback.
+ */
 function isAuthRefusal(error: unknown): boolean {
+  if (error instanceof UnverifiedSessionError) return true;
   if (typeof error !== "object" || error === null) return false;
   const { code, status } = error as { code?: unknown; status?: unknown };
   return code === "AUTH_REQUIRED" || status === 401;
@@ -459,7 +468,8 @@ export function createChatActions(
     get,
     dispatch,
     {
-      onSaveError: () => toast.error("Couldn't save notification settings"),
+      onSaveError: () =>
+        toast.error("Couldn't save notification settings", { account: true }),
     },
   );
 
@@ -473,7 +483,10 @@ export function createChatActions(
     nsfwAttachmentIds?: string[],
   ) => {
     const nonce = crypto.randomUUID();
+    const owner = accountSignal();
     const user = get().user;
+    const checkedUser = readAuthState()?.userId;
+    if (checkedUser && user?.id !== checkedUser) return;
 
     const optimisticMsg: Message = {
       id: `pending-${nonce}`,
@@ -513,6 +526,7 @@ export function createChatActions(
     // whichever arrives first replaces the optimistic row (matched by nonce),
     // and the other is dropped as a repeat of the same id.
     const post = async () => {
+      if (!accountIsCurrent(owner)) return;
       const sent = await apiPost<Message | undefined>(
         `/api/channels/${channelId}/messages`,
         {
@@ -522,8 +536,10 @@ export function createChatActions(
           attachment_ids: attachmentIds,
           nsfw_attachment_ids: nsfwAttachmentIds,
         },
+        { signal: owner },
       );
       if (
+        accountIsCurrent(owner) &&
         sent &&
         typeof sent.id === "string" &&
         sent.channel_id === channelId
@@ -536,7 +552,8 @@ export function createChatActions(
     // (the optimistic row keeps `pending: true`; the registry below marks it
     // failed). Retry re-posts with the same nonce, so the server echo still
     // replaces the optimistic row.
-    const markFailed = () =>
+    const markFailed = () => {
+      if (!accountIsCurrent(owner)) return;
       setFailedSend(nonce, {
         nonce,
         channelId,
@@ -544,6 +561,10 @@ export function createChatActions(
         content,
         retrying: false,
         retry: async () => {
+          if (!accountIsCurrent(owner)) {
+            clearFailedSend(nonce);
+            return;
+          }
           const entry = failedSends.get(nonce);
           if (!entry || entry.retrying) return;
           setFailedSend(nonce, { ...entry, retrying: true });
@@ -560,6 +581,7 @@ export function createChatActions(
           dispatch({ type: "DELETE_MESSAGE", id: pendingId });
         },
       });
+    };
 
     // A DM closed by a block or by the recipient's "who can DM you"
     // setting: the message was not sent and won't be, so it leaves the list
@@ -617,6 +639,8 @@ export function createChatActions(
     emoji: string,
   ) => {
     const user = get().user;
+    const checkedUser = readAuthState()?.userId;
+    if (checkedUser && user?.id !== checkedUser) return;
     if (!user) return;
 
     dispatch({ type: "ADD_REACTION", messageId, emoji, userId: user.id });
@@ -644,6 +668,8 @@ export function createChatActions(
     targetUserId?: string,
   ) => {
     const user = get().user;
+    const checkedUser = readAuthState()?.userId;
+    if (checkedUser && user?.id !== checkedUser) return;
     if (!user) return;
     const removedUserId = targetUserId ?? user.id;
 
@@ -1088,7 +1114,7 @@ export function createChatActions(
         proof &&
         generation === readStateGeneration &&
         (verifiedBootstrap?.token !== proof.token ||
-          verifiedBootstrap.version !== proof.version ||
+          verifiedBootstrap.account !== proof.account ||
           verifiedBootstrap.userId !== profile.id)
       ) {
         clearVerifiedBootstrap();
@@ -1100,9 +1126,9 @@ export function createChatActions(
           abort: () => controller.abort(),
         };
         verifiedBootstrap = verified;
-        stopWatchingBootstrapToken = subscribeDesktopTokenChanges(() => {
-          if (getStoredKovaAuthSessionToken() !== verified.token)
-            clearVerifiedBootstrap();
+        // Another bearer or another account ends it as the record changes.
+        stopWatchingBootstrapToken = subscribeAuthState(() => {
+          if (!isActiveSessionProof(verified)) clearVerifiedBootstrap();
         });
         notifyVerifiedBootstrap();
       }
@@ -1196,7 +1222,10 @@ export function createChatActions(
     );
 
   const markChannelRead = (channelId: string, messageTimestamp?: string) => {
+    const owner = accountSignal();
     const state = get();
+    if (readAuthState()?.userId && state.user?.id !== readAuthState()?.userId)
+      return;
     const currentReadAt = state.readStates[channelId];
     const lastMessageAt = messageTimestamp ?? state.lastMessageAt[channelId];
     let previousMarkedAt = lastMarkedReadAtByChannel.get(channelId);
@@ -1254,10 +1283,15 @@ export function createChatActions(
       timestamp: optimisticTimestamp,
     });
 
-    const writePromise = apiPut(`/api/channels/${channelId}/read-state`, {})
+    const writePromise = apiPut(
+      `/api/channels/${channelId}/read-state`,
+      {},
+      { signal: owner },
+    )
       .then(() => undefined)
       .catch(() => {
-        if (writeGeneration !== readStateGeneration) return;
+        if (!accountIsCurrent(owner) || writeGeneration !== readStateGeneration)
+          return;
         if (lastMarkedReadAtByChannel.get(channelId) === optimisticTimestamp) {
           lastMarkedReadAtByChannel.delete(channelId);
           if (get().readStates[channelId] === optimisticTimestamp) {
@@ -1270,7 +1304,8 @@ export function createChatActions(
         }
       })
       .finally(() => {
-        if (writeGeneration !== readStateGeneration) return;
+        if (!accountIsCurrent(owner) || writeGeneration !== readStateGeneration)
+          return;
         if (readStateWrites.get(channelId) === writePromise) {
           readStateWrites.delete(channelId);
         }
@@ -1295,16 +1330,21 @@ export function createChatActions(
     messageId: string,
     messageCreatedAt: string,
   ) => {
+    const owner = accountSignal();
+    if (readAuthState()?.userId && get().user?.id !== readAuthState()?.userId)
+      return;
     pendingReadRequests.delete(channelId);
     pendingReadMessageAt.delete(channelId);
     unreadBarriers.add(channelId);
     const unreadGeneration = readStateGeneration;
     const inFlightReadStateMutation = readStateMutations.get(channelId);
     if (inFlightReadStateMutation) await inFlightReadStateMutation;
-    if (unreadGeneration !== readStateGeneration) return;
+    if (!accountIsCurrent(owner) || unreadGeneration !== readStateGeneration)
+      return;
     const queuedReadStateMutation = readStateMutations.get(channelId);
     if (queuedReadStateMutation) await queuedReadStateMutation;
-    if (unreadGeneration !== readStateGeneration) return;
+    if (!accountIsCurrent(owner) || unreadGeneration !== readStateGeneration)
+      return;
     lastMarkedReadAtByChannel.delete(channelId);
     const previous = get().readStates[channelId];
     const createdAt = Date.parse(normalizeTimestamp(messageCreatedAt));
@@ -1322,9 +1362,14 @@ export function createChatActions(
     const patchPromise = apiPatch<{
       channel_id: string;
       last_read_at: string;
-    }>(`/api/channels/${channelId}/read-state`, { message_id: messageId })
+    }>(
+      `/api/channels/${channelId}/read-state`,
+      { message_id: messageId },
+      { signal: owner },
+    )
       .then(async (result) => {
-        if (patchGeneration !== readStateGeneration) return;
+        if (!accountIsCurrent(owner) || patchGeneration !== readStateGeneration)
+          return;
         if (get().readStates[channelId] !== optimisticTimestamp) return;
         dispatch({
           type: "UPDATE_READ_STATE",
@@ -1333,7 +1378,8 @@ export function createChatActions(
         });
       })
       .catch(() => {
-        if (patchGeneration !== readStateGeneration) return;
+        if (!accountIsCurrent(owner) || patchGeneration !== readStateGeneration)
+          return;
         if (get().readStates[channelId] !== optimisticTimestamp) return;
         if (previous) {
           dispatch({
@@ -1344,7 +1390,8 @@ export function createChatActions(
         }
       })
       .finally(() => {
-        if (patchGeneration !== readStateGeneration) return;
+        if (!accountIsCurrent(owner) || patchGeneration !== readStateGeneration)
+          return;
         if (readStateMutations.get(channelId) === patchPromise) {
           readStateMutations.delete(channelId);
         }
@@ -1456,7 +1503,7 @@ export function createChatActions(
       // and the server's sentence says why.
       const refused =
         blockErrorMessage(error) ?? dmNotAcceptingErrorMessage(error);
-      if (refused) toast.error(refused);
+      if (refused) toast.error(refused, { account: true });
       return null;
     }
   };
@@ -1540,6 +1587,8 @@ export function createChatActions(
         ? []
         : (get().messagesByChannelId[startup.channelId] ?? []);
 
+    const owner = accountSignal();
+    const bearer = getStoredKovaAuthSessionToken();
     let boot: BootstrapPayload | undefined;
     let bootstrapProof: ActiveSessionProof | undefined;
     try {
@@ -1556,8 +1605,12 @@ export function createChatActions(
       return options.generation !== readStateGeneration || isAuthRefusal(error);
     }
     if (options.generation !== readStateGeneration) return true;
-    if (!boot) return false;
+    if (!boot || !accountIsCurrent(owner)) return false;
     const payload = boot;
+    // A payload for another user than the verified one is not this account's.
+    const userId = readAuthState()?.userId;
+    if (userId && userId !== payload.me.id) return false;
+    if (bearer) await noteVerifiedAppSession(bearer, payload.me.id);
 
     const { generation } = options;
     const from =

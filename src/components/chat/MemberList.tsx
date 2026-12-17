@@ -569,7 +569,7 @@ export default function MemberList({
       log.error("Failed to kick member:", err);
       throw err;
     }
-    toast.success(`Kicked ${kickTarget.username}`);
+    toast.success(`Kicked ${kickTarget.username}`, { account: true });
   }, [kickTarget, serverId]);
 
   // Tab content renderers
