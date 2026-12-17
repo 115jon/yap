@@ -5,6 +5,7 @@ import {
   getCameraBackgroundEffectKey,
   type CameraBackgroundEffect,
 } from "@/lib/camera-background-effects";
+import { readAuthState } from "@/lib/auth-state";
 import { clog } from "@/lib/console-logger";
 import {
   VOICE_MOVE_EVENT,
@@ -2622,10 +2623,14 @@ export function useVoiceChannel({
     const endLostSession = (reason: "auth-failed" | "admission-rejected") => {
       if (sfuRef.current !== sfu) return;
       vcLog.warn("Voice session lost", { reason, channelId, mode });
-      toast.info("Voice disconnected", {
-        description: "Your voice session ended. Join again to reconnect.",
-        account: true,
-      });
+      // A sign-out (this tab's or another's) ends the call as asked: no
+      // notice offering to join again.
+      const accountState = readAuthState()?.state;
+      if (accountState !== "signing-out" && accountState !== "signed-out")
+        toast.info("Voice disconnected", {
+          description: "Your voice session ended. Join again to reconnect.",
+          account: true,
+        });
       forceDisconnectRef.current?.();
     };
     onSfu("auth-failed", () => endLostSession("auth-failed"));

@@ -344,6 +344,21 @@ vi.mock("@/lib/stream-watchers", () => ({
     pendingIntents: {},
   })),
 }));
+/** The record's state as the hook reads it, when a test sets one. */
+const authRecord = vi.hoisted(() => ({
+  state: undefined as "signing-out" | "signed-out" | undefined,
+}));
+vi.mock("@/lib/auth-state", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/auth-state")>();
+  return {
+    ...real,
+    readAuthState: (): AuthState | null =>
+      authRecord.state
+        ? { rev: 7, nonce: "signing-out-here", state: authRecord.state }
+        : real.readAuthState(),
+  };
+});
+
 vi.mock("@/lib/voice-identity", () => ({
   resolveVoiceIdentity: vi.fn((primary, fallback) => ({
     name: primary?.display_name || primary?.name || fallback?.name || "Guest",
@@ -422,6 +437,7 @@ import {
   playScreenShareStop,
 } from "@/lib/sounds";
 import type { VoiceState, VoiceStateDelta } from "@/lib/types";
+import type { AuthState } from "@/lib/auth-state";
 
 class TestMediaStream {
   constructor(private readonly tracks: MediaStreamTrack[] = []) {}
@@ -1025,6 +1041,49 @@ describe("useVoiceChannel SFU lifecycle", () => {
       );
       said.mockRestore();
       hook.unmount();
+    },
+  );
+
+  it.each(["signing-out", "signed-out"] as const)(
+    "ends the call without a notice when the account is %s",
+    async (state) => {
+      authUser.current = { id: "user-1" };
+      const mic = createTrack("audio", `${state}-mic`);
+      vi.mocked(acquireLocalStream).mockResolvedValue(
+        createStream([mic.track]),
+      );
+      const said = vi.spyOn(toast, "info");
+      const hook = renderHook(() =>
+        useVoiceChannel({ channelId: "channel", serverId: "server" }),
+      );
+      await act(async () => {
+        await hook.result.current.handleJoin();
+      });
+      const sfu = sfuInstances[0];
+      if (!sfu) throw new Error("SFU was not created");
+      await act(async () => {
+        sfu.emit("joined", { participantId: "self", participants: [] });
+      });
+      await waitFor(() => expect(hook.result.current.joined).toBe(true));
+
+      try {
+        // The user's own sign-out (this tab's or another's) ends the call.
+        authRecord.state = state;
+        await act(async () => {
+          sfu.emit("auth-failed", undefined);
+        });
+
+        expect(hook.result.current.joined).toBe(false);
+        await waitFor(() => expect(mic.stop).toHaveBeenCalled());
+        expect(said).not.toHaveBeenCalledWith(
+          "Voice disconnected",
+          expect.anything(),
+        );
+      } finally {
+        authRecord.state = undefined;
+        said.mockRestore();
+        hook.unmount();
+      }
     },
   );
 
