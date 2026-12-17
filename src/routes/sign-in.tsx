@@ -11,7 +11,7 @@ import {
   redirectOrigins,
   sanitizeRedirectUrl,
 } from "@/lib/auth-route-urls";
-import { useAuthExchangeStatus } from "@/lib/auth-code-exchange";
+import { useAuthExchangeStatus } from "@/lib/auth-exchange-status";
 import { deviceCodeFromReturnPath } from "@/lib/device-code-format";
 import { SignIn } from "@kova/react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";

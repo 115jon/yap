@@ -1,23 +1,43 @@
-import { useSyncExternalStore } from "react";
 import {
   accountIsCurrent,
   accountSignal,
   authStorageUnavailable,
   epochOf,
   readAuthState,
-  subscribeAuthState,
   transition,
 } from "@/lib/auth-state";
+import {
+  exchangeUnanswered,
+  finishExchange,
+  resetExchangeStatusForTests,
+  returnedFromSignIn,
+  settleAuthCodeExchange,
+} from "@/lib/auth-exchange-status";
 import { withAuthDeadline } from "@/lib/auth-deadline";
 import { clog } from "@/lib/console-logger";
 import { loadChunk } from "@/lib/load-chunk";
 import { getStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
 import { sayNotSignedOut } from "@/lib/sign-out-refused";
 
+/**
+ * The SDK's attempt handlers. Only the auth provider loads them; the session
+ * checks that start before the app read the return's status from
+ * auth-exchange-status.ts, which stays clear of these handlers' sign-out steps.
+ */
+export {
+  EXCHANGE_TIMEOUT_MS,
+  beginAuthCodeExchangeForTests,
+  getAuthExchangeStatus,
+  hasAuthCode,
+  isAuthCodeExchangePending,
+  settleAuthCodeExchange,
+  useAuthCodeExchangePending,
+  useAuthExchangeStatus,
+  whenAuthCodeExchangeSettles,
+} from "@/lib/auth-exchange-status";
+
 const log = clog("auth-exchange");
 
-export const EXCHANGE_TIMEOUT_MS = 15_000;
-type ExchangeStatus = "idle" | "pending" | "failed" | "succeeded";
 type AttemptKind = "outbound" | "exchange" | "credentials" | "mint" | "signout";
 
 type SessionSource = {
@@ -27,97 +47,12 @@ type SessionSource = {
   expiresAt?: string | number;
 };
 
-function readReturn(search: string) {
-  const params = new URLSearchParams(search);
-  return {
-    code: params.has("kova_auth_code") || params.has("ralph_auth_code"),
-    error:
-      params.has("kova_auth_error") ||
-      params.get("error") === "oauth" ||
-      params.get("auth_failed") === "true",
-    state: params.get("state"),
-  };
-}
-
-const callback =
-  typeof window === "undefined" ? null : readReturn(window.location.search);
-let exchange: ExchangeStatus = callback?.error
-  ? "failed"
-  : callback?.code
-    ? "pending"
-    : "idle";
-let acceptedToken: string | undefined;
 /** The account generation this return's exchange started under. */
 let exchangeEpoch: number | undefined;
 /** The exchange started with nobody signed in. */
 let exchangeFromSignedOut = false;
-let timer: ReturnType<typeof setTimeout> | undefined;
 /** The exchange's answer is being recorded: its own write is no supersession. */
 let accepting = false;
-const listeners = new Set<() => void>();
-
-function setExchange(next: ExchangeStatus) {
-  if (exchange === next) return;
-  exchange = next;
-  if (next !== "pending") clearTimeout(timer);
-  for (const listener of listeners) listener();
-}
-
-if (exchange === "pending")
-  timer = setTimeout(settleAuthCodeExchange, EXCHANGE_TIMEOUT_MS);
-
-export function hasAuthCode(search: string): boolean {
-  return readReturn(search).code;
-}
-
-export function settleAuthCodeExchange(): void {
-  if (exchange === "pending") setExchange("failed");
-}
-
-export function getAuthExchangeStatus(): ExchangeStatus {
-  if (
-    exchange === "succeeded" &&
-    getStoredKovaAuthSessionToken() !== acceptedToken
-  )
-    return "failed";
-  return exchange;
-}
-
-function subscribe(listener: () => void) {
-  listeners.add(listener);
-  const stop = subscribeAuthState(listener);
-  return () => {
-    stop();
-    listeners.delete(listener);
-  };
-}
-
-export function isAuthCodeExchangePending(): boolean {
-  return getAuthExchangeStatus() === "pending";
-}
-
-export function whenAuthCodeExchangeSettles(): Promise<void> {
-  if (!isAuthCodeExchangePending()) return Promise.resolve();
-  return new Promise((resolve) => {
-    const stop = subscribe(() => {
-      if (isAuthCodeExchangePending()) return;
-      stop();
-      resolve();
-    });
-  });
-}
-
-export function useAuthExchangeStatus() {
-  return useSyncExternalStore(
-    subscribe,
-    getAuthExchangeStatus,
-    () => "idle" as const,
-  );
-}
-
-export function useAuthCodeExchangePending(): boolean {
-  return useAuthExchangeStatus() === "pending";
-}
 
 /** The record's signing-out write that the SDK's own sign-out started. */
 let sdkSignOut: string | undefined;
@@ -182,7 +117,7 @@ export async function beginKovaAttempt(
   }
 
   if (kind === "exchange") {
-    if (exchange !== "pending") return false;
+    if (!exchangeUnanswered()) return false;
     // Only the record that recorded this return's attempt may take its
     // answer, and only while the account it was recorded under is still the
     // one signed in: a renewed expiry carries the attempt and keeps the
@@ -204,10 +139,7 @@ export async function beginKovaAttempt(
   }
   if (
     kind === "mint" &&
-    (current ||
-      getStoredKovaAuthSessionToken() ||
-      callback?.code ||
-      callback?.error)
+    (current || getStoredKovaAuthSessionToken() || returnedFromSignIn())
   )
     return false;
   // A sign-out in progress finishes first: the cookie sign-out already sent
@@ -227,12 +159,12 @@ function revokeStale(token: string) {
 }
 
 function settleSuperseded() {
-  if (accepting || exchange !== "pending") return;
+  if (accepting || !exchangeUnanswered()) return;
   // A return that started signed out ends signed in if any sign-in landed.
   // One that started over a session was replacing it: superseded, it failed.
   const token = exchangeFromSignedOut ? getStoredKovaAuthSessionToken() : null;
-  acceptedToken = token ?? undefined;
-  setExchange(token ? "succeeded" : "failed");
+  if (token) finishExchange("succeeded", token);
+  else finishExchange("failed");
 }
 
 export async function persistKovaToken(
@@ -243,7 +175,7 @@ export async function persistKovaToken(
   if (source.kind === "exchange") {
     // A write that keeps the account (a renewed expiry) is no supersession.
     const obsolete =
-      exchange !== "pending" ||
+      !exchangeUnanswered() ||
       exchangeEpoch === undefined ||
       !current ||
       epochOf(current) !== exchangeEpoch;
@@ -265,7 +197,7 @@ export async function persistKovaToken(
       status: "2xx",
     });
     if (source.kind === "exchange") settleAuthCodeExchange();
-    else setExchange("failed");
+    else finishExchange("failed");
     revokeStale(token);
     return false;
   }
@@ -307,8 +239,7 @@ export async function persistKovaToken(
     return false;
   }
   if (source.kind === "exchange" || source.kind === "credentials") {
-    acceptedToken = token;
-    setExchange("succeeded");
+    finishExchange("succeeded", token);
   }
   return true;
 }
@@ -320,17 +251,9 @@ export function noteKovaTokenChange(token: string | null): void {
   void transition(current.rev, { state: "signed-out", cause: "signed-out" });
 }
 
-export function beginAuthCodeExchangeForTests(): void {
-  clearTimeout(timer);
-  setExchange("pending");
-  timer = setTimeout(settleAuthCodeExchange, EXCHANGE_TIMEOUT_MS);
-}
-
 export function resetAuthCodeExchangeForTests(): void {
-  clearTimeout(timer);
   exchangeEpoch = undefined;
   exchangeFromSignedOut = false;
   sdkSignOut = undefined;
-  setExchange("idle");
-  listeners.clear();
+  resetExchangeStatusForTests();
 }

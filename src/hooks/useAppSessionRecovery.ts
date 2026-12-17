@@ -4,7 +4,7 @@ import {
   noteVerifiedAppSession,
   recoverAppSession,
 } from "@/lib/app-session-recovery";
-import { settleAuthCodeExchange } from "@/lib/auth-code-exchange";
+import { settleAuthCodeExchange } from "@/lib/auth-exchange-status";
 import { getDesktopAuthHandoffToken } from "@/lib/desktop-auth";
 
 /**

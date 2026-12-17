@@ -15,7 +15,7 @@ import { SESSION_RECOVERY_COOLDOWN_MS } from "@/lib/app-session-recovery";
 import {
   isAuthCodeExchangePending,
   whenAuthCodeExchangeSettles,
-} from "@/lib/auth-code-exchange";
+} from "@/lib/auth-exchange-status";
 
 let mint:
   | { rev: number; result: Promise<string | null>; at: number; token?: string }

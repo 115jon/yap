@@ -2,7 +2,7 @@ import {
   getAuthExchangeStatus,
   isAuthCodeExchangePending,
   whenAuthCodeExchangeSettles,
-} from "@/lib/auth-code-exchange";
+} from "@/lib/auth-exchange-status";
 import { useSyncExternalStore } from "react";
 import {
   accountIsCurrent,

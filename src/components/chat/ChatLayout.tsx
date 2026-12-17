@@ -21,7 +21,7 @@ import { PendingDeletionGate } from "@/components/chat/PendingDeletionGate";
 import { SettingsHost } from "@/components/chat/SettingsHost";
 import { getStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
 import { ensureMediaGrant } from "@/lib/media-grant";
-import { useAuthExchangeStatus } from "@/lib/auth-code-exchange";
+import { useAuthExchangeStatus } from "@/lib/auth-exchange-status";
 import { useChatStore } from "@/stores/chat-store";
 import { Navigate, useNavigate } from "@tanstack/react-router";
 import { flushSync } from "react-dom";
