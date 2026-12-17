@@ -1,0 +1,142 @@
+// @vitest-environment jsdom
+
+/**
+ * The SDK's attempt handlers (auth-code-exchange.ts) load after the first
+ * paint (app-auth-provider.tsx). A return from the sign-in page can land
+ * first: its exchange waits for them and completes. Only handlers that can't
+ * load refuse it.
+ */
+
+import { act, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+const PK = "pk_live_handlers_late";
+
+const chunks = vi.hoisted(() => ({
+  fail: false,
+  gate: null as Promise<void> | null,
+}));
+
+vi.mock("@/lib/kova-auth-config", () => ({
+  KOVA_AUTH_PUBLISHABLE_KEY: "pk_live_handlers_late",
+  getKovaAuthUrl: () => "https://auth.test",
+  getKovaAuthConfig: () => ({
+    authUrl: "https://auth.test",
+    publishableKey: "pk_live_handlers_late",
+  }),
+}));
+vi.mock("@/lib/load-chunk", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../load-chunk")>();
+  return {
+    ...real,
+    loadChunk: async <T,>(load: () => Promise<T>): Promise<T> => {
+      if (chunks.gate) await chunks.gate;
+      if (chunks.fail) throw new real.ChunkLoadError();
+      return real.loadChunk(load);
+    },
+  };
+});
+
+import { AppAuthProvider } from "@/lib/app-auth-provider";
+import {
+  beginAuthCodeExchangeForTests,
+  beginKovaAttempt,
+  getAuthExchangeStatus,
+  resetAuthCodeExchangeForTests,
+} from "@/lib/auth-code-exchange";
+import { readAuthState, resetAuthStateForTests } from "@/lib/auth-state";
+import { useKovaAuth } from "@kova/react";
+
+const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+  const url = String(input instanceof Request ? input.url : input);
+  if (url.endsWith("/exchange-code"))
+    return Response.json({ sessionToken: "tok_new", userId: "user-1" });
+  if (url.endsWith("/session-token")) return Response.json({}, { status: 401 });
+  return Response.json(null);
+});
+
+function exchangeCalls() {
+  return fetchMock.mock.calls.filter(([input]) =>
+    String(input instanceof Request ? input.url : input).endsWith(
+      "/exchange-code",
+    ),
+  );
+}
+
+function ErrorProbe() {
+  return <output data-testid="error">{useKovaAuth().authError}</output>;
+}
+
+let openGate = () => {};
+
+beforeEach(() => {
+  localStorage.clear();
+  sessionStorage.clear();
+  resetAuthStateForTests();
+  resetAuthCodeExchangeForTests();
+  chunks.fail = false;
+  chunks.gate = null;
+  fetchMock.mockClear();
+  vi.stubGlobal("fetch", fetchMock);
+});
+
+afterEach(() => {
+  openGate();
+  resetAuthCodeExchangeForTests();
+  vi.unstubAllGlobals();
+});
+
+/** Leaves for the sign-in page, then comes back with a code before the handlers load. */
+async function returnBeforeHandlersLoad() {
+  localStorage.setItem(
+    `kova-auth:${PK}:pending-states`,
+    JSON.stringify([{ state: "st1", createdAt: Date.now() }]),
+  );
+  expect(await beginKovaAttempt("outbound", "st1")).toBeInstanceOf(AbortSignal);
+  window.history.replaceState(
+    {},
+    "",
+    "/sign-in?redirect_url=%2Fchat&kova_auth_code=code1&state=st1",
+  );
+  beginAuthCodeExchangeForTests();
+  chunks.gate = new Promise<void>((resolve) => {
+    openGate = resolve;
+  });
+  render(
+    <AppAuthProvider>
+      <ErrorProbe />
+    </AppAuthProvider>,
+  );
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+}
+
+it("waits for the handlers and completes the exchange", async () => {
+  await returnBeforeHandlersLoad();
+  expect(exchangeCalls()).toHaveLength(0);
+  expect(getAuthExchangeStatus()).toBe("pending");
+  expect(screen.getByTestId("error")).toHaveTextContent("");
+
+  await act(async () => openGate());
+
+  await waitFor(() => expect(getAuthExchangeStatus()).toBe("succeeded"));
+  expect(exchangeCalls()).toHaveLength(1);
+  expect(readAuthState()).toMatchObject({
+    state: "signed-in",
+    token: "tok_new",
+    userId: "user-1",
+  });
+  expect(screen.getByTestId("error")).toHaveTextContent("");
+});
+
+it("refuses the exchange, and spends no code, only when the handlers can't load", async () => {
+  await returnBeforeHandlersLoad();
+  chunks.fail = true;
+
+  await act(async () => openGate());
+
+  await waitFor(() => expect(getAuthExchangeStatus()).toBe("failed"));
+  expect(exchangeCalls()).toHaveLength(0);
+  expect(readAuthState()?.state).not.toBe("signed-in");
+});
