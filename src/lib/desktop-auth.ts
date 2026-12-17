@@ -194,6 +194,13 @@ let stopRetrying: (() => void) | undefined;
  * A compat module that failed to load tries again on the record's next
  * change (this tab signing out, say, which older tabs must hear) and when
  * the network comes back, while older-build state or a start waits for it.
+ * The recovery script (lib/boot-watchdog) reloads the page on the failure
+ * too, but not during a call or while offline; this covers the tab that stays.
+ *
+ * A second `import()` fetches a module again when its own load failed (a 404
+ * or a network error): checked in Chromium, Firefox and WebKit. WebKit keeps
+ * a module whose static import failed failed, but this module's only static
+ * import is the boot chunk that holds this file, already loaded.
  */
 function retryCompatLater() {
   if (stopRetrying || typeof window === "undefined") return;
