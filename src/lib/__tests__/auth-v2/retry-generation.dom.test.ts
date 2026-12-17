@@ -30,6 +30,7 @@ vi.mock("@/lib/app-session-recovery", async (importOriginal) => ({
 
 import { apiPatch } from "@/lib/api-client";
 import { readAuthState, resetAuthStateForTests } from "@/lib/auth-state";
+import { UnverifiedSessionError } from "@/lib/auth-verdict";
 import { acceptExplicitSignIn } from "@/lib/desktop-auth";
 import { fetchSocketProtocols } from "@/lib/voice/socket-ticket-client";
 import { inspectFetch } from "./legacy-baseline";
@@ -93,7 +94,8 @@ it.each([
       return "tok_b";
     };
 
-    await expect(send()).rejects.toBeDefined();
+    // Refused under the generation it was sent in, and not replayed.
+    await expect(send()).rejects.toBeInstanceOf(UnverifiedSessionError);
     expect(bearers).toEqual(["tok_a"]);
     vi.unstubAllGlobals();
   },

@@ -18,9 +18,48 @@ const chunks = vi.hoisted(() => ({
   gate: null as Promise<void> | null,
 }));
 
+/** What the record and the compat module were asked to do. */
+const seen = vi.hoisted(() => ({
+  /** Writes that sign the record out. */
+  signOuts: 0,
+  /** The sign-outs heard before it, as each compat start was handed them. */
+  starts: [] as number[],
+  /** Listeners subscribed to the record right now. */
+  subscribed: new Set<() => void>(),
+}));
+
 vi.mock("@/lib/kova-auth-config", () => ({
   KOVA_AUTH_PUBLISHABLE_KEY: "pk_live_late",
 }));
+vi.mock("@/lib/auth-state", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../auth-state")>();
+  return {
+    ...real,
+    transition: (...args: Parameters<typeof real.transition>) => {
+      if (args[1].state === "signed-out") seen.signOuts++;
+      return real.transition(...args);
+    },
+    subscribeAuthState: (listener: () => void) => {
+      seen.subscribed.add(listener);
+      const stop = real.subscribeAuthState(listener);
+      return () => {
+        seen.subscribed.delete(listener);
+        return stop();
+      };
+    },
+  };
+});
+vi.mock("@/lib/legacy-auth-compat", async (importOriginal) => {
+  const real =
+    await importOriginal<typeof import("../../legacy-auth-compat")>();
+  return {
+    ...real,
+    startLegacyCompat: (heard?: StorageEvent[]) => {
+      seen.starts.push(heard?.length ?? 0);
+      return real.startLegacyCompat(heard);
+    },
+  };
+});
 vi.mock("@/lib/load-chunk", async (importOriginal) => {
   const real = await importOriginal<typeof import("../../load-chunk")>();
   return {
@@ -48,6 +87,8 @@ function closeGate() {
 }
 
 const listeners: Array<[string, EventListenerOrEventListenerObject]> = [];
+/** The window's `online` listeners attached right now. */
+const online = new Set<EventListenerOrEventListenerObject>();
 const stops: Array<() => void> = [];
 
 beforeEach(() => {
@@ -56,14 +97,26 @@ beforeEach(() => {
   chunks.calls = 0;
   chunks.failNext = false;
   chunks.gate = null;
+  seen.signOuts = 0;
+  seen.starts = [];
+  seen.subscribed.clear();
+  online.clear();
   vi.resetModules();
   // Each test boots a fresh desktop-auth: keep earlier boots' listeners out.
   const add = window.addEventListener.bind(window);
+  const remove = window.removeEventListener.bind(window);
   vi.spyOn(window, "addEventListener").mockImplementation(
     (type: string, listener: EventListenerOrEventListenerObject, options) => {
       if (type === "storage" || type === "online")
         listeners.push([type, listener]);
+      if (type === "online") online.add(listener);
       add(type, listener, options);
+    },
+  );
+  vi.spyOn(window, "removeEventListener").mockImplementation(
+    (type: string, listener: EventListenerOrEventListenerObject, options) => {
+      if (type === "online") online.delete(listener);
+      remove(type, listener, options);
     },
   );
 });
@@ -164,6 +217,31 @@ it("loads the module again when an older tab signs out after it failed to load, 
   expect(chunks.calls).toBe(2);
 });
 
+it("answers older tabs' sign-outs heard while the module loads once, keeping only the latest (see docs/auth.md I1)", async () => {
+  const { desktop, state } = await boot();
+  expect(await desktop.acceptExplicitSignIn("tok_a", "user-1")).toBe(true);
+  closeGate();
+
+  // Before the first paint nothing waits for the module: what it hears is
+  // held for it, and only the latest sign-out is kept.
+  olderTabSignsOut();
+  olderTabSignsOut();
+  olderTabSignsOut();
+  expect(chunks.calls).toBe(1);
+  const stop = desktop.initializeDesktopAuth();
+  if (stop) stops.push(stop);
+  openGate();
+
+  await vi.waitFor(() =>
+    expect(state.readAuthState()).toMatchObject({ state: "signed-out" }),
+  );
+  await flush();
+  await flush();
+  expect(seen.starts).toEqual([1]);
+  // The stored broadcast is the latest sign-out: one write answers all.
+  expect(seen.signOuts).toBe(1);
+});
+
 it("loads the module when an older tab writes its slot before the first paint, and takes the bearer over", async () => {
   const { state, paint } = await boot();
   closeGate();
@@ -245,4 +323,20 @@ it("loads the module again when the network comes back after it failed to load",
   // Running, the module brings the older tab's slot to this record's token.
   await vi.waitFor(() => expect(localStorage.getItem(SLOT)).toBe("tok_a"));
   expect(chunks.calls).toBe(2);
+});
+
+it("stops listening for a retry once the module has loaded some other way", async () => {
+  await bootWithFailedLoad("tok_old");
+  // The retry listens for the network's return and for the record's changes.
+  const [retry, ...others] = [...online];
+  expect(others).toEqual([]);
+  expect(seen.subscribed.has(retry as () => void)).toBe(true);
+
+  // An older tab's write loads it, not the retry.
+  otherTabWrites(SLOT, "tok_older");
+  await vi.waitFor(() => expect(seen.starts).toHaveLength(1));
+  expect(chunks.calls).toBe(2);
+
+  expect(online.size).toBe(0);
+  expect(seen.subscribed.has(retry as () => void)).toBe(false);
 });
