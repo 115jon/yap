@@ -17,6 +17,7 @@ import {
   getStoredKovaAuthSessionToken,
   waitForDesktopToken,
 } from "@/lib/desktop-auth";
+import { anySignal } from "@/lib/any-signal";
 import { apiUrl } from "@/lib/platform";
 import { clog } from "@/lib/console-logger";
 
@@ -44,7 +45,7 @@ function authenticatedSignal(
   owner: AbortSignal,
   cancellation?: AbortSignal | null,
 ) {
-  return cancellation ? AbortSignal.any([owner, cancellation]) : owner;
+  return cancellation ? anySignal([owner, cancellation]) : owner;
 }
 
 function reportMissingBearer() {

@@ -32,6 +32,7 @@ import {
   usesMultipartUpload,
 } from "@/lib/upload-limits";
 import { COMPOSER_RESTORE_EVENT } from "@/stores/chat-actions";
+import { anySignal } from "@/lib/any-signal";
 import { useChatStore } from "@/stores/chat-store";
 import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
 
@@ -726,7 +727,7 @@ export function useMessageInput({
             ? URL.createObjectURL(file)
             : undefined;
         const abortController = new AbortController();
-        const signal = AbortSignal.any([abortController.signal, owner]);
+        const signal = anySignal([abortController.signal, owner]);
 
         const pending: PendingUpload = {
           owner,

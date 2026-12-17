@@ -5,6 +5,7 @@ import {
   accountSignal,
   readAuthState,
 } from "@/lib/auth-state";
+import { anySignal } from "@/lib/any-signal";
 import { UnverifiedSessionError } from "@/lib/auth-verdict";
 import { getStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
 
@@ -43,7 +44,7 @@ export async function sendAsAccount(
       ? withAuthDeadline(
           deadlineMs,
           (deadline) => send(bearer, deadline),
-          signal ? AbortSignal.any([owner, signal]) : owner,
+          signal ? anySignal([owner, signal]) : owner,
         )
       : send(bearer, signal);
   let response = await attempt(token);
