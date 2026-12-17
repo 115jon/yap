@@ -171,7 +171,7 @@ async function apiFetch<T>(
     ...fetchInit
   } = init ?? {};
   // A bound request belongs to the account its session was verified for.
-  let owner = boundSession?.account ?? accountSignal();
+  const owner = boundSession?.account ?? accountSignal();
   const originalUserId = readAuthState()?.userId;
   const checkOwner = () => {
     if (!skipAuth) assertOwned(owner, fetchInit.signal);
@@ -258,11 +258,17 @@ async function apiFetch<T>(
     const accepted = readAuthState();
     // Retry under the fresh bearer only when the server confirmed it is the
     // same user; a bearer of unknown identity may retry a read, never a write.
+    // And only under the generation it was sent in: a new one, even of the
+    // same user (a sign-out and a sign-in again), is not its to replay.
     const sameUser = originalUserId
       ? accepted?.userId === originalUserId
       : (fetchInit.method ?? "GET") === "GET";
-    if (freshToken && sameUser && accepted?.token === freshToken) {
-      owner = accountSignal();
+    if (
+      freshToken &&
+      sameUser &&
+      accepted?.token === freshToken &&
+      accountIsCurrent(owner)
+    ) {
       try {
         res = await doFetch(freshToken);
       } catch (error) {

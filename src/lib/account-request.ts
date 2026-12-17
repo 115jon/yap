@@ -33,7 +33,7 @@ export async function sendAsAccount(
   signal?: AbortSignal,
   deadlineMs?: number,
 ): Promise<{ response: Response; owner: AbortSignal }> {
-  let owner = accountSignal();
+  const owner = accountSignal();
   const started = readAuthState();
   if (started?.state === "signing-out" || started?.state === "signed-out")
     throw signedOut();
@@ -52,13 +52,15 @@ export async function sendAsAccount(
   if (response.status === 401) {
     const freshToken = await recoverAppSession(token);
     const accepted = readAuthState();
+    // Sent again only under the generation it was sent in: a new one, even
+    // of the same user (a sign-out and a sign-in again), is not its to replay.
     if (
       freshToken &&
+      accountIsCurrent(owner) &&
       started?.userId &&
       accepted?.userId === started.userId &&
       accepted.token === freshToken
     ) {
-      owner = accountSignal();
       response = await attempt(freshToken);
     } else if (accepted?.state !== "signed-out") {
       throw new UnverifiedSessionError();
