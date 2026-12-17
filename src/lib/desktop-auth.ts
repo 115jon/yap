@@ -3,16 +3,15 @@ import { KOVA_AUTH_PUBLISHABLE_KEY } from "@/lib/kova-auth-config";
 import {
   AUTH_STORAGE_KEY,
   authStorageUnavailable,
-  epochOf,
   readAuthState,
   subscribeAuthState,
   transition,
-  type AuthState,
 } from "@/lib/auth-state";
+import { loadChunk } from "@/lib/load-chunk";
 import { clearLastJoinedVoiceChannels } from "@/lib/voice/voice-standby-targets";
 
 /** Bearer slots from before the auth record. */
-function legacyKeys(): string[] {
+export function legacyKeys(): string[] {
   const keys = [];
   for (let index = 0; index < localStorage.length; index++) {
     const key = localStorage.key(index);
@@ -22,7 +21,7 @@ function legacyKeys(): string[] {
   return keys;
 }
 
-function legacyToken(): string | null {
+export function legacyToken(): string | null {
   if (typeof window === "undefined" || !KOVA_AUTH_PUBLISHABLE_KEY) return null;
   try {
     // This publishable key's slots first, then any other key's, in order.
@@ -138,122 +137,6 @@ export function useKovaAuthTokenSync(
   };
 }
 
-/** The key older builds write, and read, to announce a sign-out to other tabs. */
-const LEGACY_LOGOUT_BROADCAST_KEY = "yap:logout-broadcast";
-/**
- * Ends this build's broadcasts, so it can tell them from an older build's.
- * Older builds only need the value to be set and to change.
- */
-const BROADCAST_TAG = ":auth-record";
-
-/**
- * An older build's tab signed out of the session this record holds. It
- * clears its own slot only, so without this a tab of this build would stay
- * signed in, and a refusal before the cookie is ended would mint again.
- */
-function followLegacySignOut(event: StorageEvent) {
-  if (
-    event.key !== LEGACY_LOGOUT_BROADCAST_KEY ||
-    event.storageArea !== localStorage ||
-    !event.newValue ||
-    event.newValue.endsWith(BROADCAST_TAG)
-  )
-    return;
-  const record = readAuthState();
-  // Older builds write the time of their sign-out: one from before this
-  // account signed in is not about it.
-  const sent = Number(event.newValue);
-  if (record?.at && Number.isFinite(sent) && sent < record.at) return;
-  void followOlderBuildSignOut(record);
-}
-
-/**
- * Signs out after an older build's broadcast, then replaces it with this
- * build's own: answered, it is not followed again by a tab that starts later.
- */
-async function followOlderBuildSignOut(record: AuthState | null) {
-  if (!(await signOutAccount(record))) return;
-  try {
-    const stored = localStorage.getItem(LEGACY_LOGOUT_BROADCAST_KEY);
-    if (stored && !stored.endsWith(BROADCAST_TAG))
-      localStorage.setItem(
-        LEGACY_LOGOUT_BROADCAST_KEY,
-        `${Date.now()}${BROADCAST_TAG}`,
-      );
-  } catch {}
-}
-
-/**
- * Signs out the account `record` holds. A write that keeps the account (a
- * renewed expiry, a verified user) may land first: it tries again, a few
- * times, while the same account is still signed in.
- */
-async function signOutAccount(record: AuthState | null): Promise<boolean> {
-  if (record?.state !== "signed-in") return false;
-  const epoch = epochOf(record);
-  let current: AuthState | null = record;
-  for (let tries = 0; tries < 3; tries++) {
-    if (current?.state !== "signed-in" || epochOf(current) !== epoch)
-      return false;
-    const result = await transition(current.rev, {
-      state: "signed-out",
-      cause: "signed-out",
-    });
-    if (result.ok) return true;
-    current = result.current;
-  }
-  return false;
-}
-
-/**
- * An older build's tab signed out after this record's sign-in while no tab of
- * this build was open to hear it: its broadcast is still stored.
- */
-function signedOutByOlderBuild(record: AuthState | null): record is AuthState {
-  if (record?.state !== "signed-in" || !record.at) return false;
-  try {
-    const stored = localStorage.getItem(LEGACY_LOGOUT_BROADCAST_KEY);
-    if (!stored || stored.endsWith(BROADCAST_TAG)) return false;
-    const sent = Number(stored);
-    return Number.isFinite(sent) && sent >= record.at;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Older builds read these slots. They adopt a new value as the session, and
- * they take a removal without a sign-out broadcast first as a dead token,
- * which sends them to mint a new session from the cookie. So while the record
- * is signed in, every slot holds its token. Once it leaves signed-in, the
- * broadcast goes out before the slots go. A rollback finds a slot that still
- * matches; users without one, and without a usable cookie, must sign in again.
- */
-function reconcileLegacyTokens() {
-  const record = readAuthState();
-  // A record this tab can't trust (unreadable, or older than one it saw)
-  // says nothing about the session: leave the older tabs as they are.
-  if (authStorageUnavailable()) return;
-  const live = record?.state === "signed-in" ? record.token : undefined;
-  try {
-    const stale = legacyKeys().filter(
-      (key) => localStorage.getItem(key) !== live,
-    );
-    if (!stale.length) return;
-    // A broadcast that can't be written leaves the slots in place: older tabs
-    // then keep a token the record no longer holds, which is safer than
-    // reading a silent removal as a dead token and minting.
-    if (!live)
-      localStorage.setItem(
-        LEGACY_LOGOUT_BROADCAST_KEY,
-        `${Date.now()}${BROADCAST_TAG}`,
-      );
-    for (const key of stale)
-      if (live) localStorage.setItem(key, live);
-      else localStorage.removeItem(key);
-  } catch {}
-}
-
 /**
  * Which voice channel an account last joined is that account's to keep: a
  * sign-out forgets them, whichever tab, build or server answer wrote it.
@@ -267,25 +150,62 @@ function forgetOnSignOut() {
   });
 }
 
+/** The key older builds write, and read, to announce a sign-out to other tabs. */
+export const LEGACY_LOGOUT_BROADCAST_KEY = "yap:logout-broadcast";
+/**
+ * Ends this build's broadcasts, so it can tell them from an older build's.
+ * Older builds only need the value to be set and to change.
+ */
+export const BROADCAST_TAG = ":auth-record";
+
+/** An older build's slot, or a sign-out of one that no tab of this build answered. */
+function holdsOlderBuildState(): boolean {
+  try {
+    const broadcast = localStorage.getItem(LEGACY_LOGOUT_BROADCAST_KEY);
+    return (
+      legacyKeys().length > 0 ||
+      (!!broadcast && !broadcast.endsWith(BROADCAST_TAG))
+    );
+  } catch {
+    return false;
+  }
+}
+
+let compat: Promise<typeof import("@/lib/legacy-auth-compat")> | undefined;
+function loadCompat() {
+  compat ??= loadChunk(() => import("@/lib/legacy-auth-compat")).catch(
+    (error: unknown) => {
+      compat = undefined;
+      throw error;
+    },
+  );
+  return compat;
+}
+
+// Older-build state to answer: the code that answers it starts loading with
+// the app, not after its first paint.
+if (
+  typeof window !== "undefined" &&
+  !authStorageUnavailable() &&
+  holdsOlderBuildState()
+)
+  void loadCompat().catch(() => {});
+
 export function initializeDesktopAuth() {
   if (authStorageUnavailable()) return;
-  const stop = subscribeAuthState(reconcileLegacyTokens);
   const stopForgetting = forgetOnSignOut();
-  window.addEventListener("storage", followLegacySignOut);
-  const record = readAuthState();
-  const token = record ? null : legacyToken();
-  // The sign-out's write reconciles the slots as it lands.
-  if (signedOutByOlderBuild(record)) void followOlderBuildSignOut(record);
-  else if (token)
-    void transition(
-      0,
-      { state: "signed-in", token },
-      { legacyAdoption: true },
-    ).then(reconcileLegacyTokens);
-  else reconcileLegacyTokens();
+  let stopCompat: (() => void) | undefined;
+  let stopped = false;
+  // A compat module that can't load leaves older builds' tabs as they are.
+  void loadCompat().then(
+    (legacy) => {
+      if (!stopped) stopCompat = legacy.startLegacyCompat();
+    },
+    () => {},
+  );
   return () => {
-    stop();
+    stopped = true;
     stopForgetting();
-    window.removeEventListener("storage", followLegacySignOut);
+    stopCompat?.();
   };
 }

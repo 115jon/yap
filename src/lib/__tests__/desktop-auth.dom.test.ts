@@ -167,7 +167,10 @@ describe("stored Kova session token", () => {
 
     initializeDesktopAuth();
 
-    expect(localStorage.getItem(OLD)).toBe("tok_record");
+    // The mixed-build code loads off the boot path, then answers at once.
+    await vi.waitFor(() =>
+      expect(localStorage.getItem(OLD)).toBe("tok_record"),
+    );
     expect(localStorage.getItem(LEGACY_CURRENT)).toBe("tok_record");
     expect(getStoredKovaAuthSessionToken()).toBe("tok_record");
   });
