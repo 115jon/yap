@@ -126,9 +126,9 @@ function AccountToast({
  * renders (a component reading the record), so React hears of it after.
  */
 function dismissAccountToasts(ended?: AbortSignal, duringRender = false) {
-  const ids = [...accountToasts]
-    .filter(([, shownUnder]) => !ended || shownUnder === ended)
-    .map(([id]) => id);
+  const ids = [...accountToasts].flatMap(([id, shownUnder]) =>
+    !ended || shownUnder === ended ? [id] : [],
+  );
   if (!ids.length) return;
   for (const id of ids) {
     goneToasts.add(id);

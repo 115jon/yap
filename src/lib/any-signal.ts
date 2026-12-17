@@ -6,10 +6,13 @@
  * would keep a listener per request, so the caller calls `release` once the
  * work settles; the fallback also lets go as soon as one fires.
  */
-export function anySignal(signals: AbortSignal[]): {
+export type LinkedSignal = {
   signal: AbortSignal;
+  /** Stops following the signals; the combined one then never aborts. */
   release: () => void;
-} {
+};
+
+export function anySignal(signals: AbortSignal[]): LinkedSignal {
   if (typeof AbortSignal.any === "function")
     return { signal: AbortSignal.any(signals), release: () => {} };
   const controller = new AbortController();
