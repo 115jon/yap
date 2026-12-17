@@ -7,6 +7,7 @@ import {
   transition,
 } from "@/lib/auth-state";
 import {
+  exchangeAccepted,
   exchangeUnanswered,
   finishExchange,
   resetExchangeStatusForTests,
@@ -135,6 +136,7 @@ export async function beginKovaAttempt(
     const signal = accountSignal();
     // The SDK drops a superseded exchange without a word: settle it now.
     signal.addEventListener("abort", settleSuperseded, { once: true });
+    exchangeAccepted();
     return signal;
   }
   if (

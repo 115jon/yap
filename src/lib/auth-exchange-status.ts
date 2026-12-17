@@ -40,8 +40,17 @@ function setExchange(next: ExchangeStatus) {
   for (const listener of listeners) listener();
 }
 
+// The budget for the handlers to load and take the code. Taking it starts a
+// full one for the answer (exchangeAccepted), however long the load took.
 if (exchange === "pending")
   timer = setTimeout(settleAuthCodeExchange, EXCHANGE_TIMEOUT_MS);
+
+/** The handlers took this return's code: its answer gets a full budget from now. */
+export function exchangeAccepted(): void {
+  if (exchange !== "pending") return;
+  clearTimeout(timer);
+  timer = setTimeout(settleAuthCodeExchange, EXCHANGE_TIMEOUT_MS);
+}
 
 /** This document is a return from the sign-in page, with a code or an error. */
 export function returnedFromSignIn(): boolean {

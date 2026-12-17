@@ -47,10 +47,15 @@ import {
 import { readAuthState, resetAuthStateForTests } from "@/lib/auth-state";
 import { useKovaAuth } from "@kova/react";
 
+/** Holds the exchange's answer back while set. */
+let answerGate: Promise<void> | null = null;
+
 const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
   const url = String(input instanceof Request ? input.url : input);
-  if (url.endsWith("/exchange-code"))
+  if (url.endsWith("/exchange-code")) {
+    if (answerGate) await answerGate;
     return Response.json({ sessionToken: "tok_new", userId: "user-1" });
+  }
   if (url.endsWith("/session-token")) return Response.json({}, { status: 401 });
   return Response.json(null);
 });
@@ -69,6 +74,14 @@ function ErrorProbe() {
 
 let openGate = () => {};
 
+/** Lets `ms` pass, on the fake clock when one is installed. */
+function elapse(ms: number) {
+  return act(async () => {
+    if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(ms);
+    else await new Promise((resolve) => setTimeout(resolve, ms));
+  });
+}
+
 beforeEach(() => {
   localStorage.clear();
   sessionStorage.clear();
@@ -76,11 +89,13 @@ beforeEach(() => {
   resetAuthCodeExchangeForTests();
   chunks.fail = false;
   chunks.gate = null;
+  answerGate = null;
   fetchMock.mockClear();
   vi.stubGlobal("fetch", fetchMock);
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   openGate();
   resetAuthCodeExchangeForTests();
   vi.unstubAllGlobals();
@@ -107,9 +122,7 @@ async function returnBeforeHandlersLoad() {
       <ErrorProbe />
     </AppAuthProvider>,
   );
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  });
+  await elapse(20);
 }
 
 it("waits for the handlers and completes the exchange", async () => {
@@ -139,4 +152,48 @@ it("refuses the exchange, and spends no code, only when the handlers can't load"
   await waitFor(() => expect(getAuthExchangeStatus()).toBe("failed"));
   expect(exchangeCalls()).toHaveLength(0);
   expect(readAuthState()?.state).not.toBe("signed-in");
+});
+
+it("gives the answer a full budget from when the handlers take the code", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  let answer = () => {};
+  answerGate = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  await returnBeforeHandlersLoad();
+  await elapse(13_000);
+  expect(getAuthExchangeStatus()).toBe("pending");
+
+  // The handlers land at 13 s and post the code.
+  await act(async () => openGate());
+  await vi.waitFor(() => expect(exchangeCalls()).toHaveLength(1));
+
+  // The answer comes at 15.5 s, past the budget the return started with.
+  await elapse(2_500);
+  expect(getAuthExchangeStatus()).toBe("pending");
+  await act(async () => answer());
+
+  await vi.waitFor(() => expect(getAuthExchangeStatus()).toBe("succeeded"));
+  expect(readAuthState()).toMatchObject({
+    state: "signed-in",
+    token: "tok_new",
+    userId: "user-1",
+  });
+  expect(screen.getByTestId("error")).toHaveTextContent("");
+});
+
+it("fails a return whose handlers land after its budget, spends no code, and lets sign-in start again", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  await returnBeforeHandlersLoad();
+  await elapse(15_000);
+  expect(getAuthExchangeStatus()).toBe("failed");
+
+  await act(async () => openGate());
+  await elapse(100);
+  await elapse(100);
+
+  expect(exchangeCalls()).toHaveLength(0);
+  expect(getAuthExchangeStatus()).toBe("failed");
+  expect(readAuthState()?.state).not.toBe("signed-in");
+  expect(await beginKovaAttempt("outbound", "st2")).toBeInstanceOf(AbortSignal);
 });
