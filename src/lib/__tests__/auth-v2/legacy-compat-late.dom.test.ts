@@ -47,7 +47,7 @@ function closeGate() {
   });
 }
 
-const listeners: EventListenerOrEventListenerObject[] = [];
+const listeners: Array<[string, EventListenerOrEventListenerObject]> = [];
 const stops: Array<() => void> = [];
 
 beforeEach(() => {
@@ -61,7 +61,8 @@ beforeEach(() => {
   const add = window.addEventListener.bind(window);
   vi.spyOn(window, "addEventListener").mockImplementation(
     (type: string, listener: EventListenerOrEventListenerObject, options) => {
-      if (type === "storage") listeners.push(listener);
+      if (type === "storage" || type === "online")
+        listeners.push([type, listener]);
       add(type, listener, options);
     },
   );
@@ -70,8 +71,8 @@ beforeEach(() => {
 afterEach(() => {
   openGate();
   for (const stop of stops.splice(0)) stop();
-  for (const listener of listeners.splice(0))
-    window.removeEventListener("storage", listener);
+  for (const [type, listener] of listeners.splice(0))
+    window.removeEventListener(type, listener);
   vi.restoreAllMocks();
 });
 
@@ -194,4 +195,54 @@ it("leaves an older tab's sign-out from before this account signed in alone", as
     state: "signed-in",
     token: "tok_a",
   });
+});
+
+/** Boots with an older tab's slot, signed in, and the module's load failing once. */
+async function bootWithFailedLoad(slot: string) {
+  localStorage.setItem(SLOT, slot);
+  closeGate();
+  const tab = await boot();
+  expect(chunks.calls).toBe(1);
+  expect(await tab.desktop.acceptExplicitSignIn("tok_a", "user-1")).toBe(true);
+  tab.paint();
+  chunks.failNext = true;
+  openGate();
+  await flush();
+  await flush();
+  expect(chunks.calls).toBe(1);
+  return tab;
+}
+
+it("loads the module again when this tab signs out after it failed to load, so older tabs sign out too", async () => {
+  const { desktop, state } = await bootWithFailedLoad("tok_a");
+  expect(localStorage.getItem(SLOT)).toBe("tok_a");
+
+  const record = state.readAuthState()!;
+  expect(
+    (
+      await state.transition(record.rev, {
+        state: "signed-out",
+        cause: "signed-out",
+      })
+    ).ok,
+  ).toBe(true);
+
+  await vi.waitFor(() => expect(localStorage.getItem(SLOT)).toBeNull());
+  expect(localStorage.getItem(BROADCAST)).toMatch(/:auth-record$/);
+  expect(chunks.calls).toBe(2);
+
+  // Loaded: later changes don't load it again.
+  expect(await desktop.acceptExplicitSignIn("tok_b", "user-2")).toBe(true);
+  await flush();
+  expect(chunks.calls).toBe(2);
+});
+
+it("loads the module again when the network comes back after it failed to load", async () => {
+  await bootWithFailedLoad("tok_old");
+
+  window.dispatchEvent(new Event("online"));
+
+  // Running, the module brings the older tab's slot to this record's token.
+  await vi.waitFor(() => expect(localStorage.getItem(SLOT)).toBe("tok_a"));
+  expect(chunks.calls).toBe(2);
 });

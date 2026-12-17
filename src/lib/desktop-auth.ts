@@ -175,13 +175,41 @@ function holdsOlderBuildState(): boolean {
 type Compat = typeof import("@/lib/legacy-auth-compat");
 let compat: Promise<Compat> | undefined;
 function loadCompat() {
-  compat ??= loadChunk(() => import("@/lib/legacy-auth-compat")).catch(
+  compat ??= loadChunk(() => import("@/lib/legacy-auth-compat")).then(
+    (legacy) => {
+      stopRetrying?.();
+      return legacy;
+    },
     (error: unknown) => {
       compat = undefined;
+      retryCompatLater();
       throw error;
     },
   );
   return compat;
+}
+
+let stopRetrying: (() => void) | undefined;
+/**
+ * A compat module that failed to load tries again on the record's next
+ * change (this tab signing out, say, which older tabs must hear) and when
+ * the network comes back, while older-build state or a start waits for it.
+ */
+function retryCompatLater() {
+  if (stopRetrying || typeof window === "undefined") return;
+  const retry = () => {
+    if (!waiting.size && !holdsOlderBuildState()) return;
+    stopRetrying?.();
+    if (waiting.size) startWaiting();
+    else void loadCompat().catch(() => {});
+  };
+  const stopHearing = subscribeAuthState(retry);
+  window.addEventListener("online", retry);
+  stopRetrying = () => {
+    stopRetrying = undefined;
+    stopHearing();
+    window.removeEventListener("online", retry);
+  };
 }
 
 /** Starts waiting for the compat module, each with the sign-outs heard meanwhile. */
@@ -237,8 +265,9 @@ export function initializeDesktopAuth() {
     stopCompat = legacy.startLegacyCompat(events);
   };
   waiting.add(start);
-  // A compat module that can't load leaves older builds' tabs as they are,
-  // until one of them writes again.
+  // A compat module that can't load leaves older builds' tabs as they are
+  // until it loads: on the record's next change, the network's return, or an
+  // older tab's next write.
   startWaiting();
   return () => {
     waiting.delete(start);
