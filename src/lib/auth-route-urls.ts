@@ -40,7 +40,6 @@ export function sanitizeRedirectUrl(
   }
 }
 
-/** Origins an absolute redirect may point at: the app itself, wherever it runs. */
 /**
  * The named search params a URL holds, as the router parsed them. A key the
  * URL lacks stays absent, not `undefined` or a default: the router writes
@@ -59,6 +58,7 @@ export function givenSearchParams<Search extends object>(
   return Object.fromEntries(given) as Search;
 }
 
+/** Origins an absolute redirect may point at: the app itself, wherever it runs. */
 export function redirectOrigins(): string[] {
   const origins = [getPublicWebUrl()];
   if (typeof window !== "undefined") origins.push(window.location.origin);
