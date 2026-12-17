@@ -54,6 +54,38 @@ describe("auth code on the /chat boot path", () => {
   });
 });
 
+const CARDS = /^(?:SignIn|SignUp|UserSecurity)$/;
+const CARD_ENTRY = /^@kova\/react\/(?:sign-in|sign-up|user-security)$/;
+
+/**
+ * The imports and re-exports in `text` that would put an SDK card in the
+ * chunk that holds them: a card (or the whole namespace) taken from the SDK
+ * root, or any value import of a card's own entry. Type-only imports load
+ * nothing and are allowed.
+ */
+function cardImportViolations(text: string): string[] {
+  const statements = text.matchAll(
+    /^(import|export)\s+(?:([^;"']*?)\s*from\s+)?["']([^"']+)["']/gm,
+  );
+  return [...statements].flatMap(([statement, , clause = "", module]) => {
+    if (/^type\s/.test(clause)) return [];
+    if (CARD_ENTRY.test(module!)) return [statement];
+    if (module !== "@kova/react") return [];
+    if (/(?:^|,)\s*\*/.test(clause)) return [statement];
+    const names = /\{([^}]*)\}/.exec(clause)?.[1] ?? "";
+    const takesCard = names
+      .split(",")
+      .map((name) =>
+        name
+          .trim()
+          .split(/\s+as\s+/)[0]!
+          .trim(),
+      )
+      .some((name) => CARDS.test(name));
+    return takesCard ? [statement] : [];
+  });
+}
+
 describe("the SDK's cards", () => {
   /** App source files, tests aside. */
   function appSources(): string[] {
@@ -70,21 +102,45 @@ describe("the SDK's cards", () => {
       );
   }
 
-  it("never come from the SDK root, which would put them in the boot chunk", () => {
-    const rootImports = appSources().filter((file) =>
-      [
-        ...source(file).matchAll(
-          /^(?:import|export)\s+\{([^}]*)\}\s*from\s+"@kova\/react";/gm,
-        ),
-      ].some((match) =>
-        match[1]!
-          .split(",")
-          .some((name) =>
-            /^(?:SignIn|SignUp|UserSecurity)(?:\s|$)/.test(name.trim()),
-          ),
-      ),
+  it("never load with the app code, from the SDK root or their own entries", () => {
+    const offenders = appSources().flatMap((file) =>
+      cardImportViolations(source(file)).map((found) => `${file}: ${found}`),
     );
-    expect(rootImports).toEqual([]);
+    expect(offenders).toEqual([]);
+  });
+
+  it.each([
+    'import { SignIn } from "@kova/react";',
+    'import { useAuth, SignUp as Card } from "@kova/react";',
+    'import {\n  useAuth,\n  UserSecurity,\n} from "@kova/react";',
+    'export { SignIn } from "@kova/react";',
+    'import * as Kova from "@kova/react";',
+    'import Kova, * as K from "@kova/react";',
+    'export * from "@kova/react";',
+    'export * as Kova from "@kova/react";',
+    'import { SignIn } from "@kova/react/sign-in";',
+    'import { SignUp } from "@kova/react/sign-up";',
+    'import { UserSecurity } from "@kova/react/user-security";',
+    'import * as Card from "@kova/react/sign-in";',
+    'import { type SignIn } from "@kova/react/sign-in";',
+    'import "@kova/react/user-security";',
+    "export { SignUp } from '@kova/react/sign-up';",
+    'export * from "@kova/react/user-security";',
+  ])("catches %j", (statement) => {
+    expect(cardImportViolations(`// a module\n${statement}\n`)).toHaveLength(1);
+  });
+
+  it.each([
+    'import { useAuth, useUser } from "@kova/react";',
+    'import { type SignIn, useAuth } from "@kova/react";',
+    'import type { SignIn } from "@kova/react";',
+    'import type { SignIn } from "@kova/react/sign-in";',
+    'import type { UserSecurity } from "@kova/react/user-security";',
+    'export type { SignUp } from "@kova/react/sign-up";',
+    'const load = () => import("@kova/react/sign-in");',
+    ' * `import { SignIn } from "@kova/react"` in a comment',
+  ])("allows %j", (statement) => {
+    expect(cardImportViolations(`// a module\n${statement}\n`)).toEqual([]);
   });
 
   it("load from their own SDK entries", () => {
