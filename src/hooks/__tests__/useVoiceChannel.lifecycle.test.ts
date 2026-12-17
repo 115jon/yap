@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { toast } from "@/components/ui/toast";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createCameraBackgroundEffect,
@@ -989,9 +990,11 @@ describe("useVoiceChannel SFU lifecycle", () => {
     "tears the session down when the call sockets give up (%s)",
     async (event) => {
       authUser.current = { id: "user-1" };
+      const mic = createTrack("audio", `${event}-mic`);
       vi.mocked(acquireLocalStream).mockResolvedValue(
-        createStream([createTrack("audio", `${event}-mic`).track]),
+        createStream([mic.track]),
       );
+      const said = vi.spyOn(toast, "info");
       const onLeft = vi.fn();
       const hook = renderHook(() =>
         useVoiceChannel({ channelId: "channel", serverId: "server", onLeft }),
@@ -1014,6 +1017,13 @@ describe("useVoiceChannel SFU lifecycle", () => {
       expect(hook.result.current.voiceSessionId).toBeNull();
       await waitFor(() => expect(onLeft).toHaveBeenCalledOnce());
       await waitFor(() => expect(sfu.disconnect).toHaveBeenCalled());
+      // Visibly: the microphone stops and the call says it ended.
+      await waitFor(() => expect(mic.stop).toHaveBeenCalled());
+      expect(said).toHaveBeenCalledWith(
+        "Voice disconnected",
+        expect.anything(),
+      );
+      said.mockRestore();
       hook.unmount();
     },
   );

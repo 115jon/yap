@@ -4,7 +4,8 @@
  * A call's room and voice sockets through the account's own writes: the real
  * gateways and the real auth record, over a fake WebSocket. A new bearer that
  * names the same account keeps the account generation, so a call goes on
- * untouched; a generation nobody has named ends it.
+ * untouched; a generation nobody has named, or a sign-out and a sign-in
+ * again, ends it, and says so: the call ends as a lost session does.
  */
 
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -33,6 +34,8 @@ import {
   transition,
 } from "@/lib/auth-state";
 import { acceptExplicitSignIn } from "@/lib/desktop-auth";
+import { setupWebRTCMocks } from "@/lib/__tests__/webrtc-mocks";
+import { SFUClient } from "@/lib/sfu-client";
 import { RoomGateway } from "./room-gateway";
 import { VoiceGateway } from "./voice-gateway";
 
@@ -98,8 +101,7 @@ afterEach(() => {
 });
 
 /** The room and voice sockets of a call, both open. */
-async function inACall() {
-  const room = new RoomGateway();
+async function inACall(room = new RoomGateway(), voice = new VoiceGateway()) {
   room.connectRoom({
     name: "User A",
     userId: "user-a",
@@ -109,7 +111,6 @@ async function inACall() {
   await vi.waitFor(() => expect(TestWebSocket.instances).toHaveLength(1));
   TestWebSocket.instances[0]!.open();
 
-  const voice = new VoiceGateway();
   voice.connectVoice(
     "participant-1",
     "voice-token",
@@ -123,6 +124,8 @@ async function inACall() {
   const sockets = [...TestWebSocket.instances];
   const owner = accountSignal();
   return {
+    room,
+    voice,
     sockets,
     owner,
     end: () => {
@@ -191,5 +194,90 @@ it("ends a call's sockets at once when a new account generation isn't named", as
   for (const socket of call.sockets)
     expect(socket.readyState).toBe(TestWebSocket.CLOSED);
   expect(TestWebSocket.instances).toEqual(call.sockets);
+  call.end();
+});
+
+/**
+ * Another tab signs out, then signs in again as the same user: a new account
+ * generation, seen here only once both writes have landed.
+ */
+function otherTabSignsOutAndBackIn() {
+  const current = readAuthState()!;
+  localStorage.setItem(
+    "yap:auth",
+    JSON.stringify({
+      state: "signed-out",
+      cause: "signed-out",
+      rev: current.rev + 1,
+      nonce: crypto.randomUUID(),
+    }),
+  );
+  localStorage.setItem(
+    "yap:auth",
+    JSON.stringify({
+      state: "signed-in",
+      token: "tok_b",
+      userId: "user-a",
+      rev: current.rev + 2,
+      nonce: crypto.randomUUID(),
+      epoch: current.rev + 2,
+      at: Date.now(),
+    }),
+  );
+  readAuthState();
+}
+
+it("ends a call's sockets, and says so, when another tab signs out and back in as the same user", async () => {
+  const call = await inACall();
+  const ended = vi.fn();
+  call.room.on("account-ended", ended);
+  call.voice.on("account-ended", ended);
+
+  otherTabSignsOutAndBackIn();
+  await settle();
+
+  expect(readAuthState()).toMatchObject({
+    state: "signed-in",
+    userId: "user-a",
+  });
+  expect(call.owner.aborted).toBe(true);
+  expect(ended).toHaveBeenCalledTimes(2);
+  for (const socket of call.sockets)
+    expect(socket.readyState).toBe(TestWebSocket.CLOSED);
+  // No socket under the new generation: the call is over, not resumed.
+  expect(TestWebSocket.instances).toEqual(call.sockets);
+  call.end();
+  expect(ended).toHaveBeenCalledTimes(2);
+});
+
+it("says nothing for sockets the call already closed", async () => {
+  const call = await inACall();
+  const ended = vi.fn();
+  call.room.on("account-ended", ended);
+  call.voice.on("account-ended", ended);
+  call.end();
+
+  otherTabSignsOutAndBackIn();
+  await settle();
+
+  expect(call.owner.aborted).toBe(true);
+  expect(ended).not.toHaveBeenCalled();
+});
+
+it("ends the call as a lost session, once, when the account changes mid-call", async () => {
+  setupWebRTCMocks();
+  const client = new SFUClient("voice-server-channel", {
+    createPartyTracksTransport: vi.fn() as never,
+  });
+  const lost = vi.fn();
+  client.on("auth-failed", lost);
+  const call = await inACall(client.roomGW, client.voiceGW);
+
+  otherTabSignsOutAndBackIn();
+  await settle();
+
+  expect(lost).toHaveBeenCalledOnce();
+  for (const socket of call.sockets)
+    expect(socket.readyState).toBe(TestWebSocket.CLOSED);
   call.end();
 });

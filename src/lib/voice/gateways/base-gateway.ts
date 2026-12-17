@@ -31,6 +31,12 @@ export interface BaseGatewayEvents {
   "auth-failed": void;
   /** The server refused this session (AdmissionRejected). Not retried. */
   "admission-rejected": void;
+  /**
+   * The account generation the socket was opened under ended while it was in
+   * use: a sign-out, or a sign-out and a sign-in again (maybe in another tab,
+   * even as the same user). The socket is stopped. Not retried.
+   */
+  "account-ended": void;
 }
 
 /**
@@ -145,7 +151,10 @@ export abstract class BaseGateway<
       owner.addEventListener(
         "abort",
         () => {
-          if (this.accountOwner === owner) this.socket.stop();
+          if (this.accountOwner !== owner) return;
+          const inUse = !this.socket.isStopped;
+          this.socket.stop();
+          if (inUse) this.emit("account-ended", undefined as never);
         },
         { once: true },
       );

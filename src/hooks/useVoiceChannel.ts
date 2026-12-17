@@ -2616,8 +2616,9 @@ export function useVoiceChannel({
       window.dispatchEvent(new CustomEvent("force-voice-disconnect"));
     });
 
-    // The call sockets give up for good on these (tickets refused twice, or
-    // admission rejected): end this session as a forced disconnect would.
+    // The call sockets give up for good on these (tickets refused twice, the
+    // account the call was joined under ended, or admission rejected): end
+    // this session as a forced disconnect would.
     const endLostSession = (reason: "auth-failed" | "admission-rejected") => {
       if (sfuRef.current !== sfu) return;
       vcLog.warn("Voice session lost", { reason, channelId, mode });

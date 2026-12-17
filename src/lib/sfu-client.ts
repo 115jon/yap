@@ -161,10 +161,23 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
   private isLeaving = false;
   /** A moderator moved this session: its SessionReplaced close is expected. */
   private moved = false;
+  /** The account this call was joined under ended (reported once). */
+  private accountEnded = false;
 
   /** A moderator moved this session (VoiceMove arrived). */
   public get wasMoved(): boolean {
     return this.moved;
+  }
+
+  /**
+   * The account the call was joined under ended, here or in another tab: its
+   * sockets have stopped. The call ends as a lost session does, once.
+   */
+  private endForAccount(socket: "Room" | "Voice") {
+    if (this.isLeaving || this.accountEnded) return;
+    this.accountEnded = true;
+    sfuLog.warn(`${socket} socket's account ended: the session is gone`);
+    this.emit("auth-failed", undefined as never);
   }
   private credentialRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   /**
@@ -513,6 +526,7 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
       sfuLog.warn("Room socket ticket refused: the session is gone");
       this.emit("auth-failed", undefined as never);
     });
+    this.roomGW.on("account-ended", () => this.endForAccount("Room"));
     this.roomGW.on("admission-rejected", () => {
       sfuLog.warn("Room socket admission rejected: the session is gone");
       // A move ends this session on purpose; the switch takes it from here.
@@ -684,6 +698,7 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
       sfuLog.warn("Voice socket ticket refused: the session is gone");
       this.emit("auth-failed", undefined as never);
     });
+    this.voiceGW.on("account-ended", () => this.endForAccount("Voice"));
     this.voiceGW.on("admission-rejected", () => {
       sfuLog.warn("Voice socket admission rejected: the session is gone");
       if (!this.isLeaving && !this.moved) {
@@ -1106,6 +1121,7 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
     }
     this.isLeaving = false;
     this.moved = false;
+    this.accountEnded = false;
     this.resetLatencyTimeline();
     this.standby = options?.standby === true;
     this.deferredRemoteTracks.clear();
