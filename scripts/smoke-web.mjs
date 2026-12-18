@@ -16,8 +16,8 @@
 // that entry, because a URL can keep serving the previous deploy's HTML for a
 // while after an upload. That check gets SMOKE_ENTRY_ATTEMPTS tries (default
 // 24, about two minutes at the default delay); a page that never names the
-// expected entry fails as "wrong build". The asset check then loads the entry
-// the freshly fetched page names. Without the flag nothing changes.
+// expected entry fails as "wrong build". The asset check then loads that entry
+// file directly. Without the flag nothing changes.
 import { appendFileSync, existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
@@ -175,11 +175,9 @@ const checks = [
     name: "GET hashed JS asset",
     expect: "200 JavaScript",
     async run() {
-      if (expectedEntry) {
-        // Take the asset from a fresh page, not one an earlier try saw.
-        const page = await request("/", { headers: { Accept: "text/html" } });
-        assetPath = firstAssetPath(page.body);
-      }
+      // GET / has already shown the page names the expected entry, so check
+      // that file itself rather than whatever a lagging edge serves.
+      if (expectedEntry) assetPath = `/assets/${expectedEntry}`;
       if (!assetPath) {
         return { ok: false, ms: 0, detail: "no /assets/*.js found in GET /" };
       }
