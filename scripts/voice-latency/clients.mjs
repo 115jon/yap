@@ -250,6 +250,8 @@ export async function openClient(browser, cfg, role, opts) {
   await context.addInitScript(() => {
     try {
       localStorage.setItem("rm-voice-switch-skip-confirm", "true");
+      // Time every join's first audio, not the 5% production sample.
+      localStorage.setItem("ralph:voice-latency", "on");
     } catch {
       // Opaque origins (about:blank) have no storage.
     }

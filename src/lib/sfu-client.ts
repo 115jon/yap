@@ -21,6 +21,7 @@ import { AudioPipeline } from "./voice/audio-pipeline";
 import { AudioSentinel, OutboundAudioSentinel } from "./voice/audio-sentinel";
 import { getLocalAudioDiagnostics } from "./voice/capture-audio-context";
 import { startFirstRtpProbe } from "./voice/first-rtp-probe";
+import { shouldSampleJoinLatency } from "./voice/join-latency-sampling";
 import { RoomGateway } from "./voice/gateways/room-gateway";
 import { VoiceGateway } from "./voice/gateways/voice-gateway";
 import { rememberVoiceMoveGrant } from "./voice/voice-move-grants";
@@ -956,9 +957,13 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
   /**
    * Times the first inbound audio of this join: a short stats poll from the
    * first pull to the first bytes (or a timeout), not the 2 s stats poll.
+   * Runs for a sample of joins (or all of them when the bench flag is set),
+   * since it is main-thread work during the join window.
    */
   private startJoinFirstRtpProbe(): void {
     this.stopFirstRtpProbe?.();
+    this.stopFirstRtpProbe = null;
+    if (!shouldSampleJoinLatency()) return;
     this.stopFirstRtpProbe = startFirstRtpProbe({
       getPeerConnection: () => this.partyTracksPeerConnection,
       onFirstBytes: () => {
