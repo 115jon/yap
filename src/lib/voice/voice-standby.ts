@@ -308,7 +308,9 @@ export function claimVoiceStandby(
  * How long a click's promotion waits for its view before it is given up.
  * Only a backstop: a navigation that goes elsewhere or a click on another
  * row already ends it (see `cancelUnadoptedVoicePromote`). It is long enough
- * for a microphone permission prompt that runs before the view adopts.
+ * for a slow view load (the lazy chunks on a slow connection). The view
+ * claims the session before it asks for the microphone, so a permission
+ * prompt never counts against it.
  */
 export const EARLY_PROMOTE_VIEW_WAIT_MS = 15_000;
 

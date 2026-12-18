@@ -13,6 +13,7 @@ import {
 } from "@/lib/voice/voice-standby-targets";
 import { useChatStore } from "@/stores/chat-store";
 import { loadVoiceStandbyHost } from "./voice-standby-host-chunk";
+import { prefetchVoiceChannelViewOnce } from "./voice-view-prefetch";
 
 const VoiceStandbyHost = lazy(loadVoiceStandbyHost);
 
@@ -107,6 +108,21 @@ function SettledStandbyLauncher({
     if (!verified) return;
     return onIdle(noteStandbyPageLoad);
   }, [verified]);
+  // The voice stage's chunks, ahead of the first join: after the verified
+  // bootstrap, on an idle moment, and only for a server that has a voice
+  // channel to join (occupied or not).
+  const hasVoiceChannel =
+    !!standby.serverId &&
+    standby.serverId !== "@me" &&
+    standby.channels.some(
+      (channel) =>
+        channel.server_id === standby.serverId &&
+        channel.channel_type === "voice",
+    );
+  useEffect(() => {
+    if (!verified || !hasVoiceChannel) return;
+    return onIdle(prefetchVoiceChannelViewOnce);
+  }, [verified, hasVoiceChannel]);
   const gateOpen = useSyncExternalStore(
     subscribeStandbyGate,
     isStandbyGateOpen,
