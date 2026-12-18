@@ -50,12 +50,38 @@ function sameAccount(previous: AuthState | null, next: AuthState) {
   return !!previous && epochOf(previous) === epochOf(next);
 }
 
+/**
+ * The bearers this tab handed out while no record existed: an older build's,
+ * read from its slot (desktop-auth.ts), or none.
+ */
+const legacyBearers = new Set<string | null>();
+
+/** desktop-auth.ts hands out `token` while no record exists. */
+export function noteLegacyBearer(token: string | null) {
+  if (snapshot === null && !unavailable) legacyBearers.add(token);
+}
+
+// The first record takes over the one older build's bearer this tab was
+// already using: the same bearer is the same account, so the work started
+// with it goes on. Any other bearer, or more than one, starts a new account.
+function takesOverLegacyBearer(previous: AuthState | null, next: AuthState) {
+  return (
+    previous === null &&
+    next.state === "signed-in" &&
+    legacyBearers.size === 1 &&
+    legacyBearers.has(next.token ?? null)
+  );
+}
+
 function publish(value: string, record: AuthState) {
   const previous = snapshot;
   serialized = value;
   snapshot = record;
   watchSignOut(record);
-  if (sameAccount(previous, record)) notify();
+  const kept =
+    sameAccount(previous, record) || takesOverLegacyBearer(previous, record);
+  legacyBearers.clear();
+  if (kept) notify();
   else invalidateAccount();
 }
 
@@ -94,6 +120,7 @@ function notify() {
 }
 
 function invalidateAccount() {
+  legacyBearers.clear();
   const previous = controller;
   controller = new AbortController();
   previous.abort();
@@ -291,5 +318,6 @@ export function resetAuthStateForTests() {
   snapshot = null;
   serialized = null;
   unavailable = false;
+  legacyBearers.clear();
   controller = new AbortController();
 }

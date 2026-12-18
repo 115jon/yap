@@ -8,7 +8,9 @@ to it gets a higher revision. An **account generation** starts with each
 accepted sign-in and lasts while the same account stays signed in: a renewed
 expiry, a verified user id or a new bearer the server confirmed for the same
 user keep it, and anything else (a sign-out, a sign-in as anyone, even the
-same user) starts a new one.
+same user) starts a new one. Before the first record exists, a tab may already
+be using an older build's bearer: a first record that takes over that same
+bearer keeps the work started with it.
 
 ## I1. Sign-out is final
 
