@@ -183,3 +183,30 @@ control build:
    admission request. Join time against the control build was not distinguishable.
 
 Revisit either only with a control-referenced measurement.
+
+#### Production join phases (2026-12-18)
+
+One production run: desktop, headless, warm, with the latency flag forced on. 20 joins hovered the row first and 8 did not. Times are in ms, median [p25, p75].
+
+| Phase                                     | Hover           | No-hover          |
+| ----------------------------------------- | --------------- | ----------------- |
+| click to join-click                       | 107 [92, 128]   | 334 [150, 355]    |
+| join-click to voiceReady                  | 112 [100, 119]  | 350 [229, 435]    |
+| voiceReady to pull tracks/new start       | 7 [3, 27]       | 500 [391, 647]    |
+| pull tracks/new, client                   | 406 [285, 484]  | 422 [411, 530]    |
+| tracks/new Server-Timing sfu              | 335 [208, 388]  | 347 [339, 455]    |
+| tracks/new Server-Timing voice-join       | 33 [31, 35]     | 33 [32, 37]       |
+| client minus server (network + edge)      | 44 [41, 66]     | 40 [38, 43]       |
+| renegotiate, client                       | 178 [130, 190]  | 134 [105, 149]    |
+| renegotiate Server-Timing sfu             | 129 [73, 142]   | 91 [68, 112]      |
+| remote track to first inbound audio bytes | 25 [22, 54]     | 18 [16, 42]       |
+| click to audio                            | 828 [736, 1011] | 1566 [1490, 1892] |
+
+Conclusions:
+
+- In tracks/new, the join grant check is about 8% (about 33 ms), the SFU call about 81%, and network
+  plus edge about 11%.
+- A cheaper grant check would save at most about 30 ms, so it is not pursued. The check stays
+  sequential, before the pull, because pulls must stay grant-gated.
+- The remaining client-side cost is click to voiceReady (about 220 ms), plus the standby not being
+  connected on no-hover clicks (about +500 ms before the pull).
