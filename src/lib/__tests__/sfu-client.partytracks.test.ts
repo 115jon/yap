@@ -18,6 +18,17 @@ import {
 
 setupWebRTCMocks();
 
+const firstRtp = vi.hoisted(() => ({
+  stop: vi.fn(),
+  start: vi.fn(),
+}));
+vi.mock("@/lib/voice/first-rtp-probe", () => ({
+  startFirstRtpProbe: (...args: unknown[]) => {
+    firstRtp.start(...args);
+    return firstRtp.stop;
+  },
+}));
+
 const FORBIDDEN_BROWSER_NATIVE_SIGNALING_OPCODES = new Set<number>([
   GatewayOp.SelectProtocol,
   GatewayOp.TracksReady,
@@ -245,6 +256,45 @@ describe("SFUClient PartyTracks facade", () => {
     );
     expect(announcedSfuTracks(send)).toEqual(["opaque-local-audio"]);
     client.disconnect("component-unmount");
+  });
+
+  it("polls for the first audio bytes only from a join's first pull, until teardown", async () => {
+    firstRtp.start.mockClear();
+    firstRtp.stop.mockClear();
+    const transport = new TestPartyTracksTransport();
+    const client = new SFUClient("test-room", {
+      createPartyTracksTransport: () => transport,
+    });
+    vi.spyOn(client.roomGW, "connectRoom").mockImplementation(() => {});
+    vi.spyOn(client.voiceGW, "prepareVoice").mockImplementation(() => {});
+    vi.spyOn(client.voiceGW, "connectVoice").mockImplementation(() => {});
+    client.connect("Local", undefined, "user-1", undefined, null, null, {
+      channelId: "channel",
+      serverId: "server",
+    });
+    emitMediaBootstrap(client, "local-participant", "voice-token");
+    emitMediaReady(client);
+    // No pull yet: no poll, so nothing runs between joins.
+    expect(firstRtp.start).not.toHaveBeenCalled();
+
+    const remote = (name: string) => ({
+      participant_id: `remote-${name}`,
+      track_name: `cam-audio-remote-${name}`,
+      sfu_track_name: `opaque-${name}`,
+      session_id: `session-${name}`,
+      kind: "audio" as const,
+    });
+    client.voiceGW.emit("voice-ready", { tracks: [remote("one")] });
+    expect(firstRtp.start).toHaveBeenCalledTimes(1);
+
+    // A later participant's pull is not the join's first audio.
+    client.voiceGW.emit("voice-ready", {
+      tracks: [remote("one"), remote("two")],
+    });
+    expect(firstRtp.start).toHaveBeenCalledTimes(1);
+
+    client.disconnect("component-unmount");
+    expect(firstRtp.stop).toHaveBeenCalled();
   });
 
   it("announces only the republished track when an idle standby is claimed", async () => {

@@ -20,6 +20,7 @@ import {
 import { AudioPipeline } from "./voice/audio-pipeline";
 import { AudioSentinel, OutboundAudioSentinel } from "./voice/audio-sentinel";
 import { getLocalAudioDiagnostics } from "./voice/capture-audio-context";
+import { startFirstRtpProbe } from "./voice/first-rtp-probe";
 import { RoomGateway } from "./voice/gateways/room-gateway";
 import { VoiceGateway } from "./voice/gateways/voice-gateway";
 import { rememberVoiceMoveGrant } from "./voice/voice-move-grants";
@@ -211,6 +212,8 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
   });
   private readonly lastRepublishRequestAt = new Map<string, number>();
   private audioTrackOperation: Promise<void> = Promise.resolve();
+  /** The join's first-RTP poll; runs only from the first pull to first audio. */
+  private stopFirstRtpProbe: (() => void) | null = null;
   private latencyTimeline: {
     timelineId: string;
     joinStartedAt: number;
@@ -230,6 +233,7 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
         new PartyTracksTransport(credentials, {
           resolveApiUrl: apiUrl,
           configurePeerConnection: opusPtimeConfigurator(),
+          onApiPhase: (phase, detail) => markVoice(phase, { ...detail }),
         }));
 
     this.roomGW = new RoomGateway();
@@ -899,7 +903,10 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
           this.markLatency("pushOfferAt", { trackName, kind });
         },
         onPullStarted: (trackName) => {
+          const firstPull =
+            this.latencyTimeline.firstByMilestone.pullRequestedAt === undefined;
           this.markLatency("pullRequestedAt", { trackName });
+          if (firstPull) this.startJoinFirstRtpProbe();
         },
         onTrackUnavailable: (event) => {
           this.markLatency("trackUnavailableReportedAt", {
@@ -946,6 +953,25 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
     this.resolvePartyTracksReadiness();
   }
 
+  /**
+   * Times the first inbound audio of this join: a short stats poll from the
+   * first pull to the first bytes (or a timeout), not the 2 s stats poll.
+   */
+  private startJoinFirstRtpProbe(): void {
+    this.stopFirstRtpProbe?.();
+    this.stopFirstRtpProbe = startFirstRtpProbe({
+      getPeerConnection: () => this.partyTracksPeerConnection,
+      onFirstBytes: () => {
+        this.stopFirstRtpProbe = null;
+        this.markLatency("firstInboundAudioBytesAt");
+      },
+      onTimeout: () => {
+        this.stopFirstRtpProbe = null;
+        this.markLatency("firstInboundAudioTimeoutAt");
+      },
+    });
+  }
+
   private flushDeferredRemoteTracks(): void {
     if (!this.partyTracksMedia || this.deferredRemoteTracks.size === 0) return;
     const tracks = [...this.deferredRemoteTracks.values()];
@@ -954,6 +980,8 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
   }
 
   private disposePartyTracksMedia(): void {
+    this.stopFirstRtpProbe?.();
+    this.stopFirstRtpProbe = null;
     this.remoteVideoHealthSubscription?.();
     this.remoteVideoHealthSubscription = null;
     this.partyTracksPeerConnectionSubscription?.unsubscribe();
