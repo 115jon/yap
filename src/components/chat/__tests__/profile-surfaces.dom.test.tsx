@@ -23,6 +23,11 @@ const api = vi.hoisted(() => ({
 
 vi.mock("@/lib/api-client", () => api);
 
+// The modal loads the board column through a lazy chunk. Loaded here, with the
+// file's other imports, it is already in the module cache when a test renders
+// the modal: otherwise the first import is transformed on the test's own
+// clock, and on a busy machine it outlasts waitFor's default second.
+import "@/components/profile-board/ProfilePanel";
 import { AvatarFrameEditor } from "../AvatarFrameEditor";
 import { AvatarPickerModal } from "../AvatarPickerModal";
 import UserProfileModal from "../UserProfileModal";
