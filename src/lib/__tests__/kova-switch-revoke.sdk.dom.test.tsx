@@ -1,23 +1,28 @@
 // @vitest-environment jsdom
 
 /**
- * @kova/react 1.7.0 is meant to end the replaced account's session when a
- * sign-in in this browser switches accounts (A then B: A's bearer is
- * revoked). Yap ends sessions too: a bearer the record refused
- * (`revokeStale`) and the current one at sign-out. These pin that the two
- * never aim at the same bearer, that a renewal of the same account ends
- * nothing, and that the bearer the record holds is never the one revoked.
+ * A sign-in in this browser that switches accounts (A then B) ends A's
+ * session: @kova/react reads the bearer it holds before Yap persists the new
+ * one, then asks the auth service to revoke it as superseded (Bearer B, body
+ * `{ previous: A }`). The service ends A only if it is a live session of
+ * another user, so a renewal of the same account ends nothing.
  *
- * Boots the app's real auth provider over the real SDK; only the network is
- * faked.
+ * Yap ends sessions too: a bearer the record refused (`revokeStale`) and the
+ * current one at sign-out. These pin that the two never aim at the same
+ * bearer and that the bearer the record holds is never the one revoked.
+ *
+ * Boots the app's real auth provider over the real SDK; only the network (a
+ * small model of the auth service's sessions) is faked.
  */
 
 import { act, render, screen, waitFor } from "@testing-library/react";
+import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const PK = "pk_live_switch_revoke";
 const MINT_URL = `https://auth.test/api/pub/apps/${PK}/session-token`;
 const REVOKE_URL = `https://auth.test/api/pub/apps/${PK}/revoke-session`;
+const SUPERSEDED_URL = `https://auth.test/api/pub/apps/${PK}/revoke-superseded`;
 
 vi.mock("@/lib/kova-auth-config", () => ({
   KOVA_AUTH_PUBLISHABLE_KEY: "pk_live_switch_revoke",
@@ -46,6 +51,7 @@ import {
   acceptExplicitSignIn,
   getStoredKovaAuthSessionToken,
 } from "@/lib/desktop-auth";
+import { finishDesktopSignOut } from "@/lib/sign-out-to-sign-in";
 import { useAuth } from "@kova/react";
 
 /** The accounts behind the bearers the auth service knows. */
@@ -55,11 +61,26 @@ const accounts = new Map([
   ["tok_b", "user-b"],
   ["tok_c", "user-c"],
 ]);
+/** Sessions the service still treats as live. */
+let live = new Set<string>();
+/** Sessions the service ended, in order. */
+let ended: string[] = [];
+/** Every request that asked the service to end a bearer, by that bearer. */
+let aimedAt: string[] = [];
+
+function end(token: string | null) {
+  if (!token) return;
+  aimedAt.push(token);
+  if (live.delete(token)) ended.push(token);
+}
 
 /** What the code exchange answers once released. */
 let exchangeAnswer = { sessionToken: "tok_b", userId: "user-b" };
 let releaseExchange: () => void = () => {};
 let mintAnswer: () => Response = () => Response.json({}, { status: 401 });
+/** The session lookup never answers: the SDK can't name the held account. */
+let lookupHangs = false;
+let hungLookups: Array<() => void> = [];
 
 function urlOf(input: RequestInfo | URL) {
   return String(input instanceof Request ? input.url : input);
@@ -69,6 +90,12 @@ function bearerOf(input: RequestInfo | URL, init?: RequestInit) {
   const headers =
     input instanceof Request ? input.headers : new Headers(init?.headers);
   return headers.get("Authorization")?.replace(/^Bearer /, "") ?? null;
+}
+
+function bodyOf(init?: RequestInit) {
+  return JSON.parse(String(init?.body ?? "null")) as {
+    previous?: string;
+  } | null;
 }
 
 const fetchMock = vi.fn(
@@ -81,10 +108,29 @@ const fetchMock = vi.fn(
       return Response.json(exchangeAnswer);
     }
     if (url === MINT_URL) return mintAnswer();
-    if (url === REVOKE_URL) return Response.json({ ok: true });
-    if (url.includes("/api/auth/get-session")) {
+    if (url === SUPERSEDED_URL) {
+      // The service's rule: the caller holds a live session, and `previous`
+      // is a live session of a different user.
       const token = bearerOf(input, init);
-      const userId = token ? accounts.get(token) : undefined;
+      const previous = bodyOf(init)?.previous ?? null;
+      if (!token || !live.has(token) || !previous || !live.has(previous))
+        return Response.json({ result: "not_found" });
+      if (accounts.get(previous) === accounts.get(token))
+        return Response.json({ result: "same_user" });
+      end(previous);
+      return Response.json({ result: "revoked" });
+    }
+    if (url === REVOKE_URL || url.endsWith("/api/auth/sign-out")) {
+      end(bearerOf(input, init));
+      return Response.json({ ok: true });
+    }
+    if (url.includes("/api/auth/get-session")) {
+      if (lookupHangs)
+        return new Promise<Response>((resolve) => {
+          hungLookups.push(() => resolve(Response.json(null)));
+        });
+      const token = bearerOf(input, init);
+      const userId = token && live.has(token) ? accounts.get(token) : undefined;
       return userId
         ? Response.json({
             session: { id: `s-${token}`, token, userId },
@@ -96,17 +142,12 @@ const fetchMock = vi.fn(
   },
 );
 
-/** Bearers the SDK ended (1.7.0's switch revoke). */
-function sdkRevoked() {
+/** The SDK's superseded-session requests: [new bearer, previous]. */
+function supersededCalls() {
   return fetchMock.mock.calls.flatMap(([input, init]) =>
-    urlOf(input) === REVOKE_URL ? [bearerOf(input, init)] : [],
-  );
-}
-
-/** Bearers Yap ended itself (a refused answer, or a sign-out). */
-function appRevoked() {
-  return fetchMock.mock.calls.flatMap(([input, init]) =>
-    urlOf(input).endsWith("/api/auth/sign-out") ? [bearerOf(input, init)] : [],
+    urlOf(input) === SUPERSEDED_URL
+      ? [[bearerOf(input, init), bodyOf(init)?.previous ?? null]]
+      : [],
   );
 }
 
@@ -116,9 +157,17 @@ function exchangeCalls() {
   );
 }
 
+/** The SDK's sign-out, as the user menu gets it. */
+const sdkSignOut = {
+  current: async (_callbackURL?: string | false): Promise<void> => {},
+};
+
 function Probe() {
   useAppSessionRecovery();
-  const { isLoaded, userId } = useAuth();
+  const { isLoaded, userId, signOut } = useAuth();
+  useEffect(() => {
+    sdkSignOut.current = signOut as typeof sdkSignOut.current;
+  }, [signOut]);
   return (
     <output data-testid="probe">{isLoaded ? (userId ?? "none") : "…"}</output>
   );
@@ -134,8 +183,8 @@ function sentStates(...states: string[]) {
 
 /**
  * Signed in as `token`, the tab leaves for the provider and comes back with a
- * code. Resolves once the SDK has heard who holds `token` and the exchange is
- * out.
+ * code. Resolves once the exchange is out and, unless the lookup hangs, the
+ * SDK has heard who holds `token`.
  */
 async function switchFrom(token: string, userId: string) {
   expect(await acceptExplicitSignIn(token, userId)).toBe(true);
@@ -152,9 +201,10 @@ async function switchFrom(token: string, userId: string) {
       <Probe />
     </AppAuthProvider>,
   );
-  await waitFor(() =>
-    expect(screen.getByTestId("probe")).toHaveTextContent(userId),
-  );
+  if (!lookupHangs)
+    await waitFor(() =>
+      expect(screen.getByTestId("probe")).toHaveTextContent(userId),
+    );
   await waitFor(() => expect(exchangeCalls()).toHaveLength(1));
 }
 
@@ -171,6 +221,10 @@ beforeEach(() => {
   resetAuthStateForTests();
   resetAppSessionRecoveryForTests();
   resetAuthCodeExchangeForTests();
+  live = new Set(accounts.keys());
+  ended = [];
+  aimedAt = [];
+  lookupHangs = false;
   exchangeAnswer = { sessionToken: "tok_b", userId: "user-b" };
   mintAnswer = () => Response.json({}, { status: 401 });
   fetchMock.mockClear();
@@ -178,12 +232,31 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  for (const answer of hungLookups) answer();
+  hungLookups = [];
   resetAuthCodeExchangeForTests();
   vi.unstubAllGlobals();
 });
 
 describe("a sign-in that switches accounts", () => {
-  it("lands on the new account and never ends the bearer the record holds", async () => {
+  it("ends the replaced account's session once, even before the SDK knows whose it was", async () => {
+    lookupHangs = true;
+    await switchFrom("tok_a", "user-a");
+
+    await act(async () => releaseExchange());
+    await waitFor(() => expect(getAuthExchangeStatus()).toBe("succeeded"));
+    await settle();
+
+    expect(readAuthState()).toMatchObject({
+      state: "signed-in",
+      token: "tok_b",
+      userId: "user-b",
+    });
+    expect(supersededCalls()).toEqual([["tok_b", "tok_a"]]);
+    expect(ended).toEqual(["tok_a"]);
+  });
+
+  it("never ends the bearer the record holds, and Yap's own revoke stays off the switch", async () => {
     await switchFrom("tok_a", "user-a");
 
     await act(async () => releaseExchange());
@@ -191,30 +264,30 @@ describe("a sign-in that switches accounts", () => {
     await settle();
 
     expect(getStoredKovaAuthSessionToken()).toBe("tok_b");
-    expect(readAuthState()).toMatchObject({
-      state: "signed-in",
-      token: "tok_b",
-      userId: "user-b",
-    });
-    expect(sdkRevoked()).not.toContain("tok_b");
-    // Yap's own revoke stays off an accepted switch: it ends only bearers
-    // the record refused, so A is never ended twice.
-    expect(appRevoked()).toEqual([]);
+    expect(supersededCalls()).toEqual([["tok_b", "tok_a"]]);
+    // Only the superseded request aimed at anything: A, once.
+    expect(aimedAt).toEqual(["tok_a"]);
+    expect(live.has("tok_b")).toBe(true);
   });
 
-  // Known gap in 1.7.0: the SDK reads the bearer it holds only after the
-  // app's persist resolves. Yap's persist writes the record first, and the
-  // record hands the SDK the new bearer with no account named, so the SDK
-  // sees no replaced account and ends nothing. Turn this into a plain `it`
-  // once the SDK captures the held bearer before persisting.
-  it.fails("ends the replaced account's session", async () => {
+  it("then a sign-out ends only the new account's session: nothing aims at A again", async () => {
     await switchFrom("tok_a", "user-a");
-
     await act(async () => releaseExchange());
     await waitFor(() => expect(getAuthExchangeStatus()).toBe("succeeded"));
     await settle();
+    await waitFor(() =>
+      expect(screen.getByTestId("probe")).toHaveTextContent("user-b"),
+    );
 
-    expect(sdkRevoked()).toEqual(["tok_a"]);
+    await act(async () => {
+      expect(await finishDesktopSignOut(sdkSignOut.current)).toBe(true);
+    });
+    await settle();
+
+    expect(readAuthState()?.state).toBe("signed-out");
+    expect(ended).toEqual(["tok_a", "tok_b"]);
+    expect(aimedAt.filter((token) => token === "tok_a")).toEqual(["tok_a"]);
+    expect(supersededCalls()).toHaveLength(1);
   });
 
   it("ends nothing current when the record moved to another account meanwhile", async () => {
@@ -227,12 +300,11 @@ describe("a sign-in that switches accounts", () => {
     await settle();
 
     // The SDK drops the superseded answer before persisting it, so it
-    // adopts nothing and ends nothing; C, the current bearer, is untouched.
+    // adopts nothing and asks to end nothing; C, the current bearer, lives.
     expect(getStoredKovaAuthSessionToken()).toBe("tok_c");
-    expect(sdkRevoked()).toEqual([]);
-    expect(appRevoked()).not.toContain("tok_c");
-    const ended = [...sdkRevoked(), ...appRevoked()];
-    expect(new Set(ended).size).toBe(ended.length);
+    expect(supersededCalls()).toEqual([]);
+    expect(live.has("tok_c")).toBe(true);
+    expect(new Set(aimedAt).size).toBe(aimedAt.length);
   });
 });
 
@@ -246,8 +318,9 @@ describe("a renewal of the same account", () => {
     await settle();
 
     expect(getStoredKovaAuthSessionToken()).toBe("tok_a2");
-    expect(sdkRevoked()).toEqual([]);
-    expect(appRevoked()).toEqual([]);
+    // The SDK asks; the service sees the same user and keeps A.
+    expect(supersededCalls()).toEqual([["tok_a2", "tok_a"]]);
+    expect(ended).toEqual([]);
   });
 
   it("ends nothing when the expiry is renewed or a recovery mints a new bearer", async () => {
@@ -276,7 +349,7 @@ describe("a renewal of the same account", () => {
     await settle();
 
     expect(getStoredKovaAuthSessionToken()).toBe("tok_a2");
-    expect(sdkRevoked()).toEqual([]);
-    expect(appRevoked()).toEqual([]);
+    expect(supersededCalls()).toEqual([]);
+    expect(aimedAt).toEqual([]);
   });
 });
