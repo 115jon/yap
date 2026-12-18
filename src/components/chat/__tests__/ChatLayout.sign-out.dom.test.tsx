@@ -208,3 +208,20 @@ it("still leaves when the server's refusal lands before the other tab's sign-out
   await waitFor(() => expect(replace).toHaveBeenCalledWith("/sign-in"));
   expect(messages()).toBeNull();
 });
+
+it("clears the chat and goes to the sign-in page when another device signed this one out (see docs/auth.md I10)", async () => {
+  const { recovery, ChatLayout } = await signedInAs("user-a", "tok_a");
+  render(<ChatLayout userId="user-a" />);
+  expect(messages()).toBeInTheDocument();
+
+  await act(async () => {
+    await recovery.noteSessionSignedOut(true);
+  });
+
+  expect(JSON.parse(localStorage.getItem("yap:auth")!)).toMatchObject({
+    state: "signed-out",
+    cause: "elsewhere",
+  });
+  await waitFor(() => expect(replace).toHaveBeenCalledWith("/sign-in"));
+  expect(messages()).toBeNull();
+});

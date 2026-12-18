@@ -1,7 +1,7 @@
 import {
   recheckAppSession,
   getAppSessionState,
-  signedOutByUser,
+  leavesForSignIn,
   useAppSessionState,
   useAppSuspended,
 } from "@/lib/app-session-recovery";
@@ -183,11 +183,11 @@ function ChatSessionView({ userId }: { userId: string }) {
   // fresh chat back; another one gets only Reload.
   const checking =
     !reloadable && (restoring || parked || verdict === "unknown");
-  // A person signed out in this browser, in this tab or another: the chat
-  // goes now, and the tab follows to the sign-in page once the sign-out
-  // lands (docs/auth.md I10). A session that ended any other way keeps what
-  // is on screen behind the signed-out strip.
-  const leaving = signedOutByUser(record);
+  // A sign-out in this browser (this tab or another), or another device
+  // signing this one out: the chat goes now, and the tab follows to the
+  // sign-in page once the record lands signed-out (docs/auth.md I10). An
+  // expired or ended session keeps what is on screen behind the strip.
+  const leaving = leavesForSignIn(record);
   const left = leaving && record?.state === "signed-out";
   const blocked = reloadable || checking || leaving;
   const check = useCallback(async () => {

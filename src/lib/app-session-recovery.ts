@@ -67,15 +67,16 @@ export function getSignedOutCause(): SignedOutCause | null {
 }
 
 /**
- * A person signed out in this browser: a sign-out under way, or one that
- * finished, in any tab. A record from before causes were kept counts too.
+ * The session was ended on purpose, so every tab leaves for the sign-in page
+ * (docs/auth.md I10): a sign-out in this browser, under way or finished, in
+ * any tab (a record from before causes were kept counts too), or another
+ * device signing this one out. Only "expired" and "ended" keep the screen.
  */
-export function signedOutByUser(record: AuthState | null): boolean {
-  return (
-    record?.state === "signing-out" ||
-    (record?.state === "signed-out" &&
-      (record.cause ?? "signed-out") === "signed-out")
-  );
+export function leavesForSignIn(record: AuthState | null): boolean {
+  if (record?.state === "signing-out") return true;
+  if (record?.state !== "signed-out") return false;
+  const cause = record.cause ?? "signed-out";
+  return cause === "signed-out" || cause === "elsewhere";
 }
 
 export function getSignedOutElsewhere(): boolean {

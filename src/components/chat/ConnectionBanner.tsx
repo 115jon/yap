@@ -384,9 +384,9 @@ export function ColumnConnectionSlot() {
 /** Attempts (about 30s of backoff) before "Reconnecting" turns red. */
 /** The signed-out strip's sentence per cause (see SignedOutCause). */
 const SIGNED_OUT_DETAIL: Record<SignedOutCause, string> = {
+  // These two leave for the sign-in page (ChatLayout): nothing is kept.
   elsewhere:
     "This device was signed out from another device. Sign in again to keep chatting.",
-  // The chat leaves for the sign-in page (ChatLayout): nothing is kept.
   "signed-out": "You've been signed out. Sign in again to keep chatting.",
   expired:
     "Your session expired, so chat can't connect. Everything on screen is kept.",
