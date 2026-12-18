@@ -64,6 +64,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   Object.defineProperty(window, "location", {
     configurable: true,
     value: originalLocation,
@@ -224,4 +225,62 @@ it("clears the chat and goes to the sign-in page when another device signed this
   });
   await waitFor(() => expect(replace).toHaveBeenCalledWith("/sign-in"));
   expect(messages()).toBeNull();
+});
+
+it("still leaves when the tab that started the sign-out died: any tab finishes it after the deadline (see docs/auth.md I10)", async () => {
+  const { state, ChatLayout } = await signedInAs("user-a", "tok_a");
+  render(<ChatLayout userId="user-a" />);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+
+  // The other tab starts a sign-out and is closed before it writes again.
+  act(() => otherTabWrites({ state: "signing-out", token: "tok_a" }));
+  expect(await screen.findByText("Signing out…")).toBeInTheDocument();
+  const started = state.readAuthState()!;
+
+  await act(() =>
+    vi.advanceTimersByTimeAsync(state.SIGN_OUT_DEADLINE_MS - 100),
+  );
+  expect(state.readAuthState()?.nonce).toBe(started.nonce);
+  expect(replace).not.toHaveBeenCalled();
+
+  await act(() => vi.advanceTimersByTimeAsync(100));
+  await waitFor(() => expect(replace).toHaveBeenCalledWith("/sign-in"));
+  // One write ends it, from the record the sign-out left.
+  expect(state.readAuthState()).toMatchObject({
+    rev: started.rev + 1,
+    state: "signed-out",
+    cause: "signed-out",
+  });
+  expect(messages()).toBeNull();
+});
+
+it("leaves at once when the tab loads into a sign-out whose tab died (see docs/auth.md I10)", async () => {
+  await signedInAs("user-a", "tok_a");
+  const current = JSON.parse(localStorage.getItem("yap:auth")!) as {
+    rev: number;
+  };
+  localStorage.setItem(
+    "yap:auth",
+    JSON.stringify({
+      rev: current.rev + 1,
+      nonce: "dead-tab",
+      epoch: current.rev + 1,
+      state: "signing-out",
+      token: "tok_a",
+    }),
+  );
+
+  // A fresh load of this tab.
+  vi.resetModules();
+  const state = await import("@/lib/auth-state");
+  const { ChatLayout } = await import("../ChatLayout");
+  render(<ChatLayout userId="user-a" />);
+
+  await waitFor(() => expect(replace).toHaveBeenCalledWith("/sign-in"));
+  expect(state.readAuthState()).toMatchObject({
+    rev: current.rev + 2,
+    state: "signed-out",
+    cause: "signed-out",
+  });
+  expect(replace).toHaveBeenCalledTimes(1);
 });

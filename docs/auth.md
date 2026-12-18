@@ -100,7 +100,9 @@ signed-in, so every tab reads the same reason. Only a session that expired,
 or that the server refused without saying why, keeps what is on screen
 behind a signed-out notice. A sign-out ends the session on the server before
 it lands, so a refusal that arrives while one is under way is recorded as
-that sign-out.
+that sign-out. A sign-out whose tab closed or crashed still lands: every tab
+that sees it start finishes it after 12 seconds, and a tab that loads into
+one finishes it at once.
 
 ## Known edges
 
