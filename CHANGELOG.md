@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.10.1](https://github.com/115jon/yap/compare/v4.10.0...v4.10.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **deps:** 🐛 update serde crates past yanked and vulnerable versions ([#486](https://github.com/115jon/yap/issues/486)) ([4395e23](https://github.com/115jon/yap/commit/4395e23fbe63a6bcb4447488d412ee6588965ea8))
+
 ## [4.10.0](https://github.com/115jon/yap/compare/v4.9.0...v4.10.0) (2026-12-18)
 
 
