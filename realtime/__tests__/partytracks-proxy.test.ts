@@ -670,4 +670,80 @@ describe("PartyTracks proxy", () => {
     expect(pull?.status).toBe(403);
     expect(route).not.toHaveBeenCalled();
   });
+
+  it("reports how long the join check and the media API call took", async () => {
+    const route = vi.fn<PartyTracksRouter>(async ({ request: routed }) => {
+      if (new URL(routed.url).pathname.endsWith("/sessions/new")) {
+        return Response.json({ sessionId: "cloudflare-viewer" });
+      }
+      return Response.json({ tracks: [] });
+    });
+    const viewerToken = await token("viewer", "room-one");
+    const created = await handlePartyTracksProxyRequest(
+      request("room-one", "/sessions/new", "viewer", viewerToken, {
+        method: "POST",
+      }),
+      env,
+      route,
+    );
+    // Creating a session has no join check: only the media API call.
+    expect(created?.headers.get("Server-Timing")).toMatch(/^sfu;dur=[\d.]+$/);
+    const { sessionId } = (await created!.json()) as { sessionId: string };
+    const publisherSession = await issuePartyTracksSessionCapability(
+      {
+        roomSlug: "room-one",
+        participantId: "publisher",
+        sessionId: "cloudflare-publisher",
+      },
+      env.CALLS_APP_SECRET,
+    );
+
+    const pulled = await handlePartyTracksProxyRequest(
+      request(
+        "room-one",
+        `/sessions/${sessionId}/tracks/new`,
+        "viewer",
+        viewerToken,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            tracks: [
+              {
+                location: "remote",
+                sessionId: publisherSession,
+                trackName: "cam-audio-publisher",
+              },
+            ],
+          }),
+        },
+      ),
+      env,
+      route,
+      joined,
+    );
+    expect(pulled?.status).toBe(200);
+    const timing = pulled?.headers.get("Server-Timing");
+    expect(timing).toMatch(/voice-join;dur=[\d.]+/);
+    expect(timing).toMatch(/sfu;dur=[\d.]+/);
+
+    const renegotiated = await handlePartyTracksProxyRequest(
+      request(
+        "room-one",
+        `/sessions/${sessionId}/renegotiate`,
+        "viewer",
+        viewerToken,
+        {
+          method: "PUT",
+          body: JSON.stringify({
+            sessionDescription: { type: "answer", sdp: "v=0" },
+          }),
+        },
+      ),
+      env,
+      route,
+      joined,
+    );
+    const renegotiateTiming = renegotiated?.headers.get("Server-Timing");
+    expect(renegotiateTiming).toMatch(/^sfu;dur=[\d.]+$/);
+  });
 });
