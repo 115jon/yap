@@ -32,6 +32,7 @@ const AUTH_LINES: Record<SignedOutCause | "unknown", string> = {
   elsewhere: "Signed out on another device",
   "signed-out": "You've been signed out",
   expired: "Your session expired",
+  ended: "Your session ended",
   unknown: "You're signed out",
 };
 

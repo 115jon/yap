@@ -1,6 +1,7 @@
 import {
   recheckAppSession,
   getAppSessionState,
+  signedOutByUser,
   useAppSessionState,
   useAppSuspended,
 } from "@/lib/app-session-recovery";
@@ -182,7 +183,13 @@ function ChatSessionView({ userId }: { userId: string }) {
   // fresh chat back; another one gets only Reload.
   const checking =
     !reloadable && (restoring || parked || verdict === "unknown");
-  const blocked = reloadable || checking;
+  // A person signed out in this browser, in this tab or another: the chat
+  // goes now, and the tab follows to the sign-in page once the sign-out
+  // lands (docs/auth.md I10). A session that ended any other way keeps what
+  // is on screen behind the signed-out strip.
+  const leaving = signedOutByUser(record);
+  const left = leaving && record?.state === "signed-out";
+  const blocked = reloadable || checking || leaving;
   const check = useCallback(async () => {
     if (await recheckAppSession()) setRestoring(false);
   }, []);
@@ -269,6 +276,10 @@ function ChatSessionView({ userId }: { userId: string }) {
     void loadBlockedPanel().catch(() => {});
   }, []);
   useEffect(() => {
+    // A full load: nothing of this account stays in memory either.
+    if (left) window.location.replace("/sign-in");
+  }, [left]);
+  useEffect(() => {
     // Another account: the socket goes now, not after the grace an unmount
     // leaves for a remount. A new account generation already ends it
     // (chat-gateway.ts), but some changes keep the generation: this route
@@ -286,17 +297,21 @@ function ChatSessionView({ userId }: { userId: string }) {
           className="grid min-h-dvh place-content-center bg-[var(--rm-bg-primary)] outline-none"
           aria-label="Session recovery"
         >
-          <Suspense fallback={<p role="status">Checking your session…</p>}>
-            <SessionBlockedPanel
-              session={session}
-              accountChanged={accountChanged}
-              accountUnnamed={!!shown.unnamed}
-              suspended={suspended}
-              reloadable={reloadable}
-              checkFailed={identifyFailed}
-              check={retry}
-            />
-          </Suspense>
+          {leaving ? (
+            <p role="status">Signing out…</p>
+          ) : (
+            <Suspense fallback={<p role="status">Checking your session…</p>}>
+              <SessionBlockedPanel
+                session={session}
+                accountChanged={accountChanged}
+                accountUnnamed={!!shown.unnamed}
+                suspended={suspended}
+                reloadable={reloadable}
+                checkFailed={identifyFailed}
+                check={retry}
+              />
+            </Suspense>
+          )}
         </section>
       ) : null}
       {blocked ? null : (

@@ -8,7 +8,11 @@ export type AuthState = {
   userId?: string;
   expiresAt?: number;
   attempt?: { rev: number; startedAt: number; state?: string };
-  cause?: "elsewhere" | "signed-out" | "expired";
+  /**
+   * Why it left signed-in. Only "signed-out" (a person signed out in this
+   * browser) clears every tab; see SignedOutCause.
+   */
+  cause?: "elsewhere" | "signed-out" | "expired" | "ended";
   /** The account generation: kept only while one account stays signed in. */
   epoch?: number;
   /** When this generation's sign-in was accepted (ms since the epoch). */

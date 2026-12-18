@@ -81,7 +81,7 @@ describe("app session recovery after a server sign-out", () => {
     await recovery.noteSessionSignedOut();
 
     expect(recovery.getAppSessionState()).toBe("signed-out");
-    expect(recovery.getSignedOutCause()).toBe("signed-out");
+    expect(recovery.getSignedOutCause()).toBe("ended");
     expect(recovery.getSignedOutElsewhere()).toBe(false);
     expect(auth.getStoredKovaAuthSessionToken()).toBeNull();
     expect(auth.getDesktopAuthHandoffToken()).toBeNull();

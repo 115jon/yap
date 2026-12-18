@@ -90,6 +90,17 @@ load, the media pass, sending a message or reconnecting. The user a request
 already returns is the proof of identity. A server error or network failure is
 "unverified", never a sign-out.
 
+## I10. A sign-out here clears every tab
+
+When a person signs out in any tab of this browser, or in an older build's
+tab, every tab drops the chat as soon as the sign-out starts and loads the
+sign-in page once it lands. The record says why it left signed-in, so every
+tab reads the same reason. Only a session that ended without a sign-out here
+(it expired, the server refused it, or another device signed this one out)
+keeps what is on screen behind a signed-out notice. A sign-out ends the
+session on the server before it lands, so a refusal that arrives while one is
+under way is recorded as that sign-out.
+
 ## Known edges
 
 - **Order of noticing a write.** Writes take a lock where the browser has
@@ -97,6 +108,9 @@ already returns is the proof of identity. A server error or network failure is
   tab that made it is still checking it and telling its own listeners. No tab
   reads a half-written record; tabs can differ only in the order they notice
   changes.
+- **A server refusal recorded by the previous release.** It recorded a
+  session the server refused as a sign-out, so a tab of this release reads
+  that one as a sign-out here and clears too.
 - **An older build's bearer with its sign-out also stored.** With no record
   yet, a bearer that an older build left in its own storage is taken over even
   when that build's sign-out notice is stored too. Older builds remove the

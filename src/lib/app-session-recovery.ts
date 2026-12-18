@@ -11,6 +11,7 @@ import {
   readAuthState,
   subscribeAuthState,
   transition,
+  type AuthState,
 } from "@/lib/auth-state";
 import { clog } from "@/lib/console-logger";
 import { loadChunk } from "@/lib/load-chunk";
@@ -21,7 +22,13 @@ export type AppSessionState =
   | "unverified"
   | "signed-out"
   | "storage-unavailable";
-export type SignedOutCause = "elsewhere" | "signed-out" | "expired";
+/**
+ * Why the record left signed-in. "signed-out": a person signed out in this
+ * browser (any tab, an older build's included). "elsewhere": the server says
+ * another device signed this one out. "expired": the known expiry passed.
+ * "ended": the server refused the session for no reason it named.
+ */
+export type SignedOutCause = "elsewhere" | "signed-out" | "expired" | "ended";
 export const SESSION_RECOVERY_COOLDOWN_MS = 15_000;
 
 const log = clog("app-session");
@@ -57,6 +64,18 @@ export function getAppSessionState(): AppSessionState {
 export function getSignedOutCause(): SignedOutCause | null {
   const record = readAuthState();
   return record?.state === "signed-out" ? (record.cause ?? "signed-out") : null;
+}
+
+/**
+ * A person signed out in this browser: a sign-out under way, or one that
+ * finished, in any tab. A record from before causes were kept counts too.
+ */
+export function signedOutByUser(record: AuthState | null): boolean {
+  return (
+    record?.state === "signing-out" ||
+    (record?.state === "signed-out" &&
+      (record.cause ?? "signed-out") === "signed-out")
+  );
 }
 
 export function getSignedOutElsewhere(): boolean {
@@ -183,14 +202,28 @@ export function recoverAppSession(
     });
 }
 
+/**
+ * Why the server refused `record`'s session. A sign-out under way in this
+ * browser revokes the session before it lands, so a refusal then is that
+ * sign-out: recording it as "ended" would keep other tabs' screens (I10).
+ */
+export function refusalCause(
+  record: AuthState | null,
+  elsewhere: boolean,
+): SignedOutCause {
+  if (record?.state === "signing-out") return "signed-out";
+  if (elsewhere) return "elsewhere";
+  return record?.expiresAt && record.expiresAt <= Date.now()
+    ? "expired"
+    : "ended";
+}
+
 export function noteSessionSignedOut(elsewhere = false) {
   const current = readAuthState();
-  const cause = elsewhere
-    ? "elsewhere"
-    : current?.expiresAt && current.expiresAt <= Date.now()
-      ? "expired"
-      : "signed-out";
-  return transition(current?.rev ?? 0, { state: "signed-out", cause });
+  return transition(current?.rev ?? 0, {
+    state: "signed-out",
+    cause: refusalCause(current, elsewhere),
+  });
 }
 
 export async function noteVerifiedAppSession(

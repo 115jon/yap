@@ -386,10 +386,12 @@ export function ColumnConnectionSlot() {
 const SIGNED_OUT_DETAIL: Record<SignedOutCause, string> = {
   elsewhere:
     "This device was signed out from another device. Sign in again to keep chatting.",
-  "signed-out":
-    "You've been signed out. Sign in again to keep chatting. Everything on screen is kept.",
+  // The chat leaves for the sign-in page (ChatLayout): nothing is kept.
+  "signed-out": "You've been signed out. Sign in again to keep chatting.",
   expired:
     "Your session expired, so chat can't connect. Everything on screen is kept.",
+  ended:
+    "Your session ended. Sign in again to keep chatting. Everything on screen is kept.",
 };
 
 const FAILED_AFTER_ATTEMPTS = 5;
@@ -502,7 +504,7 @@ function useChatLinkIssue(
         message: "Signed out",
         // A refused ticket with no verdict yet says nothing about why:
         // never claim an expiry that was not confirmed.
-        detail: SIGNED_OUT_DETAIL[signedOutCause ?? "signed-out"],
+        detail: SIGNED_OUT_DETAIL[signedOutCause ?? "ended"],
         signIn: signInFromHere,
       };
     }
