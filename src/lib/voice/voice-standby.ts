@@ -12,7 +12,9 @@ import {
 import { SFUClient } from "@/lib/sfu-client";
 import {
   clearStandbyRegistryForTests,
+  registerEarlyPromote,
   setStandbyWarm,
+  type EarlyPromoteRequest,
 } from "@/lib/voice/standby-registry";
 import {
   getStandbyIntent,
@@ -51,6 +53,8 @@ export interface VoiceStandbySession {
   /** Owns the microphone the join opens; standby itself never opens it. */
   readonly mediaOwner: LocalMediaOwner;
   silence: SilentAudioTrack | null;
+  /** A click already promoted this session (the view only takes it over). */
+  readonly earlyPromoted?: boolean;
 }
 
 interface StandbyRecord extends VoiceStandbySession {
@@ -67,6 +71,12 @@ interface StandbyRecord extends VoiceStandbySession {
   readonly liveness: PublicationLiveness;
   /** Ends the app-session watch that drops this session while unclaimed. */
   stopWatchingSession: (() => void) | null;
+  /** Promoted by a click, before the view that will own it has mounted. */
+  earlyPromoted: boolean;
+  /** The view has taken an early promotion over. */
+  adopted: boolean;
+  /** Ends the wait for that view (set while it is still to come). */
+  stopWaitingForView: (() => void) | null;
 }
 
 const sessions = new Map<string, StandbyRecord>();
@@ -133,6 +143,9 @@ function createRecord(profile: VoiceStandbyProfile): StandbyRecord {
     audible: false,
     liveness: createPublicationLiveness(),
     stopWatchingSession: null,
+    earlyPromoted: false,
+    adopted: false,
+    stopWaitingForView: null,
   };
 }
 
@@ -262,6 +275,17 @@ export function claimVoiceStandby(
   audible: boolean,
 ): VoiceStandbySession | null {
   const key = sessionKey(channelId, serverId);
+  // A click already promoted this session: the view takes it over as it is,
+  // so there is one promote and one join for the room to see.
+  const promoting = liveClaims.get(key);
+  if (promoting?.earlyPromoted && !promoting.adopted && !promoting.disposed) {
+    if (promoting.userId !== userId) return null;
+    promoting.adopted = true;
+    promoting.stopWaitingForView?.();
+    promoting.stopWaitingForView = null;
+    applyClaimedAudible(promoting, audible);
+    return promoting;
+  }
   const record = sessions.get(key);
   if (!record || record.disposed) return null;
   // A session opened for another account is never this one's to join with.
@@ -279,6 +303,85 @@ export function claimVoiceStandby(
   applyClaimedAudible(record, audible);
   return record;
 }
+
+/**
+ * How long a click's promotion waits for its view before it is given up.
+ * Only a backstop: a navigation that goes elsewhere or a click on another
+ * row already ends it (see `cancelUnadoptedVoicePromote`). It is long enough
+ * for a microphone permission prompt that runs before the view adopts.
+ */
+export const EARLY_PROMOTE_VIEW_WAIT_MS = 15_000;
+
+/**
+ * A completed click on a voice row with a warm standby: claim it and send
+ * the promote at once (see `SFUClient.promoteStandbyEarly`), instead of after
+ * the route and the view have rendered. The view's `claimVoiceStandby` then
+ * takes the session over and `adoptEarlyPromotion` hands it the events held
+ * meanwhile. If no view takes it in time, it leaves as a join does when its
+ * view goes away.
+ */
+export function promoteVoiceStandbyOnActivation(
+  request: EarlyPromoteRequest,
+): boolean {
+  const { channelId, serverId, userId, selfMute, selfDeaf } = request;
+  const key = sessionKey(channelId, serverId);
+  const record = sessions.get(key);
+  if (
+    !record ||
+    record.disposed ||
+    record.userId !== userId ||
+    joining.has(key) ||
+    liveClaims.has(key) ||
+    !record.sfu.canPromoteEarly()
+  ) {
+    return false;
+  }
+  const claimed = claimVoiceStandby(channelId, serverId, userId, !selfMute);
+  if (claimed !== record) return false;
+  record.sfu.promoteStandbyEarly({ selfMute, selfDeaf });
+  record.earlyPromoted = true;
+  const timer = setTimeout(
+    () => abandonEarlyPromote(record),
+    EARLY_PROMOTE_VIEW_WAIT_MS,
+  );
+  record.stopWaitingForView = () => clearTimeout(timer);
+  return true;
+}
+
+/** The click's view never came for this session: leave as a join would. */
+function abandonEarlyPromote(record: StandbyRecord): void {
+  record.stopWaitingForView?.();
+  record.stopWaitingForView = null;
+  if (record.disposed || !record.earlyPromoted) return;
+  record.earlyPromoted = false;
+  const key = record.key;
+  if (liveClaims.get(key) === record) liveClaims.delete(key);
+  joining.delete(key);
+  setStandbyWarm(record.channelId, record.serverId, false);
+  record.disposed = true;
+  record.audible = false;
+  record.sfu.disconnect("component-unmount");
+  stopStandbyCapture(record);
+}
+
+/** Another row was activated: a promotion still waiting for its view ends. */
+export function cancelUnadoptedVoicePromote(except?: {
+  channelId: string;
+  serverId: string;
+}): void {
+  const exceptKey = except && sessionKey(except.channelId, except.serverId);
+  for (const [key, record] of [...liveClaims]) {
+    if (key === exceptKey) continue;
+    if (record.earlyPromoted && record.stopWaitingForView) {
+      abandonEarlyPromote(record);
+    }
+  }
+}
+
+registerEarlyPromote(
+  promoteVoiceStandbyOnActivation,
+  cancelUnadoptedVoicePromote,
+);
 
 export function setClaimedVoiceAudible(
   channelId: string,
@@ -348,6 +451,7 @@ export function dropVoiceStandby(channelId: string, serverId: string): void {
 export function resetVoiceStandbyForTests(): void {
   for (const record of sessions.values()) dispose(record);
   for (const record of liveClaims.values()) {
+    record.stopWaitingForView?.();
     record.disposed = true;
     stopStandbyCapture(record);
   }

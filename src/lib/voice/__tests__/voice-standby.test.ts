@@ -25,6 +25,8 @@ const { instances, FakeSFU, micTrack, silenceTrack } = vi.hoisted(() => {
     static publishFails = false;
     readonly connect = vi.fn();
     readonly disconnect = vi.fn();
+    readonly canPromoteEarly = vi.fn(() => true);
+    readonly promoteStandbyEarly = vi.fn(() => true);
     readonly published = new Map<string, { enabled: boolean; id: string }>();
     readonly publishTracksIf = vi.fn(
       async (
@@ -141,6 +143,7 @@ import {
 } from "@ralph/voice-media";
 import {
   claimVoiceStandby,
+  EARLY_PROMOTE_VIEW_WAIT_MS,
   markVoiceChannelJoining,
   holdVoiceStandby,
   retireVoiceStandby,
@@ -149,7 +152,11 @@ import {
   useOccupiedVoiceStandby,
   VOICE_STANDBY_STORAGE_KEY,
 } from "@/lib/voice/voice-standby";
-import { isStandbyWarm } from "@/lib/voice/standby-registry";
+import {
+  cancelUnadoptedEarlyPromote,
+  isStandbyWarm,
+  promoteWarmStandbyOnActivation,
+} from "@/lib/voice/standby-registry";
 import {
   noteStandbyInteraction,
   resetStandbyGateForTests,
@@ -252,6 +259,151 @@ describe("voice standby", () => {
     expect(duringJoin.session).toBeNull();
     expect(instances).toHaveLength(1);
     duringJoin.release();
+  });
+
+  describe("promote on a completed activation", () => {
+    const activation = {
+      channelId: "channel",
+      serverId: "server",
+      userId: "user-1",
+      selfMute: false,
+      selfDeaf: false,
+    };
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("promotes once and the view adopts the promoting session", async () => {
+      holdVoiceStandby(profile);
+      await flush();
+
+      expect(promoteWarmStandbyOnActivation(activation)).toBe(true);
+      expect(instances[0]?.promoteStandbyEarly).toHaveBeenCalledOnce();
+      expect(instances[0]?.promoteStandbyEarly).toHaveBeenCalledWith({
+        selfMute: false,
+        selfDeaf: false,
+      });
+      // The silence flows before the room is told, as for any claim.
+      expect(silenceResume).toHaveBeenCalledOnce();
+
+      const adopted = claimVoiceStandby("channel", "server", "user-1", true);
+      expect(adopted?.sfu).toBe(instances[0]);
+      expect(adopted?.earlyPromoted).toBe(true);
+      expect(instances[0]?.promoteStandbyEarly).toHaveBeenCalledOnce();
+      expect(instances).toHaveLength(1);
+      expect(instances[0]?.disconnect).not.toHaveBeenCalled();
+    });
+
+    it("sends one promote for a double activation", async () => {
+      holdVoiceStandby(profile);
+      await flush();
+
+      expect(promoteWarmStandbyOnActivation(activation)).toBe(true);
+      expect(promoteWarmStandbyOnActivation(activation)).toBe(false);
+      expect(instances[0]?.promoteStandbyEarly).toHaveBeenCalledOnce();
+    });
+
+    it("leaves a cold channel to today's path", async () => {
+      expect(promoteWarmStandbyOnActivation(activation)).toBe(false);
+
+      holdVoiceStandby(profile);
+      await flush();
+      // Another account, or a channel that is already joining: not promoted.
+      expect(
+        promoteWarmStandbyOnActivation({ ...activation, userId: "user-2" }),
+      ).toBe(false);
+      markVoiceChannelJoining("channel", "server");
+      expect(promoteWarmStandbyOnActivation(activation)).toBe(false);
+      expect(instances[0]?.promoteStandbyEarly).not.toHaveBeenCalled();
+      expect(silenceResume).not.toHaveBeenCalled();
+    });
+
+    it("promotes nothing when the session is no longer a standby", async () => {
+      holdVoiceStandby(profile);
+      await flush();
+      instances[0]?.canPromoteEarly.mockReturnValue(false);
+
+      expect(promoteWarmStandbyOnActivation(activation)).toBe(false);
+      // Not claimed either: the view's normal claim still finds it.
+      expect(
+        claimVoiceStandby("channel", "server", "user-1", true)?.earlyPromoted,
+      ).toBeFalsy();
+    });
+
+    it("ends a promotion nobody adopted when another row is activated", async () => {
+      holdVoiceStandby(profile);
+      await flush();
+      expect(promoteWarmStandbyOnActivation(activation)).toBe(true);
+
+      cancelUnadoptedEarlyPromote({ channelId: "other", serverId: "server" });
+
+      expect(instances[0]?.disconnect).toHaveBeenCalledWith(
+        "component-unmount",
+      );
+      expect(silenceTrack.stop).toHaveBeenCalled();
+      expect(isStandbyWarm("channel", "server")).toBe(false);
+      // Nothing is left to adopt: a later join is cold, as today.
+      expect(claimVoiceStandby("channel", "server", "user-1", true)).toBeNull();
+    });
+
+    it("keeps the promotion when the same row is activated again", async () => {
+      holdVoiceStandby(profile);
+      await flush();
+      expect(promoteWarmStandbyOnActivation(activation)).toBe(true);
+
+      cancelUnadoptedEarlyPromote({ channelId: "channel", serverId: "server" });
+
+      expect(instances[0]?.disconnect).not.toHaveBeenCalled();
+      expect(
+        claimVoiceStandby("channel", "server", "user-1", true)?.earlyPromoted,
+      ).toBe(true);
+    });
+
+    it("leaves when no view takes the promotion over in time", async () => {
+      vi.useFakeTimers();
+      holdVoiceStandby(profile);
+      await flush();
+      expect(promoteWarmStandbyOnActivation(activation)).toBe(true);
+
+      vi.advanceTimersByTime(EARLY_PROMOTE_VIEW_WAIT_MS - 1);
+      expect(instances[0]?.disconnect).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+
+      expect(instances[0]?.disconnect).toHaveBeenCalledWith(
+        "component-unmount",
+      );
+      expect(claimVoiceStandby("channel", "server", "user-1", true)).toBeNull();
+    });
+
+    it("keeps a session the view adopts after six seconds", async () => {
+      vi.useFakeTimers();
+      holdVoiceStandby(profile);
+      await flush();
+      expect(promoteWarmStandbyOnActivation(activation)).toBe(true);
+
+      vi.advanceTimersByTime(6_000);
+      expect(
+        claimVoiceStandby("channel", "server", "user-1", true)?.earlyPromoted,
+      ).toBe(true);
+      vi.advanceTimersByTime(EARLY_PROMOTE_VIEW_WAIT_MS);
+
+      expect(instances[0]?.disconnect).not.toHaveBeenCalled();
+      expect(isStandbyWarm("channel", "server")).toBe(true);
+    });
+
+    it("keeps an adopted session past the wait", async () => {
+      vi.useFakeTimers();
+      holdVoiceStandby(profile);
+      await flush();
+      expect(promoteWarmStandbyOnActivation(activation)).toBe(true);
+      claimVoiceStandby("channel", "server", "user-1", true);
+
+      vi.advanceTimersByTime(EARLY_PROMOTE_VIEW_WAIT_MS * 2);
+      cancelUnadoptedEarlyPromote();
+
+      expect(instances[0]?.disconnect).not.toHaveBeenCalled();
+    });
   });
 
   describe("published silence liveness", () => {

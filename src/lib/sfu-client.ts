@@ -133,6 +133,8 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
   private iceServers: IceServer[] = [];
   private connectArgs: ConnectArguments | null = null;
   private standby = false;
+  /** A standby promotion went out (once per connect). */
+  private promoted = false;
   private joinedSnapshot: SFUEventMap["joined"] | null = null;
   private readonly deferredRemoteTracks = new Map<string, TrackInfo>();
   /**
@@ -1157,6 +1159,8 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
     this.accountEnded = false;
     this.resetLatencyTimeline();
     this.standby = options?.standby === true;
+    this.promoted = false;
+    this.heldEvents = null;
     this.deferredRemoteTracks.clear();
     this.connectArgs = {
       name,
@@ -1267,10 +1271,60 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
     return true;
   }
 
+  /** Events held for a view that has not attached its handlers yet. */
+  private heldEvents: Array<
+    [keyof SFUEventMap, SFUEventMap[keyof SFUEventMap]]
+  > | null = null;
+
+  override emit<K extends keyof SFUEventMap>(
+    event: K,
+    data: SFUEventMap[K],
+  ): void {
+    if (this.heldEvents) this.heldEvents.push([event, data]);
+    else super.emit(event, data);
+  }
+
+  /** A standby connection that has not been promoted yet. */
+  public canPromoteEarly(): boolean {
+    return this.standby && !this.promoted;
+  }
+
+  /**
+   * Promote now, before the call's view has attached its handlers (a click
+   * on a row with a warm standby): every event the promotion brings is held
+   * until {@link adoptEarlyPromotion} hands it over, in order. A second
+   * promote (the view's own) is a no-op, so the room sees one join.
+   */
+  public promoteStandbyEarly(voice?: {
+    selfMute?: boolean;
+    selfDeaf?: boolean;
+  }): boolean {
+    // Not a standby, or already promoted (early or not): nothing goes out
+    // and no events are held.
+    if (!this.canPromoteEarly()) return false;
+    this.heldEvents = [];
+    this.promoteStandby(voice);
+    return true;
+  }
+
+  /**
+   * The view's handlers are attached: replay the joined snapshot, then
+   * everything held since the early promote, in the order it happened.
+   */
+  public adoptEarlyPromotion(): void {
+    const held = this.heldEvents;
+    this.heldEvents = null;
+    this.replayJoinedSnapshot();
+    for (const [event, data] of held ?? []) super.emit(event, data);
+  }
+
   public promoteStandby(voice?: {
     selfMute?: boolean;
     selfDeaf?: boolean;
   }): void {
+    // Promoted already (early, by the click): the room has been told once.
+    if (this.promoted) return;
+    this.promoted = true;
     this.standby = false;
     this.markLatency("standbyPromotedAt");
     this.connectVoice();
@@ -1328,6 +1382,8 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
     this.iceServers = [];
     this.connectArgs = null;
     this.standby = false;
+    this.promoted = false;
+    this.heldEvents = null;
     this.joinedSnapshot = null;
     this.deferredRemoteTracks.clear();
   }

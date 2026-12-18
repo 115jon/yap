@@ -1637,6 +1637,8 @@ export function useVoiceChannel({
       );
       return;
     }
+    // Keep this claim before any microphone acquisition or permission prompt,
+    // so a prompt cannot run out an early promote's backstop timer.
     const claimedStandby =
       mode === "channel" && channelId && serverId && user?.id
         ? claimVoiceStandby(channelId, serverId, user.id, isMicOnRef.current)
@@ -2664,7 +2666,11 @@ export function useVoiceChannel({
       }
     });
 
-    if (adoptingStandby) {
+    if (claimedStandby?.earlyPromoted) {
+      // The click already promoted it: take over what it brought, in order,
+      // now that this view's handlers are attached. No second promote.
+      sfu.adoptEarlyPromotion();
+    } else if (adoptingStandby) {
       sfu.replayJoinedSnapshot();
       sfu.promoteStandby({
         selfMute: currentSettingsRef.current.isMuted,
