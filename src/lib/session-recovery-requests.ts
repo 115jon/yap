@@ -11,7 +11,10 @@ import {
 } from "@/lib/auth-state";
 import { withAuthDeadline } from "@/lib/auth-deadline";
 import { authVerdict } from "@/lib/auth-verdict";
-import { SESSION_RECOVERY_COOLDOWN_MS } from "@/lib/app-session-recovery";
+import {
+  refusalCause,
+  SESSION_RECOVERY_COOLDOWN_MS,
+} from "@/lib/app-session-recovery";
 import {
   isAuthCodeExchangePending,
   whenAuthCodeExchangeSettles,
@@ -43,11 +46,7 @@ type SessionPayload = {
 async function finishTerminal(record: AuthState | null, elsewhere: boolean) {
   await transition(record?.rev ?? 0, {
     state: "signed-out",
-    cause: elsewhere
-      ? "elsewhere"
-      : record?.expiresAt && record.expiresAt <= Date.now()
-        ? "expired"
-        : "signed-out",
+    cause: refusalCause(record, elsewhere),
   });
   return null;
 }

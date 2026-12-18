@@ -425,7 +425,7 @@ describe("chat gateway wake", () => {
       typeof import("@/lib/app-session-recovery")
     >("@/lib/app-session-recovery");
     expect(getAppSessionState()).toBe("signed-out");
-    expect(getSignedOutCause()).toBe("signed-out");
+    expect(getSignedOutCause()).toBe("ended");
     gateway.disconnectGateway();
   });
 

@@ -273,7 +273,7 @@ describe("chat gateway with a revoked app token", () => {
     const recovery = await import("@/lib/app-session-recovery");
     expect(recovery.getAppSessionState()).toBe("signed-out");
     // A plain "Signed out" close does not say another device did it.
-    expect(recovery.getSignedOutCause()).toBe("signed-out");
+    expect(recovery.getSignedOutCause()).toBe("ended");
     expect(recovery.getSignedOutElsewhere()).toBe(false);
     gateway.disconnectGateway();
   });

@@ -8,7 +8,9 @@ to it gets a higher revision. An **account generation** starts with each
 accepted sign-in and lasts while the same account stays signed in: a renewed
 expiry, a verified user id or a new bearer the server confirmed for the same
 user keep it, and anything else (a sign-out, a sign-in as anyone, even the
-same user) starts a new one.
+same user) starts a new one. Before the first record exists, a tab may already
+be using an older build's bearer: a first record that takes over that same
+bearer keeps the work started with it.
 
 ## I1. Sign-out is final
 
@@ -88,6 +90,20 @@ load, the media pass, sending a message or reconnecting. The user a request
 already returns is the proof of identity. A server error or network failure is
 "unverified", never a sign-out.
 
+## I10. A deliberate sign-out clears every tab
+
+When a person signs out in any tab of this browser, or in an older build's
+tab, every tab drops the chat as soon as the sign-out starts and loads the
+sign-in page once it lands. Another device signing this one out is just as
+deliberate and clears every tab the same way. The record says why it left
+signed-in, so every tab reads the same reason. Only a session that expired,
+or that the server refused without saying why, keeps what is on screen
+behind a signed-out notice. A sign-out ends the session on the server before
+it lands, so a refusal that arrives while one is under way is recorded as
+that sign-out. A sign-out whose tab closed or crashed still lands: every tab
+that sees it start finishes it after 12 seconds, and a tab that loads into
+one finishes it at once.
+
 ## Known edges
 
 - **Order of noticing a write.** Writes take a lock where the browser has
@@ -95,6 +111,9 @@ already returns is the proof of identity. A server error or network failure is
   tab that made it is still checking it and telling its own listeners. No tab
   reads a half-written record; tabs can differ only in the order they notice
   changes.
+- **A server refusal recorded by the previous release.** It recorded a
+  session the server refused as a sign-out, so a tab of this release reads
+  that one as a sign-out here and clears too.
 - **An older build's bearer with its sign-out also stored.** With no record
   yet, a bearer that an older build left in its own storage is taken over even
   when that build's sign-out notice is stored too. Older builds remove the

@@ -11,6 +11,7 @@ import {
   readAuthState,
   subscribeAuthState,
   transition,
+  type AuthState,
 } from "@/lib/auth-state";
 import { clog } from "@/lib/console-logger";
 import { loadChunk } from "@/lib/load-chunk";
@@ -21,7 +22,13 @@ export type AppSessionState =
   | "unverified"
   | "signed-out"
   | "storage-unavailable";
-export type SignedOutCause = "elsewhere" | "signed-out" | "expired";
+/**
+ * Why the record left signed-in. "signed-out": a person signed out in this
+ * browser (any tab, an older build's included). "elsewhere": the server says
+ * another device signed this one out. "expired": the known expiry passed.
+ * "ended": the server refused the session for no reason it named.
+ */
+export type SignedOutCause = "elsewhere" | "signed-out" | "expired" | "ended";
 export const SESSION_RECOVERY_COOLDOWN_MS = 15_000;
 
 const log = clog("app-session");
@@ -57,6 +64,19 @@ export function getAppSessionState(): AppSessionState {
 export function getSignedOutCause(): SignedOutCause | null {
   const record = readAuthState();
   return record?.state === "signed-out" ? (record.cause ?? "signed-out") : null;
+}
+
+/**
+ * The session was ended on purpose, so every tab leaves for the sign-in page
+ * (docs/auth.md I10): a sign-out in this browser, under way or finished, in
+ * any tab (a record from before causes were kept counts too), or another
+ * device signing this one out. Only "expired" and "ended" keep the screen.
+ */
+export function leavesForSignIn(record: AuthState | null): boolean {
+  if (record?.state === "signing-out") return true;
+  if (record?.state !== "signed-out") return false;
+  const cause = record.cause ?? "signed-out";
+  return cause === "signed-out" || cause === "elsewhere";
 }
 
 export function getSignedOutElsewhere(): boolean {
@@ -183,14 +203,28 @@ export function recoverAppSession(
     });
 }
 
+/**
+ * Why the server refused `record`'s session. A sign-out under way in this
+ * browser revokes the session before it lands, so a refusal then is that
+ * sign-out: recording it as "ended" would keep other tabs' screens (I10).
+ */
+export function refusalCause(
+  record: AuthState | null,
+  elsewhere: boolean,
+): SignedOutCause {
+  if (record?.state === "signing-out") return "signed-out";
+  if (elsewhere) return "elsewhere";
+  return record?.expiresAt && record.expiresAt <= Date.now()
+    ? "expired"
+    : "ended";
+}
+
 export function noteSessionSignedOut(elsewhere = false) {
   const current = readAuthState();
-  const cause = elsewhere
-    ? "elsewhere"
-    : current?.expiresAt && current.expiresAt <= Date.now()
-      ? "expired"
-      : "signed-out";
-  return transition(current?.rev ?? 0, { state: "signed-out", cause });
+  return transition(current?.rev ?? 0, {
+    state: "signed-out",
+    cause: refusalCause(current, elsewhere),
+  });
 }
 
 export async function noteVerifiedAppSession(

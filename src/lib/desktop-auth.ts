@@ -3,6 +3,7 @@ import { KOVA_AUTH_PUBLISHABLE_KEY } from "@/lib/kova-auth-config";
 import {
   AUTH_STORAGE_KEY,
   authStorageUnavailable,
+  noteLegacyBearer,
   readAuthState,
   subscribeAuthState,
   transition,
@@ -45,7 +46,10 @@ export function getStoredKovaAuthSessionToken(): string | null {
   const current = readAuthState();
   if (current)
     return current.state === "signed-in" ? (current.token ?? null) : null;
-  return authStorageUnavailable() ? null : legacyToken();
+  if (authStorageUnavailable()) return null;
+  const token = legacyToken();
+  noteLegacyBearer(token);
+  return token;
 }
 
 export const getDesktopAuthHandoffToken = getStoredKovaAuthSessionToken;

@@ -252,11 +252,16 @@ async function apiFetchWith<T>(
   try {
     res = await doFetch(initialToken);
   } catch (error) {
-    log.error("Network request failed", {
+    // Dropped on purpose (the account changed, or the caller cancelled): not
+    // a network failure.
+    const details = {
       url: String(resolved),
       method: fetchInit.method ?? "GET",
       error,
-    });
+    };
+    if (fetchInit.signal?.aborted || (!skipAuth && !accountIsCurrent(owner)))
+      log.info("Request dropped", details);
+    else log.error("Network request failed", details);
     throw error;
   }
   log.info("Response", {

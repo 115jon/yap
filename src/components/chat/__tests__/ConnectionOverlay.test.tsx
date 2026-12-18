@@ -294,8 +294,9 @@ describe("connection strip (after the first connection)", () => {
         await noteSessionSignedOut(false);
       });
       dropSignedOut();
+      // The server ended it, not a person here: what is on screen stays.
       expect(strip()).toHaveTextContent(
-        "You've been signed out. Sign in again to keep chatting. Everything on screen is kept.",
+        "Your session ended. Sign in again to keep chatting. Everything on screen is kept.",
       );
       expect(strip()).not.toHaveTextContent("another device");
     });
@@ -309,14 +310,17 @@ describe("connection strip (after the first connection)", () => {
         }),
       );
       dropSignedOut();
-      expect(strip()).toHaveTextContent("You've been signed out.");
+      // The bare broadcast writes no record here (the older-build adapter
+      // does, see ChatLayout.sign-out.dom.test.tsx): the refusal that follows
+      // is unexplained, so the strip stays neutral.
+      expect(strip()).toHaveTextContent("Your session ended.");
       expect(strip()).not.toHaveTextContent("another device");
     });
 
     it("stays neutral when there is no cause yet", () => {
       dropSignedOut();
       expect(strip()).toHaveTextContent(
-        "You've been signed out. Sign in again to keep chatting. Everything on screen is kept.",
+        "Your session ended. Sign in again to keep chatting. Everything on screen is kept.",
       );
       expect(strip()).not.toHaveTextContent("expired");
     });

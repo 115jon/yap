@@ -173,7 +173,7 @@ describe("a stored app token Kova no longer knows", () => {
     expect(screen.queryByText("Reconnecting")).toBeNull();
     expect(getStoredKovaAuthSessionToken()).toBeNull();
     expect(getAppSessionState()).toBe("signed-out");
-    expect(getSignedOutCause()).toBe("signed-out");
+    expect(getSignedOutCause()).toBe("ended");
     await waitFor(() =>
       expect(screen.getByTestId("who")).toHaveTextContent("none"),
     );
