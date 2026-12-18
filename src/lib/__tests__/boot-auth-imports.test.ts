@@ -51,7 +51,9 @@ describe("auth code on the /chat boot path", () => {
     expect(source("lib/desktop-auth.ts")).toContain(
       'import("@/lib/legacy-auth-compat")',
     );
-    expect(source("lib/legacy-auth-compat.ts")).toMatch(/REMOVE 14 days after/);
+    expect(source("lib/legacy-auth-compat.ts")).toMatch(
+      /REMOVE ON \d{4}-\d{2}-\d{2}, 14 days after/,
+    );
   });
 });
 
