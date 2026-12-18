@@ -407,6 +407,34 @@ describe("SFUClient PartyTracks facade", () => {
     client.disconnect("component-unmount");
   });
 
+  it("refuses a stray second early promote and holds nothing for it", () => {
+    const client = new SFUClient("test-room", {
+      createPartyTracksTransport: () => new TestPartyTracksTransport(),
+    });
+    vi.spyOn(client.roomGW, "connectRoom").mockImplementation(() => {});
+    vi.spyOn(client.voiceGW, "prepareVoice").mockImplementation(() => {});
+    const promote = vi
+      .spyOn(client.roomGW, "promoteStandby")
+      .mockImplementation(() => {});
+    vi.spyOn(client.voiceGW, "connectVoice").mockImplementation(() => {});
+    client.connect("Local", undefined, "user-1", undefined, null, null, {
+      standby: true,
+      channelId: "channel",
+      serverId: "server",
+    });
+    expect(client.promoteStandbyEarly()).toBe(true);
+    client.adoptEarlyPromotion();
+
+    expect(client.promoteStandbyEarly()).toBe(false);
+    expect(promote).toHaveBeenCalledOnce();
+    // Nothing is held: an event reaches a listener at once.
+    const seen: string[] = [];
+    client.on("participants-sync", () => seen.push("participants-sync"));
+    client.roomGW.emit("resumed", { participants: [] });
+    expect(seen).toEqual(["participants-sync"]);
+    client.disconnect("component-unmount");
+  });
+
   it("does not promote early a client that is not a standby", () => {
     const client = new SFUClient("test-room", {
       createPartyTracksTransport: () => new TestPartyTracksTransport(),

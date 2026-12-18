@@ -376,6 +376,22 @@ describe("voice standby", () => {
       expect(claimVoiceStandby("channel", "server", "user-1", true)).toBeNull();
     });
 
+    it("keeps a session the view adopts after six seconds", async () => {
+      vi.useFakeTimers();
+      holdVoiceStandby(profile);
+      await flush();
+      expect(promoteWarmStandbyOnActivation(activation)).toBe(true);
+
+      vi.advanceTimersByTime(6_000);
+      expect(
+        claimVoiceStandby("channel", "server", "user-1", true)?.earlyPromoted,
+      ).toBe(true);
+      vi.advanceTimersByTime(EARLY_PROMOTE_VIEW_WAIT_MS);
+
+      expect(instances[0]?.disconnect).not.toHaveBeenCalled();
+      expect(isStandbyWarm("channel", "server")).toBe(true);
+    });
+
     it("keeps an adopted session past the wait", async () => {
       vi.useFakeTimers();
       holdVoiceStandby(profile);

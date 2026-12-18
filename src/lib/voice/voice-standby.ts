@@ -304,8 +304,13 @@ export function claimVoiceStandby(
   return record;
 }
 
-/** How long a click's promotion waits for its view before it is given up. */
-export const EARLY_PROMOTE_VIEW_WAIT_MS = 5_000;
+/**
+ * How long a click's promotion waits for its view before it is given up.
+ * Only a backstop: a navigation that goes elsewhere or a click on another
+ * row already ends it (see `cancelUnadoptedVoicePromote`). It is long enough
+ * for a microphone permission prompt that runs before the view adopts.
+ */
+export const EARLY_PROMOTE_VIEW_WAIT_MS = 15_000;
 
 /**
  * A completed click on a voice row with a warm standby: claim it and send

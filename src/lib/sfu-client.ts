@@ -1284,22 +1284,24 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
     else super.emit(event, data);
   }
 
+  /** A standby connection that has not been promoted yet. */
+  public canPromoteEarly(): boolean {
+    return this.standby && !this.promoted;
+  }
+
   /**
    * Promote now, before the call's view has attached its handlers (a click
    * on a row with a warm standby): every event the promotion brings is held
    * until {@link adoptEarlyPromotion} hands it over, in order. A second
    * promote (the view's own) is a no-op, so the room sees one join.
    */
-  /** A standby connection that has not been promoted yet. */
-  public canPromoteEarly(): boolean {
-    return this.standby && !this.promoted;
-  }
-
   public promoteStandbyEarly(voice?: {
     selfMute?: boolean;
     selfDeaf?: boolean;
   }): boolean {
-    if (!this.standby) return false;
+    // Not a standby, or already promoted (early or not): nothing goes out
+    // and no events are held.
+    if (!this.canPromoteEarly()) return false;
     this.heldEvents = [];
     this.promoteStandby(voice);
     return true;

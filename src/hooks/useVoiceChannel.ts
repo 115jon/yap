@@ -1637,6 +1637,8 @@ export function useVoiceChannel({
       );
       return;
     }
+    // Keep this claim before any microphone acquisition or permission prompt,
+    // so a prompt cannot run out an early promote's backstop timer.
     const claimedStandby =
       mode === "channel" && channelId && serverId && user?.id
         ? claimVoiceStandby(channelId, serverId, user.id, isMicOnRef.current)
