@@ -2664,7 +2664,11 @@ export function useVoiceChannel({
       }
     });
 
-    if (adoptingStandby) {
+    if (claimedStandby?.earlyPromoted) {
+      // The click already promoted it: take over what it brought, in order,
+      // now that this view's handlers are attached. No second promote.
+      sfu.adoptEarlyPromotion();
+    } else if (adoptingStandby) {
       sfu.replayJoinedSnapshot();
       sfu.promoteStandby({
         selfMute: currentSettingsRef.current.isMuted,

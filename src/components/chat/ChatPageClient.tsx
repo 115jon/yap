@@ -25,6 +25,8 @@ import {
   shouldShowVoiceSwitchModal,
 } from "@/components/chat/voice-confirmation-preferences";
 import { useBackButton } from "@/hooks/useBackButton";
+import { cancelUnadoptedEarlyPromote } from "@/lib/voice/standby-registry";
+import { promoteVoiceRowOnActivation } from "@/components/chat/voice-row-activation";
 import { createNotificationMuteLookup } from "@/lib/notification-settings-client";
 import { hasPermission, PERMISSIONS } from "@/lib/permissions";
 import {
@@ -509,6 +511,13 @@ export default function ChatPage() {
     (channelId: string, options?: { forceVoiceJoin?: boolean }) => {
       const targetChannel = channels.find((c) => c.id === channelId);
       const isTargetVoice = targetChannel?.channel_type === "voice";
+      // A promotion whose view has not taken it over yet belongs to the row
+      // activated before this one: it ends (this click then goes on as any).
+      cancelUnadoptedEarlyPromote(
+        isTargetVoice && targetChannel?.server_id
+          ? { channelId, serverId: targetChannel.server_id }
+          : undefined,
+      );
 
       // Only guard voice-channel targets while already in a voice session
       if (isTargetVoice && isInVoiceSession) {
@@ -532,10 +541,22 @@ export default function ChatPage() {
         return;
       }
 
+      // A completed activation that opens the voice stage with a warm
+      // standby behind it promotes now; the view takes the session over.
+      promoteVoiceRowOnActivation({
+        channel: targetChannel,
+        userId: user?.id,
+        callActive,
+        activeChannelId,
+        forceVoiceJoin: options?.forceVoiceJoin,
+      });
       handleSelectChannel(channelId, options);
     },
     [
       channels,
+      user?.id,
+      callActive,
+      activeChannelId,
       isInVoiceSession,
       voiceState.channelId,
       handleSelectChannel,

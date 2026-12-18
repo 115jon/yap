@@ -352,6 +352,70 @@ describe("SFUClient PartyTracks facade", () => {
     expect(firstRtp.stop).toHaveBeenCalled();
   });
 
+  it("promotes once for an early promote and hands the view what it held, in order", () => {
+    const transport = new TestPartyTracksTransport();
+    const client = new SFUClient("test-room", {
+      createPartyTracksTransport: () => transport,
+    });
+    vi.spyOn(client.roomGW, "connectRoom").mockImplementation(() => {});
+    vi.spyOn(client.voiceGW, "prepareVoice").mockImplementation(() => {});
+    const promote = vi
+      .spyOn(client.roomGW, "promoteStandby")
+      .mockImplementation(() => {});
+    vi.spyOn(client.voiceGW, "connectVoice").mockImplementation(() => {});
+    client.connect("Local", undefined, "user-1", undefined, null, null, {
+      standby: true,
+      channelId: "channel",
+      serverId: "server",
+    });
+    emitMediaBootstrap(client, "local-participant", "voice-token");
+    emitMediaReady(client);
+    client.roomGW.emit("ready", {
+      participantId: "local-participant",
+      sessionId: "local-session",
+      iceServers: FIRST_ICE_SERVERS,
+      voiceToken: "voice-token",
+      tracksToQueue: [],
+      participants: [],
+    });
+
+    expect(client.canPromoteEarly()).toBe(true);
+    expect(
+      client.promoteStandbyEarly({ selfMute: true, selfDeaf: false }),
+    ).toBe(true);
+    expect(promote).toHaveBeenCalledOnce();
+    expect(promote).toHaveBeenCalledWith({ selfMute: true, selfDeaf: false });
+    expect(client.canPromoteEarly()).toBe(false);
+
+    // Events the promotion brings before any view listens are held, not lost.
+    client.roomGW.emit("resumed", { participants: [] });
+    const seen: string[] = [];
+    client.on("joined", () => seen.push("joined"));
+    client.on("participants-sync", () => seen.push("participants-sync"));
+    expect(seen).toEqual([]);
+
+    // The view's own promote does not go out again; it adopts the early one.
+    client.promoteStandby({ selfMute: true, selfDeaf: false });
+    expect(promote).toHaveBeenCalledOnce();
+    client.adoptEarlyPromotion();
+    expect(seen).toEqual(["joined", "participants-sync"]);
+    expect(promote).toHaveBeenCalledOnce();
+
+    // Events after adoption are live again.
+    client.roomGW.emit("resumed", { participants: [] });
+    expect(seen).toEqual(["joined", "participants-sync", "participants-sync"]);
+    client.disconnect("component-unmount");
+  });
+
+  it("does not promote early a client that is not a standby", () => {
+    const client = new SFUClient("test-room", {
+      createPartyTracksTransport: () => new TestPartyTracksTransport(),
+    });
+    expect(client.canPromoteEarly()).toBe(false);
+    expect(client.promoteStandbyEarly()).toBe(false);
+    client.disconnect("component-unmount");
+  });
+
   it("announces only the republished track when an idle standby is claimed", async () => {
     const transport = new TestPartyTracksTransport();
     const client = new SFUClient("test-room", {
