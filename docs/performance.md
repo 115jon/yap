@@ -155,3 +155,31 @@ base-ui and the Radix select used by the chat panels); read the explorer, not th
 
 Which chunks a route loads: the `preloads` list of its entry in
 `dist/server/assets/_tanstack-start-manifest_v-*.js`, plus React DOM (a dynamic import from `main`).
+
+### Measuring the voice join against a deployed build
+
+Comparing a candidate with production over a header-routed, non-promoted version is not a fair test
+of the join. A control build of the same source as production, uploaded and routed the same way,
+measured 250 to 560 ms slower to the first remote audio than production itself. Page load (time to
+first message, bootstrap start) matched; the lazy voice code and the standby that follows it began
+about 300 ms later, so every later step moved with them. The gap is a property of how the build is
+served, not of the code.
+
+- Compare a candidate with a control build of the same base, uploaded and routed the same way, in
+  alternating order. Use production only as a sanity check.
+- Check the served `main-*.js` before every run. Routing by header sometimes returned production's
+  bundle for a non-promoted version; a run that got the wrong bundle does not count for either arm.
+- Production's own page makes 1.4 to 1.9 admission requests per join in the hover and worst cases.
+  A candidate that reuses the prefetched ticket makes one. The saved request was not measurable
+  as a gain.
+
+Two follow-ups to the warm standby were tried and are not merged. Both measured no better than the
+control build:
+
+1. A hover on another row re-targeted a standby opened moments before. A 5 s guard that leaves it
+   alone (a press or focus still moves it) is cheap, but join time against the control build was
+   not distinguishable, and time to first message was 300 ms later in one case.
+2. The standby host reusing the join ticket the intent had already prefetched removes the second
+   admission request. Join time against the control build was not distinguishable.
+
+Revisit either only with a control-referenced measurement.
