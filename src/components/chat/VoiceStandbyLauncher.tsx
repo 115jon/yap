@@ -12,8 +12,9 @@ import {
   type OccupiedVoiceStandbyInput,
 } from "@/lib/voice/voice-standby-targets";
 import { useChatStore } from "@/stores/chat-store";
+import { loadVoiceStandbyHost } from "./voice-standby-host-chunk";
 
-const VoiceStandbyHost = lazy(() => import("./VoiceStandbyHost"));
+const VoiceStandbyHost = lazy(loadVoiceStandbyHost);
 
 /** Longest the shell waits for an idle moment before warming standby. */
 const IDLE_TIMEOUT_MS = 4_000;

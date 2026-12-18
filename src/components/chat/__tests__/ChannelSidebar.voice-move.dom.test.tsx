@@ -13,6 +13,9 @@ vi.mock("@/lib/voice/webrtc-prewarm", () => ({ prewarmWebRtc: () => {} }));
 vi.mock("../voice-channel-view-chunk", () => ({
   loadVoiceChannelView: () => Promise.resolve({}),
 }));
+vi.mock("../voice-standby-host-chunk", () => ({
+  loadVoiceStandbyHost: vi.fn(() => Promise.resolve({ default: () => null })),
+}));
 
 import { initialState } from "@/lib/chat-reducer";
 import { PERMISSIONS } from "@/lib/permissions";
