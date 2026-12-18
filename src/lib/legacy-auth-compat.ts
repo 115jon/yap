@@ -2,8 +2,9 @@
  * Mixed builds: tabs of an older build (no auth record, one bearer slot per
  * publishable key) open beside this one, or a rollback to such a build.
  *
- * REMOVE 14 days after the first release with the auth record ships: by then
- * no older tab is still open and a rollback past it is not planned. Removing
+ * REMOVE ON 2026-12-31, 14 days after the first release with the auth record
+ * shipped (2026-12-17): by then no older tab is still open and a rollback past
+ * it is not planned. Removing
  * it drops this module, and in desktop-auth.ts its loader, the legacy
  * slots and broadcast key, and `legacyAdoption` in auth-state.ts.
  *
