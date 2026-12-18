@@ -164,8 +164,12 @@ jobs:
 
       - name: Smoke test Preview
         env:
-          PREVIEW_URL: ${{ steps.preview.outputs.url }}
-        run: node scripts/smoke-web.mjs "$PREVIEW_URL" --label "Preview $PREVIEW_NAME"
+          # The unique deployment URL serves exactly this upload at once; the
+          # alias can serve the previous deploy for a while. Fall back to the
+          # alias when wrangler reports no deployment URL.
+          DEPLOYMENT_URL: ${{ steps.preview.outputs.deployment_url }}
+          ALIAS_URL: ${{ steps.preview.outputs.url }}
+        run: node scripts/smoke-web.mjs "${DEPLOYMENT_URL:-$ALIAS_URL}" --label "Preview $PREVIEW_NAME" --expect-dist dist/client
 
       - name: Check production gate
         id: gate
@@ -261,7 +265,7 @@ jobs:
         if: steps.production.outcome == 'success'
         env:
           PRODUCTION_URL: ${{ steps.urls.outputs.production }}
-        run: node scripts/smoke-web.mjs "$PRODUCTION_URL" --label production
+        run: node scripts/smoke-web.mjs "$PRODUCTION_URL" --label production --expect-dist dist/client
 
       - name: Roll production back
         id: rollback
