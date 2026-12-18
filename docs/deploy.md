@@ -210,7 +210,7 @@ top-level migration needs no change to the script.
 ## Smoke test
 
 ```sh
-node scripts/smoke-web.mjs <baseUrl> [--label <name>]
+node scripts/smoke-web.mjs <baseUrl> [--label <name>] [--expect-dist <dir>]
 ```
 
 It checks that `/api/healthz` returns 200, that `/`, `/sign-in` and `/activate`
@@ -221,6 +221,15 @@ WebSocket upgrade returns a 4xx. Each check is retried (`SMOKE_ATTEMPTS`,
 default 6, `SMOKE_RETRY_DELAY_MS`, default 5000) with a per-request timeout
 (`SMOKE_TIMEOUT_MS`, default 15000). It exits 1 and prints a table when a
 check fails.
+
+With `--expect-dist <dir>` (the build's `dist/client`) the `GET /` check also
+requires the page to name the build's own entry script (`assets/main-*.js`),
+and fails with "wrong build" and both names when it never does. It gets
+`SMOKE_ENTRY_ATTEMPTS` tries (default 24, about two minutes), because a URL can
+serve the previous deploy's HTML for a while after an upload. The workflow
+passes it for the Preview (smoked at its unique deployment URL, not the alias)
+and for production, but not for the smoke tests after a rollback, which serve
+an older build on purpose.
 
 ## Required settings
 

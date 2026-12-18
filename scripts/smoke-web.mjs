@@ -1,33 +1,76 @@
 #!/usr/bin/env node
 // Smoke test for a deployed Yap web Worker (a Preview or production).
 //
-//   node scripts/smoke-web.mjs <baseUrl> [--label <name>]
+//   node scripts/smoke-web.mjs <baseUrl> [--label <name>] [--expect-dist <dir>]
 //
 // No dependencies. Each check retries to ride out deploy propagation:
 // SMOKE_ATTEMPTS (default 6) tries, SMOKE_RETRY_DELAY_MS (default 5000) apart,
 // SMOKE_TIMEOUT_MS (default 15000) per request. Prints a result table and
 // exits 1 if any check fails. When GITHUB_STEP_SUMMARY is set, the table is
 // also appended there as Markdown.
-import { appendFileSync } from "node:fs";
+//
+// --expect-dist <dir> (the build's client output, e.g. dist/client) makes the
+// smoke test prove it is looking at that exact build. The expected entry
+// script is the one main-*.js the build emitted under <dir>/assets. The
+// GET / check refetches / on every try and passes only when the page names
+// that entry, because a URL can keep serving the previous deploy's HTML for a
+// while after an upload. That check gets SMOKE_ENTRY_ATTEMPTS tries (default
+// 24, about two minutes at the default delay); a page that never names the
+// expected entry fails as "wrong build". The asset check then loads that entry
+// file directly. Without the flag nothing changes.
+import { appendFileSync, existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 
-const args = process.argv.slice(2);
-const labelIndex = args.indexOf("--label");
-const label = labelIndex === -1 ? undefined : args[labelIndex + 1];
-const positional =
-  labelIndex === -1
-    ? args
-    : args.filter(
-        (_, index) => index !== labelIndex && index !== labelIndex + 1,
-      );
+const usage =
+  "usage: node scripts/smoke-web.mjs <baseUrl> [--label <name>] [--expect-dist <dir>]";
+const positional = [];
+const flags = new Map();
+const rawArgs = process.argv.slice(2);
+for (let index = 0; index < rawArgs.length; index += 1) {
+  const arg = rawArgs[index];
+  if (arg === "--label" || arg === "--expect-dist") {
+    index += 1;
+    flags.set(arg, rawArgs[index]);
+  } else {
+    positional.push(arg);
+  }
+}
+const label = flags.get("--label");
+const expectDist = flags.get("--expect-dist");
 const rawBase = positional[0];
-if (!rawBase || !/^https?:\/\//u.test(rawBase)) {
-  console.error("usage: node scripts/smoke-web.mjs <baseUrl> [--label <name>]");
+if (
+  !rawBase ||
+  !/^https?:\/\//u.test(rawBase) ||
+  (flags.has("--expect-dist") && !expectDist)
+) {
+  console.error(usage);
   process.exit(2);
 }
 const base = rawBase.replace(/\/+$/u, "");
 const attempts = positiveInt(process.env.SMOKE_ATTEMPTS, 6);
 const retryDelayMs = positiveInt(process.env.SMOKE_RETRY_DELAY_MS, 5000);
 const timeoutMs = positiveInt(process.env.SMOKE_TIMEOUT_MS, 15000);
+// Tries for the GET / check under --expect-dist (about two minutes by default).
+const entryAttempts = positiveInt(process.env.SMOKE_ENTRY_ATTEMPTS, 24);
+
+const entryPattern = /\/assets\/(main-[\w.-]+\.js)/u;
+
+/** The entry script file name the build under `dir` emitted. */
+function expectedEntryFrom(dir) {
+  const assets = join(dir, "assets");
+  const found = existsSync(assets)
+    ? readdirSync(assets).filter((name) => /^main-[\w.-]+\.js$/u.test(name))
+    : [];
+  if (found.length !== 1) {
+    console.error(
+      `--expect-dist ${dir}: expected one assets/main-*.js entry, found ${found.length}`,
+    );
+    process.exit(2);
+  }
+  return found[0];
+}
+
+const expectedEntry = expectDist ? expectedEntryFrom(expectDist) : undefined;
 
 function positiveInt(value, fallback) {
   const parsed = Number.parseInt(value ?? "", 10);
@@ -61,6 +104,9 @@ const appShell = (res) =>
 
 let assetPath;
 
+const firstAssetPath = (html) =>
+  /(?:src|href)="(\/assets\/[\w.-]+\.js)"/u.exec(html)?.[1];
+
 /**
  * Each check returns { ok, detail, ms }. `detail` explains a failure or adds
  * context to a pass.
@@ -89,19 +135,26 @@ const checks = [
   },
   {
     name: "GET /",
-    expect: "200 HTML app shell",
+    expect: expectedEntry
+      ? `200 HTML app shell, entry ${expectedEntry}`
+      : "200 HTML app shell",
+    attempts: expectedEntry ? entryAttempts : attempts,
     async run() {
       const res = await request("/", { headers: { Accept: "text/html" } });
-      const ok = res.status === 200 && appShell(res);
-      if (ok) {
-        assetPath = /(?:src|href)="(\/assets\/[\w.-]+\.js)"/u.exec(
-          res.body,
-        )?.[1];
+      const shell = res.status === 200 && appShell(res);
+      if (shell) assetPath = firstAssetPath(res.body);
+      const served = entryPattern.exec(res.body)?.[1];
+      if (shell && expectedEntry && served !== expectedEntry) {
+        return {
+          ok: false,
+          ms: res.ms,
+          detail: `wrong build: expected ${expectedEntry}, served ${served ?? "no entry"}`,
+        };
       }
       return {
-        ok,
+        ok: shell,
         ms: res.ms,
-        detail: `${res.status} ${res.type}${ok ? "" : " (no app shell)"}`,
+        detail: `${res.status} ${res.type}${shell ? "" : " (no app shell)"}${expectedEntry ? ` entry ${served}` : ""}`,
       };
     },
   },
@@ -122,6 +175,9 @@ const checks = [
     name: "GET hashed JS asset",
     expect: "200 JavaScript",
     async run() {
+      // GET / has already shown the page names the expected entry, so check
+      // that file itself rather than whatever a lagging edge serves.
+      if (expectedEntry) assetPath = `/assets/${expectedEntry}`;
       if (!assetPath) {
         return { ok: false, ms: 0, detail: "no /assets/*.js found in GET /" };
       }
@@ -175,7 +231,8 @@ const checks = [
 const results = [];
 for (const check of checks) {
   let result;
-  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+  const maxAttempts = check.attempts ?? attempts;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     try {
       result = await check.run();
     } catch (error) {
@@ -190,7 +247,7 @@ for (const check of checks) {
     }
     result.attempts = attempt;
     if (result.ok) break;
-    if (attempt < attempts) await sleep(retryDelayMs);
+    if (attempt < maxAttempts) await sleep(retryDelayMs);
   }
   results.push({ ...check, ...result });
 }
