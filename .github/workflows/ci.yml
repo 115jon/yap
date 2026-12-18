@@ -197,9 +197,9 @@ jobs:
         uses: ./.github/actions/setup-core-wasm
 
       - name: Run unit tests
-        # The range-probe suite contacts YouTube and is an explicit live probe,
-        # not a deterministic unit test. Keep it opt-in so CI is repeatable.
-        run: pnpm exec vitest run --exclude src/lib/__tests__/ytdlp-range-probe.live.test.ts
+        # *.live.test.ts probes reach real third-party hosts; vitest.config.ts
+        # leaves them out unless `pnpm test:live` asks, so CI stays repeatable.
+        run: pnpm exec vitest run
 
   worker-runtime:
     name: worker-runtime

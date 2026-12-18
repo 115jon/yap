@@ -32,6 +32,7 @@
     "format": "oxfmt .",
     "format:check": "oxfmt --check .",
     "test": "vitest run",
+    "test:live": "cross-env YAP_TEST_LIVE=1 vitest run .live.test.ts",
     "test:worker": "vitest run --config vitest.realtime.config.ts",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",

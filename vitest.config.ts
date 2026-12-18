@@ -48,7 +48,13 @@ export default defineConfig({
       "apps/admin/src/**/*.test.ts",
       "apps/admin/src/**/*.test.tsx",
     ],
-    exclude: ["node_modules", "realtime/__tests__/**/*.worker.test.ts"],
+    exclude: [
+      "node_modules",
+      "realtime/__tests__/**/*.worker.test.ts",
+      // Probes that reach real third-party hosts are not deterministic unit
+      // tests: they run only through `pnpm test:live`.
+      ...(process.env.YAP_TEST_LIVE ? [] : ["**/*.live.test.ts"]),
+    ],
     coverage: {
       provider: "v8",
       include: [
