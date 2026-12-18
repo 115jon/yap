@@ -434,6 +434,17 @@ function readBearerToken(request: Request): string | null {
 }
 
 /**
+ * Durations only: `voice-join` is the join check, `sfu` the call to the
+ * media API. Lets `pnpm bench:voice` and the browser's resource timing split
+ * a pull's round trip.
+ */
+function withServerTiming(response: Response, entries: string[]): Response {
+  const timed = new Response(response.body, response);
+  for (const entry of entries) timed.headers.append("Server-Timing", entry);
+  return timed;
+}
+
+/**
  * Authenticated PartyTracks proxy for the root Worker.
  *
  * PartyTracks' built-in initiator lock uses a SameSite cookie, which native
@@ -599,6 +610,7 @@ export async function handlePartyTracksProxyRequest(
     body,
     redirect: request.redirect,
   });
+  const routeStartedAt = performance.now();
   const routedResponse = await route({
     appId: env.CALLS_APP_ID,
     token: env.CALLS_APP_SECRET,
@@ -609,35 +621,38 @@ export async function handlePartyTracksProxyRequest(
     turnServerAppId: env.TURN_TOKEN_ID,
     turnServerAppToken: env.TURN_TOKEN_SECRET,
   });
+  const routeMs = performance.now() - routeStartedAt;
+  const timings = [
+    ...(pullAuthorizationMs === null
+      ? []
+      : [`voice-join;dur=${pullAuthorizationMs.toFixed(1)}`]),
+    `sfu;dur=${routeMs.toFixed(1)}`,
+  ];
 
   if (url.pathname === newSessionPath && routedResponse.ok) {
-    return rewriteJsonResponse(routedResponse, async (value) => {
-      if (!value || typeof value !== "object") return value;
-      const responseBody = value as Record<string, unknown>;
-      const sessionId = responseBody.sessionId;
-      if (typeof sessionId !== "string" || !sessionId) return value;
-      const capability = await issueSessionCapability(
-        {
-          version: CAPABILITY_VERSION,
-          roomSlug,
-          participantId,
-          sessionId,
-        },
-        env.CALLS_APP_SECRET,
-      );
-      return { ...responseBody, sessionId: capability };
-    });
+    return withServerTiming(
+      await rewriteJsonResponse(routedResponse, async (value) => {
+        if (!value || typeof value !== "object") return value;
+        const responseBody = value as Record<string, unknown>;
+        const sessionId = responseBody.sessionId;
+        if (typeof sessionId !== "string" || !sessionId) return value;
+        const capability = await issueSessionCapability(
+          {
+            version: CAPABILITY_VERSION,
+            roomSlug,
+            participantId,
+            sessionId,
+          },
+          env.CALLS_APP_SECRET,
+        );
+        return { ...responseBody, sessionId: capability };
+      }),
+      timings,
+    );
   }
 
   const response = await rewriteJsonResponse(routedResponse, (value) =>
     restoreSessionReferences(value, capabilitiesBySession),
   );
-  if (pullAuthorizationMs === null) return response;
-  // Durations only: lets `pnpm bench:voice` see what the join check costs.
-  const timed = new Response(response.body, response);
-  timed.headers.append(
-    "Server-Timing",
-    `voice-join;dur=${pullAuthorizationMs.toFixed(1)}`,
-  );
-  return timed;
+  return withServerTiming(response, timings);
 }

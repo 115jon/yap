@@ -13,6 +13,11 @@ import {
   type Subscription,
 } from "rxjs";
 import {
+  observePartyTracksApiPhases,
+  type PartyTracksApiPhase,
+  type PartyTracksApiPhaseDetail,
+} from "./partytracks-api-phases";
+import {
   observePullErrors,
   type PartyTracksApiHistory,
   type PartyTracksPullError,
@@ -114,6 +119,14 @@ export interface PartyTracksTransportOptions {
    * on it (web: the Opus ptime preference, src/lib/voice/opus-ptime.ts).
    */
   configurePeerConnection?: (peerConnection: RTCPeerConnection) => void;
+  /**
+   * Called as each tracks/new and renegotiate request starts and ends (web:
+   * User Timing marks for the join waterfall).
+   */
+  onApiPhase?: (
+    phase: PartyTracksApiPhase,
+    detail: PartyTracksApiPhaseDetail,
+  ) => void;
 }
 
 function requireMetadataField(
@@ -159,6 +172,7 @@ export class PartyTracksTransport {
   private readonly client: PartyTracksClient;
   private readonly iceServers: RTCIceServer[];
   private readonly peerConnectionSubscription: Subscription;
+  private readonly stopApiPhases: (() => void) | null;
   private activePeerConnection: RTCPeerConnection | null = null;
 
   constructor(
@@ -190,6 +204,10 @@ export class PartyTracksTransport {
     this.pullErrors$ = this.client.history
       ? observePullErrors(this.client.history)
       : EMPTY;
+    this.stopApiPhases =
+      options.onApiPhase && this.client.history
+        ? observePartyTracksApiPhases(this.client.history, options.onApiPhase)
+        : null;
     const configurePeerConnection = options.configurePeerConnection;
     this.peerConnectionSubscription = this.peerConnection$.subscribe(
       (peerConnection) => {
@@ -223,6 +241,7 @@ export class PartyTracksTransport {
   }
 
   dispose(): void {
+    this.stopApiPhases?.();
     const peerConnection = this.activePeerConnection;
     this.activePeerConnection = null;
     if (peerConnection) {

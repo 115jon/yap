@@ -7,7 +7,7 @@ import type {
 import type { PartyTracksPullError } from "@ralph/voice-media";
 import type { RalphPublishedTrack } from "@ralph/voice-media";
 import { Observable, Subject } from "rxjs";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { SFUClient } from "../sfu-client";
 import {
   MockRTCPeerConnection,
@@ -17,6 +17,23 @@ import {
 } from "./webrtc-mocks";
 
 setupWebRTCMocks();
+
+const firstRtp = vi.hoisted(() => ({
+  stop: vi.fn(),
+  start: vi.fn(),
+}));
+const joinSampling = vi.hoisted(() => ({
+  sampled: vi.fn(() => true),
+}));
+vi.mock("@/lib/voice/join-latency-sampling", () => ({
+  shouldSampleJoinLatency: () => joinSampling.sampled(),
+}));
+vi.mock("@/lib/voice/first-rtp-probe", () => ({
+  startFirstRtpProbe: (...args: unknown[]) => {
+    firstRtp.start(...args);
+    return firstRtp.stop;
+  },
+}));
 
 const FORBIDDEN_BROWSER_NATIVE_SIGNALING_OPCODES = new Set<number>([
   GatewayOp.SelectProtocol,
@@ -121,6 +138,11 @@ class TestPartyTracksTransport implements PartyTracksClientTransport {
 }
 
 describe("SFUClient PartyTracks facade", () => {
+  afterEach(() => {
+    joinSampling.sampled.mockReset();
+    joinSampling.sampled.mockReturnValue(true);
+  });
+
   it("releases an early pending publication as soon as media bootstrap arrives", async () => {
     const transport = new TestPartyTracksTransport();
     const createPartyTracksTransport = vi.fn(() => transport);
@@ -245,6 +267,89 @@ describe("SFUClient PartyTracks facade", () => {
     );
     expect(announcedSfuTracks(send)).toEqual(["opaque-local-audio"]);
     client.disconnect("component-unmount");
+  });
+
+  const FIRST_PULL_TRACK = {
+    participant_id: "remote-one",
+    track_name: "cam-audio-remote-one",
+    sfu_track_name: "opaque-one",
+    session_id: "session-one",
+    kind: "audio" as const,
+  };
+
+  function connectedClientAwaitingFirstPull() {
+    firstRtp.start.mockClear();
+    firstRtp.stop.mockClear();
+    const transport = new TestPartyTracksTransport();
+    const client = new SFUClient("test-room", {
+      createPartyTracksTransport: () => transport,
+    });
+    vi.spyOn(client.roomGW, "connectRoom").mockImplementation(() => {});
+    vi.spyOn(client.voiceGW, "prepareVoice").mockImplementation(() => {});
+    vi.spyOn(client.voiceGW, "connectVoice").mockImplementation(() => {});
+    client.connect("Local", undefined, "user-1", undefined, null, null, {
+      channelId: "channel",
+      serverId: "server",
+    });
+    emitMediaBootstrap(client, "local-participant", "voice-token");
+    emitMediaReady(client);
+    return client;
+  }
+
+  it("starts the first-audio poll for a sampled join", () => {
+    joinSampling.sampled.mockReturnValue(true);
+    const client = connectedClientAwaitingFirstPull();
+    client.voiceGW.emit("voice-ready", { tracks: [FIRST_PULL_TRACK] });
+    expect(firstRtp.start).toHaveBeenCalledTimes(1);
+    client.disconnect("component-unmount");
+  });
+
+  it("never starts the first-audio poll for an unsampled join", () => {
+    joinSampling.sampled.mockReturnValue(false);
+    const client = connectedClientAwaitingFirstPull();
+    client.voiceGW.emit("voice-ready", { tracks: [FIRST_PULL_TRACK] });
+    expect(firstRtp.start).not.toHaveBeenCalled();
+    client.disconnect("component-unmount");
+  });
+
+  it("polls for the first audio bytes only from a join's first pull, until teardown", async () => {
+    joinSampling.sampled.mockReturnValue(true);
+    firstRtp.start.mockClear();
+    firstRtp.stop.mockClear();
+    const transport = new TestPartyTracksTransport();
+    const client = new SFUClient("test-room", {
+      createPartyTracksTransport: () => transport,
+    });
+    vi.spyOn(client.roomGW, "connectRoom").mockImplementation(() => {});
+    vi.spyOn(client.voiceGW, "prepareVoice").mockImplementation(() => {});
+    vi.spyOn(client.voiceGW, "connectVoice").mockImplementation(() => {});
+    client.connect("Local", undefined, "user-1", undefined, null, null, {
+      channelId: "channel",
+      serverId: "server",
+    });
+    emitMediaBootstrap(client, "local-participant", "voice-token");
+    emitMediaReady(client);
+    // No pull yet: no poll, so nothing runs between joins.
+    expect(firstRtp.start).not.toHaveBeenCalled();
+
+    const remote = (name: string) => ({
+      participant_id: `remote-${name}`,
+      track_name: `cam-audio-remote-${name}`,
+      sfu_track_name: `opaque-${name}`,
+      session_id: `session-${name}`,
+      kind: "audio" as const,
+    });
+    client.voiceGW.emit("voice-ready", { tracks: [remote("one")] });
+    expect(firstRtp.start).toHaveBeenCalledTimes(1);
+
+    // A later participant's pull is not the join's first audio.
+    client.voiceGW.emit("voice-ready", {
+      tracks: [remote("one"), remote("two")],
+    });
+    expect(firstRtp.start).toHaveBeenCalledTimes(1);
+
+    client.disconnect("component-unmount");
+    expect(firstRtp.stop).toHaveBeenCalled();
   });
 
   it("announces only the republished track when an idle standby is claimed", async () => {

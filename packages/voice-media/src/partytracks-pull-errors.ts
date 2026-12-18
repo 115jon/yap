@@ -41,12 +41,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isTracksNewEndpoint(endpoint: string): boolean {
+export function isTracksNewEndpoint(endpoint: string): boolean {
   return /\/sessions\/[^/?]+\/tracks\/new(?:\?|$)/.test(endpoint);
 }
 
 /** The remote tracks a tracks/new request pulls; [] for a push. */
-function pulledTracksOf(body: unknown): RequestedTrack[] {
+export function pulledTracksOf(body: unknown): RequestedTrack[] {
   if (!isRecord(body) || body.sessionDescription !== undefined) return [];
   if (!Array.isArray(body.tracks)) return [];
   const pulled: RequestedTrack[] = [];
