@@ -176,6 +176,10 @@ pnpm typecheck
 pnpm test
 ```
 
+`pnpm test` is offline and deterministic. Probes that reach real third-party
+hosts are named `*.live.test.ts` and stay out of it (and out of CI); run them
+on demand with `pnpm test:live`.
+
 `pnpm core-wasm:build` compiles the rules the web shares with the native apps
 (yap-core's message search text, `packages/rust/yap-core-wasm`) to
 WebAssembly. Run it once before `pnpm dev`, `pnpm test` or `pnpm build`, and
