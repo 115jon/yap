@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(async (_options: unknown) => undefined),
@@ -48,7 +48,11 @@ vi.mock("@/components/auth/auth-card-appearance", () => ({
   AUTH_CARD_APPEARANCE: {},
 }));
 
-import { resetAuthStateForTests } from "@/lib/auth-state";
+import {
+  readAuthState,
+  resetAuthStateForTests,
+  transition,
+} from "@/lib/auth-state";
 import {
   acceptExplicitSignIn,
   getStoredKovaAuthSessionToken,
@@ -208,5 +212,48 @@ describe("/sign-in reached from a guest room", () => {
     expect(mocks.signInProps?.signUpUrl).toBe(
       "/sign-up?redirect_url=%2Froom%2Fstandup",
     );
+  });
+});
+
+describe("/sign-in after a sign-out", () => {
+  const originalLocation = window.location;
+  const replace = vi.fn();
+
+  beforeEach(() => {
+    replace.mockReset();
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { ...originalLocation, replace },
+    });
+  });
+
+  afterEach(() => {
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: originalLocation,
+    });
+  });
+
+  // The chat sends a signed-out tab here with location.replace (I10); this
+  // page must not send it anywhere again.
+  it("stays on the form with a signed-out record: no loop back to the chat", async () => {
+    mocks.search = {};
+    await signedIn();
+    const record = readAuthState()!;
+    expect(
+      (
+        await transition(record.rev, {
+          state: "signed-out",
+          cause: "signed-out",
+        })
+      ).ok,
+    ).toBe(true);
+
+    render(<SignInPage />);
+    expect(await screen.findByTestId("sign-in-form")).toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    expect(replace).not.toHaveBeenCalled();
+    expect(getStoredKovaAuthSessionToken()).toBeNull();
   });
 });
