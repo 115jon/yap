@@ -19,6 +19,10 @@ const loadVoiceChannelView = vi.fn(() => Promise.resolve({}));
 vi.mock("../voice-channel-view-chunk", () => ({
   loadVoiceChannelView: () => loadVoiceChannelView(),
 }));
+// Likewise for the standby host, which the intent fetches once the gate opens.
+vi.mock("../voice-standby-host-chunk", () => ({
+  loadVoiceStandbyHost: vi.fn(() => Promise.resolve({ default: () => null })),
+}));
 
 import { initialState } from "@/lib/chat-reducer";
 import { useChatStore } from "@/stores/chat-store";
