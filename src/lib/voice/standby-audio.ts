@@ -9,8 +9,12 @@ export interface SilentAudioTrack {
    * republish on resume (see publication-liveness).
    */
   pause: () => void;
-  /** Starts producing (silent) frames again; used the moment a join claims it. */
-  resume: () => void;
+  /**
+   * Starts producing (silent) frames again; used the moment a join claims it
+   * and by the keep-alive pulse. Resolves with whether the context is
+   * running afterwards (a browser may refuse to start it).
+   */
+  resume: () => Promise<boolean>;
   stop: () => void;
 }
 
@@ -36,9 +40,12 @@ export function createSilentAudioTrack(): SilentAudioTrack {
       if (stopped || context.state !== "running") return;
       void context.suspend().catch(() => undefined);
     },
-    resume: () => {
-      if (stopped || context.state === "running") return;
-      void context.resume().catch(() => undefined);
+    resume: async () => {
+      if (stopped) return false;
+      if (context.state !== "running") {
+        await context.resume().catch(() => undefined);
+      }
+      return !stopped && context.state === "running";
     },
     stop: () => {
       if (stopped) return;

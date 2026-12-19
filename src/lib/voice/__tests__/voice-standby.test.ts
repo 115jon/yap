@@ -142,6 +142,10 @@ import {
   SFU_TRACK_INACTIVITY_GC_MS,
 } from "@ralph/voice-media";
 import {
+  STANDBY_KEEPALIVE_FIRST_PULSE_MS,
+  STANDBY_KEEPALIVE_PULSE_MS,
+} from "@/lib/voice/standby-keepalive";
+import {
   claimVoiceStandby,
   EARLY_PROMOTE_VIEW_WAIT_MS,
   markVoiceChannelJoining,
@@ -462,6 +466,90 @@ describe("voice standby", () => {
 
       expect(instances[0]?.republishTrack).not.toHaveBeenCalled();
       held.release();
+    });
+  });
+
+  describe("keep-alive pulses on the held standby", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+      silenceResume.mockResolvedValue(true);
+      // The gate window runs on the fake clock from here.
+      noteStandbyInteraction();
+    });
+
+    afterEach(() => {
+      silenceResume.mockReset();
+      vi.useRealTimers();
+    });
+
+    const advance = async (ms: number) => {
+      await vi.advanceTimersByTimeAsync(ms);
+    };
+
+    it("keeps the track alive across the SFU limit, so a late claim republishes nothing", async () => {
+      const held = holdVoiceStandby(profile);
+      await flush();
+      expect(silencePause).toHaveBeenCalledOnce();
+
+      await advance(STANDBY_KEEPALIVE_FIRST_PULSE_MS);
+      expect(silenceResume).toHaveBeenCalledOnce();
+      await advance(STANDBY_KEEPALIVE_PULSE_MS);
+      expect(silencePause).toHaveBeenCalledTimes(2);
+      await advance(56_000 - STANDBY_KEEPALIVE_FIRST_PULSE_MS);
+      // Pulses at 16 s and 36 s: the idle clock restarted at the last one.
+      expect(silenceResume).toHaveBeenCalledTimes(2);
+
+      claimVoiceStandby("channel", "server", "user-1", true);
+
+      expect(instances[0]?.republishTrack).not.toHaveBeenCalled();
+      held.release();
+    });
+
+    it("republishes at 56 s when the context never runs, as without pulses", async () => {
+      silenceResume.mockResolvedValue(false);
+      const held = holdVoiceStandby(profile);
+      await flush();
+
+      await advance(56_000);
+      claimVoiceStandby("channel", "server", "user-1", true);
+
+      expect(instances[0]?.republishTrack).toHaveBeenCalledOnce();
+      held.release();
+    });
+
+    it("leaves the claimed silence running when the claim lands mid-pulse", async () => {
+      const held = holdVoiceStandby(profile);
+      await flush();
+      await advance(STANDBY_KEEPALIVE_FIRST_PULSE_MS + 50);
+      expect(silenceResume).toHaveBeenCalledOnce();
+
+      claimVoiceStandby("channel", "server", "user-1", true);
+      await advance(120_000);
+
+      expect(silencePause).toHaveBeenCalledOnce();
+      // The pulse's resume and the claim's own.
+      expect(silenceResume).toHaveBeenCalledTimes(2);
+      held.release();
+    });
+
+    it("stops pulsing once the standby is released", async () => {
+      const held = holdVoiceStandby(profile);
+      await flush();
+      held.release();
+
+      await advance(120_000);
+
+      expect(silenceResume).not.toHaveBeenCalled();
+    });
+
+    it("stops pulsing when the app session drops the standby", async () => {
+      holdVoiceStandby(profile);
+      await flush();
+      setAppSessionState("signed-out");
+
+      await advance(120_000);
+
+      expect(silenceResume).not.toHaveBeenCalled();
     });
   });
 
