@@ -1,5 +1,19 @@
 # Changelog
 
+## [4.10.2](https://github.com/115jon/yap/compare/v4.10.1...v4.10.2) (2026-12-19)
+
+
+### Bug Fixes
+
+* **deps:** 🐛 move the other rust lockfiles off yanked serde ([#489](https://github.com/115jon/yap/issues/489)) ([5be373a](https://github.com/115jon/yap/commit/5be373a5b1e7c75ac6c87461096010d1bec4e27e))
+* **realtime:** keep standby sockets out of presence; warm the busiest voice channel ([#492](https://github.com/115jon/yap/issues/492)) ([4e6d1d4](https://github.com/115jon/yap/commit/4e6d1d465ee12e079dc11930815f5abf5b1b589f))
+
+
+### Performance Improvements
+
+* **voice:** ⚡️ keep the idle standby alive with short silence pulses ([#491](https://github.com/115jon/yap/issues/491)) ([9953548](https://github.com/115jon/yap/commit/9953548d33b5aecfa41e6295fe71fc74f49b7d99))
+* **web:** ⚡️ prefetch the voice view at idle when voice exists ([#485](https://github.com/115jon/yap/issues/485)) ([221417c](https://github.com/115jon/yap/commit/221417c58f046e5e0a16950a5c8d85b8c1c01e68))
+
 ## [4.10.1](https://github.com/115jon/yap/compare/v4.10.0...v4.10.1) (2026-12-18)
 
 
