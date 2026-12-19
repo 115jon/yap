@@ -522,11 +522,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { dir: native/mobile/rust, target: aarch64-linux-android, vendor: true }
-          - { dir: native/mobile/rust, target: x86_64-linux-android, vendor: true }
+          - {
+              dir: native/mobile/rust,
+              target: aarch64-linux-android,
+              vendor: true,
+            }
+          - {
+              dir: native/mobile/rust,
+              target: x86_64-linux-android,
+              vendor: true,
+            }
           - { dir: packages/rust, target: wasm32-unknown-unknown }
           - { dir: packages/rust, target: x86_64-unknown-linux-gnu }
-          - { dir: .github/cutover-e2e/localstorage-fixture, target: x86_64-unknown-linux-gnu }
+          - {
+              dir: .github/cutover-e2e/localstorage-fixture,
+              target: x86_64-unknown-linux-gnu,
+            }
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
