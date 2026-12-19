@@ -2214,7 +2214,7 @@ export class MeetingRoom extends DurableObject<Env> {
 
     for (const [sessionWs, session] of this.sessions) {
       if (options?.excludeWs && sessionWs === options.excludeWs) continue;
-      if (session.user_id !== userId) continue;
+      if (session.user_id !== userId || session.standby) continue;
       const platform = normalizePresencePlatform(session.platform);
       if (!platform || seen.has(platform)) continue;
       seen.add(platform);
@@ -2230,7 +2230,7 @@ export class MeetingRoom extends DurableObject<Env> {
   ): "online" | "idle" | "dnd" | "offline" {
     for (const [sessionWs, session] of this.sessions) {
       if (options?.excludeWs && sessionWs === options.excludeWs) continue;
-      if (session.user_id !== userId) continue;
+      if (session.user_id !== userId || session.standby) continue;
       if (session.status) {
         return session.status;
       }
@@ -2250,15 +2250,18 @@ export class MeetingRoom extends DurableObject<Env> {
   }
 
   /**
-   * Everyone connected, with each user's game activity as `viewerId` may see
-   * it (null when there is none to show). Load the viewer's audience first
-   * (gameActivity.prefetchAudience); then use sendPresenceList.
+   * Everyone connected, standby sockets aside, with each user's game
+   * activity as `viewerId` may see it (null when there is none to show).
+   * Load the viewer's audience first (gameActivity.prefetchAudience); then
+   * use sendPresenceList.
    */
   private buildPresenceListPayload(viewerId?: string) {
     const userIds = new Set<string>();
 
+    // A standby socket is warm, not present: nobody is told of it until it
+    // is claimed (PRESENCE_UPDATE on promotion).
     for (const [, session] of this.sessions) {
-      if (session.user_id) {
+      if (session.user_id && !session.standby) {
         userIds.add(session.user_id);
       }
     }
