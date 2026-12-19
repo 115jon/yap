@@ -559,6 +559,100 @@ describe("MeetingRoom lifecycle", () => {
     warming.close(1000, "test complete");
   });
 
+  // A standby socket is a warm connection, not a person in the room: the
+  // room's presence and participant count stay the same until it is claimed.
+  it("keeps a standby session out of the room's presence and participant counts", async () => {
+    const roomName = crypto.randomUUID();
+    const seated = await openMeetingSocket(roomName, "seated-user");
+    await identifyMeetingSocket(seated, { name: "Seated" });
+    const seatedPresence: string[] = [];
+    seated.addEventListener("message", (event) => {
+      const message = JSON.parse(event.data as string) as {
+        op: number;
+        d: { event?: string; data?: { user_id?: string; status?: string } };
+      };
+      if (message.op === 19 && message.d.event === "PRESENCE_UPDATE") {
+        const { user_id, status } = message.d.data ?? {};
+        if (user_id === "warming-user") seatedPresence.push(String(status));
+      }
+    });
+
+    // What a user who opens the room now is told: who is connected, and who
+    // is in the call.
+    const countsSeenBy = async (observerId: string) => {
+      const observer = await openMeetingSocket(roomName, observerId);
+      const presenceList = nextDispatchEvent(observer, "PRESENCE_LIST");
+      const ready = await identifyMeetingSocket(observer, { name: "Observer" });
+      const connected = (
+        (await presenceList).d as { data: { user_ids: string[] } }
+      ).data.user_ids.filter((userId) => userId !== observerId);
+      const participants = ready.participants.map(
+        (participant) => participant.user_id,
+      );
+      observer.send(JSON.stringify({ op: 11, d: {} }));
+      observer.close(1000, "test complete");
+      return { connected, participants };
+    };
+
+    const baseline = await countsSeenBy("observer-0");
+    expect(baseline.connected).toEqual(["seated-user"]);
+    expect(baseline.participants).toEqual(["seated-user"]);
+
+    // Connects without identifying as a participant: nothing changes.
+    const warming = await openMeetingSocket(roomName, "warming-user");
+    const warmingReady = nextMessageWithOpcode(warming, 2);
+    warming.send(
+      JSON.stringify({ op: 0, d: { name: "Warming", standby: true } }),
+    );
+    await warmingReady;
+    expect(await countsSeenBy("observer-1")).toEqual(baseline);
+
+    // A standby that disconnects leaves the count as it was.
+    warming.send(JSON.stringify({ op: 11, d: {} }));
+    warming.close(1000, "test complete");
+    expect(await countsSeenBy("observer-2")).toEqual(baseline);
+
+    // Claimed, it counts once.
+    const claimed = await openMeetingSocket(roomName, "warming-user");
+    const claimedReady = nextMessageWithOpcode(claimed, 2);
+    claimed.send(
+      JSON.stringify({ op: 0, d: { name: "Warming", standby: true } }),
+    );
+    await claimedReady;
+    claimed.send(
+      JSON.stringify({
+        op: 15,
+        d: { promote_standby: true, self_mute: false, self_deaf: false },
+      }),
+    );
+    await vi.waitFor(async () => {
+      const seen = await countsSeenBy(`observer-claim-${crypto.randomUUID()}`);
+      expect([...seen.connected].sort()).toEqual([
+        "seated-user",
+        "warming-user",
+      ]);
+      expect([...seen.participants].sort()).toEqual([
+        "seated-user",
+        "warming-user",
+      ]);
+    });
+
+    // And leaving brings it back to the original count.
+    claimed.send(JSON.stringify({ op: 11, d: {} }));
+    claimed.close(1000, "test complete");
+    await vi.waitFor(async () => {
+      expect(
+        await countsSeenBy(`observer-left-${crypto.randomUUID()}`),
+      ).toEqual(baseline);
+    });
+
+    // The people already in the room heard nothing of the standby: only of
+    // the claim (online) and the leave (offline).
+    expect(seatedPresence).toEqual(["online", "offline"]);
+
+    seated.close(1000, "test complete");
+  });
+
   it("negotiates participant updates for mixed capable and legacy recipients", async () => {
     const roomName = crypto.randomUUID();
     const capable = await openMeetingSocket(roomName, "profile-capable");
