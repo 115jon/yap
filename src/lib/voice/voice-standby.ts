@@ -29,6 +29,7 @@ import {
   createPublicationLiveness,
   type PublicationLiveness,
 } from "@ralph/voice-media";
+import { startStandbyKeepAlive } from "@/lib/voice/standby-keepalive";
 import {
   createSilentAudioTrack,
   type SilentAudioTrack,
@@ -71,6 +72,8 @@ interface StandbyRecord extends VoiceStandbySession {
   readonly liveness: PublicationLiveness;
   /** Ends the app-session watch that drops this session while unclaimed. */
   stopWatchingSession: (() => void) | null;
+  /** Ends the keep-alive pulses of the idle silence (see standby-keepalive). */
+  stopKeepAlive: (() => void) | null;
   /** Promoted by a click, before the view that will own it has mounted. */
   earlyPromoted: boolean;
   /** The view has taken an early promotion over. */
@@ -110,9 +113,15 @@ function stopStandbyCapture(record: StandbyRecord): void {
   record.silence = null;
 }
 
+function stopKeepAlive(record: StandbyRecord): void {
+  record.stopKeepAlive?.();
+  record.stopKeepAlive = null;
+}
+
 function dispose(record: StandbyRecord): void {
   if (record.disposed) return;
   record.disposed = true;
+  stopKeepAlive(record);
   record.stopWatchingSession?.();
   record.stopWatchingSession = null;
   sessions.delete(record.key);
@@ -143,6 +152,7 @@ function createRecord(profile: VoiceStandbyProfile): StandbyRecord {
     audible: false,
     liveness: createPublicationLiveness(),
     stopWatchingSession: null,
+    stopKeepAlive: null,
     earlyPromoted: false,
     adopted: false,
     stopWaitingForView: null,
@@ -201,6 +211,12 @@ async function warm(
   if (!record.claimed && record.silence) {
     record.silence.pause();
     record.liveness.markIdle();
+    // Short pulses of silence keep the track alive while it waits.
+    record.stopKeepAlive = startStandbyKeepAlive({
+      liveness: record.liveness,
+      silence: () => record.silence,
+      isHeld: () => !record.claimed && !record.disposed,
+    });
   }
 }
 
@@ -292,11 +308,13 @@ export function claimVoiceStandby(
   if (record.userId !== userId) return null;
   joining.add(key);
   record.claimed = true;
+  // From here the call owns the silence: no pulse may touch it again.
+  stopKeepAlive(record);
   record.stopWatchingSession?.();
   record.stopWatchingSession = null;
   // Silence flows again at once, so the SFU has packets for this track by
   // the time the room is told about it and others pull it.
-  record.silence?.resume();
+  void record.silence?.resume();
   republishIfStale(record);
   sessions.delete(key);
   liveClaims.set(key, record);
@@ -361,6 +379,7 @@ function abandonEarlyPromote(record: StandbyRecord): void {
   joining.delete(key);
   setStandbyWarm(record.channelId, record.serverId, false);
   record.disposed = true;
+  stopKeepAlive(record);
   record.audible = false;
   record.sfu.disconnect("component-unmount");
   stopStandbyCapture(record);
