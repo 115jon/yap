@@ -82,20 +82,24 @@ export interface OccupiedVoiceStandbyInput {
   user: User | null | undefined;
 }
 
-function isOccupiedBySomeoneElse(
+/** How many other connected people are in the channel. */
+function othersConnected(
   members: readonly { user_id?: string; connected?: boolean }[],
   userId: string,
-): boolean {
-  return members.some(
-    (member) => member.user_id !== userId && member.connected !== false,
-  );
+): number {
+  let count = 0;
+  for (const member of members) {
+    if (member.user_id !== userId && member.connected !== false) count += 1;
+  }
+  return count;
 }
 
 /**
  * The occupied voice channels of the active server a standby should warm:
  * the active one first, then the one this account last pointed at (`intent`,
  * see `noteStandbyIntent`), then the one last joined here, then by id, at
- * most {@link MAX_STANDBY_CHANNELS}. The open channel keeps its place so the
+ * most {@link MAX_STANDBY_CHANNELS}. Among the rest, the busiest channel
+ * goes first, since that is where a join is most likely. The open channel keeps its place so the
  * voice stage's own hold and the shell's never warm two sessions.
  * Light on purpose: the shell reads it on every route to decide whether the
  * voice code needs to load at all.
@@ -106,6 +110,7 @@ export function selectStandbyChannelIds(
 ): string[] {
   const userId = input?.user?.id ?? "";
   const occupiedIds: string[] = [];
+  const occupants = new Map<string, number>();
   if (input?.serverId && input.serverId !== "@me" && userId) {
     for (const channel of input.channels) {
       if (
@@ -116,8 +121,10 @@ export function selectStandbyChannelIds(
         continue;
       }
       const members = input.voiceChannelStates[channel.id] ?? [];
-      if (isOccupiedBySomeoneElse(members, userId)) {
+      const others = othersConnected(members, userId);
+      if (others > 0) {
         occupiedIds.push(channel.id);
+        occupants.set(channel.id, others);
       }
     }
     const lastJoinedId =
@@ -137,6 +144,8 @@ export function selectStandbyChannelIds(
     occupiedIds.sort((left, right) => {
       const byRank = rank(left) - rank(right);
       if (byRank !== 0) return byRank;
+      const byCrowd = (occupants.get(right) ?? 0) - (occupants.get(left) ?? 0);
+      if (byCrowd !== 0) return byCrowd;
       return left < right ? -1 : left > right ? 1 : 0;
     });
   }
