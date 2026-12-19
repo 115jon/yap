@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.17.3](https://github.com/115jon/yap/compare/qt-android-v0.17.2...qt-android-v0.17.3) (2026-12-19)
+
+
+### Bug Fixes
+
+* **deps:** 🐛 move the other rust lockfiles off yanked serde ([#489](https://github.com/115jon/yap/issues/489)) ([5be373a](https://github.com/115jon/yap/commit/5be373a5b1e7c75ac6c87461096010d1bec4e27e))
+
+
+### Performance Improvements
+
+* cache kova sessions, batch d1 reads and boot natives from one request ([#418](https://github.com/115jon/yap/issues/418)) ([78358ba](https://github.com/115jon/yap/commit/78358ba0f489ed1643a5d1e02587ecb95183b5d5))
+
 ## [0.17.2](https://github.com/115jon/yap/compare/qt-android-v0.17.1...qt-android-v0.17.2) (2026-12-03)
 
 
