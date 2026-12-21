@@ -102,6 +102,9 @@ it("lets another tab finish a sign-out whose own tab died", async () => {
   );
   // The owner tab closes: its own timers never run.
   harness.run("first", () => owner.features!.state.resetAuthStateForTests());
+  // The deadline is checked to the millisecond, so from here the clock moves
+  // only when the case moves it.
+  vi.setTimerTickMode("manual");
   harness.deliverStorage("second");
   expect(
     await harness.run("second", () =>
