@@ -99,6 +99,8 @@ const ok = async () =>
   });
 
 let voiceChannels: string[] = [];
+/** What a membership lookup answers. */
+let member: () => Promise<object | null>;
 const work = () =>
   Promise.all(mocks.waitUntil.mock.calls.map(([promise]) => promise));
 
@@ -128,12 +130,14 @@ const cases = [
 beforeEach(() => {
   mocks.log.length = 0;
   voiceChannels = ["vc-1", "vc-2"];
+  member = async () => null;
   mocks.requireAuth.mockReset().mockResolvedValue({ userId: "user-1" });
   mocks.waitUntil.mockReset();
   mocks.getEnv.mockReset().mockReturnValue(rooms(ok));
   mocks.getDB.mockReset().mockReturnValue({
     prepare: () => ({
       bind: () => ({
+        first: () => member(),
         all: async () => ({
           results: voiceChannels.map((id) => ({ id })),
         }),
@@ -218,6 +222,31 @@ describe.each(cases)("$name", ({ run, userId }) => {
     );
   });
 
+  const roomsAsked = async () => {
+    voiceChannels = Array.from({ length: 20 }, (_, index) => `vc-${index}`);
+    await run();
+    await work();
+    return mocks.log.filter((line) => line.startsWith("meeting")).length;
+  };
+
+  it("asks no further rooms once the person is a member again", async () => {
+    mocks.getEnv.mockReturnValue(
+      rooms(async () => {
+        member = async () => ({ present: 1 });
+        return ok();
+      }),
+    );
+
+    // A deleted server has no members to come back.
+    expect(await roomsAsked()).toBe(userId ? 6 : 20);
+  });
+
+  it("asks every room when the membership lookup fails", async () => {
+    member = () => Promise.reject(new Error("D1 is unavailable"));
+
+    expect(await roomsAsked()).toBe(20);
+  });
+
   it("asks no room in a server without voice channels", async () => {
     voiceChannels = [];
 
@@ -227,4 +256,23 @@ describe.each(cases)("$name", ({ run, userId }) => {
     expect(response.status).toBeLessThan(300);
     expect(mocks.log).toEqual(["removed"]);
   });
+});
+
+it("logs a failed room listing without the error's message", async () => {
+  mocks.getDB.mockReturnValue({
+    prepare: () => ({
+      bind: () => ({
+        all: () => Promise.reject(new Error("D1 failed for user-2")),
+      }),
+    }),
+  });
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+  await cases[0].run();
+  await work();
+
+  const lines = logged.mock.calls.map((args) => args.join(" ")).join("\n");
+  expect(lines).toContain("server_calls_end_failed");
+  expect(lines).not.toContain("user-2");
+  logged.mockRestore();
 });

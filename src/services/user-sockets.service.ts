@@ -181,6 +181,29 @@ async function leaveCallRoom(
 }
 
 /**
+ * Whether a removed user is in the server again. A failed lookup answers no:
+ * the removal is what is known.
+ */
+async function isBackInServer(
+  db: D1Database,
+  serverId: string,
+  userId: string,
+): Promise<boolean> {
+  try {
+    const row = await db
+      .prepare(
+        `SELECT 1 FROM server_members WHERE server_id = ? AND user_id = ? LIMIT 1`,
+      )
+      .bind(serverId, userId)
+      .first();
+    return !!row;
+  } catch {
+    logger.warn("server_calls_membership_unread", { serverId });
+    return false;
+  }
+}
+
+/**
  * Ends calls in a server's voice rooms: one user's (kicked, banned, left), or
  * everyone's when `userId` is null (the server was deleted, so its
  * `channelIds` must be read before). Every voice room is asked: the gateway's
@@ -210,6 +233,11 @@ export async function endServerCalls(
 
   let failed = 0;
   for (let start = 0; start < ids.length; start += SERVER_ROOMS_AT_ONCE) {
+    // This can run well after the removal: someone back in the server since
+    // keeps the calls they joined.
+    if (userId !== null) {
+      if (await isBackInServer(bindings.db, serverId, userId)) break;
+    }
     const closed = await Promise.all(
       ids
         .slice(start, start + SERVER_ROOMS_AT_ONCE)
@@ -253,7 +281,7 @@ export function endServerCallsAfterResponse(
     (error: unknown) => {
       logger.error("server_calls_end_failed", {
         serverId,
-        error: error instanceof Error ? error.message : "unknown",
+        error: error instanceof Error ? error.name : "unknown",
       });
     },
   );
