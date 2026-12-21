@@ -122,6 +122,9 @@ pub struct DesktopSettings {
     /// Capture games with the OBS-signed game capture hook instead of
     /// window capture where it can (`gameCaptureHook`, on by default).
     pub game_capture_hook: bool,
+    /// A card (or a toast) when someone joins a voice channel you are not
+    /// in (`voiceJoinNotify`, on by default).
+    pub voice_join_notify: bool,
 }
 
 impl Default for DesktopSettings {
@@ -136,6 +139,7 @@ impl Default for DesktopSettings {
             skip_voice_switch_confirm: false,
             skip_start_call_confirm: false,
             game_capture_hook: true,
+            voice_join_notify: true,
         }
     }
 }
@@ -467,6 +471,19 @@ mod tests {
         )
         .expect("write");
         assert!(!load_settings(dir.path()).game_capture_hook);
+    }
+
+    #[test]
+    fn voice_join_notify_should_default_on_and_read_its_key() {
+        let dir = tempfile::tempdir().expect("dir");
+        assert!(DesktopSettings::default().voice_join_notify);
+        assert!(load_settings(dir.path()).voice_join_notify);
+        std::fs::write(
+            dir.path().join(SETTINGS_FILE),
+            r#"{"voiceJoinNotify": false}"#,
+        )
+        .expect("write");
+        assert!(!load_settings(dir.path()).voice_join_notify);
     }
 
     #[test]

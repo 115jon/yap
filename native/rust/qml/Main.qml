@@ -203,6 +203,10 @@ ApplicationWindow {
     // dialog, and room links.
     RoomLink {}
 
+    // Who joined a voice channel you are not in: cards in the popup
+    // overlay, over every screen.
+    VoiceJoinHost {}
+
     // The notices, stacked at the bottom right: GPU safe mode, Media
     // Foundation missing (cpp/compat.*), the last run's crash.
     Column {

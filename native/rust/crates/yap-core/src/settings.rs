@@ -818,12 +818,20 @@ pub const PANELS: &[PanelDef] = &[
                 "desktop-alerts",
                 "Desktop alerts",
                 "",
-                &[row(
-                    "desktop-notifications",
-                    "Desktop notifications",
-                    "Native notifications for mentions, replies, DMs and unread activity.",
-                    &["alerts", "native", "popup", "toast"],
-                )],
+                &[
+                    row(
+                        "desktop-notifications",
+                        "Desktop notifications",
+                        "Native notifications for mentions, replies, DMs and unread activity.",
+                        &["alerts", "native", "popup", "toast"],
+                    ),
+                    row(
+                        "voice-join-notify",
+                        "Voice channel joins",
+                        "Show a notification when someone joins a voice channel you're not in.",
+                        &["voice", "join", "joined", "alert", "notification", "call"],
+                    ),
+                ],
             ),
             section(
                 "sounds",

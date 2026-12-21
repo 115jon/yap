@@ -39,6 +39,8 @@ pub mod qobject {
         #[qproperty(bool, sound_calls, cxx_name = "soundCalls")]
         /// Shares capture games with the OBS-signed hook where they can.
         #[qproperty(bool, game_capture_hook, cxx_name = "gameCaptureHook")]
+        /// A card when someone joins a voice channel you are not in.
+        #[qproperty(bool, voice_join_notify, cxx_name = "voiceJoinNotify")]
         /// Unread notifications (capped at 99); 0 with `badgeDot` or nothing.
         #[qproperty(i32, badge_count, cxx_name = "badgeCount")]
         #[qproperty(bool, badge_dot, cxx_name = "badgeDot")]
@@ -60,8 +62,15 @@ pub mod qobject {
             message_id: QString,
         );
 
+        /// A voice join card to show (the core's rules decided it); `json` is
+        /// the event: `{"kind":"show"|"update"|"dismiss", ...}`.
+        #[qsignal]
+        #[cxx_name = "voiceJoin"]
+        fn voice_join(self: Pin<&mut Desktop>, json: QString);
+
         /// Changes one setting (`closeToTray`, `startMinimized`,
-        /// `openOnStartup`, `notifications`, `sounds`, or a sound category:
+        /// `openOnStartup`, `notifications`, `sounds`, `voiceJoinNotify`, or
+        /// a sound category:
         /// `soundNotifications`, `soundVoiceJoinLeave`, `soundConnect`,
         /// `soundMute`, `soundScreenShare`, `soundStreamViewers`) and saves it.
         #[qinvokable]
@@ -88,6 +97,17 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "playTestSound"]
         fn play_test_sound(self: &Desktop);
+
+        /// A voice join card's click: `action` is `closed` (its time ran out
+        /// or Dismiss), `open` (the channel) or `join` (the channel's call).
+        #[qinvokable]
+        #[cxx_name = "voiceJoinCard"]
+        fn voice_join_card(
+            self: &Desktop,
+            channel_id: &QString,
+            server_id: &QString,
+            action: &QString,
+        );
 
         /// Opens a channel or DM by id (a toast click); `server_id` may be
         /// empty.
@@ -151,6 +171,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use cxx_qt_lib::QString;
 use yap_cache::settings::{self, DesktopSettings, WindowState};
 use yap_core::shell::{self, BadgeView, Rect, ToastView};
+use yap_core::store::VoiceJoinAction;
 
 use crate::client::{self, Command};
 use crate::gui;
@@ -175,6 +196,7 @@ pub struct DesktopRust {
     skip_start_call: bool,
     sound_calls: bool,
     game_capture_hook: bool,
+    voice_join_notify: bool,
     badge_count: i32,
     badge_dot: bool,
     badge_tooltip: QString,
@@ -261,6 +283,12 @@ pub fn send_local_settings() {
     });
 }
 
+/// The "Voice channel joins" setting, for the core's rules: at start and on
+/// each change.
+pub fn send_voice_join_notify() {
+    client::command(Command::VoiceJoinNotify(current().voice_join_notify));
+}
+
 /// What the tray shows: the core's badge, or nothing with notifications
 /// off (desktop-native-sync.ts clears it then).
 fn shown_badge() -> BadgeView {
@@ -318,6 +346,7 @@ fn apply_settings(mut desktop: Pin<&mut qobject::Desktop>, s: DesktopSettings) {
     desktop.as_mut().set_sound_calls(sound.calls);
     desktop.as_mut().set_game_capture_hook(s.game_capture_hook);
     yap_capture::set_game_capture_hook(s.game_capture_hook);
+    desktop.as_mut().set_voice_join_notify(s.voice_join_notify);
     desktop.set_sounds(s.sounds);
 }
 
@@ -335,6 +364,7 @@ fn store(mut desktop: Pin<&mut qobject::Desktop>, next: DesktopSettings) {
     apply_settings(desktop.as_mut(), next);
     apply_badge(desktop);
     send_local_settings();
+    send_voice_join_notify();
     yap_audio::player::set_soundboard_volume(next.sound_settings.soundboard_volume);
 }
 
@@ -360,6 +390,20 @@ pub(crate) fn on_toast(toast: &ToastView) {
             QString::from(toast.server_id.as_str()),
             QString::from(toast.message_id.as_str()),
         );
+    }
+}
+
+/// The core decided a voice join card: shown in the app while the window is
+/// in front.
+pub(crate) fn on_voice_join(event: &yap_core::voice_join::JoinEvent) {
+    // TODO(voice-join toast): with the window not in front (behind a game,
+    // minimised, in the tray) the card goes to the Windows toast instead,
+    // when desktop notifications are on (never both for one join). Until
+    // that route lands, the card is only drawn when the window is active
+    // (the QML host checks), and nothing extra happens otherwise.
+    let json = serde_json::to_string(event).unwrap_or_default();
+    if let Some(desktop) = gui::object::<qobject::Desktop>() {
+        desktop.voice_join(QString::from(json.as_str()));
     }
 }
 
@@ -433,6 +477,7 @@ impl qobject::Desktop {
             "skipStartCall" => &mut next.skip_start_call_confirm,
             "soundCalls" => &mut sound.calls,
             "gameCaptureHook" => &mut next.game_capture_hook,
+            "voiceJoinNotify" => &mut next.voice_join_notify,
             _ => {
                 eprintln!("[desktop] unknown setting {key}");
                 return;
@@ -481,6 +526,19 @@ impl qobject::Desktop {
         client::command(Command::OpenChannel {
             channel_id: channel_id.to_string(),
             server_id: (!server_id.is_empty()).then_some(server_id),
+        });
+    }
+
+    pub fn voice_join_card(&self, channel_id: &QString, server_id: &QString, action: &QString) {
+        let action = match action.to_string().as_str() {
+            "open" => VoiceJoinAction::Open,
+            "join" => VoiceJoinAction::Join,
+            _ => VoiceJoinAction::Closed,
+        };
+        client::command(Command::VoiceJoinCard {
+            channel_id: channel_id.to_string(),
+            server_id: server_id.to_string(),
+            action,
         });
     }
 

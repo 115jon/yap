@@ -72,6 +72,10 @@ impl Platform for Desktop {
         crate::updater::start();
         // Keybinds fire store commands on the command channel.
         crate::hotkeys::start();
+        // The "Voice channel joins" setting, before the first roster.
+        let _ = commands.send(Command::VoiceJoinNotify(
+            crate::desktop::current().voice_join_notify,
+        ));
     }
 
     fn shutting_down(&self) {
@@ -86,6 +90,7 @@ impl Platform for Desktop {
             ViewUpdate::Sound(sound) => crate::sound::play(sound),
             ViewUpdate::StopSound(sound) => crate::sound::stop(sound),
             ViewUpdate::Badge(badge) => crate::desktop::on_badge(badge),
+            ViewUpdate::VoiceJoin(event) => crate::desktop::on_voice_join(&event),
             ViewUpdate::MediaAuth(token) => yap_ui::media::set_token(token),
             _ => return false,
         }
