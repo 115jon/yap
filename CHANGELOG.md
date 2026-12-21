@@ -1,5 +1,22 @@
 # Changelog
 
+## [4.11.0](https://github.com/115jon/yap/compare/v4.10.2...v4.11.0) (2026-12-21)
+
+
+### Features
+
+* **native:** notify on Android when people join a voice channel ([#500](https://github.com/115jon/yap/issues/500)) ([9e676a7](https://github.com/115jon/yap/commit/9e676a7cdc95ca0e2ceae46e7003ec2b19546539))
+* **native:** show a card or a Windows toast when someone joins a voice channel ([#499](https://github.com/115jon/yap/issues/499)) ([c058207](https://github.com/115jon/yap/commit/c0582070addb3298a3057b244af59042369c3a45))
+* **server:** push when someone joins a voice channel, behind a flag ([#498](https://github.com/115jon/yap/issues/498)) ([8804ffc](https://github.com/115jon/yap/commit/8804ffc6baa120cbe42337f1c32b6d8bd74a089b))
+* **web:** show a card when someone joins a voice channel ([#497](https://github.com/115jon/yap/issues/497)) ([776fc65](https://github.com/115jon/yap/commit/776fc659ca9410e12c33f9f8991c3c0e952d2dfa))
+
+
+### Bug Fixes
+
+* **native:** account panel pointer cursors, avatar opens profile, legible keys over nameplates ([#494](https://github.com/115jon/yap/issues/494)) ([f720668](https://github.com/115jon/yap/commit/f7206688487971deee5290f4f4b0c834768834e3))
+* **shop:** stop worker catalog fetches and show catalog freshness in admin ([#493](https://github.com/115jon/yap/issues/493)) ([5982877](https://github.com/115jon/yap/commit/5982877f73a13b5f7c1d822a8095bb1313095695))
+* **web:** keep the account row's keys and identity text legible over a nameplate ([#496](https://github.com/115jon/yap/issues/496)) ([21f6dcc](https://github.com/115jon/yap/commit/21f6dcc4a12e0d777af5b2fbcdc707103a1a51af))
+
 ## [4.10.2](https://github.com/115jon/yap/compare/v4.10.1...v4.10.2) (2026-12-19)
 
 
