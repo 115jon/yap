@@ -2536,7 +2536,16 @@ export class MeetingRoom extends DurableObject<Env> {
     return visiblePermissions[channelId] !== undefined;
   }
 
-  private async sendVoiceChannelStates(ws: WebSocket) {
+  /**
+   * Sends the sidebar's voice rosters (every visible channel with someone in
+   * it). `always`: the snapshot is the answer to a Ready or Resumed, so it is
+   * sent even when it is empty (a quiet server), and a client can tell "nobody
+   * is in voice" from "the roster has not arrived". Only the global gateway
+   * mirrors rosters; a channel room has none to send. A channel subscribe
+   * keeps the early return: it is no snapshot gate, and a snapshot there
+   * would only replace what Ready already gave.
+   */
+  private async sendVoiceChannelStates(ws: WebSocket, always = false) {
     const session = this.getSession(ws);
     if (!session?.user_id) return;
 
@@ -2550,7 +2559,12 @@ export class MeetingRoom extends DurableObject<Env> {
     }
 
     const filtered = filterVoiceChannelStatesPayload(data, visibleChannelIds);
-    if (Object.keys(filtered.voice_states).length === 0) return;
+    if (
+      Object.keys(filtered.voice_states).length === 0 &&
+      !(always && this.roomSlug === VOICE_ROSTER_GATEWAY)
+    ) {
+      return;
+    }
 
     this.sendTo(ws, {
       op: Op.Dispatch,
@@ -4234,7 +4248,7 @@ export class MeetingRoom extends DurableObject<Env> {
         },
       });
 
-      this.ctx.waitUntil(this.sendVoiceChannelStates(ws));
+      this.ctx.waitUntil(this.sendVoiceChannelStates(ws, true));
       if (attachment.voice_channel_id) {
         this.ctx.waitUntil(
           this.broadcastVoiceChannelState(attachment.voice_channel_id),
@@ -4636,7 +4650,7 @@ export class MeetingRoom extends DurableObject<Env> {
       // Send current voice channel states so the client can reconcile their
       // sidebar. During the disconnect window, the client may have missed
       // VOICE_CHANNEL_STATE_UPDATE events — this full sync corrects that.
-      await this.sendVoiceChannelStates(ws);
+      await this.sendVoiceChannelStates(ws, true);
     } catch (error) {
       meetingLog.error("Resume failed; continuity is invalid:", error);
       try {

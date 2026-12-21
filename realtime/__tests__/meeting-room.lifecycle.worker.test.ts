@@ -280,6 +280,21 @@ async function nextDispatchEvent(socket: WebSocket, eventName: string) {
   }
 }
 
+/**
+ * Identifies a global gateway socket and takes the roster snapshot the server
+ * sends after Ready (empty on a quiet server), so a test that reads the next
+ * frame for its own reply does not read the snapshot instead.
+ */
+async function identifyGlobalSocket(
+  socket: WebSocket,
+  profile: Parameters<typeof identifyMeetingSocket>[1] = {},
+) {
+  const snapshot = nextDispatchEvent(socket, "VOICE_CHANNEL_STATES");
+  const ready = await identifyMeetingSocket(socket, profile);
+  await snapshot;
+  return ready;
+}
+
 async function nextDispatchEventMatching(
   socket: WebSocket,
   eventName: string,
@@ -2456,7 +2471,7 @@ describe("MeetingRoom lifecycle", () => {
     "rejects opcode %s with a non-object payload",
     async (opcode, payload, message) => {
       const socket = await openGlobalSocket();
-      await identifyMeetingSocket(socket);
+      await identifyGlobalSocket(socket);
       const response = nextJsonMessage(socket);
 
       socket.send(JSON.stringify({ op: opcode, d: payload }));
@@ -2552,7 +2567,7 @@ describe("MeetingRoom lifecycle", () => {
   it("rejects subscriptions to unknown channels", async () => {
     const roomName = crypto.randomUUID();
     const socket = await openGlobalSocket(roomName);
-    await identifyMeetingSocket(socket);
+    await identifyGlobalSocket(socket);
     const response = nextJsonMessage(socket);
 
     socket.send(
@@ -2584,7 +2599,7 @@ describe("MeetingRoom lifecycle", () => {
       .run();
 
     const socket = await openGlobalSocket(crypto.randomUUID());
-    await identifyMeetingSocket(socket);
+    await identifyGlobalSocket(socket);
     const response = nextJsonMessage(socket);
     socket.send(JSON.stringify({ op: 27, d: { channel_id: channelId } }));
 
@@ -3068,9 +3083,9 @@ describe("MeetingRoom lifecycle", () => {
       .run();
 
     const first = await openGlobalSocket(roomName, "user-duplicate");
-    await identifyMeetingSocket(first);
+    await identifyGlobalSocket(first);
     const second = await openGlobalSocket(roomName, "user-duplicate");
-    await identifyMeetingSocket(second);
+    await identifyGlobalSocket(second);
 
     const firstSubscription = nextJsonMessage(first);
     first.send(JSON.stringify({ op: 27, d: { channel_id: channelId } }));
@@ -4121,7 +4136,7 @@ describe("MeetingRoom gateway protocol edge", () => {
 
   it("sends the same error bytes as before for edge failures", async () => {
     const socket = await openGlobalSocket();
-    await identifyMeetingSocket(socket);
+    await identifyGlobalSocket(socket);
     const cases: Array<[string, string]> = [
       ["not-json", '{"op":18,"d":{"code":4002,"message":"Invalid JSON"}}'],
       ['{"d":{}}', '{"op":18,"d":{"code":4001,"message":"Missing opcode"}}'],
@@ -4643,5 +4658,66 @@ describe("Resume of a session still live on a lost socket", () => {
     owner.send(JSON.stringify({ op: 3 }));
     expect(((await ack).d as { seq: number }).seq).toBeGreaterThan(0);
     owner.close();
+  });
+});
+
+describe("global gateway voice roster snapshot", () => {
+  // A client treats VOICE_CHANNEL_STATES after Ready or Resumed as the whole
+  // roster, so a quiet server must send one too (empty), not nothing.
+  it("sends an empty VOICE_CHANNEL_STATES on Ready when nobody is in voice", async () => {
+    const roomName = crypto.randomUUID();
+    const socket = await openGlobalSocket(roomName, "quiet-user");
+    const snapshot = nextDispatchEvent(socket, "VOICE_CHANNEL_STATES");
+    await identifyMeetingSocket(socket);
+    const message = await snapshot;
+    expect((message.d as { data: unknown }).data).toEqual({
+      voice_states: {},
+      voice_started_at: {},
+      spatial_audio_states: {},
+    });
+    socket.close();
+  });
+
+  it("sends an empty VOICE_CHANNEL_STATES on Resume when nobody is in voice", async () => {
+    const roomName = crypto.randomUUID();
+    const first = await openGlobalSocket(roomName, "quiet-resumer");
+    const ready = await identifyMeetingSocket(first);
+
+    const resumed = await openGlobalSocket(roomName, "quiet-resumer");
+    const snapshot = nextDispatchEvent(resumed, "VOICE_CHANNEL_STATES");
+    const resumedReply = nextMessageWithOpcode(resumed, 9);
+    resumed.send(
+      JSON.stringify({
+        op: 7,
+        d: { session_id: ready.participant_id, seq_ack: 0 },
+      }),
+    );
+    await resumedReply;
+    expect(((await snapshot).d as { data: unknown }).data).toEqual({
+      voice_states: {},
+      voice_started_at: {},
+      spatial_audio_states: {},
+    });
+    first.close();
+    resumed.close();
+  });
+
+  it("sends no snapshot from a channel room, which mirrors no rosters", async () => {
+    const roomName = crypto.randomUUID();
+    const socket = await openMeetingSocket(roomName, "room-user");
+    const frames: Array<{ op: number; d: unknown }> = [];
+    socket.addEventListener("message", (event) => {
+      frames.push(JSON.parse(event.data as string));
+    });
+    await identifyMeetingSocket(socket);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(
+      frames.filter(
+        (frame) =>
+          frame.op === 19 &&
+          (frame.d as { event?: string }).event === "VOICE_CHANNEL_STATES",
+      ),
+    ).toEqual([]);
+    socket.close();
   });
 });
