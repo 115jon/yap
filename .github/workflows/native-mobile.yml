@@ -233,6 +233,7 @@ jobs:
           out="$RUNNER_TEMP/push-tests"
           javac -Xlint:all -Werror -d "$out" \
             src/dev/yap/qtproto/push/YapPush.java \
+            src/dev/yap/qtproto/push/JoinSecret.java \
             test/dev/yap/qtproto/push/VoiceJoinPushTest.java
           java -cp "$out" dev.yap.qtproto.push.VoiceJoinPushTest
 
