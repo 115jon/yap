@@ -50,6 +50,7 @@ type UserProfileRow = {
   theme_sync_enabled: number;
   media_content_filter: string;
   share_activity?: boolean;
+  voice_join_notify?: boolean;
   dm_permission?: DmPermission;
   updated_at: string | null;
   created_at: string | null;
@@ -402,6 +403,7 @@ async function syncUserFromRalphAuth(
     theme_sync_enabled: 0,
     media_content_filter: DEFAULT_MEDIA_CONTENT_FILTER,
     share_activity: true,
+    voice_join_notify: true,
     dm_permission: DEFAULT_DM_PERMISSION,
     updated_at: now,
     created_at: now,

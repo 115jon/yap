@@ -323,6 +323,9 @@ pub struct UserProfileUpdate {
     /// "Share my activity", sent only to the user's own sessions.
     #[serde(default)]
     pub share_activity: Option<bool>,
+    /// "Voice channel joins", sent only to the user's own sessions.
+    #[serde(default)]
+    pub voice_join_notify: Option<bool>,
     /// "Who can DM you", sent only to the user's own sessions.
     #[serde(default)]
     pub dm_permission: Option<String>,
@@ -372,6 +375,9 @@ impl UserProfileUpdate {
         }
         if let Some(share) = self.share_activity {
             user.share_activity = Some(share);
+        }
+        if let Some(notify) = self.voice_join_notify {
+            user.voice_join_notify = Some(notify);
         }
         if let Some(permission) = &self.dm_permission {
             user.dm_permission = Some(permission.clone());

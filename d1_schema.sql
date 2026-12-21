@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS users (
     theme_sync_enabled INTEGER NOT NULL DEFAULT 0,
     media_content_filter TEXT NOT NULL DEFAULT 'high',
     share_activity INTEGER NOT NULL DEFAULT 1, -- 0 hides game activity from others
+    voice_join_notify INTEGER NOT NULL DEFAULT 1, -- 0: no card or push when someone joins a voice channel (migration 055)
     dm_permission TEXT NOT NULL DEFAULT 'everyone' -- who can start a DM: everyone | friends_and_servers | nobody (migration 049)
         CHECK (dm_permission IN ('everyone', 'friends_and_servers', 'nobody')),
     sound_settings TEXT,

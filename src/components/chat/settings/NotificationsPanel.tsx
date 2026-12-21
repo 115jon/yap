@@ -1,16 +1,23 @@
 import { SettingsSwitch } from "@/components/chat/SettingsSwitch";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
+import { describeApiError } from "@/lib/api-errors";
 import { playNotification } from "@/lib/sounds";
+import { setVoiceJoinNotify } from "@/lib/voice-join-setting-sync";
 import {
   useSoundSettingsStore,
   type SoundSettings,
 } from "@/stores/useSoundSettingsStore";
 import { useUser } from "@kova/react";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useShallow } from "zustand/shallow";
 import { CustomSoundsCard } from "./CustomSoundsCard";
-import { RangeControl, SettingsCard, SettingsRow } from "./primitives";
+import {
+  RangeControl,
+  RowError,
+  SettingsCard,
+  SettingsRow,
+} from "./primitives";
 
 type SoundToggleKey = keyof Pick<
   SoundSettings,
@@ -51,22 +58,38 @@ export default function NotificationsPanel() {
   const { settingsUserId, soundSettings } = useSoundSettingsForSettings();
   const updateSoundSettings = useSoundSettingsStore((s) => s.updateSettings);
   const soundsOn = soundSettings.soundsEnabled;
+  const [joinsError, setJoinsError] = useState<string | null>(null);
+
+  // The account keeps this one (the push reads it), so it saves, not just
+  // flips; a refusal puts the switch back.
+  const toggleVoiceChannelJoins = async () => {
+    if (!settingsUserId) return;
+    setJoinsError(null);
+    try {
+      await setVoiceJoinNotify(
+        settingsUserId,
+        !soundSettings.voiceChannelJoins,
+      );
+    } catch (error) {
+      setJoinsError(describeApiError(error, "save your voice join setting"));
+    }
+  };
 
   return (
     <>
       <SettingsCard id="alerts">
-        <SettingsRow id="voice-channel-joins" layout="inline">
+        <SettingsRow
+          id="voice-channel-joins"
+          layout="inline"
+          footer={joinsError ? <RowError>{joinsError}</RowError> : null}
+        >
           {(ids) => (
             <SettingsSwitch
               checked={soundSettings.voiceChannelJoins}
-              onChange={() =>
-                updateSoundSettings(
-                  { voiceChannelJoins: !soundSettings.voiceChannelJoins },
-                  settingsUserId ?? undefined,
-                )
-              }
+              onChange={() => void toggleVoiceChannelJoins()}
               labelledBy={ids.labelId}
               describedBy={ids.descId}
+              disabled={!settingsUserId}
             />
           )}
         </SettingsRow>

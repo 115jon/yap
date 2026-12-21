@@ -84,6 +84,7 @@ import {
   type VoiceJoinChannel,
   type VoiceJoinState,
 } from "@/lib/voice-join-notify";
+import { applyVoiceJoinNotifyUpdate } from "@/lib/voice-join-setting-sync";
 import { useSoundSettingsStore } from "./useSoundSettingsStore";
 import {
   dmNotAcceptingCall,
@@ -315,10 +316,11 @@ export function createChatGateway(
   let voiceSnapshotSeen = false;
   let voiceSnapshotTimer: ReturnType<typeof setTimeout> | null = null;
   /**
-   * The server sends VOICE_CHANNEL_STATES after Ready only when some visible
-   * voice channel has people in it (realtime/meeting-room.ts,
-   * sendVoiceChannelStates), so a quiet server never opens the gate by
-   * itself. After this window the snapshot is taken as empty.
+   * The server always sends VOICE_CHANNEL_STATES after Ready and Resume
+   * (empty when quiet; realtime/meeting-room.ts sendVoiceChannelStates).
+   * Older servers sent it only when some visible voice channel had people
+   * in it, so a quiet one never opened the gate by itself. After this window
+   * the snapshot is taken as empty.
    */
   const VOICE_SNAPSHOT_QUIET_MS = 5000;
   const clearVoiceSnapshotTimer = () => {
@@ -661,9 +663,14 @@ export function createChatGateway(
           /** Own sessions only (the profile route sends it to the user). */
           share_activity?: boolean;
           /** Own sessions only, like share_activity. */
+          voice_join_notify?: boolean;
+          /** Own sessions only, like share_activity. */
           dm_permission?: string;
           updated_at?: string;
         };
+        if (p.voice_join_notify !== undefined && p.user_id === get().user?.id) {
+          applyVoiceJoinNotifyUpdate(p.user_id, p.voice_join_notify);
+        }
         dispatch({
           type: "UPDATE_MEMBER_PROFILE",
           userId: p.user_id,

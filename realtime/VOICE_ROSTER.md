@@ -162,6 +162,9 @@ web tabs still send these. All are accepted with unchanged payload schemas:
   (`connected: false`) until a resume or the 120 s grace; a chat (global)
   socket's close no longer touches voice members. Expect one DO-to-DO hop of
   latency after the room event.
+  After Ready and Resumed the global gateway always sends `VOICE_CHANNEL_STATES`,
+  with empty `voice_states` when nobody is in voice, so it is the whole roster
+  (a channel subscribe still sends one only when some channel has people).
 - `started_at` (in `VOICE_CHANNEL_STATE_UPDATE`, and `voice_started_at` in
   Ready): set by the room, not by clients. It is when the channel's roster last
   went from empty to non-empty, that is the `joined_at` of the earliest member

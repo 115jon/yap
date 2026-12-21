@@ -68,11 +68,16 @@ vi.mock("@/components/chat/voice-join-toast", () => ({
   applyVoiceJoinAction: vi.fn(),
 }));
 vi.mock("@/components/ui/toast", () => ({ toast: { error: vi.fn() } }));
+vi.mock("@/lib/voice-join-setting-sync", () => ({
+  applyVoiceJoinNotifyUpdate: vi.fn(),
+  reconcileVoiceJoinNotify: vi.fn(),
+}));
 
 import { createChatGateway } from "./chat-gateway";
 import { SocketTicketError } from "@/lib/voice/socket-ticket-client";
 import { toast } from "@/components/ui/toast";
 import { applyVoiceJoinAction } from "@/components/chat/voice-join-toast";
+import { applyVoiceJoinNotifyUpdate } from "@/lib/voice-join-setting-sync";
 import { areReconnectSoundsSuppressed } from "@/lib/reconnect-sound-guard";
 import { useDmBlockStore } from "./useDmBlockStore";
 import {
@@ -1402,6 +1407,24 @@ describe("chat gateway voice join cards", () => {
       socket.message({ op: 19, d: { seq: (seq += 1), event, data } });
     return { gateway, dispatchEvent };
   }
+
+  it("applies the account's voice join setting from its own profile update only", async () => {
+    const { gateway, dispatchEvent } = await connect();
+    dispatchEvent("USER_PROFILE_UPDATE", {
+      user_id: "user-1",
+      voice_join_notify: false,
+    });
+    expect(applyVoiceJoinNotifyUpdate).toHaveBeenCalledWith("user-1", false);
+
+    vi.mocked(applyVoiceJoinNotifyUpdate).mockClear();
+    dispatchEvent("USER_PROFILE_UPDATE", {
+      user_id: "user-2",
+      voice_join_notify: false,
+    });
+    dispatchEvent("USER_PROFILE_UPDATE", { user_id: "user-1", bio: "hi" });
+    expect(applyVoiceJoinNotifyUpdate).not.toHaveBeenCalled();
+    gateway.disconnectGateway();
+  });
 
   it("shows a card for a join after the first snapshot, naming the other server", async () => {
     const { gateway, dispatchEvent } = await connect();

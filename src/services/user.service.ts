@@ -57,6 +57,8 @@ export interface UserProfile {
   media_content_filter: string;
   /** "Share my activity": others may see the game this user is playing. */
   share_activity: boolean;
+  /** "Voice channel joins": tell me when someone joins a voice channel (default on); only sent to the user. */
+  voice_join_notify: boolean;
   /** "Who can DM you" (migration 049); only ever sent to the user. */
   dm_permission: DmPermission;
   updated_at: string | null;
@@ -77,6 +79,7 @@ type UserProfileRow = Omit<
   UserProfile,
   | "display_name_style"
   | "share_activity"
+  | "voice_join_notify"
   | "dm_permission"
   | "entitlement"
   | "badges"
@@ -84,6 +87,7 @@ type UserProfileRow = Omit<
 > & {
   display_name_style: string | null;
   share_activity: number | null;
+  voice_join_notify: number | null;
   dm_permission: string | null;
 };
 
@@ -149,7 +153,7 @@ export function meStatements(
   ];
 }
 
-const SELECT_ME = `SELECT id, username, display_name, avatar_url, avatar_display, banner_url, banner_content_type, nameplate_url, nameplate_content_type, profile_accent_color, profile_background_color, profile_banner_color, display_name_style, theme_preference, theme_sync_enabled, media_content_filter, share_activity, dm_permission, updated_at, created_at, bio, pronouns, status, custom_status, sound_settings FROM users WHERE id = ?`;
+const SELECT_ME = `SELECT id, username, display_name, avatar_url, avatar_display, banner_url, banner_content_type, nameplate_url, nameplate_content_type, profile_accent_color, profile_background_color, profile_banner_color, display_name_style, theme_preference, theme_sync_enabled, media_content_filter, share_activity, voice_join_notify, dm_permission, updated_at, created_at, bio, pronouns, status, custom_status, sound_settings FROM users WHERE id = ?`;
 
 /** What `meStatements` found; not found when there is no such user. */
 export function parseMe(results: ReadonlyArray<D1Result<unknown>>): {
@@ -174,7 +178,7 @@ async function getMeWithSoundSettingsApart(
     withPronounsColumn(db, () =>
       db
         .prepare(
-          `SELECT id, username, display_name, avatar_url, avatar_display, banner_url, banner_content_type, nameplate_url, nameplate_content_type, profile_accent_color, profile_background_color, profile_banner_color, display_name_style, theme_preference, theme_sync_enabled, media_content_filter, share_activity, dm_permission, updated_at, created_at, bio, pronouns, status, custom_status, sound_settings FROM users WHERE id = ?`,
+          `SELECT id, username, display_name, avatar_url, avatar_display, banner_url, banner_content_type, nameplate_url, nameplate_content_type, profile_accent_color, profile_background_color, profile_banner_color, display_name_style, theme_preference, theme_sync_enabled, media_content_filter, share_activity, voice_join_notify, dm_permission, updated_at, created_at, bio, pronouns, status, custom_status, sound_settings FROM users WHERE id = ?`,
         )
         .bind(userId)
         .first<UserProfileRow & { sound_settings?: string | null }>(),
@@ -207,6 +211,7 @@ function meFrom(
       avatar_display: normalizeAvatarDisplay(user.avatar_display),
       display_name_style: normalizeDisplayNameStyle(user.display_name_style),
       share_activity: user.share_activity !== 0,
+      voice_join_notify: user.voice_join_notify !== 0,
       dm_permission: dmPermissionOf(user.dm_permission),
       entitlement: extras.entitlement,
       badges: extras.badges,
