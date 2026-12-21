@@ -253,23 +253,22 @@ describe("bits no override may gain", () => {
 
 describe("whose override a channel manager may change", () => {
   it.each(["Chiefs", "Senior", "Mods"])(
-    "cannot change the %s role, at or above their own",
+    "can change the %s role, at or above their own, with a permission they hold",
     async (name) => {
-      expect(await put("mod", role[name], "role", 0, SEND_MESSAGES)).toBe(403);
-      seed(role[name], "role", 0, SEND_MESSAGES);
-      expect(await call("DELETE", "mod", role[name])).toBe(403);
-      expect(stored(role[name])).not.toBeNull();
+      expect(await put("mod", role[name], "role", SEND_MESSAGES)).toBe(200);
+      expect(await call("DELETE", "mod", role[name])).toBe(200);
+      expect(stored(role[name])).toBeNull();
     },
   );
 
-  it("cannot change a role tied with their own top role", async () => {
+  it("can change a role tied with their own top role", async () => {
     sqlite
       .prepare(
         "UPDATE roles SET position = (SELECT position FROM roles WHERE id = ?) WHERE id = ?",
       )
       .run(role.Mods, role.Team);
 
-    expect(await put("mod", role.Team, "role", 0, SEND_MESSAGES)).toBe(403);
+    expect(await put("mod", role.Team, "role", 0, SEND_MESSAGES)).toBe(200);
   });
 
   it("can change a lower role and @everyone", async () => {
@@ -279,21 +278,51 @@ describe("whose override a channel manager may change", () => {
     );
   });
 
-  it("cannot change @everyone when that is their own top role", async () => {
+  it("can change @everyone when that is their own top role", async () => {
     seed("plain", "user", MANAGE_CHANNELS, 0);
 
     expect(
       await put("plain", role["@everyone"], "role", 0, SEND_MESSAGES),
-    ).toBe(403);
+    ).toBe(200);
   });
 
   it.each(["mod", "peer", "senior"])(
-    "cannot change %s, not below them",
+    "can change %s, not below them, with a permission they hold",
     async (target) => {
-      expect(await put("mod", target, "user", 0, SEND_MESSAGES)).toBe(403);
-      seed(target, "user", SEND_MESSAGES, 0);
+      expect(await put("mod", target, "user", SEND_MESSAGES)).toBe(200);
+      expect(await call("DELETE", "mod", target)).toBe(200);
+      expect(stored(target)).toBeNull();
+    },
+  );
+
+  it.each([
+    ["role", "Senior"],
+    ["user", "senior"],
+  ] as const)(
+    "cannot change a higher %s with a permission they lack",
+    async (type, name) => {
+      const target = type === "role" ? role[name] : name;
+
+      expect(await put("mod", target, type, 0, MANAGE_MESSAGES)).toBe(403);
+      seed(target, type, 0, MANAGE_MESSAGES);
       expect(await call("DELETE", "mod", target)).toBe(403);
-      expect(stored(target)).not.toBeNull();
+      expect(stored(target)).toEqual({ allow: 0, deny: MANAGE_MESSAGES });
+    },
+  );
+
+  it.each(["role", "user"] as const)(
+    "can hide the channel from @everyone once their own %s is allowed View, and undo it",
+    async (type) => {
+      const own = type === "role" ? role.Mods : "mod";
+      const everyone = role["@everyone"];
+
+      expect(await put("mod", own, type, VIEW_CHANNELS)).toBe(200);
+      expect(await put("mod", everyone, "role", 0, VIEW_CHANNELS)).toBe(200);
+      expect(await resolveChannelAccess(db, "mod", channelId)).not.toBeNull();
+      expect(await resolveChannelAccess(db, "plain", channelId)).toBeNull();
+
+      expect(await put("mod", everyone, "role")).toBe(200);
+      expect(await resolveChannelAccess(db, "plain", channelId)).not.toBeNull();
     },
   );
 
@@ -320,7 +349,7 @@ describe("whose override a channel manager may change", () => {
     expect(await put("owner", role.Chiefs, "role", 0, SEND_MESSAGES)).toBe(200);
   });
 
-  it("lets an administrator past rank and held permissions", async () => {
+  it("lets an administrator past held permissions", async () => {
     sqlite
       .prepare("UPDATE roles SET permissions = ? WHERE id = ?")
       .run(ADMINISTRATOR, role.Team);
@@ -334,6 +363,67 @@ describe("whose override a channel manager may change", () => {
     seed("mod", "user", ADMINISTRATOR, 0);
 
     expect(await put("mod", role.Senior, "role", MANAGE_MESSAGES)).toBe(403);
+    expect(stored(role.Senior)).toBeNull();
+  });
+});
+
+describe.each(["role", "user"] as const)(
+  "a permission their own %s override denies them",
+  (type) => {
+    const own = () => (type === "role" ? role.Mods : "mod");
+
+    beforeEach(() => seed(own(), type, 0, SEND_MESSAGES));
+
+    it.each([
+      ["their own override", () => put("mod", "mod", "user", SEND_MESSAGES)],
+      ["their own role", () => put("mod", role.Mods, "role", SEND_MESSAGES)],
+      ["@everyone", () => put("mod", role["@everyone"], "role", SEND_MESSAGES)],
+      ["clearing the denial", () => put("mod", own(), type)],
+      ["removing the denial", () => call("DELETE", "mod", own())],
+    ])("is not given back through %s", async (_way, attempt) => {
+      expect(await attempt()).toBe(403);
+      expect(stored(own())).toEqual({ allow: 0, deny: SEND_MESSAGES });
+      const held = await getUserChannelPermissionsForDb(
+        db,
+        serverId,
+        channelId,
+        "mod",
+      );
+      expect(held! & SEND_MESSAGES).toBe(0);
+    });
+  },
+);
+
+describe("getting round the held permissions", () => {
+  it("cannot be done by naming another target type", async () => {
+    seed("plain", "user", 0, MANAGE_MESSAGES);
+    seed(role.Team, "role", 0, MANAGE_MESSAGES);
+    seed("owner", "user", SEND_MESSAGES, 0);
+
+    expect(await put("mod", "plain", "role")).toBe(404);
+    expect(await put("mod", role.Team, "user")).toBe(404);
+    expect(await put("mod", "owner", "role")).toBe(404);
+    expect(stored("plain")).toEqual({ allow: 0, deny: MANAGE_MESSAGES });
+    expect(stored(role.Team)).toEqual({ allow: 0, deny: MANAGE_MESSAGES });
+    expect(stored("owner")).toEqual({ allow: SEND_MESSAGES, deny: 0 });
+  });
+
+  it("checks against the stored row whatever type it was saved as", async () => {
+    seed(role.Team, "user", 0, MANAGE_MESSAGES);
+
+    expect(await put("mod", role.Team, "role")).toBe(403);
+    expect(stored(role.Team)).toEqual({ allow: 0, deny: MANAGE_MESSAGES });
+  });
+
+  it("cannot be done by removing an override and saving it again", async () => {
+    seed(role.Team, "role", 0, MANAGE_MESSAGES);
+    seed(role.Senior, "role", 0, SEND_MESSAGES);
+
+    expect(await call("DELETE", "mod", role.Team)).toBe(403);
+    expect(await put("mod", role.Team, "role")).toBe(403);
+    expect(await call("DELETE", "mod", role.Senior)).toBe(200);
+    expect(await put("mod", role.Senior, "role", MANAGE_MESSAGES)).toBe(403);
+    expect(stored(role.Team)).toEqual({ allow: 0, deny: MANAGE_MESSAGES });
     expect(stored(role.Senior)).toBeNull();
   });
 });

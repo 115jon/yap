@@ -562,13 +562,10 @@ async function assertOverrideAuthority(
     targetType === "user"
       ? await getActorRoleContext(db, serverId, targetId)
       : null;
-  // Undefined: a deleted role or a departed member. Removal stays possible.
-  const targetPosition =
-    targetType === "role"
-      ? (role?.position as number | undefined)
-      : member?.topPosition;
 
-  if (next && targetPosition === undefined) {
+  // Only saving needs a live target: what a deleted role or a departed member
+  // left behind can still be removed.
+  if (next && !role && !member) {
     throw ServiceError.notFound(
       targetType === "role"
         ? "Role not found"
@@ -587,15 +584,7 @@ async function assertOverrideAuthority(
   // Server-wide: channel overrides don't count.
   if (hasPermission(actor.totalPermissions, PERMISSIONS.ADMINISTRATOR)) return;
 
-  // Their own top role and themself are not below them either.
-  if (targetPosition !== undefined && targetPosition >= actor.topPosition) {
-    throw ServiceError.forbidden(
-      targetType === "role"
-        ? "Cannot manage a role with equal or higher position"
-        : "Cannot manage a member with equal or higher top role",
-    );
-  }
-
+  // Role order doesn't limit overrides, only what the actor holds does.
   // Others may only switch bits they hold here; the rest stay as saved.
   // Bits outside CHANNEL_PERMISSIONS grant nothing, so clearing them is free.
   const held =
