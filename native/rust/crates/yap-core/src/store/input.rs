@@ -98,6 +98,12 @@ pub enum Command {
     /// A toast's Mark as read (`notification-mark-read`): the channel and
     /// its unread notifications are read, open or not.
     ToastMarkRead(String),
+    /// What a Windows toast's click or button asked for: `command` runs only
+    /// while `account`, the one the toast was shown for, is signed in.
+    FromToast {
+        account: String,
+        command: Box<Command>,
+    },
     /// The server rail menu's Mark as read (ServerList.tsx, ChatPageClient
     /// `onMarkServerRead`): every channel of the server with messages after
     /// its read mark is read, and the server's unread notifications too.

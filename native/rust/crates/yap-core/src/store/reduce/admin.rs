@@ -405,7 +405,7 @@ impl State {
             self.admin.channel_id = None;
         }
         if self.server(server_id).is_none() {
-            return;
+            return self.leave_voice_in(fx, server_id);
         }
         // Their mutual servers lose this one.
         self.stale_profiles(fx, true);
@@ -419,6 +419,8 @@ impl State {
         self.channels.remove(server_id);
         self.members.remove(server_id);
         self.select_servers(fx, rest);
+        // Last, so the standby is not re-made in the server just dropped.
+        self.leave_voice_in(fx, server_id);
     }
 
     // Commands

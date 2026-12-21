@@ -489,6 +489,74 @@ pub fn newest_full<T: FeedEntry>(assets: &[T]) -> Option<(&T, Version)> {
         .max_by(|a, b| a.1.cmp(&b.1))
 }
 
+// Packages on disk
+
+/// A full package downloaded into the install's packages folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Package {
+    pub path: PathBuf,
+    pub version: Version,
+}
+
+/// Whether `channel` installs `version`: the beta packages are the
+/// pre-release versions (the release workflow enforces it).
+pub fn channel_allows(channel: Channel, version: &Version) -> bool {
+    channel == Channel::Beta || version.pre.is_empty()
+}
+
+/// Deletes the newer packages `channel` does not install, which Velopack
+/// would still apply. The installed version's own package stays (deltas and
+/// repair need it). Returns what was tried.
+pub fn delete_disallowed<'a>(
+    channel: Channel,
+    installed: &Version,
+    packages: &'a [Package],
+) -> Vec<(&'a Package, std::io::Result<()>)> {
+    packages
+        .iter()
+        .filter(|p| p.version > *installed && !channel_allows(channel, &p.version))
+        .map(|p| (p, std::fs::remove_file(&p.path)))
+        .collect()
+}
+
+/// The newest package newer than `installed` that `channel` installs.
+pub fn newest_installable<'a>(
+    channel: Channel,
+    installed: &Version,
+    packages: &'a [Package],
+) -> Option<&'a Package> {
+    packages
+        .iter()
+        .filter(|p| p.version > *installed && channel_allows(channel, &p.version))
+        .max_by(|a, b| a.version.cmp(&b.version))
+}
+
+/// Who installs a downloaded update as the app starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Startup<'a> {
+    /// Velopack's auto-apply: what it would pick is allowed.
+    Velopack,
+    /// It would pick a disallowed package: apply this older one instead.
+    Apply(&'a Package),
+    Nothing,
+}
+
+/// [`Startup`] for the packages still on disk (a delete can fail, say on a
+/// locked file). Velopack takes the newest whatever its channel.
+pub fn startup<'a>(channel: Channel, installed: &Version, packages: &'a [Package]) -> Startup<'a> {
+    let newest = packages
+        .iter()
+        .filter(|p| p.version > *installed)
+        .max_by(|a, b| a.version.cmp(&b.version));
+    match newest {
+        Some(p) if !channel_allows(channel, &p.version) => {
+            newest_installable(channel, installed, packages)
+                .map_or(Startup::Nothing, Startup::Apply)
+        }
+        _ => Startup::Velopack,
+    }
+}
+
 // Which copies update
 
 /// Why this copy does not update itself.

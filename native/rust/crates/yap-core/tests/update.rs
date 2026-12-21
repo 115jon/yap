@@ -6,13 +6,14 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use yap_core::update::{
-    apply_at_start, eligibility, feed, friendly_error, github_asset_url, github_feed_url,
-    github_releases_url, github_wants_next_page, is_newer, load_prefs, merge_feeds,
-    native_releases, newest_full, parse_feed, parse_feed_file, parse_github_releases,
-    parse_version, pin_allows, plain_notes, release_tag_version, restart_args, save_prefs,
-    short_error, Channel, Feed, FeedAsset, FeedOrigin, Launch, Off, Phase, Prefs, Timing, Updater,
-    CHECK_EVERY, DEFAULT_FEED_URL, FIRST_CHECK, GITHUB_MAX_PAGES, GITHUB_PAGE_SIZE,
-    NATIVE_MIN_MAJOR, PREFS_FILE, RELEASE_TAG_PREFIX, RETRY_FIRST, RETRY_MAX,
+    apply_at_start, delete_disallowed, eligibility, feed, friendly_error, github_asset_url,
+    github_feed_url, github_releases_url, github_wants_next_page, is_newer, load_prefs,
+    merge_feeds, native_releases, newest_full, newest_installable, parse_feed, parse_feed_file,
+    parse_github_releases, parse_version, pin_allows, plain_notes, release_tag_version,
+    restart_args, save_prefs, short_error, startup, Channel, Feed, FeedAsset, FeedOrigin, Launch,
+    Off, Package, Phase, Prefs, Startup, Timing, Updater, CHECK_EVERY, DEFAULT_FEED_URL,
+    FIRST_CHECK, GITHUB_MAX_PAGES, GITHUB_PAGE_SIZE, NATIVE_MIN_MAJOR, PREFS_FILE,
+    RELEASE_TAG_PREFIX, RETRY_FIRST, RETRY_MAX,
 };
 
 const ROOT: &str = r"C:\Users\u\AppData\Local\Yap.App";
@@ -919,4 +920,122 @@ fn notes_should_read_as_plain_text() {
     let want = "What's new in 0.2.23\n\n• Yap updates itself.\n• Restart now in Settings.\n  • nested\nPlain line.";
     assert_eq!(plain_notes(md), want);
     assert_eq!(plain_notes("  \n "), "");
+}
+
+/// Downloaded packages in a temp folder, one file each.
+fn packages(dir: &std::path::Path, versions: &[&str]) -> Vec<Package> {
+    versions
+        .iter()
+        .map(|v| {
+            let path = dir.join(format!("Yap.App-{v}-full.nupkg"));
+            std::fs::write(&path, b"package").unwrap();
+            Package {
+                path,
+                version: parse_version(v).unwrap(),
+            }
+        })
+        .collect()
+}
+
+fn on_disk(packages: &[Package]) -> Vec<String> {
+    packages
+        .iter()
+        .filter(|p| p.path.exists())
+        .map(|p| p.version.to_string())
+        .collect()
+}
+
+#[test]
+fn leaving_beta_should_delete_only_newer_prereleases() {
+    let dir = tempfile::tempdir().unwrap();
+    // Installed from beta: its own package stays (deltas and repair).
+    let installed = parse_version("4.13.0-beta.1").unwrap();
+    let found = packages(
+        dir.path(),
+        &[
+            "4.12.0",
+            "4.13.0-beta.1",
+            "4.13.0-beta.2",
+            "4.13.0",
+            "4.14.0-beta.1",
+        ],
+    );
+    let tried = delete_disallowed(Channel::Stable, &installed, &found);
+    assert!(tried.iter().all(|(_, result)| result.is_ok()));
+    assert_eq!(on_disk(&found), ["4.12.0", "4.13.0-beta.1", "4.13.0"]);
+}
+
+#[test]
+fn staying_on_beta_should_delete_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let installed = parse_version("4.12.0").unwrap();
+    let found = packages(dir.path(), &["4.13.0-beta.1"]);
+    assert!(delete_disallowed(Channel::Beta, &installed, &found).is_empty());
+    assert_eq!(on_disk(&found), ["4.13.0-beta.1"]);
+    assert_eq!(
+        startup(Channel::Beta, &installed, &found),
+        Startup::Velopack
+    );
+    assert_eq!(
+        newest_installable(Channel::Beta, &installed, &found),
+        Some(&found[0])
+    );
+}
+
+/// A package another process holds open without letting it be deleted.
+#[cfg(windows)]
+#[test]
+fn a_locked_beta_package_should_not_install_at_start() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const SHARE_READ: u32 = 1;
+
+    let dir = tempfile::tempdir().unwrap();
+    let installed = parse_version("4.12.0").unwrap();
+    let found = packages(dir.path(), &["4.13.0-beta.1"]);
+    let _held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(SHARE_READ)
+        .open(&found[0].path)
+        .unwrap();
+    let tried = delete_disallowed(Channel::Stable, &installed, &found);
+    assert!(matches!(tried[..], [(_, Err(_))]), "{tried:?}");
+    assert_eq!(on_disk(&found), ["4.13.0-beta.1"]);
+    assert_eq!(
+        startup(Channel::Stable, &installed, &found),
+        Startup::Nothing
+    );
+    assert_eq!(
+        newest_installable(Channel::Stable, &installed, &found),
+        None
+    );
+}
+
+#[test]
+fn a_stable_package_beside_a_kept_beta_should_still_install() {
+    let dir = tempfile::tempdir().unwrap();
+    let installed = parse_version("4.12.0").unwrap();
+    // As after a delete that failed.
+    let found = packages(dir.path(), &["4.12.1", "4.13.0-beta.1"]);
+    assert_eq!(
+        startup(Channel::Stable, &installed, &found),
+        Startup::Apply(&found[0])
+    );
+    assert_eq!(
+        newest_installable(Channel::Stable, &installed, &found),
+        Some(&found[0])
+    );
+}
+
+#[test]
+fn stable_packages_should_be_left_to_velopack() {
+    let dir = tempfile::tempdir().unwrap();
+    let installed = parse_version("4.12.0").unwrap();
+    for versions in [&["4.12.0", "4.12.1"][..], &["4.12.0"][..], &[][..]] {
+        let found = packages(dir.path(), versions);
+        assert_eq!(
+            startup(Channel::Stable, &installed, &found),
+            Startup::Velopack
+        );
+        assert!(delete_disallowed(Channel::Stable, &installed, &found).is_empty());
+    }
 }
