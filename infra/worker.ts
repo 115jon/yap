@@ -135,9 +135,12 @@ const kovaJwtVerifyFlag = Config.String("KOVA_JWT_VERIFY").pipe(
   Config.withDefault("1"),
 );
 
-/** Voice-join pushes to phones: only "1" or "true" sends them. Off by default. */
+/**
+ * Voice-join pushes to phones: only "1" or "true" sends them. On in prod;
+ * other stages always get "0".
+ */
 const voiceJoinPushFlag = Config.String("VOICE_JOIN_PUSH_ENABLED").pipe(
-  Config.withDefault("0"),
+  Config.withDefault("1"),
 );
 
 /** Stages that bind the shared Postgres Hyperdrive config. */
@@ -175,7 +178,7 @@ export const YapWorker = (data: Data) =>
         CARRIED_ASSETS: data.carriedAssets,
         BACKGROUND_TASKS: data.backgroundTasks,
         POSTGRES_ENABLED: postgresEnabled,
-        VOICE_JOIN_PUSH_ENABLED: voiceJoinPush,
+        VOICE_JOIN_PUSH_ENABLED: stage === PROD_STAGE ? voiceJoinPush : "0",
         ...(stage === PROD_STAGE ? { KOVA_JWT_VERIFY: kovaJwtVerify } : {}),
         // Keys of the session "live" cache entries, on prod's own zone. Other
         // stages leave it unset, which keeps revocations on KV markers alone.
