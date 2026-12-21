@@ -424,6 +424,19 @@ describe.each(EVENTS)("voice members when losing a server: %s", (event) => {
     expect(shownVoice()).toEqual({ members: KEPT, startedAt: KEPT });
   });
 
+  // SET_ACTIVE_SERVER (a server just created) keeps the last server's list
+  // until the new one's loads.
+  it("keeps the previous server's when the new one's list is not in yet", () => {
+    occupied("server-b");
+    useChatStore
+      .getState()
+      .dispatch({ type: "SET_ACTIVE_SERVER", serverId: "server-a" });
+
+    lose("server-a");
+
+    expect(shownVoice()).toEqual({ members: KEPT, startedAt: KEPT });
+  });
+
   it("finds the channels of the server on screen with no cached list", () => {
     occupied("server-a");
     useChatStore.setState({ channelsByServerId: {} });
