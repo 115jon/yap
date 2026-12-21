@@ -485,10 +485,11 @@ describe("kickMember", () => {
       "target_user",
     ]);
     // Target has lower role
-    db.mockQuery("MAX(r.position) as max_position", { max_position: 1 }, [
-      SERVER_ID,
-      "target_user",
-    ]);
+    db.mockQuery(
+      /SELECT r\.permissions, r\.position/,
+      { results: [{ permissions: 0, position: 1 }] },
+      [SERVER_ID, "target_user"],
+    );
 
     const result = await kickMember(
       db as any,
@@ -563,10 +564,11 @@ describe("kickMember", () => {
       SERVER_ID,
       "target_user",
     ]);
-    db.mockQuery("MAX(r.position) as max_position", { max_position: 1 }, [
-      SERVER_ID,
-      "target_user",
-    ]);
+    db.mockQuery(
+      /SELECT r\.permissions, r\.position/,
+      { results: [{ permissions: 0, position: 1 }] },
+      [SERVER_ID, "target_user"],
+    );
 
     await expect(
       kickMember(db as any, SERVER_ID, USER_ID, "target_user"),
@@ -588,10 +590,11 @@ describe("kickMember", () => {
       SERVER_ID,
       "target_user",
     ]);
-    db.mockQuery("MAX(r.position) as max_position", { max_position: 0 }, [
-      SERVER_ID,
-      "target_user",
-    ]);
+    db.mockQuery(
+      /SELECT r\.permissions, r\.position/,
+      { results: [{ permissions: 0, position: 0 }] },
+      [SERVER_ID, "target_user"],
+    );
 
     await expect(
       kickMember(db as any, SERVER_ID, USER_ID, "target_user"),

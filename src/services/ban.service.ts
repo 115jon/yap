@@ -6,47 +6,14 @@
  */
 
 import { AuditLogAction } from "@/lib/audit-logger";
-import {
-  calculatePermissions,
-  hasPermission,
-  PERMISSIONS,
-} from "@/lib/permissions";
+import { hasPermission, PERMISSIONS } from "@/lib/permissions";
 import { ServiceError } from "@/lib/service-error";
 import type { D1Database } from "@cloudflare/workers-types";
+import {
+  assertCanRemoveMember,
+  getActorPermsAndPosition,
+} from "./member-authority";
 import type { AuditLogDescriptor, BroadcastDescriptor } from "./server.service";
-
-// ─── Shared helper ───────────────────────────────────────────────────────────
-
-async function getActorPermsAndPosition(
-  db: D1Database,
-  serverId: string,
-  userId: string,
-): Promise<{ total_perms: number | null; max_position: number | null }> {
-  const { results } = await db
-    .prepare(
-      `SELECT r.permissions, r.position
-       FROM server_members sm
-       JOIN member_roles mr ON mr.server_id = sm.server_id AND mr.user_id = sm.user_id
-       JOIN roles r ON r.id = mr.role_id
-       WHERE sm.server_id = ? AND sm.user_id = ?`,
-    )
-    .bind(serverId, userId)
-    .all();
-
-  if (!results || results.length === 0) {
-    return { total_perms: null, max_position: null };
-  }
-
-  return {
-    total_perms: calculatePermissions(
-      results.map((row) => row.permissions as number),
-    ),
-    max_position: results.reduce(
-      (max, row) => Math.max(max, (row.position as number) ?? 0),
-      0,
-    ),
-  };
-}
 
 function hasBanPermission(totalPerms: number | null): boolean {
   if (!totalPerms) return false;
@@ -114,45 +81,7 @@ export async function banUser(
 }> {
   const targetUserId = input.user_id;
 
-  const actorPerms = await getActorPermsAndPosition(db, serverId, actorId);
-
-  if (!hasBanPermission(actorPerms.total_perms)) {
-    throw ServiceError.forbidden(
-      "Insufficient permissions (BAN_MEMBERS required)",
-    );
-  }
-
-  if (targetUserId === actorId) {
-    throw ServiceError.badRequest("You cannot ban yourself");
-  }
-
-  // Check server ownership — can't ban the owner
-  const server = (await db
-    .prepare(`SELECT owner_id FROM servers WHERE id = ?`)
-    .bind(serverId)
-    .first()) as { owner_id: string } | null;
-
-  if (server?.owner_id === targetUserId) {
-    throw ServiceError.badRequest("Cannot ban the server owner");
-  }
-
-  // Role hierarchy check
-  const targetPerms = await getActorPermsAndPosition(
-    db,
-    serverId,
-    targetUserId,
-  );
-  const actorTopRole = actorPerms.max_position ?? 0;
-  const targetTopRole = targetPerms.max_position ?? 0;
-
-  if (
-    targetTopRole >= actorTopRole &&
-    !hasPermission(actorPerms.total_perms!, PERMISSIONS.ADMINISTRATOR)
-  ) {
-    throw ServiceError.forbidden(
-      "Cannot ban a member with equal or higher role",
-    );
-  }
+  await assertCanRemoveMember(db, "ban", serverId, actorId, targetUserId);
 
   const now = new Date().toISOString();
 

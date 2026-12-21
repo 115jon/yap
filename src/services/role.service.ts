@@ -195,6 +195,10 @@ async function assertManageRolesAuthority(
     if (!targetContext) {
       throw ServiceError.notFound("User is not a member of this server");
     }
+    // By id: their top role may be below the actor's.
+    if (targetContext.isOwner) {
+      throw ServiceError.forbidden("Cannot manage the server owner's roles");
+    }
     if (targetContext.topPosition >= actorContext.topPosition) {
       throw ServiceError.forbidden(
         "Cannot manage a member with equal or higher top role",

@@ -10,15 +10,11 @@
 
 import { AuditLogAction } from "@/lib/audit-logger";
 import { CacheKey } from "@/lib/cache";
-import {
-  calculatePermissions,
-  DEFAULT_EVERYONE_PERMISSIONS,
-  hasPermission,
-  PERMISSIONS,
-} from "@/lib/permissions";
+import { DEFAULT_EVERYONE_PERMISSIONS, PERMISSIONS } from "@/lib/permissions";
 import { applyProfileThemeDefaults } from "@/lib/profile-customization";
 import { ServiceError } from "@/lib/service-error";
 import type { D1Database } from "@cloudflare/workers-types";
+import { assertCanRemoveMember } from "./member-authority";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -532,38 +528,7 @@ export async function kickMember(
   broadcasts: BroadcastDescriptor[];
   auditLog: AuditLogDescriptor;
 }> {
-  // Get actor's permissions + role hierarchy
-  const { results: actorRoleRows } = await db
-    .prepare(
-      `SELECT r.permissions, r.position
-       FROM server_members sm
-       JOIN member_roles mr ON mr.server_id = sm.server_id AND mr.user_id = sm.user_id
-       JOIN roles r ON r.id = mr.role_id
-       WHERE sm.server_id = ? AND sm.user_id = ?`,
-    )
-    .bind(serverId, actorId)
-    .all();
-
-  const actorPermsResult =
-    actorRoleRows && actorRoleRows.length > 0
-      ? {
-          total_perms: calculatePermissions(
-            actorRoleRows.map((row) => row.permissions as number),
-          ),
-          max_position: actorRoleRows.reduce(
-            (max, row) => Math.max(max, (row.position as number) ?? 0),
-            0,
-          ),
-        }
-      : null;
-
-  if (
-    !actorPermsResult ||
-    !actorPermsResult.total_perms ||
-    !hasPermission(actorPermsResult.total_perms, PERMISSIONS.KICK_MEMBERS)
-  ) {
-    throw ServiceError.forbidden("Insufficient permissions");
-  }
+  await assertCanRemoveMember(db, "kick", serverId, actorId, targetUserId);
 
   // Verify target is a member
   const target = await db
@@ -573,29 +538,6 @@ export async function kickMember(
 
   if (!target) {
     throw ServiceError.notFound("Member not found");
-  }
-
-  // Retrieve target's highest role position
-  const targetPermsResult = (await db
-    .prepare(
-      `SELECT MAX(r.position) as max_position
-       FROM member_roles mr
-       JOIN roles r ON r.id = mr.role_id
-       WHERE mr.server_id = ? AND mr.user_id = ?`,
-    )
-    .bind(serverId, targetUserId)
-    .first()) as { max_position: number | null } | null;
-
-  const actorTopRole = actorPermsResult.max_position ?? 0;
-  const targetTopRole = targetPermsResult?.max_position ?? 0;
-
-  if (
-    targetTopRole >= actorTopRole &&
-    !hasPermission(actorPermsResult.total_perms, PERMISSIONS.ADMINISTRATOR)
-  ) {
-    throw ServiceError.forbidden(
-      "Cannot kick a member with equal or higher role",
-    );
   }
 
   await db

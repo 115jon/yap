@@ -196,7 +196,7 @@ describe("a moderator role the owner creates", () => {
   it("cannot kick or ban the owner or another moderator", async () => {
     await expect(
       kickMember(db, serverId, "mod", "owner"),
-    ).rejects.toHaveProperty("status", 403);
+    ).rejects.toHaveProperty("status", 400);
     await expect(
       banUser(db, serverId, "mod", { user_id: "owner" }),
     ).rejects.toHaveProperty("status", 400);
@@ -206,6 +206,149 @@ describe("a moderator role the owner creates", () => {
     await expect(
       banUser(db, serverId, "mod", { user_id: "peer" }),
     ).rejects.toHaveProperty("status", 403);
+  });
+});
+
+describe.each(["kick", "ban"] as const)("%s by rank", (action) => {
+  function remove(actorId: string, targetId: string) {
+    return action === "kick"
+      ? kickMember(db, serverId, actorId, targetId)
+      : banUser(db, serverId, actorId, { user_id: targetId });
+  }
+
+  function isMember(userId: string) {
+    return (
+      sqlite
+        .prepare(
+          "SELECT 1 FROM server_members WHERE server_id = ? AND user_id = ?",
+        )
+        .get(serverId, userId) !== undefined
+    );
+  }
+
+  beforeEach(async () => {
+    await appoint("Mod", MODERATE, "mod", "mod2");
+    await appoint("Admin", PERMISSIONS.ADMINISTRATOR, "admin", "admin2");
+    await appoint("Top admin", PERMISSIONS.ADMINISTRATOR, "topAdmin");
+    join("plain", "plain2");
+    // Both administrator roles sit above the Owner role.
+    for (const [name, position] of [
+      ["Mod", 1],
+      ["Owner", 2],
+      ["Admin", 3],
+      ["Top admin", 4],
+    ] as const) {
+      sqlite
+        .prepare("UPDATE roles SET position = ? WHERE name = ?")
+        .run(position, name);
+    }
+  });
+
+  it.each([
+    ["an administrator", "a moderator", "admin", "mod"],
+    ["an administrator", "a lower administrator", "topAdmin", "admin"],
+    ["a moderator", "a plain member", "mod", "plain"],
+    ["the owner", "an administrator above their role", "owner", "topAdmin"],
+  ])("lets %s remove %s", async (_actor, _target, actorId, targetId) => {
+    await remove(actorId, targetId);
+    expect(isMember(targetId)).toBe(false);
+  });
+
+  it("lets the owner remove an administrator while holding no role", async () => {
+    sqlite
+      .prepare(
+        "DELETE FROM member_roles WHERE server_id = ? AND user_id = 'owner'",
+      )
+      .run(serverId);
+    await remove("owner", "topAdmin");
+    expect(isMember("topAdmin")).toBe(false);
+  });
+
+  it.each([
+    ["an administrator", "an equal administrator", "admin", "admin2", 403],
+    ["an administrator", "a higher administrator", "admin", "topAdmin", 403],
+    ["a moderator", "an equal moderator", "mod", "mod2", 403],
+    ["a moderator", "an administrator", "mod", "admin", 403],
+    ["a plain member", "a plain member", "plain", "plain2", 403],
+    ["an administrator", "the owner", "topAdmin", "owner", 400],
+    ["an administrator", "themself", "admin", "admin", 400],
+    ["the owner", "themself", "owner", "owner", 400],
+  ])(
+    "does not let %s remove %s",
+    async (_actor, _target, actorId, targetId, status) => {
+      await expect(remove(actorId, targetId)).rejects.toHaveProperty(
+        "status",
+        status,
+      );
+      expect(isMember(targetId)).toBe(true);
+    },
+  );
+});
+
+it("bans someone who is not a member, but cannot kick them", async () => {
+  await appoint("Mod", MODERATE, "mod");
+  addUser("stranger");
+  await expect(
+    kickMember(db, serverId, "mod", "stranger"),
+  ).rejects.toHaveProperty("status", 404);
+  await banUser(db, serverId, "mod", { user_id: "stranger" });
+  expect(
+    sqlite
+      .prepare("SELECT user_id FROM server_bans WHERE server_id = ?")
+      .all(serverId),
+  ).toEqual([{ user_id: "stranger" }]);
+});
+
+describe("the server owner, against an administrator", () => {
+  function ownerRoleIds() {
+    return sqlite
+      .prepare(
+        "SELECT role_id FROM member_roles WHERE server_id = ? AND user_id = 'owner' ORDER BY role_id",
+      )
+      .all(serverId);
+  }
+
+  let helper: string;
+
+  beforeEach(async () => {
+    helper = await appoint("Helper", 0);
+    await appoint("Admin", PERMISSIONS.ADMINISTRATOR, "admin");
+    // Admin above Helper, so the owner can end up below the administrator.
+    sqlite.prepare("UPDATE roles SET position = 2 WHERE name = 'Admin'").run();
+    sqlite.prepare("UPDATE roles SET position = 1 WHERE name = 'Helper'").run();
+  });
+
+  it.each([
+    ["the Owner role", null],
+    ["a role below the administrator's", "helper"],
+    ["only @everyone", "everyone"],
+    ["no role", "none"],
+  ])("keeps their roles while holding %s", async (_name, held) => {
+    if (held) {
+      await updateMemberRoles(
+        db,
+        serverId,
+        "owner",
+        "owner",
+        held === "helper" ? [helper] : [],
+      );
+    }
+    if (held === "none") {
+      sqlite
+        .prepare(
+          "DELETE FROM member_roles WHERE server_id = ? AND user_id = 'owner'",
+        )
+        .run(serverId);
+    }
+    const before = ownerRoleIds();
+
+    // Whichever way the owner's list would change, it is refused.
+    for (const roleIds of [[], [helper]]) {
+      await expect(
+        updateMemberRoles(db, serverId, "owner", "admin", roleIds),
+      ).rejects.toHaveProperty("status", held === "none" ? 404 : 403);
+    }
+    expect(ownerRoleIds()).toEqual(before);
   });
 });
 
