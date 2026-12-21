@@ -95,7 +95,8 @@ AdminPage {
             onOpened: Router.open("AdminRolesPage")
         }
         AdminRow {
-            visible: root.access.kick === true || root.access.ban === true || root.access.manageRoles === true
+            visible: root.access.owner === true || root.access.kick === true || root.access.ban === true
+                || root.access.manageRoles === true
             iconName: "members"
             text: qsTr("Members")
             hint: qsTr("Roles, kick and ban")

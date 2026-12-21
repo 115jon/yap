@@ -6,8 +6,8 @@ import Yap.Ui
 
 // One member in Server settings on the phone: their avatar and name, the
 // server's roles as switches (with Manage roles; the desktop's profile
-// card), then Kick (with Kick members) and Ban with an optional reason
-// (with Ban members), each confirmed in place. Once they are out of the
+// card), then Kick and Ban with an optional reason
+// (each only where the server's rank rule allows it), each confirmed in place. Once they are out of the
 // server the page closes.
 AdminPage {
     id: root
@@ -16,7 +16,9 @@ AdminPage {
 
     readonly property var member: (model.members ?? []).find(entry => entry.id === userId) ?? null
     readonly property var access: server ? server.access : ({})
-    readonly property bool other: userId !== Session.meId
+    readonly property var removals: server ? server.removals : ({})
+    readonly property bool kickable: removals.kick === true && !removals.unkickable.includes(userId)
+    readonly property bool bannable: removals.ban === true && !removals.unbannable.includes(userId)
     readonly property var roles: (model.roles.items ?? []).filter(role => !role.isDefault)
     readonly property var roleAct: model.acts["member-roles:" + userId] ?? { busy: false, error: "", done: 0 }
     readonly property var kicking: model.acts["kick:" + userId] ?? { busy: false, error: "", done: 0 }
@@ -100,14 +102,14 @@ AdminPage {
     }
 
     AdminSection {
-        visible: root.member !== null && root.other && (root.access.kick === true || root.access.ban === true)
+        visible: root.member !== null && (root.kickable || root.bannable)
         title: qsTr("Moderation")
 
         Column {
             width: parent.width
             spacing: 12
             KitButton {
-                visible: root.access.kick === true && root.armed !== "kick"
+                visible: root.kickable && root.armed !== "kick"
                 width: parent.width
                 size: "lg"
                 variant: "destructive"
@@ -116,7 +118,7 @@ AdminPage {
                 onClicked: root.arm("kick")
             }
             InlineConfirm {
-                visible: root.armed === "kick"
+                visible: root.kickable && root.armed === "kick"
                 busy: root.kicking.busy
                 error: root.kicking.error
                 confirmLabel: qsTr("Kick")
@@ -125,7 +127,7 @@ AdminPage {
                 onConfirmed: Admin.kick(root.userId)
             }
             KitButton {
-                visible: root.access.ban === true && root.armed !== "ban"
+                visible: root.bannable && root.armed !== "ban"
                 width: parent.width
                 size: "lg"
                 variant: "danger"
@@ -134,7 +136,7 @@ AdminPage {
                 onClicked: root.arm("ban")
             }
             Column {
-                visible: root.armed === "ban"
+                visible: root.bannable && root.armed === "ban"
                 width: parent.width
                 spacing: 12
                 AdminField {
