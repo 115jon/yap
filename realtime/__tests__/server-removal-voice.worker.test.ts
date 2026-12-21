@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import {
+  afterAll,
   afterEach,
   beforeAll,
   beforeEach,
@@ -258,17 +259,23 @@ async function received(client: Client, op: number, from = 0): Promise<Frame> {
   );
 }
 
+/** The rooms that took sockets, drained before the file ends. */
+const touched = new Set<DurableObjectStub>();
+
 async function upgrade(
   namespace: DurableObjectNamespace,
   room: Room,
   path: "ws" | "voice",
   headers: Headers,
 ) {
-  const response = await namespace
-    .get(namespace.idFromName(room.slug))
-    .fetch(`https://internal/api/channels/${room.slug}/${path}?v=1`, {
+  const stub = namespace.get(namespace.idFromName(room.slug));
+  touched.add(stub);
+  const response = await stub.fetch(
+    `https://internal/api/channels/${room.slug}/${path}?v=1`,
+    {
       headers,
-    });
+    },
+  );
   expect(response.status).toBe(101);
   const client = track(response.webSocket!);
   await received(client, 8);
@@ -470,6 +477,19 @@ afterEach(() => {
   }
   setTestRequestHeaders(null);
   vi.restoreAllMocks();
+});
+
+// The runner looks the main module up again for every event a room gets, so
+// one still arriving as the file ends is reported as a pending "resolve". Ask
+// each room, and the gateway they report to, once more after the last closes:
+// it answers behind the events already queued for it.
+afterAll(async () => {
+  const gateway = env.MEETING_ROOM.get(
+    env.MEETING_ROOM.idFromName("global-gateway"),
+  );
+  for (const stub of [...touched, gateway]) {
+    await runInDurableObject(stub, () => {});
+  }
 });
 
 const removals = {
