@@ -328,15 +328,22 @@ export function usePermissionOverrides({
     if (pending.length === 0 || saving) return;
     setSaving(true);
     setSaveError(null);
-    const results = await Promise.allSettled(
-      pending.map((o) =>
-        apiPut(`/api/channels/${channelId}/permissions/${o.target_id}`, {
-          target_type: o.target_type,
-          allow: o.allow,
-          deny: o.deny,
-        }).then(() => o),
-      ),
-    );
+    const put = (o: PermissionOverride) =>
+      apiPut(`/api/channels/${channelId}/permissions/${o.target_id}`, {
+        target_type: o.target_type,
+        allow: o.allow,
+        deny: o.deny,
+      }).then(() => o);
+    // The server checks each change against what the saver can do right then,
+    // and the @everyone override can take that away, so it goes last.
+    const results = [
+      ...(await Promise.allSettled(
+        pending.filter((o) => !o.isDefault).map(put),
+      )),
+      ...(await Promise.allSettled(
+        pending.filter((o) => o.isDefault).map(put),
+      )),
+    ];
     const done: Record<string, Bits> = {};
     let failure: unknown = null;
     for (const result of results) {
