@@ -426,6 +426,7 @@ vi.mock("@/stores/useSoundSettingsStore", () => ({
 
 import { mergeVoiceState, useVoiceChannel } from "@/hooks/useVoiceChannel";
 import { resetVoiceStandbyForTests } from "@/lib/voice/voice-standby";
+import { hasVoiceSessionOn } from "@/lib/voice/voice-server";
 import {
   noteStandbyInteraction,
   resetStandbyGateForTests,
@@ -969,6 +970,29 @@ describe("useVoiceChannel SFU lifecycle", () => {
 
     expect(sfu.disconnect).toHaveBeenCalledWith("user-leave");
     expect(monitor.stop).toHaveBeenCalled();
+    hook.unmount();
+  });
+
+  it("records which server the call is in, from connecting until it ends", async () => {
+    authUser.current = { id: "user-1" };
+    vi.mocked(acquireLocalStream).mockResolvedValue(
+      createStream([createTrack("audio", "server-mic").track]),
+    );
+    const hook = renderHook(() =>
+      useVoiceChannel({ channelId: "channel", serverId: "server" }),
+    );
+    expect(hasVoiceSessionOn("server")).toBe(false);
+
+    await act(async () => {
+      await hook.result.current.handleJoin();
+    });
+    expect(hasVoiceSessionOn("server")).toBe(true);
+    expect(hasVoiceSessionOn("other")).toBe(false);
+
+    await act(async () => {
+      hook.result.current.handleLeave();
+    });
+    expect(hasVoiceSessionOn("server")).toBe(false);
     hook.unmount();
   });
 
