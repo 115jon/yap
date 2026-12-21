@@ -63,8 +63,11 @@ Rectangle {
         readonly property bool accountOpen: account.item?.visible ?? false
 
         // A press on the identity while the popout is up closes it (a press
-        // outside it); the tap that follows must not open it again.
+        // outside it); the tap that follows must not open it again, however
+        // long the press is held. The press notes it was up (or had just
+        // closed); keys, which have no press, go by the time alone.
         property double accountClosedAt: 0
+        property bool accountUpAtPress: false
         function toggleAccount() {
             if (accountOpen)
                 account.item.close()
@@ -185,7 +188,14 @@ Rectangle {
         HoverHandler { id: identityHover; cursorShape: Qt.PointingHandCursor }
         TapHandler {
             id: identityTap
-            onTapped: identity.toggleAccount()
+            onPressedChanged: if (pressed)
+                identity.accountUpAtPress = identity.accountOpen || Date.now() - identity.accountClosedAt < 300
+            onTapped: {
+                if (identity.accountUpAtPress)
+                    account.item?.close()
+                else
+                    identity.toggleAccount()
+            }
         }
         LazyPopup {
             when: identity.restHovered && !identity.accountOpen
