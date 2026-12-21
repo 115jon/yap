@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   getEnv: vi.fn(),
   getBucket: vi.fn(),
   getDB: vi.fn(),
+  getUserChannelPermissions: vi.fn(),
   getUserPermissions: vi.fn(),
   hasPermission: vi.fn(),
   loggerError: vi.fn(),
@@ -58,6 +59,7 @@ vi.mock("@/lib/require-channel-access", () => ({
 }));
 
 vi.mock("@/lib/require-permission", () => ({
+  getUserChannelPermissions: mocks.getUserChannelPermissions,
   getUserPermissions: mocks.getUserPermissions,
 }));
 
@@ -88,6 +90,7 @@ describe("soundboard upload GET", () => {
     mocks.cacheDel.mockReset();
     mocks.cacheFetch.mockReset();
     mocks.checkRateLimitDO.mockReset();
+    mocks.getUserChannelPermissions.mockReset();
     mocks.getUserPermissions.mockReset();
     mocks.hasPermission.mockReset();
     mocks.loggerError.mockReset();
@@ -97,6 +100,7 @@ describe("soundboard upload GET", () => {
     mocks.retryR2Cleanup.mockReset();
     mocks.requireAuth.mockResolvedValue({ userId: "user-1" });
     mocks.checkRateLimitDO.mockResolvedValue(null);
+    mocks.getUserChannelPermissions.mockResolvedValue(1);
     mocks.getUserPermissions.mockResolvedValue(1);
     mocks.hasPermission.mockReturnValue(true);
     mocks.requireChannelAccess.mockResolvedValue({ serverId: "server-1" });

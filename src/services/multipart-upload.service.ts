@@ -66,9 +66,10 @@ export interface MultipartUploadDeps {
     userId: string,
     channelId: string,
   ) => Promise<{ serverId: string | null } | Response>;
-  /** The member's permission bits in a server, or null for a non-member. */
-  serverPermissions: (
+  /** The member's permission bits in a channel, or null for a non-member. */
+  channelPermissions: (
     serverId: string,
+    channelId: string,
     userId: string,
   ) => Promise<number | null>;
   /** A 429 to return, or null to go on. */
@@ -254,10 +255,15 @@ export function createMultipartUploadHandlers(deps: MultipartUploadDeps) {
 
   async function canAttach(
     serverId: string | null,
+    channelId: string,
     userId: string,
   ): Promise<boolean> {
     if (!serverId) return true;
-    const permissions = await deps.serverPermissions(serverId, userId);
+    const permissions = await deps.channelPermissions(
+      serverId,
+      channelId,
+      userId,
+    );
     return (
       permissions !== null &&
       hasPermission(permissions, PERMISSIONS.ATTACH_FILES)
@@ -394,7 +400,7 @@ export function createMultipartUploadHandlers(deps: MultipartUploadDeps) {
     if (gated instanceof Response) return gated;
     const { userId, serverId } = gated;
 
-    if (!(await canAttach(serverId, userId))) {
+    if (!(await canAttach(serverId, channelId, userId))) {
       return error("You do not have permission to upload files", 403);
     }
 
@@ -680,7 +686,7 @@ export function createMultipartUploadHandlers(deps: MultipartUploadDeps) {
     if (!row) return notFound();
     if (row.status !== "open") return busy();
 
-    if (!(await canAttach(serverId, userId))) {
+    if (!(await canAttach(serverId, channelId, userId))) {
       return error("You do not have permission to upload files", 403);
     }
 
