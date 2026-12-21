@@ -13,6 +13,7 @@ import { SFUClient } from "@/lib/sfu-client";
 import {
   clearStandbyRegistryForTests,
   registerEarlyPromote,
+  registerServerStandbyDrop,
   setStandbyWarm,
   type EarlyPromoteRequest,
 } from "@/lib/voice/standby-registry";
@@ -403,6 +404,23 @@ registerEarlyPromote(
   promoteVoiceStandbyOnActivation,
   cancelUnadoptedVoicePromote,
 );
+
+/**
+ * Drops what is held or still waiting for its view in a server this account
+ * lost. A claimed call is not touched: its view ends it.
+ */
+function dropVoiceStandbysOn(serverId: string): void {
+  for (const record of [...liveClaims.values()]) {
+    if (record.serverId === serverId && record.stopWaitingForView) {
+      abandonEarlyPromote(record);
+    }
+  }
+  for (const record of [...sessions.values()]) {
+    if (record.serverId === serverId) dispose(record);
+  }
+}
+
+registerServerStandbyDrop(dropVoiceStandbysOn);
 
 export function setClaimedVoiceAudible(
   channelId: string,

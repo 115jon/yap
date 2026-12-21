@@ -13,7 +13,10 @@ import { logger } from "@/lib/logger";
 import { hasPermission, PERMISSIONS } from "@/lib/permissions";
 import { checkRateLimitDO, RATE_LIMITS } from "@/lib/rate-limit";
 import { requireChannelAccess } from "@/lib/require-channel-access";
-import { getUserPermissions } from "@/lib/require-permission";
+import {
+  getUserChannelPermissions,
+  getUserPermissions,
+} from "@/lib/require-permission";
 import { tooLargeMessage, uploadLimitFor } from "@/lib/upload-limits";
 import { FREE_ENTITLEMENT } from "@/lib/entitlements";
 import { getEntitlement } from "@/services/entitlement.service";
@@ -68,12 +71,15 @@ export const POST = async ({ request, params }: any) => {
 
   // Enforce ATTACH_FILES permission for server channels
   const { serverId } = accessResult as { serverId: string | null };
-  let serverPermissions: number | null = null;
   if (serverId) {
-    serverPermissions = await getUserPermissions(serverId, userId);
+    const channelPermissions = await getUserChannelPermissions(
+      serverId,
+      channelId,
+      userId,
+    );
     if (
-      serverPermissions === null ||
-      !hasPermission(serverPermissions, PERMISSIONS.ATTACH_FILES)
+      channelPermissions === null ||
+      !hasPermission(channelPermissions, PERMISSIONS.ATTACH_FILES)
     ) {
       return apiError("You do not have permission to upload files", 403);
     }
@@ -141,15 +147,20 @@ export const POST = async ({ request, params }: any) => {
     if (!message) {
       return apiError("Message not found in this channel", 400);
     }
-    if (
-      message.author_id !== userId &&
-      (serverPermissions === null ||
-        !hasPermission(serverPermissions, PERMISSIONS.MANAGE_MESSAGES))
-    ) {
-      return apiError(
-        "You do not have permission to attach files to this message",
-        403,
-      );
+    if (message.author_id !== userId) {
+      // Moderating someone's message is a server-wide permission.
+      const serverPermissions = serverId
+        ? await getUserPermissions(serverId, userId)
+        : null;
+      if (
+        serverPermissions === null ||
+        !hasPermission(serverPermissions, PERMISSIONS.MANAGE_MESSAGES)
+      ) {
+        return apiError(
+          "You do not have permission to attach files to this message",
+          403,
+        );
+      }
     }
   }
 

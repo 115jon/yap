@@ -39,10 +39,20 @@ function seed({
     user: me,
     relationships,
     onlineUsers: new Set([grace.id]),
+    activeServerId: "s-1",
+    servers: [{ id: "s-1", name: "Studio", owner_id: "u-owner" }],
     members: [
       {
         user: me,
-        roles: [{ id: "r-1", name: "Mods", permissions, is_default: false }],
+        roles: [
+          {
+            id: "r-1",
+            name: "Mods",
+            permissions,
+            position: 1,
+            is_default: false,
+          },
+        ],
       },
     ],
   } as never);
