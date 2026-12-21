@@ -2161,6 +2161,22 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         [action.serverId]: _removedMembersLoaded,
         ...membersLoadedByServerId
       } = state.membersLoadedByServerId;
+      // Voice rosters are keyed by channel and hold every server's and DM
+      // calls too: only this server's channels go. The list on screen can
+      // still be the previous server's until this one's loads.
+      const voiceChannelStates = { ...state.voiceChannelStates };
+      const voiceChannelStartedAt = { ...state.voiceChannelStartedAt };
+      for (const channel of [
+        ...(state.channelsByServerId[action.serverId] ?? []),
+        ...(isActive
+          ? state.channels.filter(
+              (c) => !c.server_id || c.server_id === action.serverId,
+            )
+          : []),
+      ]) {
+        delete voiceChannelStates[channel.id];
+        delete voiceChannelStartedAt[channel.id];
+      }
       return {
         ...state,
         servers: state.servers.filter((s) => s.id !== action.serverId),
@@ -2177,8 +2193,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         members: isActive ? [] : state.members,
         pinnedMessages: isActive ? [] : state.pinnedMessages,
         pinsLoadedFor: isActive ? null : state.pinsLoadedFor,
-        voiceChannelStates: isActive ? {} : state.voiceChannelStates,
-        voiceChannelStartedAt: isActive ? {} : state.voiceChannelStartedAt,
+        voiceChannelStates,
+        voiceChannelStartedAt,
       };
     }
     case "SET_READ_STATES":

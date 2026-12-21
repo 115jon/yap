@@ -69,6 +69,20 @@ export function cancelUnadoptedEarlyPromote(except?: {
   canceller?.(except);
 }
 
+let serverDropper: ((serverId: string) => void) | null = null;
+
+/** Registered by the voice code, like the early promoter. */
+export function registerServerStandbyDrop(
+  drop: (serverId: string) => void,
+): void {
+  serverDropper = drop;
+}
+
+/** This account lost a server: its standbys go. Other servers' stay. */
+export function dropStandbysOnServer(serverId: string): void {
+  serverDropper?.(serverId);
+}
+
 export function clearStandbyRegistryForTests(): void {
   warm.clear();
 }

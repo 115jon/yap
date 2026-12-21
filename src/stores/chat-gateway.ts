@@ -49,6 +49,7 @@ import {
   type OutboundFrame,
 } from "@/lib/realtime-socket";
 import { fetchSocketProtocols } from "@/lib/voice/socket-ticket-client";
+import { dropStandbysOnServer } from "@/lib/voice/standby-registry";
 import { voiceMoveGrantFor } from "@/lib/voice/voice-move-grants";
 import { hasVoiceSessionOn } from "@/lib/voice/voice-server";
 import {
@@ -399,6 +400,24 @@ export function createChatGateway(
     }
   };
 
+  /**
+   * This account lost `serverId`. Only what is in that server ends: a DM call
+   * or a call elsewhere carries on. Several events can report one removal, so
+   * a second pass finds nothing left to end.
+   */
+  const loseServer = (serverId: string) => {
+    const state = get();
+    if (state.activeChannelId && state.activeServerId === serverId) {
+      unsubscribeChannel(state.activeChannelId);
+    }
+    if (hasVoiceSessionOn(serverId)) {
+      sendGateway({ op: GatewayOp.VoiceChannelLeave, d: {} });
+      window.dispatchEvent(new CustomEvent("force-voice-disconnect"));
+    }
+    dropStandbysOnServer(serverId);
+    dispatch({ type: "REMOVE_SERVER", serverId });
+  };
+
   const handleDispatch = (d: { event: string; data?: any; seq?: number }) => {
     if (import.meta.env.DEV) chatLog.info(`Event: ${d.event}`, d.data);
     if (typeof window !== "undefined") {
@@ -573,17 +592,7 @@ export function createChatGateway(
         const state = get();
 
         if (removedUserId === state.user?.id) {
-          // Only what is in that server ends: a DM call or a call elsewhere
-          // carries on.
-          const activeChannel = state.activeChannelId;
-          if (activeChannel && state.activeServerId === removedServerId) {
-            unsubscribeChannel(activeChannel);
-          }
-          if (hasVoiceSessionOn(removedServerId)) {
-            sendGateway({ op: GatewayOp.VoiceChannelLeave, d: {} });
-            window.dispatchEvent(new CustomEvent("force-voice-disconnect"));
-          }
-          dispatch({ type: "REMOVE_SERVER", serverId: removedServerId });
+          loseServer(removedServerId);
         } else {
           dispatch({
             type: "REMOVE_MEMBER",
@@ -617,7 +626,7 @@ export function createChatGateway(
         const serverId = payload.server?.id ?? payload.server_id ?? null;
 
         if (payload.action === "remove" && serverId) {
-          dispatch({ type: "REMOVE_SERVER", serverId });
+          loseServer(serverId);
           break;
         }
 
@@ -718,7 +727,7 @@ export function createChatGateway(
         });
         break;
       case "GUILD_DELETE":
-        dispatch({ type: "REMOVE_SERVER", serverId: d.data.id });
+        loseServer(d.data.id);
         break;
       case "CHANNEL_UPDATE": {
         const { server_id, channel } = d.data as {
