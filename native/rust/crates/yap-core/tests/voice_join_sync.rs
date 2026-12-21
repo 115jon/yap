@@ -309,7 +309,7 @@ fn a_local_off_with_the_account_on_should_be_written_once() {
 
 #[test]
 fn a_local_off_the_account_already_has_should_write_nothing_and_settle() {
-    let mut client = Client::online(json!({ "voice_join_notify": false }), true);
+    let client = Client::online(json!({ "voice_join_notify": false }), true);
     assert!(
         client
             .asked
