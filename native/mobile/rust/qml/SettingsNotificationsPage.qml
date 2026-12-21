@@ -4,7 +4,8 @@ import Yap.Mobile
 import com.yap.mobile
 import Yap.Ui
 
-// Settings > Notifications: the push shim's permission state, then the UI
+// Settings > Notifications: the push shim's permission state and the
+// account's Voice channel joins, then the UI
 // sounds (sound.rs): the master switch, the volume, each category and
 // Test, kept on this phone as the desktop keeps its own; then Custom
 // sounds (experimental, the desktop's CustomSoundsCard over Yap.Ui's
@@ -172,6 +173,15 @@ SettingsFrame {
             // app's notification settings (the shim).
             onToggled: Native.requestNotifications()
         }
+        // The account's setting (every device of it), saved at once.
+        SettingsSwitchRow {
+            text: qsTr("Voice channel joins")
+            description: qsTr("Show a notification when someone joins a voice channel you're not in.")
+            checked: Settings.voiceJoinNotify
+            locked: Settings.voiceJoinNotifySaving
+            onToggled: Settings.saveVoiceJoinNotify(!Settings.voiceJoinNotify)
+        }
+        SettingsErrorText { text: Settings.voiceJoinNotifyError }
     }
 
     SettingsSection {

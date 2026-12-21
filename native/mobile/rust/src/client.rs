@@ -11,9 +11,11 @@ use std::sync::Arc;
 
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 use yap_core::auth::TokenStore;
+use yap_core::store::VoiceJoinAction;
+use yap_core::voice_join::JoinEvent;
 use yap_core::{
-    Api, GatewayEvents, GatewayHandle, Realtime, Token, ViewUpdate, VoiceCommand, VoiceEvents,
-    VoiceTarget,
+    Api, Command, GatewayEvents, GatewayHandle, Realtime, Token, ViewUpdate, VoiceCommand,
+    VoiceEvents, VoiceTarget,
 };
 use yap_ui::client::gateway;
 use yap_ui::platform::{self, Platform};
@@ -26,6 +28,7 @@ impl Realtime for MobileRealtime {
         // background), the room hears it left now.
         #[cfg(target_os = "android")]
         crate::voice::signed_in(&api, &user_id);
+        voice_join_signed_in(&user_id);
         let (outgoing, rx) = mpsc::unbounded_channel();
         let task = tokio::spawn(gateway::run(api, user_id, rx, events));
         GatewayHandle { outgoing, task }
@@ -353,6 +356,18 @@ impl Platform for Mobile {
             crate::http::set_token(token);
             return true;
         }
+        // Voice join cards for the in-app card (qml/VoiceJoinHost.qml).
+        match update {
+            ViewUpdate::VoiceJoin(event) => {
+                show_voice_join(&event);
+                return true;
+            }
+            ViewUpdate::VoiceJoinSynced { user_id } => {
+                voice_join_synced(&user_id);
+                return true;
+            }
+            _ => {}
+        }
         // UI sounds on the app's speaker (sound.rs).
         #[cfg(target_os = "android")]
         match update {
@@ -376,6 +391,66 @@ impl Platform for Mobile {
                 | ViewUpdate::Badge(_)
                 | ViewUpdate::VoiceJoin(_)
         )
+    }
+}
+
+extern "C" {
+    /// cpp/native.cpp: a voice join card's event (the core's `JoinEvent` as
+    /// `len` bytes of JSON) to Native's `voiceJoin` signal, queued to the
+    /// GUI thread.
+    fn yap_mobile_voice_join(json: *const u8, len: usize);
+}
+
+/// The core decided a voice join card: the QML draws it. The app in the
+/// background has its pushes instead (the QML closes the card then).
+fn show_voice_join(event: &JoinEvent) {
+    let json = serde_json::to_string(event).unwrap_or_default();
+    // SAFETY: `json` outlives the call; the C++ side copies it before it
+    // returns.
+    unsafe { yap_mobile_voice_join(json.as_ptr(), json.len()) };
+}
+
+/// A voice join card's tap or end (Native.voiceJoinCard): `open`, `join`,
+/// anything else closed.
+#[no_mangle]
+pub extern "C" fn yap_mobile_voice_join_card(
+    action: *const c_char,
+    channel_id: *const c_char,
+    server_id: *const c_char,
+) {
+    let action = match text(action).as_deref() {
+        Some("open") => VoiceJoinAction::Open,
+        Some("join") => VoiceJoinAction::Join,
+        _ => VoiceJoinAction::Closed,
+    };
+    yap_ui::client::command(Command::VoiceJoinCard {
+        channel_id: text(channel_id).unwrap_or_default(),
+        server_id: text(server_id).unwrap_or_default(),
+        action,
+    });
+}
+
+/// An account signed in. A local "Voice channel joins" off this phone kept
+/// before the account had the setting is written up once per account, as
+/// on the desktop.
+fn voice_join_signed_in(user_id: &str) {
+    let due = yap_cache::settings::app_dir()
+        .is_some_and(|dir| yap_cache::settings::voice_join_migration_due(&dir, user_id));
+    if due {
+        yap_ui::client::command(Command::VoiceJoinMigrate {
+            user_id: user_id.to_owned(),
+        });
+    }
+}
+
+/// The core wrote that off to `user_id` (or it already agreed): never
+/// carried over to that account again.
+fn voice_join_synced(user_id: &str) {
+    let Some(dir) = yap_cache::settings::app_dir() else {
+        return;
+    };
+    if let Err(error) = yap_cache::settings::mark_voice_join_notify_synced(&dir, user_id) {
+        eprintln!("[settings] voice join migration not saved: {error}");
     }
 }
 

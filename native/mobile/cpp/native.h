@@ -225,6 +225,9 @@ public:
   Q_INVOKABLE void dropShare();
   // Signed out: the account's notifications and conversation shortcuts go.
   Q_INVOKABLE void forgetNotifications() const;
+  // A voice join card (voiceJoin) was tapped or is over: `open`, `join`, or
+  // `closed` (Dismiss, its time ran out); the core hears it.
+  Q_INVOKABLE void voiceJoinCard(const QString& action, const QString& channelId, const QString& serverId) const;
 
   QVariantList audioRoutes() const { return m_audioRoutes; }
   // Asks for the microphone (the system dialog while it can still show);
@@ -300,7 +303,7 @@ public:
   void onMediaPicked(const QStringList& paths, int failed);
   void onContentReceived(const QStringList& paths, int failed);
   void onImageSaved(const QString& path, int result);
-  void onOpenRequest(const QString& channelId, const QString& serverId, const QString& userId);
+  void onOpenRequest(const QString& channelId, const QString& serverId, const QString& userId, bool join);
   void onLinkRequest(const QString& url);
   void onShareRequest(const QString& text, int files, int dropped);
   void onShareCopied(const QStringList& paths, int failed);
@@ -348,6 +351,9 @@ signals:
   void microphoneAnswered(bool granted);
   void incomingCallChanged();
   void callAnswered();
+  // A voice join card to show, rewrite or take down (the core's JoinEvent
+  // as JSON: `kind` show, update or dismiss).
+  void voiceJoin(const QString& json);
   void cameraCaptureChanged();
   void cameraFrontChanged();
   void thermalStatusChanged();

@@ -20,6 +20,7 @@ pub const SEARCH_FILE: &str = "search-recent.json";
 pub const TRUSTED_LINKS_FILE: &str = "trusted-links.json";
 pub const GAMES_FILE: &str = "games.json";
 pub const COLOR_FILE: &str = "color-recents.json";
+pub const VOICE_JOIN_SYNCED_FILE: &str = "voice-join-synced.json";
 
 /// The colour picker's recent colours (`#RRGGBB`), most recent first.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,8 +123,10 @@ pub struct DesktopSettings {
     /// Capture games with the OBS-signed game capture hook instead of
     /// window capture where it can (`gameCaptureHook`, on by default).
     pub game_capture_hook: bool,
-    /// A card (or a toast) when someone joins a voice channel you are not
-    /// in (`voiceJoinNotify`, on by default).
+    /// The "Voice channel joins" setting this device kept before the
+    /// account had it (`voiceJoinNotify`, on by default). The account holds
+    /// it now; this is only read to carry an "off" over, once per account
+    /// ([`voice_join_migration_due`]).
     pub voice_join_notify: bool,
 }
 
@@ -294,6 +297,47 @@ pub fn load_settings(dir: &Path) -> DesktopSettings {
 
 pub fn save_settings(dir: &Path, settings: &DesktopSettings) -> Result<(), CacheError> {
     write(&dir.join(SETTINGS_FILE), settings)
+}
+
+/// The accounts this device's old local "Voice channel joins" off reached
+/// (or whose account already agreed), by user id: the web's
+/// `voice_join_notify_synced:<userId>`. The local off is the device's; each
+/// account on it carries the off over once.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct VoiceJoinSynced {
+    users: Vec<String>,
+}
+
+fn load_voice_join_synced(dir: &Path) -> VoiceJoinSynced {
+    read(&dir.join(VOICE_JOIN_SYNCED_FILE)).unwrap_or_default()
+}
+
+/// `user_id`'s account already has this device's old local off (or agreed).
+pub fn voice_join_notify_synced(dir: &Path, user_id: &str) -> bool {
+    load_voice_join_synced(dir)
+        .users
+        .iter()
+        .any(|user| user == user_id)
+}
+
+/// Remembers that `user_id`'s account has the old local off: never carried
+/// over to it again.
+pub fn mark_voice_join_notify_synced(dir: &Path, user_id: &str) -> Result<(), CacheError> {
+    let mut synced = load_voice_join_synced(dir);
+    if user_id.is_empty() || synced.users.iter().any(|user| user == user_id) {
+        return Ok(());
+    }
+    synced.users.push(user_id.to_owned());
+    write(&dir.join(VOICE_JOIN_SYNCED_FILE), &synced)
+}
+
+/// This device turned "Voice channel joins" off before the account had the
+/// setting, and that has not been written to `user_id`'s account yet.
+pub fn voice_join_migration_due(dir: &Path, user_id: &str) -> bool {
+    !user_id.is_empty()
+        && !load_settings(dir).voice_join_notify
+        && !voice_join_notify_synced(dir, user_id)
 }
 
 /// The saved window rect, if one was saved and it has a size.
@@ -484,6 +528,47 @@ mod tests {
         )
         .expect("write");
         assert!(!load_settings(dir.path()).voice_join_notify);
+    }
+
+    #[test]
+    fn the_voice_join_migration_should_be_due_only_for_a_local_off_not_yet_synced() {
+        let dir = tempfile::tempdir().expect("dir");
+        assert!(!voice_join_migration_due(dir.path(), "ana"), "on needs nothing");
+        let off = DesktopSettings {
+            voice_join_notify: false,
+            ..DesktopSettings::default()
+        };
+        save_settings(dir.path(), &off).expect("save");
+        assert!(voice_join_migration_due(dir.path(), "ana"));
+        assert!(!voice_join_migration_due(dir.path(), ""), "nobody signed in");
+        mark_voice_join_notify_synced(dir.path(), "ana").expect("mark");
+        assert!(voice_join_notify_synced(dir.path(), "ana"));
+        assert!(!voice_join_migration_due(dir.path(), "ana"), "done stays done");
+    }
+
+    #[test]
+    fn each_account_should_carry_the_local_off_over_once_on_its_own() {
+        let dir = tempfile::tempdir().expect("dir");
+        std::fs::write(
+            dir.path().join(SETTINGS_FILE),
+            r#"{"voiceJoinNotify": false}"#,
+        )
+        .expect("write");
+        assert!(voice_join_migration_due(dir.path(), "ana"));
+        assert!(voice_join_migration_due(dir.path(), "ben"));
+
+        mark_voice_join_notify_synced(dir.path(), "ana").expect("mark");
+        assert!(!voice_join_migration_due(dir.path(), "ana"));
+        assert!(
+            voice_join_migration_due(dir.path(), "ben"),
+            "ben does not inherit ana's migration"
+        );
+
+        mark_voice_join_notify_synced(dir.path(), "ben").expect("mark");
+        mark_voice_join_notify_synced(dir.path(), "ben").expect("mark again");
+        assert!(!voice_join_migration_due(dir.path(), "ben"));
+        assert!(!voice_join_migration_due(dir.path(), "ana"));
+        assert_eq!(load_voice_join_synced(dir.path()).users, ["ana", "ben"]);
     }
 
     #[test]

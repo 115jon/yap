@@ -46,14 +46,18 @@ void jniToken(JNIEnv*, jclass, jstring token)
   yap_mobile_push_token(text(token).toUtf8().constData());
 }
 
-void jniOpen(JNIEnv*, jclass, jstring channel, jstring server, jstring user)
+void jniOpen(JNIEnv*, jclass, jstring channel, jstring server, jstring user, jboolean join)
 {
   const QString channelId = text(channel);
   const QString serverId = text(server);
   const QString userId = text(user);
+  const bool joinCall = join == JNI_TRUE;
   if (Native* native = Native::instance()) {
     QMetaObject::invokeMethod(
-      native, [native, channelId, serverId, userId] { native->onOpenRequest(channelId, serverId, userId); },
+      native,
+      [native, channelId, serverId, userId, joinCall] {
+        native->onOpenRequest(channelId, serverId, userId, joinCall);
+      },
       Qt::QueuedConnection);
   }
 }
@@ -77,7 +81,7 @@ void Native::installPush()
 #ifdef Q_OS_ANDROID
   const JNINativeMethod methods[] = {
     { "nativeToken", "(Ljava/lang/String;)V", reinterpret_cast<void*>(jniToken) },
-    { "nativeOpen", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+    { "nativeOpen", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V",
       reinterpret_cast<void*>(jniOpen) },
     { "nativeReply", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
       reinterpret_cast<void*>(jniReply) },
@@ -166,10 +170,11 @@ void Native::forgetNotifications() const
 #endif
 }
 
-void Native::onOpenRequest(const QString& channelId, const QString& serverId, const QString& userId)
+void Native::onOpenRequest(const QString& channelId, const QString& serverId, const QString& userId, bool join)
 {
   m_openRequest = { { QStringLiteral("channelId"), channelId },
                     { QStringLiteral("serverId"), serverId },
-                    { QStringLiteral("userId"), userId } };
+                    { QStringLiteral("userId"), userId },
+                    { QStringLiteral("join"), join } };
   emit openRequested();
 }

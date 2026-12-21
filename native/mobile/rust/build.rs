@@ -111,6 +111,8 @@ const QML: &[&str] = &[
     "qml/MediaSheet.qml",
     "qml/SwipeReply.qml",
     "qml/MoveTargetRows.qml",
+    "qml/VoiceJoinCard.qml",
+    "qml/VoiceJoinHost.qml",
     "qml/VoicePeerSheet.qml",
     "qml/VoiceStatusSheet.qml",
     "qml/VibePicture.qml",

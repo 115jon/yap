@@ -71,6 +71,11 @@ public final class VoiceService extends Service {
     /** The newest start command's id. */
     private int lastStartId;
 
+    /** The call's foreground service is up (any thread). */
+    public static boolean running() {
+        return running;
+    }
+
     static Intent intent(Context context, String action) {
         return new Intent(context, VoiceService.class).setAction(action);
     }

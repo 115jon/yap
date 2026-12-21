@@ -26,6 +26,12 @@ public final class YapMessagingService extends FirebaseMessagingService {
             MessageNotifier.show(getApplicationContext(), message);
             return;
         }
+        YapPush.VoiceJoin join = YapPush.voiceJoin(data);
+        if (join != null) {
+            // Nothing is drawn with the app in front (VoiceJoinNotifier).
+            VoiceJoinNotifier.show(getApplicationContext(), join);
+            return;
+        }
         String read = YapPush.readChannel(data);
         if (read != null) {
             MessageNotifier.cancel(getApplicationContext(), read);

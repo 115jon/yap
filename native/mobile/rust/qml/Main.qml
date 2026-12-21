@@ -112,6 +112,12 @@ Window {
         // The core opens a DM the list does not have yet once it answers;
         // the chat slides in when the conversation is the open one.
         window.openUnseen(() => Nav.openChannel(request.channelId, request.serverId))
+        // A voice join's Join: the call, not its (text-less) channel view,
+        // in the server the push named.
+        if (request.join) {
+            window.joinVoice(request.channelId, request.serverId)
+            return
+        }
         if (request.userId)
             pager.showDmWhenOpen(request.userId)
         else
@@ -389,16 +395,24 @@ Window {
     // A voice channel's row: the call page if we are in it, else a join,
     // once the microphone is allowed (the system asks the first time).
     property string wantedVoice: ""
-    function joinVoice(channelId) {
+    // The server of a join from a notification or a card (the core joins
+    // there, and refuses while in a call); empty for a row of the open server.
+    property string wantedVoiceServer: ""
+    function joinVoice(channelId, serverId) {
         if (channelId.length === 0)
             return
         if (Voice.channelId === channelId) {
             openCall()
             return
         }
+        // Already in a call: a notification's or a card's Join only opens
+        // the channel (the caller did), never leaves the call.
+        if (serverId && Voice.channelId.length > 0)
+            return
         afterMicrophone = null
         refusedMicrophone = null
         wantedVoice = channelId
+        wantedVoiceServer = serverId ?? ""
         Native.requestMicrophone()
     }
     function openCall() {
@@ -432,6 +446,7 @@ Window {
     property var refusedMicrophone: null
     function withMicrophone(then, refused) {
         wantedVoice = ""
+        wantedVoiceServer = ""
         afterMicrophone = then
         refusedMicrophone = refused ?? null
         Native.requestMicrophone()
@@ -440,9 +455,11 @@ Window {
         target: Native
         function onMicrophoneAnswered(granted) {
             const channelId = window.wantedVoice
+            const serverId = window.wantedVoiceServer
             const then = window.afterMicrophone
             const refused = window.refusedMicrophone
             window.wantedVoice = ""
+            window.wantedVoiceServer = ""
             window.afterMicrophone = null
             window.refusedMicrophone = null
             // A DM call's step waits for sign-in itself (an answer from the
@@ -458,6 +475,15 @@ Window {
             Native.haptic(Native.Confirm)
             if (then) {
                 then()
+                return
+            }
+            if (serverId.length > 0) {
+                // The core joins in the push's server, and only when no call
+                // runs by now (else it opens the channel and nothing more).
+                const idle = Voice.channelId.length === 0
+                Native.voiceJoinCard("join", channelId, serverId)
+                if (idle)
+                    window.openCall()
                 return
             }
             Voice.join(channelId)
@@ -1121,6 +1147,21 @@ Window {
             accountPanel.close()
             window.openCall()
         }
+    }
+
+    // Who joined a voice channel you are not in: cards at the top, over
+    // the pages and sheets, under a ring. The body shows the server's
+    // channels; Join goes the way a voice row's tap does.
+    VoiceJoinHost {
+        anchors.fill: parent
+        // Over the sheets (100), under the ring (120).
+        z: 110
+        visible: window.ready && !window.pendingDeletion
+        onOpenRequested: {
+            window.closeTop(true)
+            pager.show("drawer")
+        }
+        onJoinRequested: (channelId, serverId) => window.joinVoice(channelId, serverId)
     }
 
     // A DM call ringing us: over everything, the lock screen included.

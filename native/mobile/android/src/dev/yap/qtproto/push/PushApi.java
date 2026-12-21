@@ -158,6 +158,57 @@ final class PushApi {
         }
     }
 
+    /** What voiceJoinText found: a notification's words. */
+    static final class VoiceJoinText {
+        final String title;
+        final String text;
+        /** Null when the server names no face. */
+        final String avatarUrl;
+
+        VoiceJoinText(String title, String text, String avatarUrl) {
+            this.title = title;
+            this.text = text;
+            this.avatarUrl = avatarUrl;
+        }
+    }
+
+    /**
+     * GET /api/push/voice-join, done by `deadline` (elapsedRealtime): the
+     * words for a voice join push, which carries ids only. Only a 200 with
+     * a title and text gives them; a 204 (the server says draw nothing:
+     * the setting is off, the channel muted, the user is in it) or any
+     * failure gives null. Never logs the text.
+     */
+    static VoiceJoinText voiceJoinText(PushStore.Session session, YapPush.VoiceJoin push, long deadline) {
+        StringBuilder users = new StringBuilder();
+        for (String id : push.userIds) {
+            if (users.length() > 0) users.append(',');
+            users.append(id);
+        }
+        Answer answer = fetch(session,
+                "/api/push/voice-join?channel=" + Uri.encode(push.channelId)
+                        + "&users=" + Uri.encode(users.toString())
+                        + "&count=" + push.count,
+                deadline);
+        if (answer == null) return null;
+        if (answer.status != 200) {
+            if (answer.status != 204) Log.w(TAG, "voice join text: HTTP " + answer.status);
+            return null;
+        }
+        try {
+            JSONObject json = new JSONObject(answer.body);
+            JSONObject data = json.optJSONObject("data");
+            if (data != null) json = data;
+            String title = optString(json, "title");
+            String text = optString(json, "text");
+            if (title == null || text == null) return null;
+            return new VoiceJoinText(title, text, optString(json, "avatar_url"));
+        } catch (JSONException e) {
+            Log.w(TAG, "voice join text: unreadable answer");
+            return null;
+        }
+    }
+
     /** A non-empty string at `key`; null when missing, null or empty. */
     private static String optString(JSONObject json, String key) {
         if (json.isNull(key)) return null;

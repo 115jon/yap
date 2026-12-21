@@ -1872,7 +1872,8 @@ impl State {
             Command::SetGameActivity(activity) => self.set_game_activity(activity.map(|a| *a)),
             Command::SaveTheme { theme, sync } => self.save_theme(fx, theme, sync),
             Command::JoinVoice(id) => self.join_voice(fx, id),
-            Command::VoiceJoinNotify(on) => self.set_voice_join_notify(fx, on),
+            Command::SetVoiceJoinNotify(on) => self.set_voice_join_notify(fx, on),
+            Command::VoiceJoinMigrate { user_id } => self.voice_join_migrate_asked(fx, user_id),
             Command::VoiceJoinCard {
                 channel_id,
                 server_id,
@@ -2127,9 +2128,13 @@ impl State {
             id: session,
             token,
             me: Some(me),
+            fresh_me: false,
             gateway: Default::default(),
         });
         self.refreshing = true;
+        // The cached account's own "Voice channel joins" off holds from the
+        // first frame, not only once `/api/users/me` answers.
+        self.follow_voice_join_setting(fx);
 
         self.servers = servers;
         self.sync_servers(fx);
@@ -2226,6 +2231,7 @@ impl State {
             id: SessionId(self.next_id()),
             token,
             me: None,
+            fresh_me: false,
             gateway: Default::default(),
         });
         self.boot = Some(Boot::default());
@@ -2567,9 +2573,11 @@ impl State {
                 fx.view(ViewUpdate::Me(view::me(&me, &self.api_base)));
             }
             session.me = Some(me.clone());
+            session.fresh_me = true;
             // Its read states and notifications were asked for already.
             self.persist(fx, CacheWrite::Me(Box::new(me)));
             self.sync_push(fx);
+            self.follow_voice_join_setting(fx);
             return;
         }
         fx.push(Effect::StoreToken(session.token.clone()));
@@ -2581,8 +2589,10 @@ impl State {
             user_id: me.id.clone(),
         });
         session.me = Some(me.clone());
+        session.fresh_me = true;
         self.persist(fx, CacheWrite::Me(Box::new(me)));
         self.sync_push(fx);
+        self.follow_voice_join_setting(fx);
         // Reached after launch retries: the gateway reports its own now.
         self.set_link(fx, 0, false);
         self.load_unread(fx);

@@ -265,7 +265,7 @@ impl State {
     }
 
     /// Updates the signed-in user in place and tells the account row.
-    fn edit_me(&mut self, fx: &mut Effects, edit: impl FnOnce(&mut User)) {
+    pub(super) fn edit_me(&mut self, fx: &mut Effects, edit: impl FnOnce(&mut User)) {
         let Some(me) = self.session.as_mut().and_then(|s| s.me.as_mut()) else {
             return;
         };
@@ -629,6 +629,8 @@ impl State {
             &mut pending.revoke,
             &mut pending.share_activity,
             &mut pending.dm_permission,
+            &mut pending.voice_join,
+            &mut pending.voice_join_migrate,
             &mut pending.billing,
         ]
         .into_iter()
@@ -696,6 +698,8 @@ impl State {
             8 => self.on_share_revoked(result),
             9 => self.on_share_activity_saved(fx, result),
             10 => self.on_dm_permission_saved(fx, result),
+            11 => self.on_voice_join_saved(fx, result),
+            12 => self.on_voice_join_migrated(fx, result),
             _ => {
                 self.settings.billing = match result {
                     Ok(ApiResponse::BillingStatus(enabled)) => Load::Ready(enabled),
@@ -827,6 +831,9 @@ impl State {
                 .map(|(value, _)| value.clone())
                 .unwrap_or_default(),
             dm_permission_error: s.dm_permission_error.clone(),
+            voice_join_notify_saving: s.voice_join_saving.is_some()
+                || self.pending.settings.voice_join_migrate.is_some(),
+            voice_join_notify_error: s.voice_join_error.clone(),
             revoking_share: s.revoking_share.clone().unwrap_or_default(),
             share_error: s.share_error.clone(),
             ..SettingsView::default()
@@ -883,6 +890,7 @@ impl State {
             view.theme_sync = me.theme_sync();
             view.media_filter = media_filter(me.media_content_filter.as_deref()).to_owned();
             view.share_activity = me.share_activity != Some(false);
+            view.voice_join_notify = me.voice_join_notify != Some(false);
             view.dm_permission =
                 crate::dm_permission::dm_permission(me.dm_permission.as_deref()).to_owned();
             view.created_at = text(&me.created_at);
