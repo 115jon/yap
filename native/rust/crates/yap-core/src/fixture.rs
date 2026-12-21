@@ -10,9 +10,14 @@
 //! embeds, edits, deletes, reactions, typing, presence, voice rosters) and
 //! switches channels. `YAP_FIXTURE_MEDIA=<http base>` serves the avatars
 //! and media from a local server (`tools/p4/media-server.mjs`).
+//!
+//! `YAP_FIXTURE_VOICE_JOIN=<scenario>` (any fixture) plays voice rosters so
+//! the join cards show (`voice_join`).
 
 #[cfg(feature = "runtime")]
 pub mod soak;
+#[cfg(feature = "runtime")]
+pub mod voice_join;
 
 use yap_protocol::rest::{
     Attachment, Category, Channel, ChannelType, ChannelsResponse, GifPage, Member, Message,
@@ -317,6 +322,15 @@ fn channels(fixture: Fixture) -> ChannelsResponse {
                 ChannelType::Voice,
                 "cat_fixture_voice",
             )])
+            // The join driver's second room.
+            .chain(std::env::var_os("YAP_FIXTURE_VOICE_JOIN").map(|_| {
+                channel(
+                    "chan_fixture_late_night",
+                    "Late night",
+                    ChannelType::Voice,
+                    "cat_fixture_voice",
+                )
+            }))
             .collect(),
         categories: vec![
             category("cat_fixture_text", "Text", 0),
