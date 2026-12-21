@@ -70,6 +70,10 @@ describe("GET /api/collectibles/catalog", () => {
 
   it("returns 503 when there is no catalog at all", async () => {
     mocks.getCollectiblesCatalog.mockRejectedValue(new Error("empty"));
-    expect((await get()).status).toBe(503);
+    const response = await get();
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toMatchObject({
+      code: "COLLECTIBLES_CATALOG_UNAVAILABLE",
+    });
   });
 });

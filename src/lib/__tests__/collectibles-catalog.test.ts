@@ -567,16 +567,19 @@ describe("getCollectiblesCatalog", () => {
     expect(served.stale).toBe(true);
   });
 
-  it("blocks on upstream only when nothing is cached", async () => {
-    const { db } = createDatabase();
-    vi.stubGlobal(
-      "fetch",
-      vi.fn<typeof fetch>().mockRejectedValue(new Error("down")),
-    );
+  it("is unavailable, without asking upstream, when nothing is cached", async () => {
+    const { db, getStatus } = createDatabase();
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", fetchMock);
 
     await expect(getCollectiblesCatalog(db)).rejects.toThrow(
       "Unable to load collectibles catalog",
     );
+    await expect(getCollectiblesCatalog(db)).rejects.toThrow(
+      "Unable to load collectibles catalog",
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(getStatus()).toBeNull();
   });
 });
 

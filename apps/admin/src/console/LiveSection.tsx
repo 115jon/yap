@@ -613,7 +613,9 @@ function ShopCatalogCard({
       legend="Shop catalog"
       index={
         catalog.stale ? (
-          <LedLabel state="muted">Stale</LedLabel>
+          <LedLabel state="muted">
+            {catalog.synced_at ? "Stale" : "Unavailable"}
+          </LedLabel>
         ) : (
           <LedLabel state="talk">Current</LedLabel>
         )

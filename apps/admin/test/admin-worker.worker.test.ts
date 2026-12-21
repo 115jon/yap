@@ -807,6 +807,19 @@ describe("the shop catalog card", () => {
     expect(live.cron.map((job) => job.name)).toEqual(["Badge sweep"]);
   });
 
+  it("reads as never updated when nothing is stored", async () => {
+    await run(`DELETE FROM collectible_catalog_cache`);
+    const live = (await (await as("GET", "/api/live")).json()) as {
+      catalog: Record<string, unknown>;
+    };
+    expect(live.catalog).toMatchObject({
+      synced_at: null,
+      items: 0,
+      categories: 0,
+      stale: true,
+    });
+  });
+
   it("is stale only once the catalog is more than 24 hours old", async () => {
     const syncedAgo = async (hours: number) => {
       await run(

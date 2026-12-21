@@ -176,7 +176,7 @@ type VariantMeta = {
   variantColor?: string;
 };
 
-type CollectiblesSyncTrigger = "cron" | "manual" | "request" | "ingest";
+type CollectiblesSyncTrigger = "cron" | "manual" | "ingest";
 
 export type CatalogValidationOptions = {
   minItems?: number;
@@ -214,7 +214,7 @@ export const MANUAL_SYNC_COOLDOWN_MS = 1000 * 60 * 15;
 const MAX_ENCODED_PAYLOAD_BYTES = 1_800_000;
 /** Minimum gap between ingest uploads (a not-modified ping is free). */
 export const INGEST_COOLDOWN_MS = 1000 * 60 * 5;
-/** A request fetch failure is only a warning this soon after an ingest. */
+/** A cron fetch failure is only a warning this soon after an ingest. */
 export const INGEST_FALLBACK_WINDOW_MS = 1000 * 60 * 60 * 2;
 /** Cap on an uploaded (decompressed) upstream body; the real one is ~3.5 MB. */
 export const MAX_INGEST_BODY_BYTES = 16 * 1024 * 1024;
@@ -1278,7 +1278,7 @@ async function syncCollectiblesCatalogOnce(
 }
 
 /**
- * Throws CatalogFetchDeferredError (after a warning) when a cron/request
+ * Throws CatalogFetchDeferredError (after a warning) when a cron
  * fetch failed but an ingest succeeded within INGEST_FALLBACK_WINDOW_MS, so
  * a blocked upstream does not pile up failures while ingest keeps up.
  */
@@ -1288,7 +1288,7 @@ async function deferIfCoveredByIngest(
   startedAtMs: number,
   error: unknown,
 ) {
-  if (trigger !== "cron" && trigger !== "request") return;
+  if (trigger !== "cron") return;
   if (
     error instanceof CatalogValidationError ||
     error instanceof CatalogStorageError
@@ -1335,8 +1335,9 @@ export async function syncCollectiblesCatalog(
  * Serves the cached catalog without waiting on upstream whenever one exists.
  * A stale cache is returned as-is (stale: true); it is never refreshed from
  * here. The fetcher's ingest and the admin console (`syncCollectiblesCatalog`
- * with trigger "manual") are the only things that update it. Only an empty
- * cache falls back to one upstream fetch, so a fresh environment can fill.
+ * with trigger "manual") are the only things that update it. Nothing here
+ * contacts upstream, so an empty cache throws and the route answers 503;
+ * the shop already shows its "didn't load" state for that.
  */
 export async function getCollectiblesCatalog(
   db: D1Database,
@@ -1367,12 +1368,7 @@ export async function getCollectiblesCatalog(
     return withFreshness(cached, row.synced_at, now);
   }
 
-  try {
-    return await syncCollectiblesCatalog(db, { trigger: "request" });
-  } catch (error) {
-    console.error("Collectibles catalog unavailable:", describeError(error));
-    throw new Error("Unable to load collectibles catalog");
-  }
+  throw new Error("Unable to load collectibles catalog");
 }
 
 export async function getCollectiblesSyncStatus(
