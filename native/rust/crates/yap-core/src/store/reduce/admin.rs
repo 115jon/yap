@@ -18,7 +18,7 @@ use crate::admin::{
 };
 use crate::api::ApiError;
 use crate::settings::describe_api_error;
-use crate::store::admin::{AdminOp, AdminThen};
+use crate::store::admin::{AdminOp, AdminThen, OverrideBatch};
 use crate::store::state::{ServerChannels, State};
 use crate::store::time::{local_date, local_date_time, parse_rfc3339};
 
@@ -630,7 +630,6 @@ impl State {
                 };
                 self.admin.channel_id = Some(channel_id);
                 self.admin.overrides = Load::Idle;
-                self.admin.override_batch = None;
                 self.use_server(&server_id);
                 self.admin
                     .acts
@@ -1077,31 +1076,70 @@ impl State {
         if drafts.is_empty() || !self.act_start("overrides") {
             return;
         }
+        // The server checks each change against what I can do right then, and
+        // the @everyone override can take that away, so it goes last.
+        let everyone_id = self
+            .admin
+            .roles
+            .ready()
+            .and_then(|roles| roles.iter().find(|r| r.is_default))
+            .map(|r| r.id.as_str());
+        let (mut held, mut now): (Vec<_>, Vec<_>) = drafts
+            .into_iter()
+            .partition(|d| Some(d.target_id.as_str()) == everyone_id);
+        if now.is_empty() {
+            now.append(&mut held);
+        }
+        // A newer save replaces what an older one of this channel still holds.
+        for older in self.admin.override_batches.values_mut() {
+            if older.channel_id == channel_id {
+                older.everyone = None;
+            }
+        }
+        self.admin.override_saves += 1;
+        let batch = self.admin.override_saves;
         let mut sent = 0;
-        for draft in drafts {
-            let request = AdminRequest::PutOverride {
-                channel_id: channel_id.clone(),
-                target_id: draft.target_id.clone(),
-                target_type: draft.target_type.clone(),
-                allow: draft.allow,
-                deny: draft.deny,
-            };
-            let op = AdminOp::Act {
-                key: "overrides".into(),
-                then: AdminThen::OverrideSaved {
-                    channel_id: channel_id.clone(),
-                    draft,
-                },
-            };
-            if self.admin_http(fx, request, op) {
+        for draft in now {
+            if self.put_override(fx, batch, &channel_id, draft) {
                 sent += 1;
             }
         }
         if sent == 0 {
             self.act_fail("overrides", "Sign in again to do that.".into());
         } else {
-            self.admin.override_batch = Some((sent, None));
+            let pending = OverrideBatch {
+                channel_id,
+                left: sent,
+                error: None,
+                everyone: held.pop(),
+            };
+            self.admin.override_batches.insert(batch, pending);
         }
+    }
+
+    fn put_override(
+        &mut self,
+        fx: &mut Effects,
+        batch: u64,
+        channel_id: &str,
+        draft: OverrideDraft,
+    ) -> bool {
+        let request = AdminRequest::PutOverride {
+            channel_id: channel_id.to_owned(),
+            target_id: draft.target_id.clone(),
+            target_type: draft.target_type.clone(),
+            allow: draft.allow,
+            deny: draft.deny,
+        };
+        let op = AdminOp::Act {
+            key: "overrides".into(),
+            then: AdminThen::OverrideSaved {
+                batch,
+                channel_id: channel_id.to_owned(),
+                draft,
+            },
+        };
+        self.admin_http(fx, request, op)
     }
 
     fn move_channel(&mut self, fx: &mut Effects, channel_id: &str, onto: &str) {
@@ -1441,7 +1479,11 @@ impl State {
                     self.refetch_channels(fx, &server_id);
                 }
             }
-            AdminThen::OverrideSaved { channel_id, draft } => {
+            AdminThen::OverrideSaved {
+                batch,
+                channel_id,
+                draft,
+            } => {
                 if self.admin.channel_id.as_deref() == Some(channel_id.as_str()) {
                     if let Load::Ready(list) = &mut self.admin.overrides {
                         let saved = PermissionOverride {
@@ -1456,7 +1498,7 @@ impl State {
                         }
                     }
                 }
-                return self.override_answered(key, None);
+                return self.override_answered(fx, batch, None);
             }
             AdminThen::OverrideRemoved {
                 channel_id,
@@ -1569,9 +1611,9 @@ impl State {
                 format!("update {}'s roles", name.unwrap_or_else(|| "their".into()))
             }
             AdminThen::ChannelSaved { .. } => "save the channel".to_owned(),
-            AdminThen::OverrideSaved { .. } => {
+            AdminThen::OverrideSaved { batch, .. } => {
                 let copy = describe_api_error(error, "save the permission overrides");
-                return self.override_answered(key, Some(copy));
+                return self.override_answered(fx, *batch, Some(copy));
             }
             AdminThen::OverrideRemoved { .. } => "remove this override".to_owned(),
             AdminThen::ChannelCreated { .. } => "create the channel".to_owned(),
@@ -1588,23 +1630,43 @@ impl State {
         self.act_fail(key, describe_api_error(error, &action));
     }
 
-    /// One override save answered; the last one settles the batch.
-    fn override_answered(&mut self, key: &str, error: Option<String>) {
-        let Some((left, first)) = self.admin.override_batch.as_mut() else {
+    /// One override PUT answered. The last of the others sends a held
+    /// @everyone; the last of all settles the save.
+    fn override_answered(&mut self, fx: &mut Effects, batch: u64, error: Option<String>) {
+        let Some(pending) = self.admin.override_batches.get_mut(&batch) else {
             return;
         };
-        *left = left.saturating_sub(1);
-        if first.is_none() {
-            *first = error;
+        pending.left = pending.left.saturating_sub(1);
+        if pending.error.is_none() {
+            pending.error = error;
         }
-        if *left > 0 {
+        if pending.left > 0 {
             return;
         }
-        let first = first.take();
-        self.admin.override_batch = None;
-        match first {
-            Some(error) => self.act_fail(key, error),
-            None => self.act_done(key),
+        let Some(mut done) = self.admin.override_batches.remove(&batch) else {
+            return;
+        };
+        if let Some(draft) = done.everyone.take() {
+            if self.put_override(fx, batch, &done.channel_id, draft) {
+                done.left = 1;
+                self.admin.override_batches.insert(batch, done);
+                return;
+            }
+            done.error
+                .get_or_insert_with(|| "Sign in again to do that.".into());
+        }
+        // Only the newest save reports, and never on another channel's page.
+        let elsewhere = self
+            .admin
+            .channel_id
+            .as_ref()
+            .is_some_and(|open| *open != done.channel_id);
+        if batch != self.admin.override_saves || elsewhere {
+            return;
+        }
+        match done.error {
+            Some(error) => self.act_fail("overrides", error),
+            None => self.act_done("overrides"),
         }
     }
 

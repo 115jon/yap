@@ -1177,47 +1177,137 @@ fn overrides_should_list_everyone_then_roles_then_members() {
     );
 }
 
+/// The override PUTs sent so far: request, channel and target.
+fn puts(client: &Client) -> Vec<(RequestId, String, String)> {
+    client
+        .asked
+        .iter()
+        .filter_map(|(id, request)| match request {
+            ApiRequest::Admin(AdminRequest::PutOverride {
+                channel_id,
+                target_id,
+                ..
+            }) => Some((*id, channel_id.clone(), target_id.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn put_targets(client: &Client) -> Vec<String> {
+    puts(client).into_iter().map(|put| put.2).collect()
+}
+
+fn deny_send(target_id: &str) -> OverrideDraft {
+    OverrideDraft {
+        target_id: target_id.into(),
+        target_type: "role".into(),
+        allow: 0,
+        deny: perm::SEND_MESSAGES,
+    }
+}
+
+/// Answers the newest override PUT.
+fn answer_put(client: &mut Client, ok: bool) {
+    let id = puts(client).last().expect("a put").0;
+    let done = ApiResponse::Admin(yap_core::store::AdminResponse::Done);
+    client.input(Input::Http {
+        id,
+        result: if ok { Ok(done) } else { Err(http_error(500)) },
+    });
+}
+
 #[test]
-fn saving_overrides_should_put_each_and_settle_once() {
+fn saving_overrides_should_put_everyone_after_the_others_answer() {
     let mut client = Client::owner();
     with_overrides(&mut client);
     client.command(AdminCommand::SaveOverrides(vec![
-        OverrideDraft {
-            target_id: EVERYONE.into(),
-            target_type: "role".into(),
-            allow: 0,
-            deny: perm::SEND_MESSAGES,
-        },
-        OverrideDraft {
-            target_id: MOD.into(),
-            target_type: "role".into(),
-            allow: 0,
-            deny: 0,
-        },
+        deny_send(EVERYONE),
+        deny_send(MOD),
     ]));
-    let puts: Vec<RequestId> = client
-        .asked
-        .iter()
-        .filter(|(_, r)| matches!(r, ApiRequest::Admin(AdminRequest::PutOverride { .. })))
-        .map(|(id, _)| *id)
-        .collect();
-    assert_eq!(puts.len(), 2);
-    client.input(Input::Http {
-        id: puts[0],
-        result: Ok(ApiResponse::Admin(yap_core::store::AdminResponse::Done)),
-    });
-    let busy_after_one = client.act("overrides").busy;
-    client.input(Input::Http {
-        id: puts[1],
-        result: Err(http_error(500)),
-    });
+    assert_eq!(put_targets(&client), [MOD]);
+    answer_put(&mut client, true);
+    assert_eq!(put_targets(&client), [MOD, EVERYONE]);
+    assert!(client.act("overrides").busy);
+    answer_put(&mut client, true);
+    let act = client.act("overrides");
+    assert_eq!((act.busy, act.done, act.error.as_str()), (false, 1, ""));
+}
+
+#[test]
+fn a_failed_override_should_not_hold_back_everyone_and_should_be_reported() {
+    let mut client = Client::owner();
+    with_overrides(&mut client);
+    client.command(AdminCommand::SaveOverrides(vec![
+        deny_send(EVERYONE),
+        deny_send(MOD),
+    ]));
+    assert_eq!(put_targets(&client), [MOD]);
+    answer_put(&mut client, false);
+    assert_eq!(put_targets(&client), [MOD, EVERYONE]);
+    answer_put(&mut client, true);
+    let act = client.act("overrides");
     assert_eq!(
-        (busy_after_one, client.act("overrides").error.as_str()),
+        (act.busy, act.error.as_str()),
         (
-            true,
+            false,
             "Unable to save the permission overrides. Try again in a moment."
         )
     );
+    let rows = client.view.overrides.ready().expect("overrides");
+    let deny = |id: &str| rows.iter().find(|r| r.target_id == id).expect(id).deny;
+    assert_eq!((deny(EVERYONE), deny(MOD)), (perm::SEND_MESSAGES, 0));
+}
+
+#[test]
+fn the_everyone_override_alone_should_be_put_at_once() {
+    let mut client = Client::owner();
+    with_overrides(&mut client);
+    client.command(AdminCommand::SaveOverrides(vec![deny_send(EVERYONE)]));
+    assert_eq!(put_targets(&client), [EVERYONE]);
+    answer_put(&mut client, true);
+    assert_eq!(client.act("overrides").done, 1);
+}
+
+#[test]
+fn a_held_everyone_override_should_keep_its_channel() {
+    let mut client = Client::owner();
+    with_overrides(&mut client);
+    client.command(AdminCommand::SaveOverrides(vec![
+        deny_send(EVERYONE),
+        deny_send(MOD),
+    ]));
+    client.command(AdminCommand::CloseChannel);
+    client.command(AdminCommand::OpenChannel(VOICE.into()));
+    answer_put(&mut client, true);
+    let last = puts(&client).pop().expect("a put");
+    assert_eq!((last.1.as_str(), last.2.as_str()), (TEXT, EVERYONE));
+    answer_put(&mut client, true);
+    // Nothing of the other channel's save shows on this one.
+    assert_eq!(client.act("overrides"), Default::default());
+}
+
+#[test]
+fn a_newer_save_should_replace_a_held_everyone_override() {
+    let mut client = Client::owner();
+    with_overrides(&mut client);
+    client.command(AdminCommand::SaveOverrides(vec![
+        deny_send(EVERYONE),
+        deny_send(MOD),
+    ]));
+    let first = puts(&client)[0].0;
+    client.command(AdminCommand::OpenChannel(TEXT.into()));
+    client.command(AdminCommand::SaveOverrides(vec![deny_send(EVERYONE)]));
+    let sent = puts(&client).len();
+    client.input(Input::Http {
+        id: first,
+        result: Ok(ApiResponse::Admin(yap_core::store::AdminResponse::Done)),
+    });
+    assert_eq!(
+        puts(&client).len(),
+        sent,
+        "the older save sends nothing more"
+    );
+    assert!(client.act("overrides").busy, "nor settles the newer one");
 }
 
 #[test]
