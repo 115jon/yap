@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 
-import { act, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const custom = vi.hoisted(() => vi.fn());
@@ -115,6 +121,165 @@ describe("toast", () => {
       expect(await copyToClipboard("abc")).toBe(false);
     });
     expect(await screen.findByText(/Couldn't copy/)).toBeInTheDocument();
+  });
+});
+
+describe("join toast", () => {
+  it("is a card-wide open target with Join and Dismiss beside it, lasting 6s", async () => {
+    const onOpen = vi.fn();
+    const onJoin = vi.fn();
+    render(<Toaster />);
+    act(() => {
+      toast.join("Ana joined", {
+        id: "voice-join:ch",
+        description: "Lounge",
+        media: <span data-testid="faces" />,
+        openLabel: "Ana joined Lounge",
+        onOpen,
+        action: { label: "Join", onClick: onJoin },
+      });
+    });
+    expect(custom.mock.calls[0]?.[1]?.duration).toBeGreaterThanOrEqual(6000);
+    expect(custom.mock.calls[0]?.[1]?.duration).toBeLessThanOrEqual(6001);
+    expect(await screen.findByTestId("faces")).toBeInTheDocument();
+    expect(
+      document.querySelector('[data-kind="join"] [data-slot="led"]'),
+    ).not.toBeNull();
+
+    act(() => screen.getByRole("button", { name: "Join" }).click());
+    expect(onJoin).toHaveBeenCalledTimes(1);
+    expect(onOpen).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(screen.queryByText("Ana joined")).not.toBeInTheDocument(),
+    );
+  });
+
+  it("opens from the card's body and dismisses", async () => {
+    const onOpen = vi.fn();
+    render(<Toaster />);
+    act(() => {
+      toast.join("Ana joined", {
+        id: "voice-join:ch2",
+        description: "Lounge",
+        openLabel: "Ana joined Lounge in Ralph HQ",
+        onOpen,
+      });
+    });
+    const open = await screen.findByRole("button", {
+      name: "Ana joined Lounge in Ralph HQ",
+    });
+    expect(screen.queryByRole("button", { name: "Join" })).toBeNull();
+    act(() => open.click());
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(screen.queryByText("Ana joined")).not.toBeInTheDocument(),
+    );
+  });
+
+  it("rewrites in place under the same id: no remount, and the time refills", async () => {
+    vi.useFakeTimers();
+    try {
+      const onClose = vi.fn();
+      render(<Toaster />);
+      const show = (message: string) =>
+        act(() => {
+          toast.join(message, {
+            id: "voice-join:ch3",
+            description: "Lounge",
+            media: <span data-testid="faces" />,
+            onClose,
+          });
+        });
+      show("Ana joined");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      const faces = screen.getByTestId("faces");
+      const bar = () => document.querySelector(".rm-toast-time");
+      const firstBar = bar();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      show("Ana and Ben joined");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      // The same card, the same media node, a fresh bar.
+      expect(screen.getByText("Ana and Ben joined")).toBeInTheDocument();
+      expect(screen.getByTestId("faces")).toBe(faces);
+      expect(bar()).not.toBe(firstBar);
+      expect(document.querySelectorAll('[data-kind="join"]')).toHaveLength(1);
+
+      // 5s after the rewrite it is still up (6s from the first show is gone).
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      expect(onClose).not.toHaveBeenCalled();
+      expect(screen.getByText("Ana and Ben joined")).toBeInTheDocument();
+
+      // A second rewrite refills again, even though the duration is the same.
+      show("Ana and 2 others joined");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      expect(onClose).not.toHaveBeenCalled();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1500);
+      });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("join toast under the pointer", () => {
+  it("refills the time on a rewrite even after a hover paused it", async () => {
+    vi.useFakeTimers();
+    try {
+      const onClose = vi.fn();
+      render(<Toaster />);
+      const show = (message: string) =>
+        act(() => {
+          toast.join(message, {
+            id: "voice-join:hover",
+            description: "Lounge",
+            onClose,
+          });
+        });
+      show("Ana joined");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      const stack = document.querySelector<HTMLElement>(
+        "[data-sonner-toaster]",
+      )!;
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      // Hover holds the timer with 2s left.
+      fireEvent.mouseEnter(stack);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20_000);
+      });
+      expect(onClose).not.toHaveBeenCalled();
+
+      show("Ana and Ben joined");
+      fireEvent.mouseLeave(stack);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      // Without a refill only 2s would have been left.
+      expect(onClose).not.toHaveBeenCalled();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2500);
+      });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
