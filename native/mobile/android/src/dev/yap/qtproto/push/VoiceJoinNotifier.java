@@ -57,6 +57,10 @@ final class VoiceJoinNotifier {
                 new NotificationChannelCompat.Builder(CHANNEL, NotificationManagerCompat.IMPORTANCE_LOW)
                         .setName("Voice channels")
                         .setDescription("When someone joins a voice channel")
+                        // Silent by the channel's own definition: a channel's
+                        // settings are frozen once it exists on a device.
+                        .setSound(null, null)
+                        .setVibrationEnabled(false)
                         .build());
     }
 
