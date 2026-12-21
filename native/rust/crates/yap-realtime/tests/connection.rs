@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
+use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 use tokio::time::timeout;
@@ -36,6 +37,9 @@ const FAST: Policy = Policy {
     },
     max_missed_acks: 3,
     refusals_to_fail: 2,
+    // Longer than any test waits: only the timeout tests shorten them.
+    connect_timeout: Duration::from_secs(60),
+    hello_timeout: Duration::from_secs(60),
 };
 
 fn identify() -> Value {
@@ -702,4 +706,136 @@ async fn a_gateway_failure_with_main_down_too_should_try_the_gateway_again() {
         assert_eq!(path, expected);
     }
     assert_eq!(routes.route(), Route::Gateway);
+}
+
+/// [`FAST`] with both open limits at `ms`.
+fn limited(server: &Server, ms: u64) -> Config {
+    Config {
+        policy: Policy {
+            connect_timeout: Duration::from_millis(ms),
+            hello_timeout: Duration::from_millis(ms),
+            ..FAST
+        },
+        ..server.config(Reconnect::Resume)
+    }
+}
+
+/// A TCP connection whose upgrade is never answered.
+async fn silent(server: &Server) -> TcpStream {
+    let accepted = timeout(WAIT, server.listener.accept()).await;
+    accepted.expect("no connection").unwrap().0
+}
+
+/// The client closed `stream`: reads its upgrade request to the end.
+async fn dropped(mut stream: TcpStream) {
+    let mut sink = Vec::new();
+    let end = timeout(WAIT, stream.read_to_end(&mut sink)).await;
+    assert!(end.is_ok(), "the hung socket was kept");
+}
+
+async fn attempt(rx: &mut UnboundedReceiver<Event>) -> u32 {
+    match event(rx, |e| matches!(e, Event::Reconnecting { .. })).await {
+        Event::Reconnecting { attempt, .. } => attempt,
+        other => unreachable!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn an_unanswered_upgrade_should_time_out_and_retry() {
+    let server = Server::new().await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tickets, count) = counting_tickets();
+    let conn = Connection::spawn(limited(&server, 200), tickets, tx);
+    let first = silent(&server).await;
+    conn.send("queued");
+    assert_eq!(attempt(&mut rx).await, 1);
+    dropped(first).await;
+    // Still failing: the backoff keeps counting.
+    let _second = silent(&server).await;
+    assert_eq!(attempt(&mut rx).await, 2);
+    let mut ws = server.accept().await.ws;
+    handshake(&mut ws).await;
+    assert_eq!(text(&mut ws).await, "queued");
+    assert_eq!(count.load(Ordering::SeqCst), 3, "one ticket per attempt");
+}
+
+#[tokio::test]
+async fn a_socket_without_hello_should_be_dropped_and_retried() {
+    let server = Server::new().await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tickets, _) = counting_tickets();
+    let conn = Connection::spawn(limited(&server, 200), tickets, tx);
+    let mut first = server.accept().await.ws;
+    conn.send("queued");
+    let lost = event(&mut rx, |e| matches!(e, Event::Disconnected { .. })).await;
+    assert!(
+        matches!(lost, Event::Disconnected { code: None, .. }),
+        "{lost:?}"
+    );
+    assert_eq!(attempt(&mut rx).await, 1);
+    let end = timeout(WAIT, first.next()).await;
+    assert!(end.is_ok(), "the silent socket was kept");
+    let _second = server.accept().await;
+    assert_eq!(attempt(&mut rx).await, 2);
+    let mut ws = server.accept().await.ws;
+    handshake(&mut ws).await;
+    assert_eq!(text(&mut ws).await, "queued");
+}
+
+#[tokio::test]
+async fn a_slow_hello_in_time_should_keep_the_socket() {
+    let server = Server::new().await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tickets, _) = counting_tickets();
+    let conn = Connection::spawn(limited(&server, 600), tickets, tx);
+    let mut ws = server.accept().await.ws;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    handshake(&mut ws).await;
+    // Past the limit, the socket is still the one in use.
+    assert!(server.quiet_for(800).await, "reconnected");
+    conn.send("later");
+    assert_eq!(text(&mut ws).await, "later");
+    while let Ok(event) = rx.try_recv() {
+        assert!(!matches!(event, Event::Disconnected { .. }), "{event:?}");
+    }
+}
+
+#[tokio::test]
+async fn shutdown_while_waiting_to_open_should_be_prompt() {
+    for upgraded in [false, true] {
+        let server = Server::new().await;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tickets, _) = counting_tickets();
+        let conn = Connection::spawn(server.config(Reconnect::Resume), tickets, tx);
+        let _held = if upgraded {
+            let ws = server.accept().await.ws;
+            event(&mut rx, |e| *e == Event::Connected).await;
+            (Some(ws), None)
+        } else {
+            (None, Some(silent(&server).await))
+        };
+        drop(conn);
+        let ended = timeout(Duration::from_secs(1), rx.recv()).await;
+        assert_eq!(ended, Ok(None), "upgraded: {upgraded}");
+    }
+}
+
+#[tokio::test]
+async fn a_hung_gateway_upgrade_should_fall_back_to_main() {
+    let server = Server::new().await;
+    let routes = Arc::new(Routes::new());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tickets, count) = counting_tickets();
+    let config = Config {
+        routes: Some(Arc::clone(&routes)),
+        ..limited(&server, 200)
+    };
+    let _conn = Connection::spawn(config, tickets, tx);
+    let _gateway = silent(&server).await;
+    let (path, ws) = accept_path(&server, None, false).await;
+    assert_eq!(path, "/api/gateway");
+    handshake(&mut ws.unwrap()).await;
+    assert_eq!(rx.recv().await, Some(Event::Connected));
+    assert_eq!(count.load(Ordering::SeqCst), 2, "one ticket per upgrade");
+    assert_eq!(routes.route(), Route::Main);
 }

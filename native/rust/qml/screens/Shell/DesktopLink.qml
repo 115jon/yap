@@ -31,11 +31,11 @@ QtObject {
 
     property Connections toasts: Connections {
         target: DesktopShell
-        function onToastReply(channelId, messageId, text) {
-            Desktop.replyFromToast(channelId, messageId, text)
+        function onToastReply(channelId, messageId, text, account) {
+            Desktop.replyFromToast(channelId, messageId, text, account)
         }
-        function onToastMarkRead(channelId) {
-            Desktop.markReadFromToast(channelId)
+        function onToastMarkRead(channelId, account) {
+            Desktop.markReadFromToast(channelId, account)
         }
     }
 

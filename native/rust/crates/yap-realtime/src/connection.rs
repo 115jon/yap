@@ -6,6 +6,9 @@
 //!        → Ready / Resumed / VoiceReady (backoff resets, queue flushes)
 //! ```
 //!
+//! The dial and the wait for Hello each have a limit ([`Policy`]); past it
+//! the attempt counts as any other lost connection.
+//!
 //! When the socket goes it backs off and tries again with a fresh ticket,
 //! unless the close says stop (see [`crate::policy::close_action`]). The
 //! connection runs as its own task; [`Connection`] is the handle, and
@@ -415,11 +418,19 @@ impl<T: TicketSource> Actor<T> {
             Ok(request) => request,
             Err(error) => return Dial::Over(Ended::Failed(error)),
         };
-        match self.idle(tokio_tungstenite::connect_async(request)).await {
+        let connect = timeout(
+            self.config.policy.connect_timeout,
+            tokio_tungstenite::connect_async(request),
+        );
+        match self.idle(connect).await {
             None => Dial::Over(Ended::Shutdown),
-            Some(Ok((socket, _))) => Dial::Open(Box::new(socket)),
-            Some(Err(error)) if is_gateway_failure(&error) => Dial::Transport(error.to_string()),
-            Some(Err(error)) => Dial::Over(Ended::Failed(error.to_string())),
+            // A dead path, as a transport error is ([`is_gateway_failure`]).
+            Some(Err(_)) => Dial::Transport("connect timed out".into()),
+            Some(Ok(Ok((socket, _)))) => Dial::Open(Box::new(socket)),
+            Some(Ok(Err(error))) if is_gateway_failure(&error) => {
+                Dial::Transport(error.to_string())
+            }
+            Some(Ok(Err(error))) => Dial::Over(Ended::Failed(error.to_string())),
         }
     }
 
@@ -472,6 +483,7 @@ impl<T: TicketSource> Actor<T> {
         let (mut writer, mut reader) = socket.split();
         let mut link = Link::default();
         let mut drop_at: Option<Instant> = None;
+        let hello_by = Instant::now() + self.config.policy.hello_timeout;
         loop {
             let out: Vec<String> = tokio::select! {
                 frame = reader.next() => match frame {
@@ -507,6 +519,9 @@ impl<T: TicketSource> Actor<T> {
                         return Ended::Shutdown;
                     }
                 },
+                () = sleep_until_some((!link.hello).then_some(hello_by)) => {
+                    return closed("no Hello".into());
+                }
                 () = sleep_until_some(drop_at) => {
                     // No close frame: the server sees a lost connection.
                     eprintln!("[realtime] debug: dropping {}", url_path(&self.config.url));

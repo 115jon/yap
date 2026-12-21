@@ -7,6 +7,8 @@ use std::path::PathBuf;
 use serde_json::{json, Value};
 use yap_core::shell::Sound;
 use yap_core::store::calls::{CallsCommand, CallsView, RingStatus};
+use yap_core::store::AdminCommand;
+use yap_core::store::AdminRequest;
 use yap_core::store::CallId;
 use yap_core::store::{
     reduce, ApiRequest, Command, Dispatch, Effect, GatewayEvent, Input, RequestId, State,
@@ -882,4 +884,174 @@ fn a_sticker_should_land_in_the_view_with_a_new_seq() {
         json!({ "type": "reaction.sticker", "url": "https://static.klipy.com/b.gif",
                 "contentType": "image/gif", "displayMode": "single" })
     );
+}
+
+// Losing the server the call is in
+
+const OTHER: &str = "srv_fixture_two";
+
+fn leaves(fx: &[Effect], call: CallId) -> usize {
+    let leave = Effect::Voice {
+        call,
+        command: VoiceCommand::Leave,
+    };
+    fx.iter().filter(|e| **e == leave).count()
+}
+
+/// In a voice channel of the shown server (its tree loaded).
+fn in_voice(c: &mut Client) -> CallId {
+    let voice = voice_channel(c);
+    let (call, _) = voice_start(&c.command(Command::JoinVoice(voice))).expect("joins");
+    c.voice(call, VoiceUpdate::Connected);
+    call
+}
+
+/// Moved into a server whose channel tree was never loaded.
+fn in_voice_of_other(c: &mut Client) -> CallId {
+    let call = in_voice(c);
+    let fx = c.voice(
+        call,
+        VoiceUpdate::Moved(VoiceMoved {
+            server_id: OTHER.into(),
+            channel_id: "chan_other".into(),
+            channel_name: "Lounge".into(),
+            mover_name: "Mod".into(),
+            grant: None,
+        }),
+    );
+    assert!(c.state.channels(OTHER).is_none(), "tree not loaded");
+    let (next, _) = voice_start(&fx).expect("joins the target");
+    c.voice(next, VoiceUpdate::Connected);
+    next
+}
+
+/// In a DM call, which no server owns.
+fn in_dm_call(c: &mut Client) -> CallId {
+    ring(c);
+    c.calls(CallsCommand::Accept { video: false });
+    let fx = c.dispatch(
+        "CALL_RING_STOP",
+        json!({ "call_id": "call-1", "reason": "accepted" }),
+    );
+    voice_start(&fx).expect("joins").0
+}
+
+fn member_remove(c: &mut Client, server_id: &str) -> Vec<Effect> {
+    let me = c.me();
+    c.dispatch(
+        "GUILD_MEMBER_REMOVE",
+        json!({ "server_id": server_id, "user_id": me }),
+    )
+}
+
+fn guild_delete(c: &mut Client, server_id: &str) -> Vec<Effect> {
+    c.dispatch("GUILD_DELETE", json!({ "id": server_id }))
+}
+
+/// The server list changes and its refetch answers without `gone`.
+fn refetch_without(c: &mut Client, gone: &str) -> Vec<Effect> {
+    let mut list = fixture("servers-list.json");
+    list.as_array_mut()
+        .expect("list")
+        .retain(|s| s["id"] != gone);
+    c.dispatch("USER_SERVERS_UPDATE", json!({}));
+    c.respond(&ApiRequest::Servers, list)
+}
+
+#[test]
+fn being_removed_from_the_calls_server_should_end_the_call_once() {
+    let mut c = Client::online();
+    let call = in_voice(&mut c);
+    let mut fx = member_remove(&mut c, SERVER);
+    fx.extend(member_remove(&mut c, SERVER));
+    fx.extend(guild_delete(&mut c, SERVER));
+    assert_eq!(leaves(&fx, call), 1);
+    assert!(c.state.voice().is_none());
+}
+
+#[test]
+fn a_removal_should_end_the_call_with_the_server_tree_not_loaded() {
+    let mut c = Client::online();
+    let call = in_voice_of_other(&mut c);
+    let fx = member_remove(&mut c, OTHER);
+    assert_eq!(leaves(&fx, call), 1);
+    assert!(c.state.voice().is_none());
+}
+
+#[test]
+fn a_deleted_server_should_end_the_call_in_it_once() {
+    let mut c = Client::online();
+    let call = in_voice(&mut c);
+    let mut fx = guild_delete(&mut c, SERVER);
+    fx.extend(guild_delete(&mut c, SERVER));
+    assert_eq!(leaves(&fx, call), 1);
+    assert!(c.state.voice().is_none());
+}
+
+#[test]
+fn a_server_gone_from_the_refetched_list_should_end_the_call_in_it() {
+    let mut c = Client::online();
+    let call = in_voice(&mut c);
+    let mut fx = refetch_without(&mut c, SERVER);
+    fx.extend(guild_delete(&mut c, SERVER));
+    assert_eq!(leaves(&fx, call), 1);
+    assert!(c.state.voice().is_none());
+}
+
+#[test]
+fn a_failed_refetch_should_not_end_the_call() {
+    let mut c = Client::online();
+    let call = in_voice(&mut c);
+    c.dispatch("USER_SERVERS_UPDATE", json!({}));
+    let id = c
+        .asked
+        .iter()
+        .rev()
+        .find(|(_, r)| *r == ApiRequest::Servers)
+        .expect("asked")
+        .0;
+    let fx = c.input(Input::Http {
+        id,
+        result: Err(yap_core::ApiError::Http {
+            status: 500,
+            message: "down".into(),
+        }),
+    });
+    assert_eq!(leaves(&fx, call), 0);
+    assert!(c.state.voice().is_some());
+}
+
+#[test]
+fn losing_another_server_should_not_end_a_call() {
+    for lose in [member_remove, guild_delete, refetch_without] {
+        let mut c = Client::online();
+        let call = in_voice(&mut c);
+        assert_eq!(leaves(&lose(&mut c, OTHER), call), 0);
+        assert!(c.state.voice().is_some());
+    }
+}
+
+#[test]
+fn losing_a_server_should_not_end_a_dm_call() {
+    for lose in [member_remove, guild_delete, refetch_without] {
+        let mut c = Client::online();
+        let call = in_dm_call(&mut c);
+        assert_eq!(leaves(&lose(&mut c, SERVER), call), 0);
+        assert!(c.state.voice().is_some());
+    }
+}
+
+#[test]
+fn leaving_the_calls_server_yourself_should_end_the_call() {
+    let mut c = Client::online();
+    let call = in_voice_of_other(&mut c);
+    c.command(Command::Admin(AdminCommand::LeaveServer {
+        server_id: OTHER.into(),
+    }));
+    let request = ApiRequest::Admin(AdminRequest::LeaveServer {
+        server_id: OTHER.into(),
+    });
+    let fx = c.respond(&request, json!({ "left": true }));
+    assert_eq!(leaves(&fx, call), 1);
+    assert!(c.state.voice().is_none());
 }

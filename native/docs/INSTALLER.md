@@ -203,7 +203,8 @@ switches, kept per profile in `Yap.Data\updates.json`:
 - **Beta updates** (`channel: "beta"`): reads `releases.beta.json` and
   `releases.win.json` and takes the newest of both, so a beta user moves on
   to a newer stable release. Switching back to stable never downgrades: a
-  beta user stays on their version until stable passes it.
+  beta user stays on their version until stable passes it. A pre-release downloaded
+  but not yet installed is deleted and never applied.
 - **Pinned version** (`pinnedVersion`, set by hand, no switch): releases
   past it are ignored, deltas included, and a downloaded package past it is
   not offered. Settings says "Updates stop at version 0.2.22."

@@ -48,7 +48,8 @@ pub mod qobject {
         type Desktop = super::DesktopRust;
 
         /// A toast to show; a click opens `channel_id`. A toast for a
-        /// message (`message_id` set) has Reply and Mark as read.
+        /// message (`message_id` set) has Reply and Mark as read. `account`
+        /// is who it is for; its click and buttons pass it back.
         #[qsignal]
         fn toast(
             self: Pin<&mut Desktop>,
@@ -58,6 +59,7 @@ pub mod qobject {
             channel_id: QString,
             server_id: QString,
             message_id: QString,
+            account: QString,
         );
 
         /// A voice join card to show (the core's rules decided it); `json` is
@@ -135,12 +137,23 @@ pub mod qobject {
             channel_id: &QString,
             message_id: &QString,
             text: &QString,
+            account: &QString,
         );
 
         /// A toast's Mark as read: the channel and its notifications.
         #[qinvokable]
         #[cxx_name = "markReadFromToast"]
-        fn mark_read_from_toast(self: &Desktop, channel_id: &QString);
+        fn mark_read_from_toast(self: &Desktop, channel_id: &QString, account: &QString);
+
+        /// A toast was clicked: opens its channel, as `openChannel` does.
+        #[qinvokable]
+        #[cxx_name = "openFromToast"]
+        fn open_from_toast(
+            self: &Desktop,
+            channel_id: &QString,
+            server_id: &QString,
+            account: &QString,
+        );
 
         /// Where the window opens: `x,y,w,h,maximized` from the saved rect
         /// placed on `areas` (`x,y,w,h;…`, the monitors' work areas), or
@@ -415,6 +428,14 @@ pub(crate) fn on_badge(badge: BadgeView) {
     }
 }
 
+/// A toast's action, for the account it was shown for only.
+fn from_toast(account: &QString, command: Command) {
+    client::command(Command::FromToast {
+        account: account.to_string(),
+        command: Box::new(command),
+    });
+}
+
 /// The core asks for a toast; dropped with notifications off.
 pub(crate) fn on_toast(toast: &ToastView) {
     if !current().desktop_notifications {
@@ -428,6 +449,7 @@ pub(crate) fn on_toast(toast: &ToastView) {
             QString::from(toast.channel_id.as_str()),
             QString::from(toast.server_id.as_str()),
             QString::from(toast.message_id.as_str()),
+            QString::from(toast.account.as_str()),
         );
     }
 }
@@ -693,19 +715,39 @@ impl qobject::Desktop {
         WINDOW_ACTIVE.store(active, Ordering::Release);
     }
 
-    pub fn reply_from_toast(&self, channel_id: &QString, message_id: &QString, text: &QString) {
+    pub fn reply_from_toast(
+        &self,
+        channel_id: &QString,
+        message_id: &QString,
+        text: &QString,
+        account: &QString,
+    ) {
         let (nonce, sent_at) = crate::bridge::stamp();
-        client::command(Command::ToastReply {
-            channel_id: channel_id.to_string(),
-            message_id: message_id.to_string(),
-            content: text.to_string(),
-            nonce,
-            sent_at,
-        });
+        from_toast(
+            account,
+            Command::ToastReply {
+                channel_id: channel_id.to_string(),
+                message_id: message_id.to_string(),
+                content: text.to_string(),
+                nonce,
+                sent_at,
+            },
+        );
     }
 
-    pub fn mark_read_from_toast(&self, channel_id: &QString) {
-        client::command(Command::ToastMarkRead(channel_id.to_string()));
+    pub fn mark_read_from_toast(&self, channel_id: &QString, account: &QString) {
+        from_toast(account, Command::ToastMarkRead(channel_id.to_string()));
+    }
+
+    pub fn open_from_toast(&self, channel_id: &QString, server_id: &QString, account: &QString) {
+        let server_id = Some(server_id.to_string()).filter(|id| !id.is_empty());
+        from_toast(
+            account,
+            Command::OpenChannel {
+                channel_id: channel_id.to_string(),
+                server_id,
+            },
+        );
     }
 
     pub fn set_window_shown(&self, shown: bool) {
