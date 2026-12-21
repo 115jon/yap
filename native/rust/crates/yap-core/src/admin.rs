@@ -306,6 +306,7 @@ pub const TEXT_CHANNEL_PERMISSIONS: &[PermissionDef] = &[
 ];
 
 /// A voice channel's overrides (permission-model.ts `VOICE_PERMISSIONS`).
+/// No Mute members until muting others exists; a stored bit is kept.
 pub const VOICE_CHANNEL_PERMISSIONS: &[PermissionDef] = &[
     def(
         perm::VIEW_CHANNELS,
@@ -320,11 +321,6 @@ pub const VOICE_CHANNEL_PERMISSIONS: &[PermissionDef] = &[
     def(perm::CONNECT, "Connect", "Join this voice channel."),
     def(perm::SPEAK, "Speak", "Talk in this channel."),
     def(perm::VIDEO, "Video", "Turn on a camera or share a screen."),
-    def(
-        perm::MUTE_MEMBERS,
-        "Mute members",
-        "Mute other people in this channel.",
-    ),
     def(
         perm::MOVE_MEMBERS,
         "Move members",

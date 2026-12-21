@@ -2121,3 +2121,42 @@ fn a_missing_route_should_say_leaving_is_not_available_yet() {
         );
     }
 }
+
+// Mute members: hidden until the feature exists.
+
+#[test]
+fn no_editor_should_offer_mute_members() {
+    let channel = admin::TEXT_CHANNEL_PERMISSIONS
+        .iter()
+        .chain(admin::VOICE_CHANNEL_PERMISSIONS);
+    let role = admin::ROLE_PERMISSION_GROUPS.iter().flat_map(|g| g.items);
+    let offered: Vec<&str> = channel
+        .chain(role)
+        .filter(|p| p.mask == perm::MUTE_MEMBERS)
+        .map(|p| p.name)
+        .collect();
+    assert_eq!(offered, Vec::<&str>::new());
+}
+
+#[test]
+fn a_stored_mute_members_bit_should_be_saved_back() {
+    let mut client = Client::owner();
+    with_overrides(&mut client);
+    // The editor changes one permission of an override that holds the bit.
+    let (allow, deny) = apply_tri_state(perm::MUTE_MEMBERS, 0, perm::SPEAK, "deny");
+    client.command(AdminCommand::SaveOverrides(vec![OverrideDraft {
+        target_id: MOD.into(),
+        target_type: "role".into(),
+        allow,
+        deny,
+    }]));
+    assert!(
+        client.asked.iter().any(|(_, r)| matches!(
+            r,
+            ApiRequest::Admin(AdminRequest::PutOverride { allow, deny, .. })
+                if (*allow, *deny) == (perm::MUTE_MEMBERS, perm::SPEAK)
+        )),
+        "{:#?}",
+        client.asked.last()
+    );
+}
