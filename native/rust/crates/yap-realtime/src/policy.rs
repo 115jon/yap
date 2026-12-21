@@ -27,6 +27,9 @@ pub const REPLACED_REASON: &str = "Replaced by new connection";
 /// Close code this client uses for a socket it gave up on (missed ACKs).
 pub const ABANDONED_CODE: u16 = 4000;
 
+/// The default for [`Policy::connect_timeout`] and [`Policy::hello_timeout`].
+const OPEN_TIMEOUT: Duration = Duration::from_secs(12);
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Backoff {
     pub base: Duration,
@@ -56,6 +59,11 @@ pub struct Policy {
     pub max_missed_acks: u32,
     /// Ticket refusals (401) in a row before the session counts as gone.
     pub refusals_to_fail: u32,
+    /// How long one dial (TCP, TLS, upgrade) may take.
+    pub connect_timeout: Duration,
+    /// How long an open socket may take to send its Hello: no heartbeat
+    /// runs before it, so nothing else would notice a silent one.
+    pub hello_timeout: Duration,
 }
 
 impl Policy {
@@ -69,6 +77,8 @@ impl Policy {
         },
         max_missed_acks: 3,
         refusals_to_fail: 2,
+        connect_timeout: OPEN_TIMEOUT,
+        hello_timeout: OPEN_TIMEOUT,
     };
 
     /// The two sockets of a voice call (`CALL_SOCKET_POLICY`).
@@ -81,6 +91,8 @@ impl Policy {
         },
         max_missed_acks: 3,
         refusals_to_fail: 2,
+        connect_timeout: OPEN_TIMEOUT,
+        hello_timeout: OPEN_TIMEOUT,
     };
 }
 
