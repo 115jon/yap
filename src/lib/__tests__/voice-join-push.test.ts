@@ -10,6 +10,7 @@ import {
   VoiceJoinTracker,
   decideVoiceJoinPush,
   planVoiceJoinPushes,
+  voiceJoinPushEnabled,
   voiceJoinSettingsSkip,
   voiceJoinText,
   voiceJoinTitle,
@@ -378,6 +379,22 @@ describe("planVoiceJoinPushes", () => {
 
   it("plans nothing for an empty group", () => {
     expect(planVoiceJoinPushes([recipient()], [], none, NOW)).toEqual([]);
+  });
+});
+
+describe("voiceJoinPushEnabled", () => {
+  it.each([
+    ["1", true],
+    ["true", true],
+    [" TRUE ", true],
+    [undefined, false],
+    ["", false],
+    ["0", false],
+    ["false", false],
+    ["yes", false],
+    ["2", false],
+  ])("%j is %s", (value, expected) => {
+    expect(voiceJoinPushEnabled(value)).toBe(expected);
   });
 });
 

@@ -26,6 +26,12 @@ export const VOICE_JOIN_PUSH_IDS = 3;
 /** The most joiners one group holds (a raid is not worth more rows). */
 export const VOICE_JOIN_GROUP_MAX = 25;
 
+/** Whether the VOICE_JOIN_PUSH_ENABLED flag is on: only "1" or "true". */
+export function voiceJoinPushEnabled(value: string | undefined): boolean {
+  const flag = value?.trim().toLowerCase();
+  return flag === "1" || flag === "true";
+}
+
 // ─── Joins, cooldown and window ──────────────────────────────────────────────
 
 /** What `VoiceJoinTracker.recordJoin` did with a join. */

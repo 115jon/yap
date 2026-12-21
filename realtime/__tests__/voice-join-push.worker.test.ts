@@ -47,7 +47,7 @@ interface Sent {
 }
 
 /** Replaces the gateway's FCM sender and shortens its window; returns the log. */
-async function fakePush(): Promise<Sent[]> {
+async function fakePush(flag: string | null = "1"): Promise<Sent[]> {
   const sent: Sent[] = [];
   const sender: FcmSender = {
     send: async (token, message) => {
@@ -57,9 +57,11 @@ async function fakePush(): Promise<Sent[]> {
   };
   await runInDurableObject(gateway(), (instance) => {
     const live = instance as unknown as {
+      env: Record<string, unknown>;
       voiceJoinWindowMs: number;
       voiceJoinSender: () => FcmSender | null;
     };
+    live.env = { ...live.env, VOICE_JOIN_PUSH_ENABLED: flag ?? undefined };
     live.voiceJoinWindowMs = WINDOW_MS;
     live.voiceJoinSender = () => sender;
   });
@@ -387,6 +389,31 @@ describe("voice-join pushes from the global gateway", () => {
     await pause(WINDOW_MS * 3);
     expect(sent).toEqual([]);
   });
+
+  it.each([null, "", "0", "false", "no", "2"])(
+    "sends nothing when VOICE_JOIN_PUSH_ENABLED is %j",
+    async (flag) => {
+      const sent = await fakePush(flag);
+      const ana = await newUser("ana", { tokens: 0 });
+      const rae = await newUser("rae");
+      const { channelId } = await voiceServer([ana, rae]);
+      await roster(channelId, [ana]);
+      await pause(WINDOW_MS * 3);
+      expect(sent).toEqual([]);
+    },
+  );
+
+  it.each(["1", "true", "TRUE"])(
+    "sends when VOICE_JOIN_PUSH_ENABLED is %j",
+    async (flag) => {
+      const sent = await fakePush(flag);
+      const ana = await newUser("ana", { tokens: 0 });
+      const rae = await newUser("rae");
+      const { channelId } = await voiceServer([ana, rae]);
+      await roster(channelId, [ana]);
+      await vi.waitFor(() => expect(sent).toHaveLength(1), { timeout: 5_000 });
+    },
+  );
 
   it("does nothing when push is not configured", async () => {
     await runInDurableObject(gateway(), (instance) => {

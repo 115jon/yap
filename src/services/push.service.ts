@@ -595,10 +595,12 @@ export async function sendVoiceJoinPushes(
     serverId: string;
     joinerIds: readonly string[];
     inChannelIds: ReadonlySet<string>;
+    /** The VOICE_JOIN_PUSH_ENABLED flag; off, nothing is looked up or sent. */
+    enabled: boolean;
   },
   nowMs: number = Date.now(),
 ): Promise<void> {
-  if (!sender || input.joinerIds.length === 0) return;
+  if (!input.enabled || !sender || input.joinerIds.length === 0) return;
   try {
     const { candidates, tokens } = await voiceJoinCandidates(
       db,

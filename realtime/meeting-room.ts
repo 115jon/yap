@@ -191,6 +191,7 @@ import { sendVoiceJoinPushes } from "../src/services/push.service";
 import {
   VOICE_JOIN_WINDOW_MS,
   VoiceJoinTracker,
+  voiceJoinPushEnabled,
 } from "../src/lib/voice-join-push";
 import {
   fetchMessageAttachmentKeys,
@@ -238,6 +239,8 @@ interface Env {
   MEETING_ROOM?: DurableObjectNamespace;
   /** Service-account JSON for FCM; unset = no call ring pushes. */
   FCM_SERVICE_ACCOUNT?: string;
+  /** Only "1" or "true" sends voice-join pushes; anything else is off. */
+  VOICE_JOIN_PUSH_ENABLED?: string;
   /** Verifies voice move grants on VoiceChannelJoin (the ticket secret). */
   REALTIME_TICKET_SECRET?: string;
 }
@@ -3275,6 +3278,7 @@ export class MeetingRoom extends DurableObject<Env> {
       serverId: channel.server_id,
       joinerIds: group,
       inChannelIds: present,
+      enabled: voiceJoinPushEnabled(this.env.VOICE_JOIN_PUSH_ENABLED),
     });
   }
 
