@@ -23,12 +23,9 @@ T.Button {
     property string tip: ""
     property bool square: false
     property string tipSide: "top"
-    // Ink over a nameplate (the account row), which beats the tone's.
-    property color plateInk: "transparent"
 
     property int glyph: size >= 48 ? Theme.iconXl : size >= 40 ? Theme.iconLg : size >= 32 ? Theme.iconMd : Theme.iconSm
-    readonly property color ink: plateInk.a > 0 ? plateInk
-        : tone === "onMedia" ? (hovered || down ? "#ffffff" : "#e6e6e6")
+    readonly property color ink: tone === "onMedia" ? (hovered || down ? "#ffffff" : "#e6e6e6")
         : tone === "off" ? Theme.mutedState
         : tone === "live" ? Theme.liveInk
         // IconButton `destructive`: ink-3, danger ink hovered or focused.

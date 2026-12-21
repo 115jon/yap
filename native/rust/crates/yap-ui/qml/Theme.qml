@@ -275,6 +275,10 @@ QtObject {
     readonly property color shadow3: mix(shadowBase, 0.72 * t.shadowAlpha)
     readonly property color scrim: Qt.rgba(0, 0, 0, t.scrim)
     readonly property color scrimStacked: Qt.rgba(0, 0, 0, 0.24)
+    // A pill behind keys that sit over art (the account row's keys over a
+    // nameplate): the panel's own ply, translucent so the art shows through
+    // and opaque enough that the theme's inks read on it in either scheme.
+    readonly property color keyPlate: Qt.rgba(ply1.r, ply1.g, ply1.b, lightGround ? 0.78 : 0.58)
 
     // Theme slots (ui/theme-slots.tsx): empty when the theme has none.
     readonly property url homeMark: lightGround ? "qrc:/svg/home-light.svg" : "qrc:/svg/home-dark.svg"

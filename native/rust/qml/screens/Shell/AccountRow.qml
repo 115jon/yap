@@ -10,7 +10,10 @@ import Yap.Ui
 // during a call; they are kept between calls. The carets open the device
 // menus, which lead to Settings → Voice & video; the settings key opens
 // Settings on Account. The avatar wears the speaking ring (rm-speak) while
-// you talk.
+// you talk. The avatar is its own key (your full profile); the rest of the
+// identity opens the account popout. Over a nameplate the keys sit on a
+// translucent pill of the panel's ply, so their theme inks read on the art
+// (still or moving) in either scheme.
 Rectangle {
     id: root
 
@@ -20,19 +23,11 @@ Rectangle {
     readonly property color presenceInk: Theme.presenceInk(presence)
     readonly property string presenceWord: Theme.ownPresenceWord(presence)
 
-    // Over a nameplate the keys take its ink, as the web's controls do
-    // (UserPanel.tsx nameplateInk/caretStyle): dark over a light accent,
-    // else near-white; muted keeps the danger ink, lightened on a dark one.
-    readonly property var plateInfo: Session.mePlate.length > 0 ? JSON.parse(Session.mePlate) : null
-    readonly property bool onPlate: plateInfo !== null
-    readonly property bool plateLight: onPlate && plateInfo.light === true
-    readonly property color plateInk: !onPlate ? "transparent" : plateLight ? "#162033" : "#f8fafc"
-    readonly property color plateInkQuiet: !onPlate ? "transparent"
-        : plateLight ? Qt.rgba(0x16 / 255, 0x20 / 255, 0x33 / 255, 0.78)
-        : Qt.rgba(0xf8 / 255, 0xfa / 255, 0xfc / 255, 0.84)
-    readonly property color plateInkOff: !onPlate ? "transparent"
-        : plateLight ? Theme.mutedState
-        : Qt.tint("#ffffff", Qt.rgba(Theme.mutedState.r, Theme.mutedState.g, Theme.mutedState.b, 0.35))
+    // Over a nameplate the keys sit on a pill (below), so they keep the
+    // theme's own inks whatever the art is. The web's controls take the
+    // plate's ink instead (UserPanel.tsx nameplateInk), which moving art can
+    // outrun.
+    readonly property bool onPlate: Session.mePlate.length > 0
 
     implicitHeight: 64
     color: Theme.ply1
@@ -61,13 +56,18 @@ Rectangle {
         anchors.rightMargin: 4
         height: 48
         Accessible.role: Accessible.Button
-        Accessible.name: qsTr("%1, %2, %3. View user account").arg(Session.meName).arg(Session.meUsername).arg(root.presenceWord)
+        Accessible.name: qsTr("%1, %2, %3. Account and status").arg(Session.meName).arg(Session.meUsername).arg(root.presenceWord)
+        Accessible.onPressAction: account.load()?.openAbove(identity)
+
+        // The avatar is its own key: the wash and the status swap are for
+        // the rest of the identity.
+        readonly property bool restHovered: identityHover.hovered && !avatarHover.hovered
 
         Rectangle {
             anchors.fill: parent
             radius: Theme.radius
             color: Theme.ink1
-            opacity: identityTap.pressed ? 0.12 : identityHover.hovered ? 0.06 : 0
+            opacity: identityTap.pressed && !avatarTap.pressed ? 0.12 : identity.restHovered ? 0.06 : 0
             Behavior on opacity { NumberAnimation { duration: Theme.dur1 } }
         }
 
@@ -131,7 +131,7 @@ Rectangle {
                 height: 16
                 clip: true
                 Column {
-                    y: identityHover.hovered ? -16 : 0
+                    y: identity.restHovered ? -16 : 0
                     width: parent.width
                     Behavior on y { NumberAnimation { duration: Theme.dur3; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.easeOut } }
                     // What we play, as others see it, before the custom
@@ -174,17 +174,76 @@ Rectangle {
         }
 
         HoverHandler { id: identityHover; cursorShape: Qt.PointingHandCursor }
-        TapHandler { id: identityTap; onTapped: account.load()?.openAbove(identity) }
+        TapHandler {
+            id: identityTap
+            // The avatar's own press opens the profile instead.
+            onTapped: eventPoint => {
+                if (!avatarKey.contains(identity.mapToItem(avatarKey, eventPoint.position)))
+                    account.load()?.openAbove(identity)
+            }
+        }
         LazyPopup {
-            when: identityHover.hovered && !(account.item?.visible ?? false)
+            when: identity.restHovered && !(account.item?.visible ?? false)
             sourceComponent: Tooltip {
-                visible: identityHover.hovered && !(account.item?.visible ?? false)
+                visible: identity.restHovered && !(account.item?.visible ?? false)
                 readonly property string line: Session.meGame.length > 0 ? qsTr("Playing %1").arg(Session.meGame) : Session.meCustomStatus
-                text: qsTr("View profile · %1").arg(line.length > 0 ? root.presenceWord + ": " + line : root.presenceWord)
+                text: qsTr("Account and status · %1").arg(line.length > 0 ? root.presenceWord + ": " + line : root.presenceWord)
+            }
+        }
+
+        // The avatar: a key to your full profile, with a ring while the
+        // pointer is on it (the speaking ring sits just inside it).
+        Item {
+            id: avatarKey
+            x: avatar.x
+            y: avatar.y
+            width: avatar.width
+            height: avatar.height
+            Accessible.role: Accessible.Button
+            Accessible.name: qsTr("View profile")
+            Accessible.onPressAction: ShellState.showFullProfile(Session.meId, avatarKey)
+
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: -4
+                radius: Theme.radius + 2
+                color: "transparent"
+                border.width: 2
+                border.color: Theme.ink2
+                opacity: Theme.hoverUi && avatarHover.hovered ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: Theme.dur1 } }
+            }
+            HoverHandler {
+                id: avatarHover
+                enabled: Theme.hoverUi
+                cursorShape: Qt.PointingHandCursor
+            }
+            TapHandler {
+                id: avatarTap
+                onTapped: ShellState.showFullProfile(Session.meId, avatarKey)
+            }
+            LazyPopup {
+                when: avatarHover.hovered
+                sourceComponent: Tooltip {
+                    visible: avatarHover.hovered
+                    text: qsTr("View profile")
+                }
             }
         }
 
         LazyPopup { id: account; sourceComponent: AccountPopout {} }
+    }
+
+    // Behind the keys, over a nameplate only: a still rectangle, no blur
+    // and nothing that ticks.
+    Rectangle {
+        anchors.fill: keys
+        anchors.margins: -2
+        visible: root.onPlate
+        radius: Theme.radius
+        color: Theme.keyPlate
+        border.width: 1
+        border.color: Theme.line
     }
 
     Row {
@@ -195,33 +254,26 @@ Rectangle {
 
         IconKey {
             iconName: "mic"
-            plateInk: Voice.muted ? root.plateInkOff : root.plateInk
             tone: Voice.muted ? "off" : "ghost"
             tip: Voice.muted ? qsTr("Unmute") : qsTr("Mute")
             onClicked: Voice.requestMute(!Voice.muted)
         }
         DeviceCaret {
-            plateInk: root.plateInk
-            plateMuted: root.plateInkQuiet
             label: qsTr("Input settings")
             menu: inputMenu
         }
         IconKey {
             iconName: "deafen"
-            plateInk: Voice.deafened ? root.plateInkOff : root.plateInk
             tone: Voice.deafened ? "off" : "ghost"
             tip: Voice.deafened ? qsTr("Undeafen") : qsTr("Deafen")
             onClicked: Voice.requestDeafen(!Voice.deafened)
         }
         DeviceCaret {
-            plateInk: root.plateInk
-            plateMuted: root.plateInkQuiet
             label: qsTr("Output settings")
             menu: outputMenu
         }
         IconKey {
             iconName: "settings"
-            plateInk: root.plateInk
             tip: qsTr("User settings")
             onClicked: SettingsNav.show("account", "")
         }
