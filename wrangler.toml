@@ -54,7 +54,8 @@ REALTIME_ALLOWED_ORIGINS = "https://yap.115jon.com,http://localhost:5173"
 POSTGRES_ENABLED = "true"
 # Voice-join pushes to phones. Only "1" or "true" sends them; unset or
 # anything else is off. The text endpoint they use stays live either way.
-VOICE_JOIN_PUSH_ENABLED = "0"
+# Previews and mobile-dev set it to "0" below.
+VOICE_JOIN_PUSH_ENABLED = "1"
 # App tokens that are Kova JWTs are verified in the Worker instead of with a
 # get-session call. Only "1" turns it on; anything else keeps get-session.
 KOVA_JWT_VERIFY = "1"
@@ -205,6 +206,8 @@ COLLECTIBLES_ADMIN_USER_IDS = "DADtHxPYMksiibowh0LmZFu8TWT5DI9b"
 REALTIME_ALLOWED_ORIGINS = "http://localhost:5173"
 # No PG binding in a Preview: search stays on D1.
 POSTGRES_ENABLED = "false"
+# Previews never send voice-join pushes.
+VOICE_JOIN_PUSH_ENABLED = "0"
 
 [[previews.durable_objects.bindings]]
 name = "MEETING_ROOM"
@@ -257,6 +260,7 @@ TURN_TOKEN_ID = "7355d949dedf888e6d89a5298f3ffde7"
 # to DEFAULT_KOVA_AUTH_URL in src/lib/site-defaults.ts, the one place to move Kova.
 VITE_KOVA_AUTH_PUBLISHABLE_KEY = "pk_dev__qQlzL6HOzZ6e6pfMjZmEXWrQXaRiYFBykh8sTh2R9Q"
 REALTIME_ALLOWED_ORIGINS = "https://yap.115jon.com,http://localhost:5173"
+VOICE_JOIN_PUSH_ENABLED = "0"
 
 [[env.mobile-dev.durable_objects.bindings]]
 name = "MEETING_ROOM"
