@@ -16,7 +16,6 @@
 
 #[cfg(feature = "runtime")]
 pub mod soak;
-#[cfg(feature = "runtime")]
 pub mod voice_join;
 
 use yap_protocol::rest::{
