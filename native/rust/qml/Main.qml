@@ -84,8 +84,8 @@ ApplicationWindow {
 
     Connections {
         target: Desktop
-        function onToast(title, summary, body, channelId, serverId, messageId) {
-            DesktopShell.showToast(title, summary, body, channelId, serverId, messageId)
+        function onToast(title, summary, body, channelId, serverId, messageId, account) {
+            DesktopShell.showToast(title, summary, body, channelId, serverId, messageId, account)
         }
         function onOpenOnStartupChanged() {
             DesktopShell.setAutostart(Desktop.openOnStartup)
@@ -98,18 +98,21 @@ ApplicationWindow {
         }
     }
     // Private images are never cached, but older copies may be: the next
-    // account must not see them.
+    // account must not see them, nor the toasts of this one (every change of
+    // account passes through SignedOut).
     Connections {
         target: Session
         function onPhaseChanged() {
-            if (Session.phase === Session.SignedOut)
+            if (Session.phase === Session.SignedOut) {
                 Files.clearImageCache()
+                DesktopShell.clearToasts()
+            }
         }
     }
     Connections {
         target: DesktopShell
-        function onToastActivated(channelId, serverId) {
-            Desktop.openChannel(channelId, serverId)
+        function onToastActivated(channelId, serverId, account) {
+            Desktop.openFromToast(channelId, serverId, account)
         }
         // A voice join toast: its body (the channel), Join, or it is over
         // (dismissed, expired, cleared): the core hears which.

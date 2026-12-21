@@ -29,6 +29,9 @@ pub struct ToastView {
     /// even when its tree has not loaded this session.
     pub server_id: String,
     pub message_id: String,
+    /// The signed-in account it was shown for: the toast's buttons act only
+    /// while that one still is ([`crate::store::Command::FromToast`]).
+    pub account: String,
 }
 
 /// The tray badge (desktop-notifications.ts `toDesktopNotificationSyncPayload`).
@@ -136,6 +139,7 @@ pub fn message_toast(message: &Message, channel: Option<&str>, server: Option<&s
         channel_id: message.channel_id.clone(),
         server_id: String::new(),
         message_id: message.id.clone(),
+        account: String::new(),
     }
 }
 
@@ -166,6 +170,7 @@ pub fn notification_toast(notification: &Notification) -> ToastView {
         channel_id: notification.channel_id.clone().unwrap_or_default(),
         server_id: notification.server_id.clone().unwrap_or_default(),
         message_id: notification.message_id.clone().unwrap_or_default(),
+        account: String::new(),
     }
 }
 

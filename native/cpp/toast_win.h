@@ -5,6 +5,7 @@
 // no Qt header. The toast is silent (the app plays its own chime), like the
 // desktop app's (tauri-winrt-notification with no sound).
 
+#include <chrono>
 #include <functional>
 #include <string>
 
@@ -90,10 +91,22 @@ UpdateResult updateVoiceJoin(const std::wstring& aumid,
                              const std::wstring& title,
                              const std::wstring& body, unsigned sequence);
 
-// Takes one voice join toast (by tag), or all of them (the group), out of
-// the notification centre.
+// Takes one voice join toast (by tag) out of the notification centre.
 void removeVoiceJoin(const std::wstring& aumid, const std::wstring& tag);
-void clearVoiceJoins(const std::wstring& aumid);
+
+// The groups clear() takes down.
+enum Groups : unsigned
+{
+  Messages = 1,
+  VoiceJoins = 2,
+};
+
+// Takes every toast of `groups` out of the notification centre; with
+// Messages, also releases the toasts kept for activation. Waits at most
+// `wait` for Windows, so a stuck notification service never holds up a
+// sign-out or a quit.
+void clear(const std::wstring& aumid, unsigned groups,
+           std::chrono::milliseconds wait);
 
 // Releases the toasts kept for activation. Call before COM goes away
 // (aboutToQuit), not from a static destructor.

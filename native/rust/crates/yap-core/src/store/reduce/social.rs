@@ -717,14 +717,7 @@ impl State {
         if self.me().is_some_and(|me| me.id == user_id) {
             // Kicked, banned or left elsewhere: out of its voice channel,
             // then the server list (which moves off the server if shown).
-            let in_call = self.voice.as_ref().is_some_and(|call| {
-                self.channels
-                    .get(&server_id)
-                    .is_some_and(|tree| tree.get(&call.channel_id).is_some())
-            });
-            if in_call {
-                self.leave_voice(fx);
-            }
+            self.leave_voice_in(fx, &server_id);
             self.members.remove(&server_id);
             self.pending.servers = self.http(fx, ApiRequest::Servers);
         } else if let Some(list) = self.members.get_mut(&server_id) {

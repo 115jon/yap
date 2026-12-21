@@ -186,7 +186,13 @@ pub(crate) fn apply_at_start() -> bool {
         })
         .map(|dir| update::load_prefs(&dir))
         .unwrap_or_default();
-    update::apply_at_start(eligible, &prefs)
+    let apply = update::apply_at_start(eligible, &prefs);
+    // Never for a copy that does not update: the packages are not its own.
+    #[cfg(windows)]
+    if eligible {
+        return engine::at_start(prefs.channel, apply);
+    }
+    apply
 }
 
 fn log(line: &str) {
@@ -365,11 +371,12 @@ impl qobject::Updater {
 /// The Velopack side, on the update thread.
 #[cfg(windows)]
 mod engine {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
+    use velopack::locator::{self, LocationContext};
     use velopack::sources::{FileSource, HttpSource, UpdateSource};
     use velopack::{
         HttpOptions, UpdateCheck, UpdateManager, UpdateOptions, VelopackAsset, VelopackAssetFeed,
@@ -569,6 +576,117 @@ mod engine {
         }
     }
 
+    /// The installed version and the full packages on disk.
+    struct Local {
+        dir: PathBuf,
+        installed: update::Version,
+        packages: Vec<update::Package>,
+        manifests: Vec<(PathBuf, velopack::bundle::Manifest)>,
+    }
+
+    impl Local {
+        fn read() -> Option<Self> {
+            let locator =
+                locator::auto_locate_app_manifest(LocationContext::FromCurrentExe).ok()?;
+            let dir = locator.get_packages_dir();
+            let installed = update::parse_version(&locator.get_manifest_version().to_string())?;
+            let manifests = locator::find_local_full_packages(&dir);
+            let packages = manifests
+                .iter()
+                .filter_map(|(path, manifest)| {
+                    Some(update::Package {
+                        path: path.clone(),
+                        version: update::parse_version(&manifest.version.to_string())?,
+                    })
+                })
+                .collect();
+            Some(Self {
+                dir,
+                installed,
+                packages,
+                manifests,
+            })
+        }
+
+        /// Deletes the downloaded packages `channel` does not install.
+        fn purge(&mut self, channel: Channel) {
+            for (package, result) in
+                update::delete_disallowed(channel, &self.installed, &self.packages)
+            {
+                match result {
+                    Ok(()) => log(&format!("deleted downloaded {}", package.version)),
+                    Err(error) => log(&format!("{} not deleted: {error}", package.version)),
+                }
+            }
+            self.packages.retain(|p| p.path.exists());
+        }
+
+        /// What Velopack needs to apply `package`.
+        fn asset(&self, package: &update::Package) -> Option<VelopackAsset> {
+            let (path, manifest) = self.manifests.iter().find(|(p, _)| *p == package.path)?;
+            Some(VelopackAsset {
+                PackageId: manifest.id.clone(),
+                Version: manifest.version.to_string(),
+                Type: "Full".to_owned(),
+                FileName: path.file_name()?.to_string_lossy().into_owned(),
+                Size: path.metadata().map_or(0, |m| m.len()),
+                NotesMarkdown: manifest.release_notes.clone(),
+                ..Default::default()
+            })
+        }
+    }
+
+    /// Before Velopack's startup code: drops what the channel does not
+    /// install, and says whether Velopack may auto-apply. It runs first also
+    /// because its cleanup keeps only the newest package.
+    pub(super) fn at_start(channel: Channel, apply: bool) -> bool {
+        if channel == Channel::Beta {
+            return apply;
+        }
+        let Some(mut local) = Local::read() else {
+            return apply;
+        };
+        local.purge(channel);
+        if !apply {
+            return false;
+        }
+        match update::startup(channel, &local.installed, &local.packages) {
+            update::Startup::Velopack => true,
+            update::Startup::Nothing => false,
+            update::Startup::Apply(package) => {
+                apply_now(&local, package);
+                false
+            }
+        }
+    }
+
+    /// Velopack's startup apply for a package it would not pick: exits and
+    /// restarts. Not in a hook run or right after an apply, as Velopack.
+    fn apply_now(local: &Local, package: &update::Package) {
+        let hook = std::env::args().any(|a| a.starts_with("--veloapp-"));
+        if hook || std::env::var_os("VELOPACK_RESTART").is_some() {
+            return;
+        }
+        let Some(asset) = local.asset(package) else {
+            return;
+        };
+        let applied = UpdateManager::new(FileSource::new(&local.dir), None, None).and_then(|um| {
+            um.apply_updates_and_restart_with_args(&asset, std::env::args().skip(1))
+        });
+        if let Err(error) = applied {
+            log(&format!(
+                "startup: could not apply {}: {error}",
+                asset.Version
+            ));
+        }
+    }
+
+    /// Whether the chosen channel installs `asset`: the switch can come after
+    /// it was downloaded.
+    fn allowed(channel: Channel, asset: &VelopackAsset) -> bool {
+        update::parse_version(&asset.Version).is_some_and(|v| update::channel_allows(channel, &v))
+    }
+
     /// A manager for the current preferences.
     fn manager() -> Result<UpdateManager, velopack::Error> {
         let prefs = with(|s| s.prefs.clone());
@@ -636,6 +754,9 @@ mod engine {
                         s.state.reset(now);
                         s.ready = None;
                     });
+                    if let Some(mut local) = Local::read() {
+                        local.purge(with(|s| s.prefs.channel));
+                    }
                     publish();
                 }
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -730,12 +851,15 @@ mod engine {
     }
 
     /// A package an earlier run downloaded, newer than this version and
-    /// allowed by the pin: ready.
+    /// allowed by the channel and the pin: ready.
     fn pending(um: &UpdateManager) -> bool {
-        let Some(asset) = um.get_update_pending_restart() else {
+        let (channel, pin) = with(|s| (s.prefs.channel, s.prefs.pin()));
+        let Some(asset) = Local::read().and_then(|local| {
+            let package = update::newest_installable(channel, &local.installed, &local.packages)?;
+            local.asset(package)
+        }) else {
             return false;
         };
-        let pin = with(|s| s.prefs.pin());
         let allowed = update::parse_version(&asset.Version)
             .is_some_and(|v| update::pin_allows(&v, pin.as_ref()));
         if !allowed {
@@ -759,7 +883,9 @@ mod engine {
     pub(super) fn apply_and_restart() -> bool {
         let ready = with(|s| {
             if s.state.can_restart() {
-                s.ready.clone()
+                s.ready
+                    .clone()
+                    .filter(|(_, asset)| allowed(s.prefs.channel, asset))
             } else {
                 None
             }
@@ -788,7 +914,9 @@ mod engine {
     pub(super) fn apply_on_quit(session_ending: bool) {
         let ready = with(|s| {
             if s.state.apply_on_quit(s.prefs.install_on_quit) {
-                s.ready.clone()
+                s.ready
+                    .clone()
+                    .filter(|(_, asset)| allowed(s.prefs.channel, asset))
             } else {
                 None
             }

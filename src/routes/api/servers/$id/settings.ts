@@ -26,6 +26,7 @@ import {
   executeBroadcast,
   executeInvalidation,
 } from "@/services/service-helpers";
+import { endServerCallsAfterResponse } from "@/services/user-sockets.service";
 
 // PATCH /api/servers/:id/settings — update server settings
 export const PATCH = async ({ request, params }: any) => {
@@ -120,6 +121,15 @@ export const DELETE = async ({ request: _request, params }: any) => {
     for (const broadcast of result.broadcasts) {
       await executeBroadcast(broadcast);
     }
+    // After GUILD_DELETE, so clients leave before the rooms close on them.
+    endServerCallsAfterResponse(
+      getEnv(),
+      db,
+      serverId,
+      null,
+      waitUntil,
+      result.voiceChannelIds,
+    );
     scheduleSearchPurge(getEnv(), result.channelIds, waitUntil);
 
     return apiSuccess({ deleted: true });

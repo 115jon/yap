@@ -668,6 +668,7 @@ export class VoiceRoom extends DurableObject<Env, unknown> {
         }
 
         // Only the participant's own user may end it from here.
+        this.closeStandbySocket(participantId, userId);
         const disconnected =
           this.isParticipantOwnedBy(participantId, userId) &&
           (await this.disconnectParticipantImmediately(participantId));
@@ -1864,6 +1865,25 @@ export class VoiceRoom extends DurableObject<Env, unknown> {
 
     await this.disconnectParticipant(participantId);
     return true;
+  }
+
+  /**
+   * A warm standby's voice socket has not identified, so no participant row
+   * or attachment names it: only the participant its ticket is bound to does.
+   */
+  private closeStandbySocket(participantId: string, userId: string): void {
+    for (const ws of this.unidentifiedSockets()) {
+      const admission = this.getVoiceAttachment(ws)?.admission;
+      if (
+        admission?.subject === userId &&
+        admission.boundParticipantId === participantId
+      ) {
+        this.closeVoiceSocket(ws, {
+          code: CloseCode.AdmissionRejected,
+          reason: "Left voice",
+        });
+      }
+    }
   }
 
   /** Whether an authenticated user owns this participant in the room. */

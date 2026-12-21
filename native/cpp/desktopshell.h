@@ -22,10 +22,11 @@
 //   DesktopShell.badgeCount / badgeDot / badgeTooltip   (bind from Desktop)
 //   DesktopShell.profile                                "" or the profile name
 //   DesktopShell.showToast(title, summary, body, channelId, serverId,
-//                          messageId)
-//   DesktopShell.toastActivated(channelId, serverId)
-//   DesktopShell.toastReply(channelId, messageId, text)   (Send in the toast)
-//   DesktopShell.toastMarkRead(channelId)                 (Mark as Read)
+//                          messageId, account)
+//   DesktopShell.toastActivated(channelId, serverId, account)
+//   DesktopShell.toastReply(channelId, messageId, text, account)  (Send)
+//   DesktopShell.toastMarkRead(channelId, account)        (Mark as Read)
+//   DesktopShell.clearToasts()                  (the account signed out)
 //   DesktopShell.showVoiceJoinToast(json)  (Desktop.voiceJoinToast's)
 //   DesktopShell.dismissVoiceJoinToast(channelId), clearVoiceJoinToasts()
 //   DesktopShell.voiceJoinToastOpened / Joined / Closed(channelId, serverId)
@@ -102,11 +103,14 @@ public:
   bool quitting() const { return m_quitting; }
   void setBadgeTooltip(const QString& tooltip);
 
-  // A non-empty `messageId` adds Reply and Mark as Read.
+  // A non-empty `messageId` adds Reply and Mark as Read. The signals below
+  // give `account` back, so a toast never acts for another one.
   Q_INVOKABLE void showToast(const QString& title, const QString& summary,
                              const QString& body, const QString& channelId,
-                             const QString& serverId,
-                             const QString& messageId = QString());
+                             const QString& serverId, const QString& messageId,
+                             const QString& account);
+  // Sign-out: every message and voice join toast goes.
+  Q_INVOKABLE void clearToasts();
   // The Windows toast of a voice join card (the window is not in front;
   // `json`: id, channelId, serverId, title, body, logo, inCall, revision):
   // one per channel, rewritten in place by a later call for the same
@@ -142,12 +146,13 @@ public:
 signals:
   void badgeChanged();
   // A toast was clicked; the window is already revealed.
-  void toastActivated(const QString& channelId, const QString& serverId);
+  void toastActivated(const QString& channelId, const QString& serverId,
+                      const QString& account);
   // A toast's Send (with the text typed in it) or Mark as Read. The window
   // stays as it was (hidden in the tray, say).
   void toastReply(const QString& channelId, const QString& messageId,
-                  const QString& text);
-  void toastMarkRead(const QString& channelId);
+                  const QString& text, const QString& account);
+  void toastMarkRead(const QString& channelId, const QString& account);
   // A voice join toast's body or Join was clicked (the window is already
   // revealed), or it is over: dismissed, expired or cleared.
   void voiceJoinToastOpened(const QString& channelId, const QString& serverId);

@@ -220,6 +220,7 @@ fn a_message_in_another_channel_should_toast_with_channel_and_server() {
             channel_id: VOICE.into(),
             server_id: SERVER.into(),
             message_id: "m1".into(),
+            account: ME.into(),
         }]
     );
 }
@@ -598,6 +599,73 @@ fn a_toast_mark_read_should_clear_the_badge_count() {
     client.notification("mention", VOICE, "m9");
     client.command(Command::ToastMarkRead(VOICE.into()));
     assert_eq!(client.badge.count, 0);
+}
+
+fn from_toast(account: &str, command: Command) -> Command {
+    Command::FromToast {
+        account: account.into(),
+        command: Box::new(command),
+    }
+}
+
+/// Every button of a toast shown for `ME`.
+fn toast_actions() -> [Command; 3] {
+    [
+        from_toast(ME, reply(DM, "m9", "hi", "n_stale")),
+        from_toast(ME, Command::ToastMarkRead(DM.into())),
+        from_toast(ME, open(DM, None)),
+    ]
+}
+
+#[test]
+fn a_toast_of_another_account_should_do_nothing() {
+    let mut client = Client::online();
+    client.command(Command::UseToken("tok_other".into()));
+    let mut other = fixture("user-me.json");
+    other["id"] = json!("user_fixture_other");
+    client.respond(&ApiRequest::Me, other);
+    for command in toast_actions() {
+        let fx = client.command(command.clone());
+        assert!(
+            !fx.iter().any(|e| matches!(e, Effect::Http { .. })),
+            "{command:?}: {fx:#?}"
+        );
+        assert_eq!(client.state.active_channel(), None, "{command:?}");
+    }
+}
+
+#[test]
+fn a_toast_should_do_nothing_once_signed_out() {
+    let mut client = Client::online();
+    client.command(Command::SignOut);
+    for command in toast_actions() {
+        let fx = client.command(command.clone());
+        assert!(
+            !fx.iter().any(|e| matches!(e, Effect::Http { .. })),
+            "{command:?}: {fx:#?}"
+        );
+    }
+}
+
+#[test]
+fn a_toast_of_the_signed_in_account_should_act() {
+    let mut client = Client::online();
+    let [reply, mark_read, open] = toast_actions();
+    assert_eq!(sends(&client.command(reply)).len(), 1);
+    client.notification("dm", DM, "m9");
+    let fx = client.command(mark_read);
+    assert!(
+        fx.iter().any(|e| matches!(
+            e,
+            Effect::Http {
+                request: ApiRequest::MarkNotificationsRead { .. },
+                ..
+            }
+        )),
+        "{fx:#?}"
+    );
+    client.command(open);
+    assert_eq!(client.state.active_channel(), Some(DM));
 }
 
 #[test]
