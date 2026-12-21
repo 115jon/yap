@@ -54,7 +54,11 @@ T.MenuItem {
     // Shift was held over the row (the pointer reports its modifiers): the
     // message menu's Pin and Delete skip their confirm then (isShiftHeld).
     readonly property bool shiftHeld: (shiftHover.point.modifiers & Qt.ShiftModifier) !== 0
-    HoverHandler { id: shiftHover }
+    HoverHandler {
+        id: shiftHover
+        enabled: Theme.hoverUi
+        cursorShape: Qt.PointingHandCursor
+    }
 
     // From the label's own width: the label is clamped to the row, so the
     // content's implicit width never asks for more room than it has.

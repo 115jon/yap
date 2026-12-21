@@ -17,12 +17,15 @@ T.Popup {
 
     property Item anchorItem: null
     property bool statusView: false
+    // The full profile took over (it shows us too): do not let go of it.
+    property bool handedOff: false
 
     readonly property string status: Session.meStatus.length > 0 ? Session.meStatus : "online"
 
     function openAbove(anchor) {
         anchorItem = anchor
         statusView = false
+        handedOff = false
         Profile.show(Session.meId)
         open()
         Qt.callLater(place)
@@ -44,7 +47,7 @@ T.Popup {
     focus: true
     closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
     onHeightChanged: if (visible) place()
-    onClosed: Profile.close(Session.meId)
+    onClosed: if (!handedOff) Profile.close(Session.meId)
 
     TextEdit {
         id: clipboard
@@ -77,6 +80,14 @@ T.Popup {
         accentColor: Settings.accentColor
         animate: popup.visible
         statusLine: customStatusLine
+        // As the popout of someone else (ProfilePopout.qml): the avatar and
+        // the banner open the full profile in this card's place.
+        viewable: true
+        onViewRequested: {
+            popup.handedOff = true
+            ShellState.showFullProfile(Session.meId, popup.anchorItem)
+            popup.close()
+        }
         Accessible.role: Accessible.Dialog
         Accessible.name: qsTr("User account options")
 
@@ -91,9 +102,9 @@ T.Popup {
             Column {
                 id: mainRows
                 width: parent.width
-                // Hidden by opacity: a hidden positioner reports no height.
-                opacity: popup.statusView ? 0 : 1
-                enabled: !popup.statusView
+                // Visible, not just faded: a faded column stacked over the
+                // other still takes the pointer's cursor from its rows.
+                visible: !popup.statusView
                 Accessible.ignored: popup.statusView
                 AccountRowKey {
                     glyph: "edit"
@@ -158,8 +169,7 @@ T.Popup {
             Column {
                 id: statusRows
                 width: parent.width
-                opacity: popup.statusView ? 1 : 0
-                enabled: popup.statusView
+                visible: popup.statusView
                 Accessible.ignored: !popup.statusView
                 AccountRowKey {
                     glyph: "chevronLeft"

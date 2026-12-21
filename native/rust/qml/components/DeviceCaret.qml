@@ -11,32 +11,45 @@ T.AbstractButton {
     // Its device menu, made as it opens (a LazyPopup of a DeviceMenu).
     required property LazyPopup menu
     readonly property bool menuOpen: menu.item?.visible ?? false
-    // Over a nameplate (the account row): the plate's ink, lighter at rest.
-    property color plateInk: "transparent"
-    property color plateMuted: "transparent"
 
     implicitWidth: 10
     implicitHeight: 40
     focusPolicy: Qt.StrongFocus
+    hoverEnabled: Theme.hoverUi
     Accessible.role: Accessible.ButtonMenu
     Accessible.name: label
     onClicked: caret.menuOpen ? caret.menu.item.close() : caret.menu.load()?.openAbove(caret)
+
+    // The chevron's ink; the hover and pressed wash below takes the same
+    // ink, as IconKey's does.
+    readonly property color ink: caret.hovered || caret.down || caret.menuOpen ? Theme.ink1 : Theme.ink3
 
     contentItem: Item {
         Icon {
             anchors.centerIn: parent
             name: "chevronDown"
             size: 10
-            color: caret.plateInk.a > 0 ? (caret.hovered || caret.menuOpen ? caret.plateInk : caret.plateMuted)
-                : caret.hovered || caret.menuOpen ? Theme.ink1 : Theme.ink3
+            color: caret.ink
         }
     }
     background: Rectangle {
         radius: Theme.radius
         color: "transparent"
-        border.width: 2
-        border.color: Theme.focus
-        visible: caret.visualFocus
+        Rectangle {
+            anchors.fill: parent
+            radius: parent.radius
+            color: caret.ink
+            opacity: caret.down ? 0.14 : caret.hovered ? 0.08 : 0
+            Behavior on opacity { NumberAnimation { duration: Theme.dur1 } }
+        }
+        Rectangle {
+            anchors.fill: parent
+            radius: parent.radius
+            color: "transparent"
+            border.width: 2
+            border.color: Theme.focus
+            visible: caret.visualFocus
+        }
     }
 
     HoverHandler { cursorShape: Qt.PointingHandCursor }

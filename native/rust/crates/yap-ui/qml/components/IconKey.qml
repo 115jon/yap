@@ -23,7 +23,7 @@ T.Button {
     property string tip: ""
     property bool square: false
     property string tipSide: "top"
-    // Ink over a nameplate (the account row), which beats the tone's.
+    // Ink that beats the tone's: the mobile call keys on a filled background.
     property color plateInk: "transparent"
 
     property int glyph: size >= 48 ? Theme.iconXl : size >= 40 ? Theme.iconLg : size >= 32 ? Theme.iconMd : Theme.iconSm
