@@ -71,8 +71,10 @@ pub const TYPING_TIMEOUT: Duration = Duration::from_secs(8);
 pub const STANDBY_HIDDEN_GRACE: Duration = Duration::from_secs(15);
 
 /// How long after a gateway Ready or Resumed the server's roster snapshot
-/// may take. It sends `VOICE_CHANNEL_STATES` only when some channel has
-/// people in it, so a channel it has not resent by then is empty.
+/// may take. Current servers always send `VOICE_CHANNEL_STATES` after
+/// Ready or Resumed (empty when quiet); older ones sent it only when some
+/// channel had people in it. Either way a channel not resent by then is
+/// empty, and this timer is the fallback for servers that never answer.
 pub const VOICE_ROSTER_GRACE: Duration = Duration::from_secs(5);
 
 /// Mention suggestions shown at once (MentionAutocomplete.tsx).
@@ -1143,10 +1145,11 @@ impl State {
         }
     }
 
-    /// A fresh or resumed gateway session: the server resends the rosters
-    /// with people in them, and nothing for empty ones, so whoever left
-    /// while we were away would stay listed. A check after
-    /// [`VOICE_ROSTER_GRACE`] drops what it has not confirmed.
+    /// A fresh or resumed gateway session: the server resends the roster
+    /// snapshot (older servers skipped it when every channel was empty, so
+    /// whoever left while we were away stayed listed). A check after
+    /// [`VOICE_ROSTER_GRACE`] drops what it has not confirmed, which also
+    /// covers those older servers.
     fn expect_voice_rosters(&mut self, fx: &mut Effects) {
         self.voice_roster_check += 1;
         self.voice_confirmed.clear();

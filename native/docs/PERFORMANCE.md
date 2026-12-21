@@ -539,6 +539,10 @@ drops the rest (`reduce.rs expect_voice_rosters`, `check_voice_rosters`).
 Tests: `a_roster_emptied_while_the_gateway_was_away_should_clear_after_reconnect`
 and three more in `tests/reducer.rs`.
 
+Later the server changed too: after Identify and Resume it always sends the
+snapshot, empty when quiet. The 5 s check stays as the fallback for older
+servers.
+
 ## Before and after (pass 2)
 
 On the user's account (`--profile jontest`), Predator Island › #general,
