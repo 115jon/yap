@@ -1427,7 +1427,9 @@ fn an_empty_voice_state_should_clear_the_channel() {
 /// The delayed input a reduction scheduled (the first `Effect::Later`).
 fn later(fx: &[Effect]) -> Option<Input> {
     fx.iter().find_map(|e| match e {
-        Effect::Later { input, .. } => Some((**input).clone()),
+        Effect::Later { input, .. } if !matches!(**input, Input::VoiceJoinQuietEnd { .. }) => {
+            Some((**input).clone())
+        }
         _ => None,
     })
 }

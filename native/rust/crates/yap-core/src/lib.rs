@@ -57,6 +57,7 @@ pub mod synth;
 pub mod tauri;
 #[cfg(feature = "desktop")]
 pub mod update;
+pub mod voice_join;
 pub mod wordle;
 
 #[cfg(feature = "runtime")]

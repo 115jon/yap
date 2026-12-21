@@ -1354,6 +1354,12 @@ pub struct State {
     pub(super) wanted_dm: Option<String>,
     /// Messages that were toasted (the notification for one does not toast).
     pub(super) toasted: Toasted,
+    /// The voice join cards up and who was announced where.
+    pub(super) voice_joins: crate::voice_join::VoiceJoins,
+    /// A while after a gateway Ready or Resumed: restated rosters announce
+    /// nobody. Only the newest window's end counts.
+    pub(super) voice_join_quiet: bool,
+    pub(super) voice_join_generation: u64,
     pub(super) settings: SettingsState,
     pub(super) admin: super::AdminState,
     /// Threads, pins and jumps.
@@ -1505,6 +1511,9 @@ impl State {
             wanted_channel: None,
             wanted_dm: None,
             toasted: Toasted::default(),
+            voice_joins: crate::voice_join::VoiceJoins::default(),
+            voice_join_quiet: false,
+            voice_join_generation: 0,
             settings: SettingsState::default(),
             admin: super::AdminState::default(),
             panels: Default::default(),
