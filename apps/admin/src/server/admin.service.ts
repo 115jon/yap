@@ -928,8 +928,9 @@ interface CatalogRefreshAudit {
 }
 
 /**
- * "Refresh now": the same fetch, validate and store path as the cron, run
- * here with trigger "manual" (the main Worker has no refresh of its own).
+ * "Refresh now": one upstream fetch, then the same validate and store path as
+ * an ingest, run here with trigger "manual" (nothing else asks upstream). The
+ * cooldown spares it.
  * Like a disconnect, the audit row is written first ("requested") and then
  * holds the outcome. A failed fetch keeps the last good catalog and answers
  * 502 with the reason, which the status row also records.

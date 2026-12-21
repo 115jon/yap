@@ -63,8 +63,8 @@ describe("GET /api/collectibles/catalog", () => {
   it("never forces a refresh, not even ?refresh=1 from a catalog admin", async () => {
     expect((await get("?refresh=1")).status).toBe(200);
     expect(mocks.getCollectiblesCatalog).toHaveBeenCalledTimes(1);
-    const [, options] = mocks.getCollectiblesCatalog.mock.calls[0]!;
-    expect(Object.keys(options ?? {})).toEqual(["waitUntil"]);
+    // Only the database: no waitUntil, so nothing can refresh in the background.
+    expect(mocks.getCollectiblesCatalog.mock.calls[0]).toHaveLength(1);
     expect(mocks.syncCollectiblesCatalog).not.toHaveBeenCalled();
   });
 

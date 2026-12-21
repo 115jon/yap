@@ -198,19 +198,23 @@ export type SyncCollectiblesOptions = {
  * can never pin the old shape after a deploy.
  */
 export const CATALOG_NORMALIZER_VERSION = 3;
-/** Dedicated hourly cron for the catalog (wrangler.toml [triggers]). */
+/**
+ * The shared hourly cron slot (wrangler.toml [triggers]). The catalog no
+ * longer has a job on it: upstream refuses Worker egress, so the catalog is
+ * refreshed by the off-Cloudflare fetcher's ingest and the admin console.
+ */
 export const COLLECTIBLES_SYNC_CRON = "17 * * * *";
-/** Stale once several hourly runs in a row have been missed or failed. */
+/** Served catalogs older than this are flagged stale to clients. */
 const CATALOG_STALE_AFTER_MS = 1000 * 60 * 60 * 4;
-/** Minimum gap between request-triggered background refreshes. */
-const REQUEST_REFRESH_COOLDOWN_MS = 1000 * 60 * 10;
+/** The admin console warns once the stored catalog is older than this. */
+export const CATALOG_ADMIN_STALE_AFTER_MS = 1000 * 60 * 60 * 24;
 /** Minimum gap between manual (admin) syncs, measured from the last attempt. */
-export const MANUAL_SYNC_COOLDOWN_MS = 1000 * 60 * 5;
+export const MANUAL_SYNC_COOLDOWN_MS = 1000 * 60 * 15;
 /** D1 caps a row/string at 2,000,000 bytes; keep headroom. */
 const MAX_ENCODED_PAYLOAD_BYTES = 1_800_000;
 /** Minimum gap between ingest uploads (a not-modified ping is free). */
 export const INGEST_COOLDOWN_MS = 1000 * 60 * 5;
-/** A cron/request fetch failure is only a warning this soon after an ingest. */
+/** A request fetch failure is only a warning this soon after an ingest. */
 export const INGEST_FALLBACK_WINDOW_MS = 1000 * 60 * 60 * 2;
 /** Cap on an uploaded (decompressed) upstream body; the real one is ~3.5 MB. */
 export const MAX_INGEST_BODY_BYTES = 16 * 1024 * 1024;
@@ -238,16 +242,12 @@ const YAPPER_CATALOG_URL = "https://api.yapper.dev/v4/categories/catalog";
 let memoryCatalogEntry: MemoryCatalogEntry | null = null;
 let memorySyncStatus: CollectiblesSyncStatus | null = null;
 let inFlightCatalogSync: Promise<CollectiblesCatalog> | null = null;
-let lastRequestRefreshAtMs = 0;
 let readyTables = new WeakMap<D1Database, Promise<void>>();
 
-const YAPPER_HEADERS = {
-  Accept: "*/*",
-  "Content-Type": "application/json",
-  Origin: "https://yapper.shop",
-  Referer: "https://yapper.shop/",
-  "User-Agent":
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
+/** Exported so tests can pin what we identify as; no borrowed browser identity. */
+export const YAPPER_HEADERS = {
+  Accept: "application/json",
+  "User-Agent": "YapCatalogSync/1 (+https://yap.115jon.com)",
   "App-Properties":
     "eyJhcHBfdmVyc2lvbiI6IjcuNS44IiwiYXBwX3R5cGUiOiJTdGFibGUiLCJjbGllbnRfY29kZSI6ImRHOXdjeTh1ZVhad1lYUndaSE02TDJOa2NHNWxjaTR2TG1wemFIbGhaWEJvIn0=",
 };
@@ -275,7 +275,7 @@ export class CatalogIngestConflictError extends Error {
 }
 
 /**
- * A cron/request upstream fetch failed while a recent ingest keeps the
+ * A request upstream fetch failed while a recent ingest keeps the
  * catalog current. Logged as a warning and not recorded as a failure.
  */
 export class CatalogFetchDeferredError extends Error {
@@ -290,7 +290,6 @@ export function resetCollectiblesCatalogMemory() {
   memoryCatalogEntry = null;
   memorySyncStatus = null;
   inFlightCatalogSync = null;
-  lastRequestRefreshAtMs = 0;
   readyTables = new WeakMap();
 }
 
@@ -1334,42 +1333,15 @@ export async function syncCollectiblesCatalog(
   return trackedSync;
 }
 
-function scheduleBackgroundRefresh(
-  db: D1Database,
-  waitUntil: ((promise: Promise<unknown>) => void) | undefined,
-  now: number,
-) {
-  if (!waitUntil || inFlightCatalogSync) return;
-  const lastAttemptMs = Date.parse(memorySyncStatus?.lastAttemptAt ?? "");
-  const lastMs = Math.max(
-    lastRequestRefreshAtMs,
-    Number.isNaN(lastAttemptMs) ? 0 : lastAttemptMs,
-  );
-  if (now - lastMs < REQUEST_REFRESH_COOLDOWN_MS) return;
-  lastRequestRefreshAtMs = now;
-  waitUntil(
-    syncCollectiblesCatalog(db, { trigger: "request" }).catch((error) => {
-      if (error instanceof CatalogFetchDeferredError) return;
-      console.error(
-        "Collectibles background refresh failed:",
-        describeError(error),
-      );
-    }),
-  );
-}
-
 /**
  * Serves the cached catalog without waiting on upstream whenever one exists.
- * A stale cache is returned as-is (stale: true) and refreshed in the
- * background through `waitUntil`, throttled. Only an empty cache blocks on
- * upstream. Nothing here forces a refresh: that is the cron's job, and the
- * admin console's (`syncCollectiblesCatalog` with trigger "manual").
+ * A stale cache is returned as-is (stale: true); it is never refreshed from
+ * here. The fetcher's ingest and the admin console (`syncCollectiblesCatalog`
+ * with trigger "manual") are the only things that update it. Only an empty
+ * cache falls back to one upstream fetch, so a fresh environment can fill.
  */
 export async function getCollectiblesCatalog(
   db: D1Database,
-  options: {
-    waitUntil?: (promise: Promise<unknown>) => void;
-  } = {},
 ): Promise<CollectiblesCatalog> {
   const now = Date.now();
   if (
@@ -1377,13 +1349,11 @@ export async function getCollectiblesCatalog(
     memorySyncStatus &&
     now - memoryCatalogEntry.loadedAtMs < MEMORY_RECHECK_MS
   ) {
-    const served = withFreshness(
+    return withFreshness(
       memoryCatalogEntry.catalog,
       memoryCatalogEntry.catalog.syncedAt,
       now,
     );
-    if (served.stale) scheduleBackgroundRefresh(db, options.waitUntil, now);
-    return served;
   }
 
   await ensureCatalogTables(db);
@@ -1396,9 +1366,7 @@ export async function getCollectiblesCatalog(
 
   if (cached && row) {
     primeMemoryCatalog(cached, row.etag, row.synced_at);
-    const served = withFreshness(cached, row.synced_at, now);
-    if (served.stale) scheduleBackgroundRefresh(db, options.waitUntil, now);
-    return served;
+    return withFreshness(cached, row.synced_at, now);
   }
 
   try {
@@ -1433,29 +1401,6 @@ export function manualSyncRetryAfterMs(
   return Math.max(0, lastAttemptMs + MANUAL_SYNC_COOLDOWN_MS - now);
 }
 
-/**
- * The hourly cron job. Null when the fetch failed but a recent ingest keeps
- * the catalog current. Any other failure is already in the status row; it is
- * rethrown with when the off-Cloudflare fetcher last pushed, so the cron's
- * own record (scheduled_job_runs) says why nothing is refreshing.
- */
-export async function runCollectiblesCatalogCron(
-  db: D1Database,
-  options: Pick<SyncCollectiblesOptions, "validation"> = {},
-): Promise<CollectiblesCatalog | null> {
-  try {
-    return await syncCollectiblesCatalog(db, { ...options, trigger: "cron" });
-  } catch (error) {
-    if (error instanceof CatalogFetchDeferredError) return null;
-    const ingest = await readSyncStatusRow(db, INGEST_STATUS_SOURCE).catch(
-      () => null,
-    );
-    throw new Error(
-      `${describeError(error)}; the fetcher last pushed ${ingest?.last_success_at ?? "never"}`,
-    );
-  }
-}
-
 export type CollectiblesCatalogHealth = {
   /** The stored catalog; null when nothing has ever been stored. */
   catalog: {
@@ -1464,7 +1409,7 @@ export type CollectiblesCatalogHealth = {
     categories: number;
     stale: boolean;
   } | null;
-  /** Every refresh of the stored catalog: cron, manual, request and ingest. */
+  /** Every refresh of the stored catalog: manual, request and ingest. */
   sync: CollectiblesSyncStatus & { lastTrigger?: string };
   /** Pushes from the off-Cloudflare fetcher only. */
   ingest: CollectiblesSyncStatus;
@@ -1499,7 +1444,7 @@ export async function getCollectiblesCatalogHealth(
           categories: row.category_count,
           stale:
             Number.isNaN(syncedAtMs) ||
-            now - syncedAtMs > CATALOG_STALE_AFTER_MS,
+            now - syncedAtMs > CATALOG_ADMIN_STALE_AFTER_MS,
         }
       : null,
     sync: {

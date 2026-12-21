@@ -13,14 +13,6 @@ const retryMessagePostprocessing = vi.hoisted(() =>
 const pruneSettledMessagePostprocessingJobs = vi.hoisted(() =>
   vi.fn(async () => 0),
 );
-const runCollectiblesCatalogCron = vi.hoisted(() =>
-  vi.fn(async () => ({
-    source: "yapper" as const,
-    categories: [],
-    items: [],
-    syncedAt: "2026-07-22T00:00:00.000Z",
-  })),
-);
 const runDeadlockAssetSync = vi.hoisted(() =>
   vi.fn(async () => ({ version: 1, refreshed: false, mirrored: [] })),
 );
@@ -105,7 +97,6 @@ vi.mock("../../../src/services/deadlock/runtime", () => ({
 }));
 vi.mock("../../../src/lib/collectibles-catalog", () => ({
   COLLECTIBLES_SYNC_CRON: "17 * * * *",
-  runCollectiblesCatalogCron,
 }));
 
 import {
@@ -441,8 +432,7 @@ describe("custom server soundboard media rate limiting", () => {
     expect(noteIsolateRequest).toHaveBeenCalledTimes(2);
   });
 
-  it("runs maintenance jobs, not the catalog, on the 6-hour cron", async () => {
-    runCollectiblesCatalogCron.mockClear();
+  it("runs the maintenance jobs on the 6-hour cron", async () => {
     retryR2Cleanup.mockClear();
     retryMessagePostprocessing.mockClear();
     cleanupStalePendingUploads.mockClear();
@@ -456,7 +446,6 @@ describe("custom server soundboard media rate limiting", () => {
       { waitUntil } as unknown as ExecutionContext,
     );
 
-    expect(runCollectiblesCatalogCron).not.toHaveBeenCalled();
     expect(retryR2Cleanup).toHaveBeenCalledWith(env.DB, undefined);
     expect(retryMessagePostprocessing).toHaveBeenCalledWith(env);
     expect(cleanupStalePendingUploads).toHaveBeenCalledWith(env.DB, undefined);
@@ -483,7 +472,6 @@ describe("custom server soundboard media rate limiting", () => {
 
   it("runs the Deadlock stats sweep alone on its 10-minute cron", async () => {
     runDeadlockCron.mockClear();
-    runCollectiblesCatalogCron.mockClear();
     const waitUntil = vi.fn();
     const env = { DB: {} } as Parameters<typeof server.scheduled>[1];
     await server.scheduled(
@@ -494,16 +482,14 @@ describe("custom server soundboard media rate limiting", () => {
       } as unknown as ExecutionContext,
     );
     expect(runDeadlockCron).toHaveBeenCalledTimes(1);
-    expect(runCollectiblesCatalogCron).not.toHaveBeenCalled();
     expect(waitUntil).toHaveBeenCalledTimes(1);
   });
 
-  it("syncs the catalog on its hourly cron and isolates its failure", async () => {
-    runCollectiblesCatalogCron.mockClear();
+  it("runs the hourly sweeps, never the catalog, and isolates a failure", async () => {
     runDeadlockCron.mockClear();
     retryMessagePostprocessing.mockClear();
     cleanupStalePendingUploads.mockClear();
-    runCollectiblesCatalogCron.mockRejectedValueOnce(new Error("upstream 403"));
+    retryMessagePostprocessing.mockRejectedValueOnce(new Error("queue down"));
     vi.spyOn(console, "error").mockImplementation(() => {});
     const waitUntil = vi.fn();
     const env = { DB: {} } as Parameters<typeof server.scheduled>[1];
@@ -514,8 +500,7 @@ describe("custom server soundboard media rate limiting", () => {
       } as unknown as ExecutionContext),
     ).resolves.toBeUndefined();
 
-    expect(runCollectiblesCatalogCron).toHaveBeenCalledWith(env.DB);
-    // The hourly cron also sweeps message postprocessing (embed retries).
+    // The hourly cron sweeps message postprocessing (embed retries).
     expect(retryMessagePostprocessing).toHaveBeenCalledWith(env);
     // And stale chunked uploads, hourly.
     expect(cleanupStalePendingUploads).toHaveBeenCalledWith(env.DB, undefined);
@@ -524,13 +509,18 @@ describe("custom server soundboard media rate limiting", () => {
     // And accounts past their deletion grace period, hourly.
     expect(purgeDueAccountDeletions).toHaveBeenCalledWith(env.DB, undefined);
     expect(runDeadlockCron).not.toHaveBeenCalled();
-    // And the purge token check, hourly.
-    expect(waitUntil).toHaveBeenCalledTimes(6);
+    // Those four plus the purge token check. The catalog has no job: upstream
+    // refuses Worker egress, so only the fetcher's ingest and the admin
+    // console update it.
+    expect(waitUntil).toHaveBeenCalledTimes(5);
     const results = await Promise.all(
       waitUntil.mock.calls.map((call) => call[0]),
     );
+    expect(results.map((result) => result.name)).not.toContain(
+      "Collectibles catalog sync",
+    );
     expect(results).toContainEqual(
-      expect.objectContaining({ ok: false, error: "upstream 403" }),
+      expect.objectContaining({ ok: false, error: "queue down" }),
     );
   });
 });

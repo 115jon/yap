@@ -528,8 +528,9 @@ const OUTCOME_WORD: Record<
 };
 
 /**
- * The collectibles shop catalog: how fresh it is, the last refresh and its
- * error, the off-Cloudflare fetcher's last push, and "Refresh now".
+ * The collectibles shop catalog: how fresh it is (the headline, warning once
+ * it is over a day old), the off-Cloudflare fetcher's last push and error,
+ * the last refresh, and "Refresh now".
  */
 function ShopCatalogCard({
   catalog,
@@ -600,6 +601,12 @@ function ShopCatalogCard({
     cooldownUntil - now,
   );
   const busy = refresh.isPending;
+  const ageDays = catalog.synced_at
+    ? Math.max(
+        1,
+        Math.floor((now - Date.parse(catalog.synced_at)) / 86_400_000),
+      )
+    : 0;
 
   return (
     <RuleCard
@@ -614,8 +621,8 @@ function ShopCatalogCard({
     >
       <div className="flex flex-wrap items-start gap-x-10 gap-y-4">
         <dl className="grid min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-ui-sm">
-          <dt className="silkscreen text-ink-3">Synced</dt>
-          <dd>
+          <dt className="silkscreen text-ink-3">Updated</dt>
+          <dd className="flex min-w-0 flex-wrap items-baseline gap-x-3">
             <Num
               className={catalog.stale ? "text-danger-ink" : "text-ink-1"}
               title={
@@ -626,15 +633,24 @@ function ShopCatalogCard({
             >
               {catalog.synced_at ? formatAgo(catalog.synced_at, now) : "Never"}
             </Num>
+            {catalog.stale && catalog.synced_at ? (
+              <span role="status" className="text-danger-ink">
+                Catalog is {formatCount(ageDays)}{" "}
+                {ageDays === 1 ? "day" : "days"} old
+              </span>
+            ) : null}
           </dd>
-          <dt className="silkscreen text-ink-3">Items</dt>
-          <dd>
-            <Num className="text-ink-1">{formatCount(catalog.items)}</Num>{" "}
-            <span className="text-ink-3">
-              in {formatCount(catalog.categories)} collections
-            </span>
+          <dt className="silkscreen text-ink-3">Fetcher</dt>
+          <dd className="text-ink-2">
+            {catalog.fetcher.last_success_at ? (
+              <span title={formatDateTime(catalog.fetcher.last_success_at)}>
+                Pushed {formatAgo(catalog.fetcher.last_success_at, now)}
+              </span>
+            ) : (
+              "Never pushed"
+            )}
           </dd>
-          <dt className="silkscreen text-ink-3">Last try</dt>
+          <dt className="silkscreen text-ink-3">Last refresh</dt>
           <dd className="flex min-w-0 items-center gap-2">
             {catalog.last_outcome ? (
               <>
@@ -655,15 +671,12 @@ function ShopCatalogCard({
               <span className="text-ink-3">Never</span>
             )}
           </dd>
-          <dt className="silkscreen text-ink-3">Fetcher</dt>
-          <dd className="text-ink-2">
-            {catalog.fetcher.last_success_at ? (
-              <span title={formatDateTime(catalog.fetcher.last_success_at)}>
-                Pushed {formatAgo(catalog.fetcher.last_success_at, now)}
-              </span>
-            ) : (
-              "Never pushed"
-            )}
+          <dt className="silkscreen text-ink-3">Items</dt>
+          <dd>
+            <Num className="text-ink-1">{formatCount(catalog.items)}</Num>{" "}
+            <span className="text-ink-3">
+              in {formatCount(catalog.categories)} collections
+            </span>
           </dd>
         </dl>
         <div className="flex shrink-0 flex-col items-end gap-1">
@@ -709,9 +722,8 @@ function ShopCatalogCard({
       ) : null}
       {failing && catalog.last_error?.includes(" 403 ") ? (
         <p className="mt-3 text-ui-xs text-pretty text-ink-3">
-          Upstream is refusing Cloudflare, so the hourly cron and Refresh now
-          fail. The off-Cloudflare fetcher keeps the shop current; when it stops
-          pushing, the catalog goes stale here.
+          Upstream refuses automated requests from our servers; the catalog
+          updates only when the fetcher pushes.
         </p>
       ) : null}
     </RuleCard>

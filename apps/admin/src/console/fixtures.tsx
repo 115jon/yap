@@ -818,15 +818,6 @@ function live(): AdminLiveSnapshot {
         ran_at: iso(NOW - 12 * 3_600_000),
       },
       {
-        name: "Collectibles catalog sync",
-        cron: "17 * * * *",
-        ok: false,
-        duration_ms: 355,
-        error:
-          'Yapper catalog fetch failed with 403 Forbidden: an HTML page titled "Attention Required! | Cloudflare"; the fetcher last pushed 2026-10-24T00:41:25.807Z',
-        ran_at: iso(NOW - 43 * 60_000),
-      },
-      {
         name: "Message postprocessing retry",
         cron: "17 * * * *",
         ok: true,
@@ -870,14 +861,14 @@ function live(): AdminLiveSnapshot {
       items: 1_540,
       categories: 114,
       stale: true,
-      last_attempt_at: iso(NOW - 43 * 60_000),
+      last_attempt_at: iso(NOW - 2 * DAY),
       last_success_at: iso(NOW - 16 * DAY),
-      last_failure_at: iso(NOW - 43 * 60_000),
+      last_failure_at: iso(NOW - 2 * DAY),
       last_error:
         'Yapper catalog fetch failed with 403 Forbidden: an HTML page titled "Attention Required! | Cloudflare"',
       last_outcome: "failed",
-      last_trigger: "cron",
-      consecutive_failures: 442,
+      last_trigger: "manual",
+      consecutive_failures: 1,
       fetcher: {
         last_success_at: iso(NOW - 16 * DAY),
         last_failure_at: null,
