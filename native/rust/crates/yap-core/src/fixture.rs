@@ -94,18 +94,36 @@ impl Fixture {
             // The runtime keeps the bundle off while a fixture serves.
             ApiRequest::Bootstrap { .. } => ApiResponse::Done,
             ApiRequest::Me => ApiResponse::Me(Box::new(user(ME, "me", Some("Fixture Me")))),
-            ApiRequest::Servers => ApiResponse::Servers(vec![Server {
-                id: SERVER.into(),
-                name: "Fixture Server".into(),
-                owner_id: Some(ME.into()),
-                // YAP_FIXTURE_ICON=<url>: a server icon (a GIF one animates).
-                icon_url: std::env::var("YAP_FIXTURE_ICON").ok(),
-                created_at: None,
-                invites_paused: None,
-                allow_public_shares: None,
-                show_source_in_shares: None,
-                allow_share_indexing: None,
-            }]),
+            ApiRequest::Servers => ApiResponse::Servers(
+                std::iter::once(Server {
+                    id: SERVER.into(),
+                    name: "Fixture Server".into(),
+                    owner_id: Some(ME.into()),
+                    // YAP_FIXTURE_ICON=<url>: a server icon (a GIF one animates).
+                    icon_url: std::env::var("YAP_FIXTURE_ICON").ok(),
+                    created_at: None,
+                    invites_paused: None,
+                    allow_public_shares: None,
+                    show_source_in_shares: None,
+                    allow_share_indexing: None,
+                })
+                // The join driver's second server (cards name it).
+                .chain(std::env::var_os("YAP_FIXTURE_VOICE_JOIN").map(|_| Server {
+                    id: voice_join::OTHER_SERVER.into(),
+                    name: "Ops Crew".into(),
+                    owner_id: Some(ME.into()),
+                    icon_url: None,
+                    created_at: None,
+                    invites_paused: None,
+                    allow_public_shares: None,
+                    show_source_in_shares: None,
+                    allow_share_indexing: None,
+                }))
+                .collect(),
+            ),
+            ApiRequest::Channels { server_id } if server_id == voice_join::OTHER_SERVER => {
+                ApiResponse::Channels(voice_join::other_server_channels())
+            }
             ApiRequest::Channels { .. } => ApiResponse::Channels(channels(self)),
             // All of it on the first page, so a scroll test has the whole
             // channel at once.

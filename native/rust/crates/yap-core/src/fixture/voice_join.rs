@@ -12,18 +12,50 @@
 //! - `long`: two people with very long names join.
 //! - `in-call`: you join the lounge, then Dee joins Late night (the card has
 //!   no Join).
+//! - `other-server`: Cy joins Standup, a voice channel of a second server
+//!   ("Ops Crew", only with this driver on): the card names its server.
 //!
 
 use std::time::Duration;
 
 use tokio::sync::mpsc::UnboundedSender;
 use yap_protocol::payload::{VoiceChannelMember, VoiceChannelStateUpdate};
+use yap_protocol::rest::{Category, Channel, ChannelType, ChannelsResponse};
 
 use super::{media_base, AUTHORS, VOICE};
 use crate::store::{Command, Dispatch, GatewayEvent, Input, SessionId};
 
 /// The second voice channel (only with this driver on).
 pub const LATE: &str = "chan_fixture_late_night";
+
+/// The second server (only with this driver on) and its voice channel.
+pub const OTHER_SERVER: &str = "srv_fixture_ops";
+pub const STANDUP: &str = "chan_fixture_standup";
+
+/// The second server's channels: one voice channel.
+pub fn other_server_channels() -> ChannelsResponse {
+    ChannelsResponse {
+        channels: vec![Channel {
+            id: STANDUP.into(),
+            server_id: Some(OTHER_SERVER.into()),
+            name: "Standup".into(),
+            description: None,
+            channel_type: ChannelType::Voice,
+            category_id: Some("cat_fixture_ops_voice".into()),
+            position: 0,
+            created_at: None,
+            permissions: None,
+            allow_public_shares: None,
+            voice_status: None,
+        }],
+        categories: vec![Category {
+            id: "cat_fixture_ops_voice".into(),
+            server_id: Some(OTHER_SERVER.into()),
+            name: "Voice".into(),
+            rank: 0,
+        }],
+    }
+}
 
 /// The scenario named by `YAP_FIXTURE_VOICE_JOIN`, if any.
 pub fn from_env() -> Option<String> {
@@ -155,6 +187,10 @@ pub async fn run(inbox: UnboundedSender<Input>, session: SessionId, scenario: St
             sleep(2_000).await;
             step(1);
             send(state(LATE, &[DEE]));
+        }
+        "other-server" => {
+            step(1);
+            send(state(STANDUP, &[CY]));
         }
         other => eprintln!("[voice-join] unknown scenario {other}"),
     }
