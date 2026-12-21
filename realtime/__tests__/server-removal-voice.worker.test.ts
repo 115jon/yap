@@ -41,7 +41,9 @@ const SettingsRoute = (
   await loadRoute("../../src/routes/api/servers/$id/settings")
 ).Route;
 
-// Each test opens up to ten sockets; room for a busy machine.
+// Each test opens up to ten sockets; room for a busy machine. A wait that
+// succeeds returns at once.
+const WAIT_MS = 10_000;
 vi.setConfig({ testTimeout: 30_000 });
 
 const db = env.DB as unknown as D1Database;
@@ -252,7 +254,7 @@ async function received(client: Client, op: number, from = 0): Promise<Frame> {
       expect(frame).toBeDefined();
       return frame!;
     },
-    { timeout: 3_000, interval: 5 },
+    { timeout: WAIT_MS, interval: 5 },
   );
 }
 
@@ -293,14 +295,28 @@ interface Call {
   voice: Client;
 }
 
+/** One participant's admissions, a ticket for each of its two sockets. */
+async function tickets(room: Room, userId: string) {
+  const participantId = crypto.randomUUID();
+  return {
+    participantId,
+    room: await admissionHeaders(room, "room", userId, participantId),
+    voice: await admissionHeaders(room, "voice", userId, participantId),
+  };
+}
+
 /** Joined (identified on both sockets), or a warm standby (room only). */
 async function call(
   room: Room,
   userId: string,
-  options: { standby?: boolean } = {},
+  options: {
+    standby?: boolean;
+    issued?: Awaited<ReturnType<typeof tickets>>;
+  } = {},
 ): Promise<Call> {
-  const participantId = crypto.randomUUID();
-  const main = await openRoomSocket(room, userId, participantId);
+  const issued = options.issued ?? (await tickets(room, userId));
+  const { participantId } = issued;
+  const main = await upgrade(env.MEETING_ROOM, room, "ws", issued.room);
   main.socket.send(
     JSON.stringify({
       op: 0,
@@ -308,12 +324,7 @@ async function call(
     }),
   );
   const ready = (await received(main, 2)).d;
-  const voice = await upgrade(
-    env.VOICE_ROOM,
-    room,
-    "voice",
-    await admissionHeaders(room, "voice", userId, participantId),
-  );
+  const voice = await upgrade(env.VOICE_ROOM, room, "voice", issued.voice);
   if (!options.standby) {
     voice.socket.send(
       JSON.stringify({
@@ -335,7 +346,7 @@ async function expectEnded(...calls: Call[]) {
         expect(voice.closed).not.toBeNull();
       }
     },
-    { timeout: 3_000, interval: 5 },
+    { timeout: WAIT_MS, interval: 5 },
   );
 }
 
@@ -374,9 +385,17 @@ async function watchMembershipLookups(
   room: Room,
   mode: "pass" | "fail" | "hold" = "pass",
 ) {
-  const state = { lookups: 0, released: false };
+  const state = {
+    lookups: 0,
+    released: false,
+    /** Per lookup: whether the room already held a session of that user. */
+    held: [] as boolean[],
+  };
   await runInDurableObject(meetingRoom(room), (instance) => {
-    const live = instance as unknown as { env: { DB: D1Database } };
+    const live = instance as unknown as {
+      env: { DB: D1Database };
+      sessions: Map<WebSocket, { user_id?: string }>;
+    };
     const real = live.env.DB;
     const DB = {
       prepare(sql: string) {
@@ -388,7 +407,12 @@ async function watchMembershipLookups(
           bind: (...binds: unknown[]) => ({
             first: async () => {
               state.lookups += 1;
-              if (mode === "fail") throw new Error("D1 is unavailable");
+              state.held.push(
+                [...live.sessions.values()].some((s) => s.user_id === binds[1]),
+              );
+              if (mode === "fail") {
+                throw new Error(`D1 is unavailable for ${String(binds[1])}`);
+              }
               while (mode === "hold" && !state.released) {
                 await new Promise((resolve) => setTimeout(resolve, 5));
               }
@@ -475,6 +499,23 @@ const removals = {
     }),
 };
 
+const deleteServer = (world: World) =>
+  handler(
+    SettingsRoute,
+    "DELETE",
+  )({
+    request: request("DELETE", world.owner),
+    params: { id: world.server },
+  });
+
+/** Membership gone with no disconnect: it never arrived. */
+const lose = (world: World) =>
+  run(
+    `DELETE FROM server_members WHERE server_id = ? AND user_id = ?`,
+    world.server,
+    world.member,
+  );
+
 describe.each(Object.entries(removals))("a %s", (_name, remove) => {
   it("ends the person's call and standby in the server, and nothing else", async () => {
     const world = await seed();
@@ -523,14 +564,7 @@ describe("deleting a server", () => {
     const standby = await call(world.stage, world.owner, { standby: true });
     const elsewhere = await call(world.elsewhere, world.member);
 
-    const response = await handler(
-      SettingsRoute,
-      "DELETE",
-    )({
-      request: request("DELETE", world.owner),
-      params: { id: world.server },
-    });
-    expect(response.status).toBe(200);
+    expect((await deleteServer(world)).status).toBe(200);
 
     await expectEnded(joined, mate, standby);
     await expectAlive(...both(elsewhere));
@@ -561,21 +595,208 @@ describe("a join still in progress at the removal", () => {
     await removals.kick(world);
 
     await vi.waitFor(() => expect(joining.closed?.code).toBe(4008), {
-      timeout: 3_000,
+      timeout: WAIT_MS,
     });
     turn.released = true;
     expect(joining.frames.map((frame) => frame.op)).not.toContain(2);
   });
 });
 
-describe("promoting a standby", () => {
-  const lose = (world: World) =>
-    run(
-      `DELETE FROM server_members WHERE server_id = ? AND user_id = ?`,
+describe("a normal join", () => {
+  it.each([
+    ["kick", removals.kick],
+    ["server deletion", deleteServer],
+  ])(
+    "with a ticket from before a %s, arriving after its disconnect, is ended",
+    async (_name, remove) => {
+      const world = await seed();
+      // Ended by the disconnect: shows that it has been to the room.
+      const standby = await call(world.lounge, world.member, { standby: true });
+      const issued = await tickets(world.lounge, world.member);
+      expect((await remove(world)).status).toBeLessThan(300);
+      await expectEnded(standby);
+      // Held, so both sockets are in before the lookup answers.
+      const watch = await watchMembershipLookups(world.lounge, "hold");
+
+      const late = await call(world.lounge, world.member, { issued });
+      watch.released = true;
+
+      await expectEnded(late);
+    },
+  );
+
+  it("looks up once, behind the join, and keeps a member", async () => {
+    const world = await seed();
+    const mate = await call(world.lounge, world.mate);
+    const watch = await watchMembershipLookups(world.lounge, "hold");
+    const from = mate.room.frames.length;
+
+    // Ready and the join broadcast arrive while the lookup is still waiting.
+    const joined = await call(world.lounge, world.member);
+    const join = await received(mate.room, 15, from);
+    expect(join.d.action).toBe("join");
+    await vi.waitFor(() => expect(watch.lookups).toBe(1));
+    watch.released = true;
+
+    await expectAlive(...both(joined));
+    expect(watch.lookups).toBe(1);
+  });
+
+  it("is kept when the membership lookup fails, logged without the user", async () => {
+    const world = await seed();
+    await lose(world);
+    await watchMembershipLookups(world.lounge, "fail");
+    const warn = vi.spyOn(console, "warn");
+
+    const joined = await call(world.lounge, world.member);
+
+    const line = await vi.waitFor(() => {
+      const found = warn.mock.calls
+        .map((args) => args.join(" "))
+        .find((text) => text.includes("membership check failed"));
+      expect(found).toBeDefined();
+      return found!;
+    });
+    expect(line).not.toContain(world.member);
+    await expectAlive(...both(joined));
+  });
+
+  // The lookup is issued only once the room holds the session, so a removal
+  // either committed before it, and the lookup sees that, or sends its
+  // disconnect afterwards, and that finds the session.
+  it("is ended by a kick that lands while the lookup is still to run", async () => {
+    const world = await seed();
+    const watch = await watchMembershipLookups(world.lounge, "hold");
+    const joined = await call(world.lounge, world.member);
+    await vi.waitFor(() => expect(watch.lookups).toBe(1));
+    expect(watch.held).toEqual([true]);
+
+    expect((await removals.kick(world)).status).toBeLessThan(300);
+
+    await expectEnded(joined);
+    watch.released = true;
+  });
+
+  it("is ended by the lookup when that kick's disconnect is missed", async () => {
+    const world = await seed();
+    const watch = await watchMembershipLookups(world.lounge, "hold");
+    const joined = await call(world.lounge, world.member);
+    await vi.waitFor(() => expect(watch.lookups).toBe(1));
+
+    await lose(world);
+    watch.released = true;
+
+    await expectEnded(joined);
+  });
+});
+
+/** The room socket drops without a leave: the session is held for a resume. */
+async function drop(room: Room, dropped: Call) {
+  dropped.room.socket.close();
+  await vi.waitFor(
+    () =>
+      runInDurableObject(meetingRoom(room), (instance) => {
+        const { resumableSessions } = instance as unknown as {
+          resumableSessions: Map<string, unknown>;
+        };
+        expect(resumableSessions.has(dropped.participantId)).toBe(true);
+      }),
+    { timeout: WAIT_MS },
+  );
+}
+
+/** The call with its room socket resumed on a new one. */
+async function resume(room: Room, held: Call): Promise<Call> {
+  const socket = await openRoomSocket(room, held.userId);
+  socket.socket.send(
+    JSON.stringify({
+      op: 7,
+      d: { session_id: held.participantId, seq_ack: 0 },
+    }),
+  );
+  await received(socket, 9);
+  return { ...held, room: socket };
+}
+
+describe("resuming after a reconnect", () => {
+  it("ends it on both sockets when the person is no longer a member", async () => {
+    const world = await seed();
+    const joined = await call(world.lounge, world.member);
+    await drop(world.lounge, joined);
+    // The removal's disconnect never arrived.
+    await lose(world);
+
+    const resumed = await resume(world.lounge, joined);
+
+    await expectEnded(resumed);
+  });
+
+  it("answers before the lookup does, and keeps a member", async () => {
+    const world = await seed();
+    const joined = await call(world.lounge, world.member);
+    await drop(world.lounge, joined);
+    const watch = await watchMembershipLookups(world.lounge, "hold");
+
+    const resumed = await resume(world.lounge, joined);
+
+    await vi.waitFor(() => expect(watch.lookups).toBe(1));
+    watch.released = true;
+    await expectAlive(...both(resumed));
+  });
+});
+
+/** Holds a removal's disconnect before it reads the server's voice rooms. */
+function holdDisconnect() {
+  const state = { asked: 0, released: false };
+  const real = db.prepare.bind(db);
+  vi.spyOn(db, "prepare").mockImplementation((sql: string) => {
+    const statement = real(sql);
+    if (
+      !/SELECT id FROM channels WHERE server_id = \? AND channel_/.test(sql)
+    ) {
+      return statement;
+    }
+    return {
+      bind: (...binds: unknown[]) => ({
+        all: async () => {
+          state.asked += 1;
+          while (!state.released) {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+          }
+          return statement.bind(...binds).all();
+        },
+      }),
+    } as unknown as D1PreparedStatement;
+  });
+  return state;
+}
+
+describe("back in the server before the disconnect ran", () => {
+  it.each([
+    ["kick", removals.kick],
+    ["leave", removals.leave],
+  ])("keeps the new call after a %s", async (_name, remove) => {
+    const world = await seed();
+    const disconnect = holdDisconnect();
+    expect((await remove(world)).status).toBeLessThan(300);
+    await vi.waitFor(() => expect(disconnect.asked).toBe(1));
+    await run(
+      `INSERT INTO server_members (server_id, user_id) VALUES (?, ?)`,
       world.server,
       world.member,
     );
+    const joined = await call(world.lounge, world.member);
 
+    disconnect.released = true;
+    // Time for the disconnect to reach the rooms, if it were still going to.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+
+    expect(joined.room.closed).toBeNull();
+    await expectAlive(...both(joined));
+  });
+});
+
+describe("promoting a standby", () => {
   it("ends it after the join when the person is no longer a member", async () => {
     const world = await seed();
     const mate = await call(world.lounge, world.mate);
@@ -625,24 +846,31 @@ describe("promoting a standby", () => {
     await expectAlive(...both(standby));
   });
 
-  it("looks nothing up for a normal join", async () => {
+  it("is looked up only once promoted", async () => {
     const world = await seed();
     const watch = await watchMembershipLookups(world.lounge);
-
-    const joined = await call(world.lounge, world.member);
-
-    await expectAlive(...both(joined));
+    const standby = await call(world.lounge, world.member, { standby: true });
+    await expectAlive(...both(standby));
     expect(watch.lookups).toBe(0);
-  });
-
-  it("looks nothing up in a DM call", async () => {
-    const world = await seed();
-    const watch = await watchMembershipLookups(world.dm);
-    const standby = await call(world.dm, world.member, { standby: true });
 
     promote(standby);
 
-    await expectAlive(...both(standby));
+    await vi.waitFor(() => expect(watch.lookups).toBe(1));
+  });
+});
+
+describe("a DM call", () => {
+  it("looks nothing up, joined, promoted or resumed", async () => {
+    const world = await seed();
+    const watch = await watchMembershipLookups(world.dm);
+    const joined = await call(world.dm, world.member);
+    const standby = await call(world.dm, world.mate, { standby: true });
+
+    promote(standby);
+    await drop(world.dm, joined);
+    const resumed = await resume(world.dm, joined);
+
+    await expectAlive(...both(resumed, standby));
     expect(watch.lookups).toBe(0);
   });
 });

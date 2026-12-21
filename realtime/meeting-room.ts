@@ -1108,7 +1108,7 @@ export class MeetingRoom extends DurableObject<Env> {
             accessMode: admission.accessMode,
             participantId: admission.participantId,
             subject: admission.subject,
-            // A server voice room's: checked when a standby is promoted.
+            // A server voice room's: membership is checked behind each join.
             ...(admission.serverId ? { serverId: admission.serverId } : {}),
             ...(admission.media ? { media: admission.media } : {}),
             ...(timeZone ? { timeZone } : {}),
@@ -4395,6 +4395,7 @@ export class MeetingRoom extends DurableObject<Env> {
           },
           ws,
         );
+        this.checkMembershipBehindJoin(attachment);
       }
 
       if (attachment.user_id) {
@@ -4774,6 +4775,7 @@ export class MeetingRoom extends DurableObject<Env> {
           },
           ws,
         );
+        this.checkMembershipBehindJoin(resumedAttachment);
       }
 
       // Send current voice channel states so the client can reconcile their
@@ -4894,13 +4896,15 @@ export class MeetingRoom extends DurableObject<Env> {
   }
 
   /**
-   * A standby was admitted when it was warmed, maybe long ago, and the
-   * disconnect that follows losing a server can fail or race. So a promotion
-   * in a server's voice room is checked behind the join: a session whose user
-   * is no longer a member ends. A normal join needs no check (its ticket is
-   * fresh), and a D1 error changes nothing.
+   * The disconnect that follows losing a server ends only what it finds, and
+   * can fail: a ticket, standby or held session from before may join after
+   * it. So every join in a server's voice room, a promotion or resume
+   * included, is checked behind the join. Called once the room holds the
+   * session: the membership row goes before the disconnect is sent, so either
+   * the lookup finds none or the disconnect finds the session. A D1 error
+   * changes nothing.
    */
-  private checkPromotedMembership(session: WsAttachment): void {
+  private checkMembershipBehindJoin(session: WsAttachment): void {
     const serverId = session.admission?.serverId;
     const userId = session.user_id;
     const sessionId = session.id;
@@ -4940,7 +4944,10 @@ export class MeetingRoom extends DurableObject<Env> {
     };
     this.ctx.waitUntil(
       check().catch((error: unknown) => {
-        meetingLog.warn("Promoted standby's membership check failed", error);
+        // The name only: a message could repeat what the lookup was given.
+        meetingLog.warn("Voice join's membership check failed", {
+          error: error instanceof Error ? error.name : "unknown",
+        });
       }),
     );
   }
@@ -4987,7 +4994,7 @@ export class MeetingRoom extends DurableObject<Env> {
             ws,
           );
         }
-        this.checkPromotedMembership(session);
+        this.checkMembershipBehindJoin(session);
       }
       return;
     }
