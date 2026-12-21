@@ -53,6 +53,71 @@ pub fn member_permissions(member: &Member) -> i64 {
         .fold(0, |total, role| total | role.permissions)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Removal {
+    Kick,
+    Ban,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemovalRefusal {
+    Permission,
+    Yourself,
+    Owner,
+    Rank,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct RemovalFacts<'a> {
+    pub actor_id: &'a str,
+    pub target_id: &'a str,
+    pub owner_id: Option<&'a str>,
+    /// Server-wide: channel overrides don't count.
+    pub actor_permissions: i64,
+    /// Highest role positions; 0 for someone with only @everyone.
+    pub actor_top_position: i64,
+    pub target_top_position: i64,
+}
+
+pub fn top_position(member: &Member) -> i64 {
+    member.roles.iter().map(|r| r.position).max().unwrap_or(0)
+}
+
+/// Why the actor may not kick or ban the target, or `None` when they may:
+/// the server's rule (web `member-removal.ts`). Administrator gives the
+/// permission but not the rank. The owner is known by id, since their role
+/// can sit below an administrator's, or be gone.
+pub fn removal_refusal(action: Removal, facts: &RemovalFacts) -> Option<RemovalRefusal> {
+    let is_owner = facts.owner_id == Some(facts.actor_id);
+    let permission = match action {
+        Removal::Kick => perm::KICK_MEMBERS,
+        Removal::Ban => perm::BAN_MEMBERS,
+    };
+    if !is_owner && !has_permission(facts.actor_permissions, permission) {
+        Some(RemovalRefusal::Permission)
+    } else if facts.actor_id == facts.target_id {
+        Some(RemovalRefusal::Yourself)
+    } else if facts.owner_id == Some(facts.target_id) {
+        Some(RemovalRefusal::Owner)
+    } else if !is_owner && facts.target_top_position >= facts.actor_top_position {
+        Some(RemovalRefusal::Rank)
+    } else {
+        None
+    }
+}
+
+/// Whether the signed-in user may offer Kick and Ban in a server at all, and
+/// the loaded members (and owner) they must not be offered on. Someone not
+/// listed, such as an author who has left, has no rank to protect them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Removals {
+    pub kick: bool,
+    pub ban: bool,
+    pub unkickable: Vec<String>,
+    pub unbannable: Vec<String>,
+}
+
 /// What the signed-in user may do in a server, as the web gates its menus
 /// and settings pages.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -241,6 +306,7 @@ pub const TEXT_CHANNEL_PERMISSIONS: &[PermissionDef] = &[
 ];
 
 /// A voice channel's overrides (permission-model.ts `VOICE_PERMISSIONS`).
+/// No Mute members until muting others exists; a stored bit is kept.
 pub const VOICE_CHANNEL_PERMISSIONS: &[PermissionDef] = &[
     def(
         perm::VIEW_CHANNELS,
@@ -255,11 +321,6 @@ pub const VOICE_CHANNEL_PERMISSIONS: &[PermissionDef] = &[
     def(perm::CONNECT, "Connect", "Join this voice channel."),
     def(perm::SPEAK, "Speak", "Talk in this channel."),
     def(perm::VIDEO, "Video", "Turn on a camera or share a screen."),
-    def(
-        perm::MUTE_MEMBERS,
-        "Mute members",
-        "Mute other people in this channel.",
-    ),
     def(
         perm::MOVE_MEMBERS,
         "Move members",
@@ -1050,6 +1111,86 @@ pub fn audit_lookup<'a>(
 
 #[cfg(test)]
 mod tests {
+    /// web's role-order.test.ts "by rank": a moderator role at 1, the owner's
+    /// at 2, and two administrator roles above it. `bare` owns a server while
+    /// holding no role; `left` is nobody's member.
+    fn refusal(action: Removal, actor: &str, target: &str) -> Option<RemovalRefusal> {
+        let facts = |id: &str| match id {
+            "owner" => (perm::ADMINISTRATOR, 2),
+            "topAdmin" => (perm::ADMINISTRATOR, 4),
+            "admin" | "admin2" => (perm::ADMINISTRATOR, 3),
+            "mod" | "mod2" => (perm::KICK_MEMBERS | perm::BAN_MEMBERS, 1),
+            _ => (0, 0),
+        };
+        let owner = if actor == "bare" { "bare" } else { "owner" };
+        let (actor_permissions, actor_top_position) = facts(actor);
+        removal_refusal(
+            action,
+            &RemovalFacts {
+                actor_id: actor,
+                target_id: target,
+                owner_id: Some(owner),
+                actor_permissions,
+                actor_top_position,
+                target_top_position: facts(target).1,
+            },
+        )
+    }
+
+    #[test]
+    fn a_higher_rank_or_the_owner_should_remove() {
+        for action in [Removal::Kick, Removal::Ban] {
+            for (actor, target) in [
+                ("admin", "mod"),
+                ("topAdmin", "admin"),
+                ("mod", "plain"),
+                ("owner", "topAdmin"),
+                ("bare", "topAdmin"),
+                ("mod", "left"),
+            ] {
+                assert_eq!(refusal(action, actor, target), None, "{actor} {target}");
+            }
+        }
+    }
+
+    #[test]
+    fn rank_owner_and_self_should_be_refused() {
+        use RemovalRefusal::{Owner, Permission, Rank, Yourself};
+        for action in [Removal::Kick, Removal::Ban] {
+            for (actor, target, why) in [
+                ("admin", "admin2", Rank),
+                ("admin", "topAdmin", Rank),
+                ("mod", "mod2", Rank),
+                ("mod", "admin", Rank),
+                ("plain", "plain2", Permission),
+                ("topAdmin", "owner", Owner),
+                ("admin", "admin", Yourself),
+                ("owner", "owner", Yourself),
+            ] {
+                assert_eq!(
+                    refusal(action, actor, target),
+                    Some(why),
+                    "{actor} {target}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rank_should_be_the_highest_position() {
+        let roles = [1, 3, 2].map(|position| {
+            serde_json::json!({
+                "id": format!("r{position}"), "name": "r",
+                "permissions": 0, "position": position, "is_default": false,
+            })
+        });
+        let member: Member = serde_json::from_value(serde_json::json!({
+            "user": { "id": "u", "username": "u" },
+            "roles": roles,
+        }))
+        .expect("member");
+        assert_eq!(top_position(&member), 3);
+    }
 
     #[test]
     fn voice_status_objects_read_as_words() {
