@@ -1336,6 +1336,9 @@ pub enum ViewUpdate {
     Invites(Box<super::invites::InviteView>),
     /// A native toast. The shell drops it when notifications are off.
     Toast(Box<ToastView>),
+    /// A voice join card to show, rewrite or dismiss: the in-app card with
+    /// the window in front, else the Windows toast.
+    VoiceJoin(Box<crate::voice_join::JoinEvent>),
     /// A UI sound. The shell drops it when sounds are off.
     Sound(Sound),
     /// The tray badge changed.

@@ -228,6 +228,15 @@ pub enum Command {
     /// `None` when the pointer left it.
     MentionHover(Option<String>),
     JoinVoice(String),
+    /// The "Voice channel joins" setting (on by default).
+    VoiceJoinNotify(bool),
+    /// A voice join card's click, or the shell saying it closed: the next
+    /// join to that channel starts a new card.
+    VoiceJoinCard {
+        channel_id: String,
+        server_id: String,
+        action: super::VoiceJoinAction,
+    },
     /// Joins a meeting room (`crate::rooms`) under `name`, signed in or
     /// not, leaving any other call first. Left with [`Command::LeaveVoice`].
     JoinRoom {
@@ -444,6 +453,11 @@ pub enum Input {
     /// A while after a gateway Ready or Resumed: rosters nobody resent are
     /// empty now. Only the newest check counts.
     VoiceRosterCheck {
+        generation: u64,
+    },
+    /// The quiet after a gateway Ready or Resumed is over: joins announce
+    /// again. Only the newest counts.
+    VoiceJoinQuietEnd {
         generation: u64,
     },
     /// The window has been hidden for [`super::reduce::STANDBY_HIDDEN_GRACE`].

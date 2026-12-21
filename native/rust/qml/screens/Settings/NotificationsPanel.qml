@@ -28,6 +28,11 @@ Column {
             checked: Desktop.notifications
             onToggled: Desktop.setSetting("notifications", !Desktop.notifications)
         }
+        SwitchSetting {
+            rowId: "voice-join-notify"
+            checked: Desktop.voiceJoinNotify
+            onToggled: Desktop.setSetting("voiceJoinNotify", !Desktop.voiceJoinNotify)
+        }
     }
 
     SettingsCard {

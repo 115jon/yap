@@ -333,6 +333,8 @@ pub struct Runner {
     fixture_serial: u64,
     /// The soak fixture's traffic, from its gateway connect.
     soak: Option<JoinHandle<()>>,
+    /// The voice join driver's roster replays.
+    voice_join_fixture: Option<JoinHandle<()>>,
     /// The local player, once an `Audio` effect started it.
     audio: Option<AudioHandle>,
     /// Where the snapshot cache lives; `None` runs without one.
@@ -390,6 +392,7 @@ impl Runner {
             fixture: None,
             fixture_serial: 0,
             soak: None,
+            voice_join_fixture: None,
             audio: None,
             cache_path: None,
             cache: None,
@@ -461,6 +464,14 @@ impl Runner {
                     }
                     let soak = crate::fixture::soak::run(self.inbox.clone(), *session);
                     self.soak = Some(tokio::spawn(soak));
+                }
+                if let Some(scenario) = crate::fixture::voice_join::from_env() {
+                    if let Some(old) = self.voice_join_fixture.take() {
+                        old.abort();
+                    }
+                    let driver =
+                        crate::fixture::voice_join::run(self.inbox.clone(), *session, scenario);
+                    self.voice_join_fixture = Some(tokio::spawn(driver));
                 }
             }
             Effect::VoiceStart { call, target, .. } => {

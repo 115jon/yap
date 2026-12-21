@@ -157,6 +157,8 @@ const QML: &[&str] = &[
     "qml/screens/Shell/ThreadsTab.qml",
     "qml/screens/Shell/UploadTray.qml",
     "qml/screens/Shell/VideoViewer.qml",
+    "qml/screens/Shell/VoiceJoinCard.qml",
+    "qml/screens/Shell/VoiceJoinHost.qml",
     "qml/screens/Shell/VoiceStatusDialog.qml",
     "qml/screens/Shell/VoiceSwitchDialog.qml",
     "qml/screens/Shop/CollectiblePicker.qml",

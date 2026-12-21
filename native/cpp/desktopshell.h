@@ -26,9 +26,13 @@
 //   DesktopShell.toastActivated(channelId, serverId)
 //   DesktopShell.toastReply(channelId, messageId, text)   (Send in the toast)
 //   DesktopShell.toastMarkRead(channelId)                 (Mark as Read)
+//   DesktopShell.showVoiceJoinToast(json)  (Desktop.voiceJoinToast's)
+//   DesktopShell.dismissVoiceJoinToast(channelId), clearVoiceJoinToasts()
+//   DesktopShell.voiceJoinToastOpened / Joined / Closed(channelId, serverId)
 //   DesktopShell.setAutostart(on), reveal(), hideToTray(), quit()
 //   DesktopShell.quitting                               (closing must not hide)
 
+#include <QtCore/QHash>
 #include <QtCore/QObject>
 #include <QtCore/QUrl>
 #include <QtCore/QPointer>
@@ -103,6 +107,17 @@ public:
                              const QString& body, const QString& channelId,
                              const QString& serverId,
                              const QString& messageId = QString());
+  // The Windows toast of a voice join card (the window is not in front;
+  // `json`: id, channelId, serverId, title, body, logo, inCall, revision):
+  // one per channel, rewritten in place by a later call for the same
+  // channel, left alone once the user dismissed it (until it expires). Its
+  // click, Join and close come back as voiceJoinToast* signals.
+  Q_INVOKABLE void showVoiceJoinToast(const QString& json);
+  // The core took the card down: the toast goes, with no report back.
+  Q_INVOKABLE void dismissVoiceJoinToast(const QString& channelId);
+  // The window came to the front: the toasts go; each still up reports
+  // closed.
+  Q_INVOKABLE void clearVoiceJoinToasts();
   // Writes or removes the HKCU Run value "Yap" ("Yap-<profile>" for a named
   // profile), unless another app's command is there (then it is left
   // alone and this returns false). False on failure.
@@ -133,6 +148,11 @@ signals:
   void toastReply(const QString& channelId, const QString& messageId,
                   const QString& text);
   void toastMarkRead(const QString& channelId);
+  // A voice join toast's body or Join was clicked (the window is already
+  // revealed), or it is over: dismissed, expired or cleared.
+  void voiceJoinToastOpened(const QString& channelId, const QString& serverId);
+  void voiceJoinToastJoined(const QString& channelId, const QString& serverId);
+  void voiceJoinToastClosed(const QString& channelId, const QString& serverId);
   void quittingChanged();
 
 private:
@@ -153,6 +173,19 @@ private:
   void saveNow();
   void onInstanceConnected();
   quintptr windowHandle() const;
+
+  // A voice join toast of a channel: dismissed ones stay (quiet) until they
+  // would have expired, so the same burst never pops it again.
+  struct VoiceToast
+  {
+    QString serverId;
+    quint64 generation = 0;
+    bool dismissed = false;
+  };
+  void voiceToastOver(const QString& channelId, quint64 generation,
+                      bool expired);
+  QHash<QString, VoiceToast> m_voiceToasts;
+  quint64 m_voiceToastSerial = 0;
 
   QPointer<QQuickWindow> m_window;
   QPointer<QObject> m_desktop;

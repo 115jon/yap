@@ -29,6 +29,7 @@ mod updater;
 mod video;
 #[cfg(windows)]
 mod webembed;
+mod voice_join_toast;
 mod webm;
 
 // The shared view layer's modules this crate reaches, under their old paths.

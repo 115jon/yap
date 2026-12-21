@@ -4,6 +4,8 @@
 #include <QtCore/QDateTime>
 #include <QtCore/QDir>
 #include <QtCore/QFile>
+#include <QtCore/QJsonDocument>
+#include <QtCore/QJsonObject>
 #include <QtCore/QMetaObject>
 #include <QtCore/QStringList>
 #include <QtGui/QFont>
@@ -1025,6 +1027,169 @@ void DesktopShell::showToast(const QString& title, const QString& summary,
                content.messageActions ? " (reply, mark as read)" : "");
   // desktop-toasts.ts: every toast also flashes the taskbar button.
   flashTaskbar(true);
+}
+
+// Voice join toasts
+
+namespace {
+// A toast nobody opened leaves the notification centre after this.
+constexpr int kVoiceToastMinutes = 5;
+}
+
+void DesktopShell::showVoiceJoinToast(const QString& json)
+{
+  const QJsonObject card = QJsonDocument::fromJson(json.toUtf8()).object();
+  const QString id = card.value(QLatin1String("id")).toString();
+  const QString channelId = card.value(QLatin1String("channelId")).toString();
+  const QString serverId = card.value(QLatin1String("serverId")).toString();
+  const QString title = card.value(QLatin1String("title")).toString();
+  const QString body = card.value(QLatin1String("body")).toString();
+  const QString logoPath = card.value(QLatin1String("logo")).toString();
+  const bool inCall = card.value(QLatin1String("inCall")).toBool();
+  const int revision = card.value(QLatin1String("revision")).toInt();
+  if (id.isEmpty() || channelId.isEmpty())
+    return;
+  // Windows ignores a sequence number that is not above the last one.
+  const unsigned sequence = static_cast<unsigned>(revision) + 1;
+  const std::wstring tag = wide(id);
+  const auto known = m_voiceToasts.find(channelId);
+  if (known != m_voiceToasts.end()) {
+    // The user dismissed it: quiet for the rest of the burst.
+    if (known->dismissed) {
+      std::fprintf(stderr, "[toast] voice-join quiet (dismissed)\n");
+      return;
+    }
+    switch (toast::updateVoiceJoin(aumid(), tag, wide(title), wide(body),
+                                   sequence)) {
+      case toast::UpdateResult::Updated:
+        std::fprintf(stderr, "[toast] voice-join updated\n");
+        return;
+      case toast::UpdateResult::NotFound:
+        // Gone from the notification centre: dismissed, so quiet.
+        std::fprintf(stderr, "[toast] voice-join not found: dismissed\n");
+        known->dismissed = true;
+        emit voiceJoinToastClosed(channelId, known->serverId);
+        return;
+      case toast::UpdateResult::Failed:
+        // The same tag and group: the fresh toast replaces whatever is there.
+        std::fprintf(stderr, "[toast] voice-join update failed: fresh toast\n");
+        break;
+    }
+  }
+
+  const quint64 generation = ++m_voiceToastSerial;
+  toast::VoiceJoin content;
+  content.tag = tag;
+  content.title = wide(title);
+  content.body = wide(body);
+  content.logo = wide(logoPath);
+  content.join = !inCall;
+  content.sequence = sequence;
+  QPointer<DesktopShell> self(this);
+  std::function<void(toast::VoiceEvent)> happened =
+    [self, channelId, serverId, generation](toast::VoiceEvent event) {
+      // A WinRT thread: hop to the GUI thread.
+      QMetaObject::invokeMethod(
+        qApp,
+        [self, channelId, serverId, generation, event] {
+          if (!self)
+            return;
+          const auto it = self->m_voiceToasts.find(channelId);
+          if (it == self->m_voiceToasts.end() || it->generation != generation)
+            return;
+          switch (event) {
+            case toast::VoiceEvent::Open:
+            case toast::VoiceEvent::Join:
+              // The click took the toast out of the notification centre.
+              self->m_voiceToasts.erase(it);
+              self->reveal();
+              if (event == toast::VoiceEvent::Open)
+                emit self->voiceJoinToastOpened(channelId, serverId);
+              else
+                emit self->voiceJoinToastJoined(channelId, serverId);
+              break;
+            case toast::VoiceEvent::Dismissed:
+              if (!it->dismissed) {
+                it->dismissed = true;
+                std::fprintf(stderr, "[toast] voice-join dismissed\n");
+                emit self->voiceJoinToastClosed(channelId, serverId);
+              }
+              break;
+          }
+        },
+        Qt::QueuedConnection);
+    };
+  const bool shown =
+    toast::showVoiceJoin(aumid(), content, kVoiceToastMinutes, happened);
+  std::fprintf(stderr, "[toast] voice-join %s%s\n", shown ? "shown" : "refused",
+               content.join ? " (join)" : "");
+  if (!shown) {
+    // Nothing for the user to dismiss: the card is over.
+    emit voiceJoinToastClosed(channelId, serverId);
+    return;
+  }
+  m_voiceToasts.insert(channelId, VoiceToast{ serverId, generation, false });
+  QTimer::singleShot(kVoiceToastMinutes * 60 * 1000, this,
+                     [this, channelId, generation] {
+                       voiceToastOver(channelId, generation, true);
+                     });
+  // Tests (YAP_TEST_TOAST_ACTION=voice:open, voice:join or voice:dismiss):
+  // the toast is "clicked" 3 s later through the same handler (Windows'
+  // own click cannot be driven without the real cursor).
+  const QString test = qEnvironmentVariable("YAP_TEST_TOAST_ACTION");
+  if (test.startsWith(QLatin1String("voice:"))) {
+    const QString what = test.mid(6);
+    const bool known = what == QLatin1String("open") ||
+                       what == QLatin1String("join") ||
+                       what == QLatin1String("dismiss");
+    if (known)
+      QTimer::singleShot(3000, this, [happened, what] {
+        std::fprintf(stderr, "[toast] test hook: voice %s\n",
+                     qUtf8Printable(what));
+        happened(what == QLatin1String("open")   ? toast::VoiceEvent::Open
+                 : what == QLatin1String("join") ? toast::VoiceEvent::Join
+                                                 : toast::VoiceEvent::Dismissed);
+      });
+  }
+}
+
+// The toast's time ran out (`expired`): the core hears it closed unless the
+// user already did.
+void DesktopShell::voiceToastOver(const QString& channelId, quint64 generation,
+                                  bool expired)
+{
+  const auto it = m_voiceToasts.find(channelId);
+  if (it == m_voiceToasts.end() || it->generation != generation)
+    return;
+  const bool report = !it->dismissed;
+  const QString server = it->serverId;
+  m_voiceToasts.erase(it);
+  if (expired && report) {
+    std::fprintf(stderr, "[toast] voice-join expired\n");
+    emit voiceJoinToastClosed(channelId, server);
+  }
+}
+
+void DesktopShell::dismissVoiceJoinToast(const QString& channelId)
+{
+  const auto it = m_voiceToasts.find(channelId);
+  if (it == m_voiceToasts.end())
+    return;
+  m_voiceToasts.erase(it);
+  toast::removeVoiceJoin(aumid(), wide(QStringLiteral("voice-join:") + channelId));
+}
+
+void DesktopShell::clearVoiceJoinToasts()
+{
+  if (m_voiceToasts.isEmpty())
+    return;
+  const auto toasts = std::exchange(m_voiceToasts, {});
+  toast::clearVoiceJoins(aumid());
+  std::fprintf(stderr, "[toast] voice-join cleared (%d)\n", int(toasts.size()));
+  for (auto it = toasts.cbegin(); it != toasts.cend(); ++it) {
+    if (!it->dismissed)
+      emit voiceJoinToastClosed(it.key(), it->serverId);
+  }
 }
 
 void DesktopShell::flashTaskbar(bool on)

@@ -24,7 +24,10 @@ mod shop;
 mod site;
 mod social;
 mod threads;
+mod voice_join;
 mod warm;
+
+pub use voice_join::VoiceJoinAction;
 
 use std::time::Duration;
 
@@ -138,6 +141,7 @@ pub fn reduce(state: &mut State, input: Input) -> Vec<Effect> {
         Input::VoiceRosterCheck { generation } => {
             state.check_voice_rosters(&mut fx, generation);
         }
+        Input::VoiceJoinQuietEnd { generation } => state.end_voice_join_quiet(generation),
         Input::StandbyHidden { generation } => {
             if generation == state.window_generation && !state.window_shown {
                 state.standby_paused = true;
@@ -1179,6 +1183,16 @@ impl State {
         }
     }
 
+    /// Who is in a voice channel now, by user id.
+    fn occupant_ids(&self, channel_id: &str) -> Vec<String> {
+        self.voice_channels
+            .get(channel_id)
+            .into_iter()
+            .flatten()
+            .map(|o| o.user_id.clone())
+            .collect()
+    }
+
     /// A gateway roster for one voice channel, profiles kept from the last
     /// full member with the same user (deltas leave them out).
     fn occupants_from(&self, channel_id: &str, members: Vec<VoiceChannelMember>) -> Vec<Occupant> {
@@ -1858,6 +1872,12 @@ impl State {
             Command::SetGameActivity(activity) => self.set_game_activity(activity.map(|a| *a)),
             Command::SaveTheme { theme, sync } => self.save_theme(fx, theme, sync),
             Command::JoinVoice(id) => self.join_voice(fx, id),
+            Command::VoiceJoinNotify(on) => self.set_voice_join_notify(fx, on),
+            Command::VoiceJoinCard {
+                channel_id,
+                server_id,
+                action,
+            } => self.voice_join_card(fx, &channel_id, &server_id, action),
             Command::JoinRoom { slug, name } => self.join_room(fx, &slug, &name),
             Command::WatchStream {
                 participant_id,
@@ -2301,6 +2321,7 @@ impl State {
         self.wanted_channel = None;
         self.wanted_dm = None;
         self.toasted = shell::Toasted::default();
+        self.forget_voice_joins(fx);
         self.sync_tray_badge(fx);
         self.outbox.clear();
         self.clear_media(fx);
@@ -3934,6 +3955,7 @@ impl State {
                 self.activity_socket_changed();
                 self.sync_subscriptions(fx);
                 self.expect_voice_rosters(fx);
+                self.quiet_voice_joins(fx);
                 self.flush_preview_clear(fx);
                 // A push registration that failed tries again.
                 self.sync_push(fx);
@@ -3973,6 +3995,7 @@ impl State {
                 // made while offline were not sent (they are idempotent).
                 self.sync_subscriptions(fx);
                 self.expect_voice_rosters(fx);
+                self.quiet_voice_joins(fx);
                 self.flush_preview_clear(fx);
             }
             GatewayEvent::Closed => {
@@ -4144,7 +4167,7 @@ impl State {
                     }
                 }
                 self.voice_started_at = started;
-                let next = states
+                let next: std::collections::HashMap<String, Vec<Occupant>> = states
                     .voice_states
                     .into_iter()
                     .filter(|(_, members)| !members.is_empty())
@@ -4153,7 +4176,13 @@ impl State {
                         (id, occupants)
                     })
                     .collect();
-                self.voice_channels = next;
+                // A snapshot: the join cards up lose whoever left.
+                for channel in self.voice_joins.channels() {
+                    let prev = self.occupant_ids(&channel);
+                    let now = next.get(&channel).cloned().unwrap_or_default();
+                    self.voice_join_roster(fx, &channel, &prev, &now, true);
+                }
+                self.voice_channels = next.into_iter().collect();
                 self.sync_voice_channels(fx);
                 self.sync_standby(fx);
                 self.sync_calls(fx);
@@ -4183,12 +4212,20 @@ impl State {
                     self.voice_started_at.insert(update.channel_id.clone(), at);
                 }
                 self.voice_confirmed.insert(update.channel_id.clone());
+                let prev = self.occupant_ids(&update.channel_id);
                 if update.members.is_empty() {
                     self.voice_channels.remove(&update.channel_id);
                 } else {
                     let occupants = self.occupants_from(&update.channel_id, update.members);
-                    self.voice_channels.insert(update.channel_id, occupants);
+                    self.voice_channels
+                        .insert(update.channel_id.clone(), occupants);
                 }
+                let next = self
+                    .voice_channels
+                    .get(&update.channel_id)
+                    .cloned()
+                    .unwrap_or_default();
+                self.voice_join_roster(fx, &update.channel_id, &prev, &next, false);
                 self.sync_voice_channels(fx);
                 self.sync_standby(fx);
                 self.sync_calls(fx);

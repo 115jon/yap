@@ -10,9 +10,13 @@
 //! embeds, edits, deletes, reactions, typing, presence, voice rosters) and
 //! switches channels. `YAP_FIXTURE_MEDIA=<http base>` serves the avatars
 //! and media from a local server (`tools/p4/media-server.mjs`).
+//!
+//! `YAP_FIXTURE_VOICE_JOIN=<scenario>` (any fixture) plays voice rosters so
+//! the join cards show (`voice_join`).
 
 #[cfg(feature = "runtime")]
 pub mod soak;
+pub mod voice_join;
 
 use yap_protocol::rest::{
     Attachment, Category, Channel, ChannelType, ChannelsResponse, GifPage, Member, Message,
@@ -89,18 +93,36 @@ impl Fixture {
             // The runtime keeps the bundle off while a fixture serves.
             ApiRequest::Bootstrap { .. } => ApiResponse::Done,
             ApiRequest::Me => ApiResponse::Me(Box::new(user(ME, "me", Some("Fixture Me")))),
-            ApiRequest::Servers => ApiResponse::Servers(vec![Server {
-                id: SERVER.into(),
-                name: "Fixture Server".into(),
-                owner_id: Some(ME.into()),
-                // YAP_FIXTURE_ICON=<url>: a server icon (a GIF one animates).
-                icon_url: std::env::var("YAP_FIXTURE_ICON").ok(),
-                created_at: None,
-                invites_paused: None,
-                allow_public_shares: None,
-                show_source_in_shares: None,
-                allow_share_indexing: None,
-            }]),
+            ApiRequest::Servers => ApiResponse::Servers(
+                std::iter::once(Server {
+                    id: SERVER.into(),
+                    name: "Fixture Server".into(),
+                    owner_id: Some(ME.into()),
+                    // YAP_FIXTURE_ICON=<url>: a server icon (a GIF one animates).
+                    icon_url: std::env::var("YAP_FIXTURE_ICON").ok(),
+                    created_at: None,
+                    invites_paused: None,
+                    allow_public_shares: None,
+                    show_source_in_shares: None,
+                    allow_share_indexing: None,
+                })
+                // The join driver's second server (cards name it).
+                .chain(std::env::var_os("YAP_FIXTURE_VOICE_JOIN").map(|_| Server {
+                    id: voice_join::OTHER_SERVER.into(),
+                    name: "Ops Crew".into(),
+                    owner_id: Some(ME.into()),
+                    icon_url: None,
+                    created_at: None,
+                    invites_paused: None,
+                    allow_public_shares: None,
+                    show_source_in_shares: None,
+                    allow_share_indexing: None,
+                }))
+                .collect(),
+            ),
+            ApiRequest::Channels { server_id } if server_id == voice_join::OTHER_SERVER => {
+                ApiResponse::Channels(voice_join::other_server_channels())
+            }
             ApiRequest::Channels { .. } => ApiResponse::Channels(channels(self)),
             // All of it on the first page, so a scroll test has the whole
             // channel at once.
@@ -317,6 +339,15 @@ fn channels(fixture: Fixture) -> ChannelsResponse {
                 ChannelType::Voice,
                 "cat_fixture_voice",
             )])
+            // The join driver's second room.
+            .chain(std::env::var_os("YAP_FIXTURE_VOICE_JOIN").map(|_| {
+                channel(
+                    "chan_fixture_late_night",
+                    "Late night",
+                    ChannelType::Voice,
+                    "cat_fixture_voice",
+                )
+            }))
             .collect(),
         categories: vec![
             category("cat_fixture_text", "Text", 0),

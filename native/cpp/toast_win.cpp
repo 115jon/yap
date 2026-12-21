@@ -22,7 +22,14 @@ using ABI::Windows::Foundation::IPropertyValue;
 using ABI::Windows::Foundation::ITypedEventHandler;
 using ABI::Windows::Foundation::Collections::IPropertySet;
 using ABI::Windows::UI::Notifications::IToastActivatedEventArgs;
+using ABI::Windows::UI::Notifications::INotificationData;
 using ABI::Windows::UI::Notifications::IToastActivatedEventArgs2;
+using ABI::Windows::UI::Notifications::IToastDismissedEventArgs;
+using ABI::Windows::UI::Notifications::IToastNotification4;
+using ABI::Windows::UI::Notifications::IToastNotificationHistory;
+using ABI::Windows::UI::Notifications::IToastNotificationManagerStatics2;
+using ABI::Windows::UI::Notifications::IToastNotifier2;
+using ABI::Windows::UI::Notifications::ToastDismissedEventArgs;
 using ABI::Windows::UI::Notifications::IToastNotification;
 using ABI::Windows::UI::Notifications::IToastNotification2;
 using ABI::Windows::UI::Notifications::IToastNotificationFactory;
@@ -36,6 +43,9 @@ using Microsoft::WRL::Wrappers::HStringReference;
 using StringMap = ABI::Windows::Foundation::Collections::IMap<HSTRING, IInspectable*>;
 
 using ActivatedHandler = ITypedEventHandler<ToastNotification*, IInspectable*>;
+using DismissedHandler =
+  ITypedEventHandler<ToastNotification*, ToastDismissedEventArgs*>;
+using TextMap = ABI::Windows::Foundation::Collections::IMap<HSTRING, HSTRING>;
 
 namespace {
 
@@ -51,10 +61,13 @@ struct Kept
 {
   ComPtr<IToastNotification> notification;
   EventRegistrationToken token{};
+  EventRegistrationToken dismissed{};
 
-  Kept(ComPtr<IToastNotification> n, EventRegistrationToken t)
+  Kept(ComPtr<IToastNotification> n, EventRegistrationToken t,
+       EventRegistrationToken d = {})
     : notification(std::move(n))
     , token(t)
+    , dismissed(d)
   {
   }
   Kept(Kept&&) = default;
@@ -63,8 +76,12 @@ struct Kept
   Kept& operator=(const Kept&) = delete;
   ~Kept()
   {
-    if (notification && token.value != 0)
+    if (!notification)
+      return;
+    if (token.value != 0)
       notification->remove_Activated(token);
+    if (dismissed.value != 0)
+      notification->remove_Dismissed(dismissed);
   }
 };
 
@@ -175,6 +192,135 @@ bool failed(HRESULT hr, const char* step)
   return true;
 }
 
+
+// Voice join toasts: one group, so the app can clear them all at once.
+constexpr wchar_t kVoiceGroup[] = L"voice-join";
+
+// Test runs (YAP_NO_TOASTS): nothing reaches the desktop; what would be
+// shown or rewritten is logged instead.
+bool toastsOff()
+{
+  static const bool off = GetEnvironmentVariableW(L"YAP_NO_TOASTS", nullptr, 0) > 0;
+  return off;
+}
+
+// YAP_TEST_TOAST_ACTION=voice:gone: an update finds no toast, as after the
+// user dismissed it (the toasts are off in those runs).
+bool pretendGone()
+{
+  wchar_t value[16] = {};
+  const DWORD n = GetEnvironmentVariableW(L"YAP_TEST_TOAST_ACTION", value, 16);
+  return n > 0 && n < 16 && std::wstring(value) == L"voice:gone";
+}
+
+// YAP_TEST_TOAST_ACTION=voice:fail-update: the first rewrite of a toast
+// reports a failure (with real toasts: the fresh toast that replaces it).
+bool pretendFailedUpdate()
+{
+  static bool spent = false;
+  wchar_t value[24] = {};
+  const DWORD n = GetEnvironmentVariableW(L"YAP_TEST_TOAST_ACTION", value, 24);
+  if (spent || n == 0 || n >= 24 || std::wstring(value) != L"voice:fail-update")
+    return false;
+  spent = true;
+  return true;
+}
+
+// The notification for `text`, no event handlers yet.
+bool create(const std::wstring& text, ComPtr<IToastNotification>& notification)
+{
+  ComPtr<IInspectable> inspectable;
+  HRESULT hr = RoActivateInstance(
+    HStringReference(RuntimeClass_Windows_Data_Xml_Dom_XmlDocument).Get(),
+    &inspectable);
+  if (failed(hr, "XmlDocument"))
+    return false;
+  ComPtr<IXmlDocument> document;
+  ComPtr<IXmlDocumentIO> io;
+  if (failed(inspectable.As(&document), "IXmlDocument") ||
+      failed(document.As(&io), "IXmlDocumentIO"))
+    return false;
+  if (failed(io->LoadXml(HStringReference(text.c_str()).Get()), "LoadXml"))
+    return false;
+  ComPtr<IToastNotificationFactory> factory;
+  hr = RoGetActivationFactory(
+    HStringReference(RuntimeClass_Windows_UI_Notifications_ToastNotification)
+      .Get(),
+    IID_PPV_ARGS(&factory));
+  return !failed(hr, "ToastNotification factory") &&
+         !failed(factory->CreateToastNotification(document.Get(), &notification),
+                 "CreateToastNotification");
+}
+
+ComPtr<IToastNotifier> notifierFor(const std::wstring& aumid)
+{
+  ComPtr<IToastNotificationManagerStatics> manager;
+  ComPtr<IToastNotifier> notifier;
+  HRESULT hr = RoGetActivationFactory(
+    HStringReference(
+      RuntimeClass_Windows_UI_Notifications_ToastNotificationManager)
+      .Get(),
+    IID_PPV_ARGS(&manager));
+  if (failed(hr, "ToastNotificationManager") ||
+      failed(manager->CreateToastNotifierWithId(
+               HStringReference(aumid.c_str()).Get(), &notifier),
+             "CreateToastNotifierWithId"))
+    return {};
+  return notifier;
+}
+
+// The bound text of a voice join toast: `{title}` and `{body}`.
+ComPtr<INotificationData> boundText(const std::wstring& title,
+                                    const std::wstring& body, unsigned sequence)
+{
+  ComPtr<IInspectable> inspectable;
+  ComPtr<INotificationData> data;
+  ComPtr<TextMap> values;
+  if (failed(RoActivateInstance(
+               HStringReference(RuntimeClass_Windows_UI_Notifications_NotificationData)
+                 .Get(),
+               &inspectable),
+             "NotificationData") ||
+      failed(inspectable.As(&data), "INotificationData") ||
+      failed(data->get_Values(&values), "Values"))
+    return {};
+  boolean replaced = false;
+  if (failed(values->Insert(HStringReference(L"title").Get(),
+                            HStringReference(title.c_str()).Get(), &replaced),
+             "Insert title") ||
+      failed(values->Insert(HStringReference(L"body").Get(),
+                            HStringReference(body.c_str()).Get(), &replaced),
+             "Insert body") ||
+      failed(data->put_SequenceNumber(sequence), "SequenceNumber"))
+    return {};
+  return data;
+}
+
+// "file:///C:/dir/face.png" for a local path.
+std::wstring fileUri(const std::wstring& path)
+{
+  std::wstring out = L"file:///";
+  for (wchar_t c : path)
+    out += c == L'\\' ? L'/' : c;
+  return out;
+}
+
+std::wstring voiceXml(const toast::VoiceJoin& content)
+{
+  std::wstring out =
+    L"<toast launch=\"action=open\"><visual><binding template=\"ToastGeneric\">";
+  if (!content.logo.empty())
+    out += L"<image placement=\"appLogoOverride\" src=\"" +
+           escape(fileUri(content.logo)) + L"\"/>";
+  out += L"<text hint-maxLines=\"1\">{title}</text><text>{body}</text>";
+  out += L"</binding></visual>";
+  if (content.join)
+    out += L"<actions><action content=\"Join\" arguments=\"action=voice-join\" "
+           L"activationType=\"foreground\"/></actions>";
+  out += L"<audio silent=\"true\"/></toast>";
+  return out;
+}
+
 } // namespace
 
 namespace toast {
@@ -185,6 +331,8 @@ Action parseAction(const std::wstring& arguments)
     return Action::Reply;
   if (arguments == L"action=mark-read")
     return Action::MarkRead;
+  if (arguments == L"action=voice-join")
+    return Action::VoiceJoin;
   return Action::Open;
 }
 
@@ -268,6 +416,191 @@ bool show(const std::wstring& aumid, const Content& content,
   while (g_kept.size() > kKept)
     g_kept.pop_front();
   return true;
+}
+
+bool showVoiceJoin(const std::wstring& aumid, const VoiceJoin& content,
+                   int expiresMinutes,
+                   std::function<void(VoiceEvent event)> happened)
+{
+  const std::wstring text = voiceXml(content);
+  ComPtr<IToastNotification> notification;
+  if (!create(text, notification))
+    return false;
+
+  const std::wstring tag = content.tag.substr(0, 64);
+  ComPtr<IToastNotification2> tagged;
+  if (SUCCEEDED(notification.As(&tagged))) {
+    tagged->put_Group(HStringReference(kVoiceGroup).Get());
+    tagged->put_Tag(HStringReference(tag.c_str()).Get());
+  }
+  ComPtr<IToastNotification4> withData;
+  const ComPtr<INotificationData> data =
+    boundText(content.title, content.body, content.sequence);
+  if (!data || failed(notification.As(&withData), "IToastNotification4") ||
+      failed(withData->put_Data(data.Get()), "put_Data"))
+    return false;
+
+  // It leaves the notification centre by itself: a join nobody saw does not
+  // sit there for good. (DateTime ticks are FILETIME's, 100 ns from 1601.)
+  {
+    FILETIME now{};
+    GetSystemTimeAsFileTime(&now);
+    ULARGE_INTEGER ticks{};
+    ticks.LowPart = now.dwLowDateTime;
+    ticks.HighPart = now.dwHighDateTime;
+    ticks.QuadPart += static_cast<ULONGLONG>(expiresMinutes) * 60ULL * 10000000ULL;
+    ComPtr<ABI::Windows::Foundation::IPropertyValueStatics> values;
+    ComPtr<IInspectable> when;
+    ComPtr<ABI::Windows::Foundation::IReference<ABI::Windows::Foundation::DateTime>>
+      reference;
+    ABI::Windows::Foundation::DateTime stamp{};
+    stamp.UniversalTime = static_cast<INT64>(ticks.QuadPart);
+    if (SUCCEEDED(RoGetActivationFactory(
+          HStringReference(RuntimeClass_Windows_Foundation_PropertyValue).Get(),
+          IID_PPV_ARGS(&values))) &&
+        SUCCEEDED(values->CreateDateTime(stamp, &when)) &&
+        SUCCEEDED(when.As(&reference)))
+      notification->put_ExpirationTime(reference.Get());
+  }
+
+  EventRegistrationToken activatedToken{};
+  HRESULT hr = notification->add_Activated(
+    Callback<ActivatedHandler>(
+      [happened](IToastNotification*, IInspectable* args) -> HRESULT {
+        if (happened)
+          happened(parseAction(activationArguments(args)) == Action::VoiceJoin
+                     ? VoiceEvent::Join
+                     : VoiceEvent::Open);
+        return S_OK;
+      })
+      .Get(),
+    &activatedToken);
+  failed(hr, "add_Activated");
+  EventRegistrationToken dismissedToken{};
+  hr = notification->add_Dismissed(
+    Callback<DismissedHandler>(
+      [happened](IToastNotification*, IToastDismissedEventArgs* args) -> HRESULT {
+        // Only the user's own dismissal: a banner that timed out stays in
+        // the notification centre and can still be rewritten.
+        ABI::Windows::UI::Notifications::ToastDismissalReason reason{};
+        if (happened && args && SUCCEEDED(args->get_Reason(&reason)) &&
+            reason == ABI::Windows::UI::Notifications::ToastDismissalReason_UserCanceled)
+          happened(VoiceEvent::Dismissed);
+        return S_OK;
+      })
+      .Get(),
+    &dismissedToken);
+  failed(hr, "add_Dismissed");
+  Kept kept(notification, SUCCEEDED(hr) ? activatedToken : EventRegistrationToken{},
+            SUCCEEDED(hr) ? dismissedToken : EventRegistrationToken{});
+
+  if (toastsOff()) {
+    std::fprintf(stderr, "[toast] voice-join show (off) tag=%ls seq=%u xml=%ls\n",
+                 tag.c_str(), content.sequence, text.c_str());
+    std::fprintf(stderr, "[toast] voice-join data title=\"%ls\" body=\"%ls\"\n",
+                 content.title.c_str(), content.body.c_str());
+    return true;
+  }
+  const ComPtr<IToastNotifier> notifier = notifierFor(aumid);
+  if (!notifier || failed(notifier->Show(notification.Get()), "Show"))
+    return false;
+
+  std::lock_guard guard(g_lock);
+  g_kept.push_back(std::move(kept));
+  while (g_kept.size() > kKept)
+    g_kept.pop_front();
+  return true;
+}
+
+UpdateResult updateVoiceJoin(const std::wstring& aumid,
+                             const std::wstring& tag,
+                             const std::wstring& title,
+                             const std::wstring& body, unsigned sequence)
+{
+  if (toastsOff()) {
+    const bool gone = pretendGone();
+    std::fprintf(stderr,
+                 "[toast] voice-join update (off) tag=%ls seq=%u -> %s "
+                 "title=\"%ls\" body=\"%ls\"\n",
+                 tag.c_str(), sequence, gone ? "not found" : "updated",
+                 title.c_str(), body.c_str());
+    return gone ? UpdateResult::NotFound : UpdateResult::Updated;
+  }
+  if (pretendFailedUpdate()) {
+    std::fprintf(stderr, "[toast] voice-join update (test) tag=%ls -> failed\n",
+                 tag.c_str());
+    return UpdateResult::Failed;
+  }
+  const ComPtr<INotificationData> data = boundText(title, body, sequence);
+  const ComPtr<IToastNotifier> notifier = notifierFor(aumid);
+  ComPtr<IToastNotifier2> updater;
+  if (!data || !notifier || failed(notifier.As(&updater), "IToastNotifier2"))
+    return UpdateResult::Failed;
+  const std::wstring capped = tag.substr(0, 64);
+  ABI::Windows::UI::Notifications::NotificationUpdateResult result{};
+  if (failed(updater->UpdateWithTagAndGroup(
+               data.Get(), HStringReference(capped.c_str()).Get(),
+               HStringReference(kVoiceGroup).Get(), &result),
+             "UpdateWithTagAndGroup"))
+    return UpdateResult::Failed;
+  std::fprintf(stderr, "[toast] voice-join UpdateWithTagAndGroup result=%d (%s)\n",
+               static_cast<int>(result),
+               result == ABI::Windows::UI::Notifications::NotificationUpdateResult_Succeeded
+                 ? "succeeded"
+                 : result == ABI::Windows::UI::Notifications::
+                               NotificationUpdateResult_NotificationNotFound
+                     ? "not found"
+                     : "failed");
+  switch (result) {
+    case ABI::Windows::UI::Notifications::NotificationUpdateResult_Succeeded:
+      return UpdateResult::Updated;
+    case ABI::Windows::UI::Notifications::NotificationUpdateResult_NotificationNotFound:
+      return UpdateResult::NotFound;
+    default:
+      return UpdateResult::Failed;
+  }
+}
+
+void removeVoiceJoin(const std::wstring& aumid, const std::wstring& tag)
+{
+  if (toastsOff()) {
+    std::fprintf(stderr, "[toast] voice-join remove (off) tag=%ls\n", tag.c_str());
+    return;
+  }
+  ComPtr<IToastNotificationManagerStatics> manager;
+  ComPtr<IToastNotificationManagerStatics2> withHistory;
+  ComPtr<IToastNotificationHistory> history;
+  const std::wstring capped = tag.substr(0, 64);
+  if (SUCCEEDED(RoGetActivationFactory(
+        HStringReference(
+          RuntimeClass_Windows_UI_Notifications_ToastNotificationManager)
+          .Get(),
+        IID_PPV_ARGS(&manager))) &&
+      SUCCEEDED(manager.As(&withHistory)) &&
+      SUCCEEDED(withHistory->get_History(&history)))
+    history->RemoveGroupedTagWithId(HStringReference(capped.c_str()).Get(),
+                                    HStringReference(kVoiceGroup).Get(),
+                                    HStringReference(aumid.c_str()).Get());
+}
+
+void clearVoiceJoins(const std::wstring& aumid)
+{
+  if (toastsOff()) {
+    std::fprintf(stderr, "[toast] voice-join clear group (off)\n");
+    return;
+  }
+  ComPtr<IToastNotificationManagerStatics> manager;
+  ComPtr<IToastNotificationManagerStatics2> withHistory;
+  ComPtr<IToastNotificationHistory> history;
+  if (SUCCEEDED(RoGetActivationFactory(
+        HStringReference(
+          RuntimeClass_Windows_UI_Notifications_ToastNotificationManager)
+          .Get(),
+        IID_PPV_ARGS(&manager))) &&
+      SUCCEEDED(manager.As(&withHistory)) &&
+      SUCCEEDED(withHistory->get_History(&history)))
+    history->RemoveGroupWithId(HStringReference(kVoiceGroup).Get(),
+                               HStringReference(aumid.c_str()).Get());
 }
 
 void shutdown()
