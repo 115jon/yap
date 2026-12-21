@@ -22,6 +22,7 @@
 #endif
 
 extern "C" void yap_mobile_flush();
+extern "C" void yap_mobile_voice_join_card(const char* action, const char* channel_id, const char* server_id);
 
 // The device's network for the core (rust/src/client.rs, from a Tokio
 // thread): 1 up, 0 none, -1 unknown.
@@ -179,6 +180,15 @@ Native::~Native()
 Native* Native::instance()
 {
   return g_native.load();
+}
+
+// A voice join card's event from the core (rust/src/client.rs), as JSON for
+// qml/VoiceJoinHost.qml; dropped before the QML is up.
+extern "C" void yap_mobile_voice_join(const char* json, size_t len)
+{
+  const QString event = QString::fromUtf8(json, qsizetype(len));
+  if (Native* native = Native::instance())
+    QMetaObject::invokeMethod(native, [native, event] { emit native->voiceJoin(event); }, Qt::QueuedConnection);
 }
 
 void Native::setHandlesBack(bool on)
@@ -361,6 +371,12 @@ void Native::leave() const
 void Native::flushCache() const
 {
   yap_mobile_flush();
+}
+
+void Native::voiceJoinCard(const QString& action, const QString& channelId, const QString& serverId) const
+{
+  yap_mobile_voice_join_card(action.toUtf8().constData(), channelId.toUtf8().constData(),
+                             serverId.toUtf8().constData());
 }
 
 bool Native::pickBusy() const

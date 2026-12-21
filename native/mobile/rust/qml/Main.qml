@@ -1128,6 +1128,21 @@ Window {
         }
     }
 
+    // Who joined a voice channel you are not in: cards at the top, over
+    // the pages and sheets, under a ring. The body shows the server's
+    // channels; Join goes the way a voice row's tap does.
+    VoiceJoinHost {
+        anchors.fill: parent
+        // Over the sheets (100), under the ring (120).
+        z: 110
+        visible: window.ready && !window.pendingDeletion
+        onOpenRequested: {
+            window.closeTop(true)
+            pager.show("drawer")
+        }
+        onJoinRequested: channelId => window.joinVoice(channelId)
+    }
+
     // A DM call ringing us: over everything, the lock screen included.
     IncomingCallSheet {
         anchors.fill: parent
