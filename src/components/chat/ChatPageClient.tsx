@@ -27,6 +27,10 @@ import {
 import { useBackButton } from "@/hooks/useBackButton";
 import { cancelUnadoptedEarlyPromote } from "@/lib/voice/standby-registry";
 import { promoteVoiceRowOnActivation } from "@/components/chat/voice-row-activation";
+import {
+  VOICE_JOIN_ACTION_EVENT,
+  type VoiceJoinActionDetail,
+} from "@/lib/voice-join-notify";
 import { createNotificationMuteLookup } from "@/lib/notification-settings-client";
 import { hasPermission, PERMISSIONS } from "@/lib/permissions";
 import {
@@ -595,6 +599,34 @@ export default function ChatPage() {
       dispatch({ type: "SWITCH_SERVER", serverId, channelId }),
     [dispatch],
   );
+  // A voice-join card (lib/voice-join-notify.ts): its body opens the channel
+  // (the view, no call), its Join does what clicking the channel in the tree
+  // does. Another server's channel switches to that server first.
+  useEffect(() => {
+    const onVoiceJoinAction = (event: Event) => {
+      const { channelId, serverId, join } = (
+        event as CustomEvent<VoiceJoinActionDetail>
+      ).detail;
+      if (serverId && serverId !== activeServerId) {
+        switchServerForMove(serverId, channelId);
+        if (join) {
+          uiDispatch({ type: "SET_VOICE_JOIN_ON_SELECT", channelId });
+        }
+        return;
+      }
+      if (join) guardedSelectChannel(channelId, { forceVoiceJoin: true });
+      else handleSelectChannel(channelId, { isJump: true });
+    };
+    window.addEventListener(VOICE_JOIN_ACTION_EVENT, onVoiceJoinAction);
+    return () =>
+      window.removeEventListener(VOICE_JOIN_ACTION_EVENT, onVoiceJoinAction);
+  }, [
+    activeServerId,
+    guardedSelectChannel,
+    handleSelectChannel,
+    switchServerForMove,
+    uiDispatch,
+  ]);
   useFollowVoiceMove({
     activeServerId,
     channelIds,

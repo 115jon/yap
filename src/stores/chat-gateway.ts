@@ -10,9 +10,16 @@ import {
 } from "@/lib/app-session-recovery";
 import { SIGNED_OUT_ELSEWHERE_CLOSE_REASON } from "@ralph/protocol";
 import { emitProfileBoardUpdate } from "@/lib/profile-board-events";
-import type { ChatAction, ChatState } from "@/lib/chat-reducer";
+import type {
+  ChatAction,
+  ChatState,
+  VoiceChannelMember,
+} from "@/lib/chat-reducer";
 import { clog } from "@/lib/console-logger";
-import { shouldNotify } from "@/lib/notification-levels";
+import {
+  notificationSettingKey,
+  shouldNotify,
+} from "@/lib/notification-levels";
 import {
   effectiveSettingsFor,
   type NotificationTarget,
@@ -68,7 +75,16 @@ import type {
 } from "@/lib/types";
 import type { ChatRestActions } from "./chat-actions";
 import { toast } from "@/components/ui/toast";
-import { CALL_BLOCKED_COPY, hasBlocked } from "@/lib/blocks";
+import { applyVoiceJoinAction } from "@/components/chat/voice-join-toast";
+import { CALL_BLOCKED_COPY, blockedUserIds, hasBlocked } from "@/lib/blocks";
+import {
+  closeVoiceJoinCard,
+  EMPTY_VOICE_JOIN_STATE,
+  planVoiceJoin,
+  type VoiceJoinChannel,
+  type VoiceJoinState,
+} from "@/lib/voice-join-notify";
+import { useSoundSettingsStore } from "./useSoundSettingsStore";
 import {
   dmNotAcceptingCall,
   isDmPermission,
@@ -292,6 +308,79 @@ export function createChatGateway(
       ),
       addressed,
     );
+  };
+
+  // Voice-join cards (lib/voice-join-notify.ts). The first snapshot of a
+  // session is not a join, so cards wait for it.
+  let voiceSnapshotSeen = false;
+  let voiceJoinState: VoiceJoinState = EMPTY_VOICE_JOIN_STATE;
+
+  const showVoiceJoinCard = (
+    channelId: string,
+    prevMembers: VoiceChannelMember[],
+    nextMembers: VoiceChannelMember[],
+    myId: string | null | undefined,
+  ) => {
+    // Only a tab the user is looking at; the tree shows it on return.
+    if (typeof document === "undefined") return;
+    if (document.visibilityState !== "visible") return;
+    const state = get();
+    const channel = Object.entries(state.channelsByServerId)
+      .flatMap(([serverId, list]) =>
+        list.map((candidate) => ({ serverId, candidate })),
+      )
+      .find(({ candidate }) => candidate.id === channelId);
+    const serverId = channel?.candidate.server_id ?? channel?.serverId ?? null;
+    const voiceChannel: VoiceJoinChannel | null =
+      channel && channel.candidate.channel_type === "voice"
+        ? {
+            id: channelId,
+            name: channel.candidate.name,
+            serverId,
+            serverName:
+              state.servers.find((server) => server.id === serverId)?.name ??
+              null,
+          }
+        : null;
+    const inVoice =
+      !!myId &&
+      Object.values(state.voiceChannelStates).some((members) =>
+        members.some((member) => member.user_id === myId),
+      );
+    const plan = planVoiceJoin(
+      prevMembers,
+      nextMembers,
+      {
+        selfId: myId,
+        enabled: useSoundSettingsStore.getState().getSettings(myId)
+          .voiceChannelJoins,
+        replay: areReconnectSoundsSuppressed() || !voiceSnapshotSeen,
+        ownStatus: state.user?.status,
+        activeChannelId: state.activeChannelId,
+        activeServerId: state.activeServerId,
+        inCall: inVoice || useCallStore.getState().status === "active",
+        blockedIds: blockedUserIds(state.relationships),
+        channel: voiceChannel,
+        channelSetting:
+          state.notificationSettings[
+            notificationSettingKey("channel", channelId)
+          ],
+        serverSetting: serverId
+          ? state.notificationSettings[
+              notificationSettingKey("server", serverId)
+            ]
+          : undefined,
+        now: Date.now(),
+      },
+      voiceJoinState,
+      channelId,
+    );
+    voiceJoinState = plan.state;
+    for (const action of plan.actions) {
+      applyVoiceJoinAction(action, (closedId) => {
+        voiceJoinState = closeVoiceJoinCard(voiceJoinState, closedId);
+      });
+    }
   };
 
   const handleDispatch = (d: { event: string; data?: any; seq?: number }) => {
@@ -676,6 +765,7 @@ export function createChatGateway(
         dispatch({ type: "PIN_MESSAGE", messageId: d.data.id, pinned: false });
         break;
       case "VOICE_CHANNEL_STATES":
+        voiceSnapshotSeen = true;
         dispatch({
           type: "SET_VOICE_CHANNEL_STATES",
           states: d.data.voice_states ?? {},
@@ -695,6 +785,8 @@ export function createChatGateway(
         });
 
         const myId = get().user?.id ?? appUserId;
+
+        showVoiceJoinCard(d.data.channel_id, prevMembers, nextMembers, myId);
 
         // Ignore state replays while we are rebuilding after a normal gateway reconnect.
         if (!areReconnectSoundsSuppressed()) {
@@ -945,6 +1037,8 @@ export function createChatGateway(
   };
 
   const handleGatewayReady = (sessionId?: string) => {
+    // The voice snapshot comes again after every Ready.
+    voiceSnapshotSeen = false;
     if (sessionId) {
       gatewaySessionId = sessionId;
       lastReceivedSeq = 0;

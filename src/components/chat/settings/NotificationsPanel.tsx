@@ -54,6 +54,24 @@ export default function NotificationsPanel() {
 
   return (
     <>
+      <SettingsCard id="alerts">
+        <SettingsRow id="voice-channel-joins" layout="inline">
+          {(ids) => (
+            <SettingsSwitch
+              checked={soundSettings.voiceChannelJoins}
+              onChange={() =>
+                updateSoundSettings(
+                  { voiceChannelJoins: !soundSettings.voiceChannelJoins },
+                  settingsUserId ?? undefined,
+                )
+              }
+              labelledBy={ids.labelId}
+              describedBy={ids.descId}
+            />
+          )}
+        </SettingsRow>
+      </SettingsCard>
+
       <SettingsCard id="sounds">
         <SettingsRow id="sounds-enabled" layout="inline">
           {(ids) => (

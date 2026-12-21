@@ -60,12 +60,20 @@ vi.mock("./useCallStore", () => ({
 }));
 vi.mock("./useSoundSettingsStore", () => ({
   isSoundEnabled: vi.fn(() => false),
+  useSoundSettingsStore: {
+    getState: () => ({ getSettings: () => ({ voiceChannelJoins: true }) }),
+  },
+}));
+vi.mock("@/components/chat/voice-join-toast", () => ({
+  applyVoiceJoinAction: vi.fn(),
 }));
 vi.mock("@/components/ui/toast", () => ({ toast: { error: vi.fn() } }));
 
 import { createChatGateway } from "./chat-gateway";
 import { SocketTicketError } from "@/lib/voice/socket-ticket-client";
 import { toast } from "@/components/ui/toast";
+import { applyVoiceJoinAction } from "@/components/chat/voice-join-toast";
+import { areReconnectSoundsSuppressed } from "@/lib/reconnect-sound-guard";
 import { useDmBlockStore } from "./useDmBlockStore";
 import {
   playCallConnect,
@@ -139,9 +147,11 @@ function sentMessages(socket: FakeWebSocket) {
 function createFixture({
   withUser = true,
   relationships = [] as ChatState["relationships"],
+  overrides = {} as Partial<ChatState>,
 } = {}) {
   const state: ChatState = {
     ...initialState,
+    ...overrides,
     relationships,
     user: withUser
       ? ({ ...initialState.user, id: "user-1" } as NonNullable<
@@ -1333,6 +1343,113 @@ describe("chat gateway and blocked users", () => {
       .filter((action) => action.type === "SET_TYPING")
       .map((action) => action.userId);
     expect(typed).toEqual(["user-friend"]);
+    gateway.disconnectGateway();
+  });
+});
+
+describe("chat gateway voice join cards", () => {
+  const lounge = {
+    id: "voice-1",
+    server_id: "server-b",
+    name: "Lounge",
+    channel_type: "voice",
+    position: 0,
+    created_at: "2026-12-01T00:00:00.000Z",
+  };
+  const member = (id: string, name: string) => ({
+    user_id: id,
+    name,
+    display_name: name,
+    self_mute: false,
+    self_deaf: false,
+    self_video: false,
+    self_stream: false,
+  });
+
+  beforeEach(() => {
+    FakeWebSocket.instances = [];
+    mocks.fetchSocketProtocols.mockResolvedValue([]);
+    mocks.bootstrapChat.mockResolvedValue(undefined);
+    vi.stubGlobal("WebSocket", FakeWebSocket);
+    vi.clearAllMocks();
+    vi.mocked(areReconnectSoundsSuppressed).mockReturnValue(false);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.mocked(areReconnectSoundsSuppressed).mockReturnValue(true);
+  });
+
+  async function connect() {
+    const { gateway } = createFixture({
+      overrides: {
+        activeServerId: "server-a",
+        servers: [{ id: "server-b", name: "Ralph HQ" }] as ChatState["servers"],
+        channelsByServerId: {
+          "server-b": [lounge],
+        } as unknown as ChatState["channelsByServerId"],
+      },
+    });
+    gateway.initGateway("user-1");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const socket = FakeWebSocket.instances[0]!;
+    socket.open();
+    socket.message({ op: 8, d: { heartbeat_interval: 45_000 } });
+    socket.message({ op: 2, d: { participant_id: "session-1" } });
+    let seq = 0;
+    const dispatchEvent = (event: string, data: unknown) =>
+      socket.message({ op: 19, d: { seq: (seq += 1), event, data } });
+    return { gateway, dispatchEvent };
+  }
+
+  it("shows a card for a join after the first snapshot, naming the other server", async () => {
+    const { gateway, dispatchEvent } = await connect();
+    dispatchEvent("VOICE_CHANNEL_STATES", { voice_states: {} });
+    dispatchEvent("VOICE_CHANNEL_STATE_UPDATE", {
+      channel_id: "voice-1",
+      members: [member("user-2", "Ana")],
+    });
+    expect(applyVoiceJoinAction).toHaveBeenCalledTimes(1);
+    const [action] = vi.mocked(applyVoiceJoinAction).mock.calls[0]!;
+    expect(action).toMatchObject({
+      kind: "show",
+      id: "voice-join:voice-1",
+      canJoin: true,
+      copy: { channel: "Lounge", server: "Ralph HQ" },
+    });
+    gateway.disconnectGateway();
+  });
+
+  it("waits for the first snapshot, and for a visible tab", async () => {
+    const { gateway, dispatchEvent } = await connect();
+    dispatchEvent("VOICE_CHANNEL_STATE_UPDATE", {
+      channel_id: "voice-1",
+      members: [member("user-2", "Ana")],
+    });
+    expect(applyVoiceJoinAction).not.toHaveBeenCalled();
+
+    dispatchEvent("VOICE_CHANNEL_STATES", { voice_states: {} });
+    const visibility = vi
+      .spyOn(document, "visibilityState", "get")
+      .mockReturnValue("hidden");
+    dispatchEvent("VOICE_CHANNEL_STATE_UPDATE", {
+      channel_id: "voice-1",
+      members: [member("user-3", "Ben")],
+    });
+    expect(applyVoiceJoinAction).not.toHaveBeenCalled();
+    visibility.mockRestore();
+    gateway.disconnectGateway();
+  });
+
+  it("stays quiet during a reconnect replay", async () => {
+    const { gateway, dispatchEvent } = await connect();
+    dispatchEvent("VOICE_CHANNEL_STATES", { voice_states: {} });
+    vi.mocked(areReconnectSoundsSuppressed).mockReturnValue(true);
+    dispatchEvent("VOICE_CHANNEL_STATE_UPDATE", {
+      channel_id: "voice-1",
+      members: [member("user-2", "Ana")],
+    });
+    expect(applyVoiceJoinAction).not.toHaveBeenCalled();
     gateway.disconnectGateway();
   });
 });

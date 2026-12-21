@@ -4,6 +4,7 @@
  *
  *   fx-toast              success + persistent error toast over the chat shell
  *   fx-toast-copied       one "copied" success toast over the chat shell
+ *   fx-toast-join         voice-join cards: 1, 2, 3+, other server, long names, in call, hover
  *   fx-confirm-channel    delete channel confirm (danger)
  *   fx-confirm-category   delete category confirm (danger)
  *   fx-confirm-kick       kick member confirm (danger)
@@ -22,7 +23,13 @@ import { ImageGrid } from "@/components/chat/ImageGrid";
 import VideoAttachment from "@/components/chat/VideoAttachment";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
-import { toast } from "@/components/ui/toast";
+import { voiceJoinCardProps } from "@/components/chat/voice-join-toast";
+import { toast, ToastCard } from "@/components/ui/toast";
+import {
+  voiceJoinSentence,
+  type VoiceJoinCopy,
+  type VoiceJoinPerson,
+} from "@/lib/voice-join-notify";
 import shareFrame from "@/components/dev/assets/share-frame.webp";
 import coverCopperline from "@/components/dev/assets/cover-copperline.webp";
 import coverGlasshouse from "@/components/dev/assets/cover-glasshouse.webp";
@@ -59,6 +66,8 @@ export function FeedbackFixture({
           <ToastFixture copiedOnly />
         </Over>
       );
+    case "fx-toast-join":
+      return <JoinToastSpecimens />;
     case "fx-confirm-channel":
       return (
         <Over shell={shell}>
@@ -147,6 +156,115 @@ function Over({ shell, children }: { shell: ReactNode; children: ReactNode }) {
     <div className="relative h-full w-full bg-rm-bg-primary">
       {shell}
       {children}
+    </div>
+  );
+}
+
+const face = (id: string, name: string): VoiceJoinPerson => ({
+  id,
+  name,
+  avatarUrl: null,
+});
+
+type JoinSpecimen = {
+  title: string;
+  people: VoiceJoinPerson[];
+  channel: string;
+  server: string | null;
+  canJoin: boolean;
+  hover?: boolean;
+};
+
+const JOIN_SPECIMENS: JoinSpecimen[] = [
+  {
+    title: "One person",
+    people: [face("a", "Ana")],
+    channel: "Lounge",
+    server: null,
+    canJoin: true,
+  },
+  {
+    title: "Two people",
+    people: [face("a", "Ana"), face("b", "Ben")],
+    channel: "Lounge",
+    server: null,
+    canJoin: true,
+  },
+  {
+    title: "Three or more, another server",
+    people: [
+      face("a", "Ana"),
+      face("b", "Ben"),
+      face("c", "Cy"),
+      face("d", "Dee"),
+    ],
+    channel: "Lounge",
+    server: "Ralph HQ",
+    canJoin: true,
+  },
+  {
+    title: "Pointer over it",
+    people: [face("a", "Ana"), face("b", "Ben")],
+    channel: "Lounge",
+    server: null,
+    canJoin: true,
+    hover: true,
+  },
+  {
+    title: "Long names",
+    people: [
+      face("a", "Bartholomew Featherstonehaugh"),
+      face("b", "xX_Nightcrawler_Supreme_Xx"),
+    ],
+    channel: "Friday night ranked grind",
+    server: "The Backroom Collective",
+    canJoin: true,
+  },
+  {
+    title: "You are in another call",
+    people: [face("a", "Dee")],
+    channel: "Late night",
+    server: null,
+    canJoin: false,
+  },
+];
+
+/** Static specimens of the voice-join card (no sonner), one per state. */
+function JoinToastSpecimens() {
+  return (
+    <div className="grid min-h-full content-start gap-6 bg-ply-0 p-8">
+      {JOIN_SPECIMENS.map((specimen) => {
+        const copy: VoiceJoinCopy = {
+          line1: voiceJoinSentence(specimen.people.map((p) => p.name)),
+          channel: specimen.channel,
+          server: specimen.server,
+        };
+        const props = voiceJoinCardProps(copy, specimen.people.slice(0, 3));
+        return (
+          <section
+            key={specimen.title}
+            aria-label={specimen.title}
+            data-specimen={specimen.title}
+            className="grid grid-cols-[200px_360px] items-center gap-6"
+          >
+            <p className="silkscreen text-ink-3">{specimen.title}</p>
+            <div data-preview-hover={specimen.hover ? "" : undefined}>
+              <ToastCard
+                id={`join-${specimen.title}`}
+                kind="join"
+                duration={6000}
+                onOpen={noop}
+                action={
+                  specimen.canJoin
+                    ? { label: "Join", onClick: noop }
+                    : undefined
+                }
+                {...props}
+              />
+            </div>
+          </section>
+        );
+      })}
     </div>
   );
 }

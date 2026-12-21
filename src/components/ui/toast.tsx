@@ -30,13 +30,16 @@ import { accountSignal } from "@/lib/auth-state";
 import { cn } from "@/lib/utils";
 
 export const TOAST_DURATION_MS = 4000;
+/** A join card is read from the corner of the eye and has an action. */
+export const JOIN_TOAST_DURATION_MS = 6000;
 
 /**
  * success / info / error are C1 LED toasts on ply-3. `call` is the inverted
  * C2 toast, for a call-state change only (muted, deafened, disconnected,
- * moved); pass its light with `led`.
+ * moved); pass its light with `led`. `join` says who walked into a voice
+ * channel: the C1 toast with a face stack and a card-wide open target.
  */
-export type ToastKind = "success" | "info" | "error" | "call";
+export type ToastKind = "success" | "info" | "error" | "call" | "join";
 
 export type ToastOptions = {
   /** Stable id: a repeat replaces the visible toast instead of stacking. */
@@ -56,6 +59,14 @@ export type ToastOptions = {
    * App-level toasts (updates, connection) leave it unset.
    */
   account?: boolean;
+  /** `join`: the face stack, drawn between the LED and the text. */
+  media?: React.ReactNode;
+  /** The toast went away, by itself or dismissed (not when replaced by a repeat). */
+  onClose?: () => void;
+  /** `join`: the whole card opens this. */
+  onOpen?: () => void;
+  /** `join`: the open target's accessible name. */
+  openLabel?: string;
 };
 
 /**
@@ -172,7 +183,15 @@ const KIND: Record<ToastKind, { led: LedState; duration: number }> = {
   info: { led: "off", duration: TOAST_DURATION_MS },
   error: { led: "muted", duration: Number.POSITIVE_INFINITY },
   call: { led: "idle", duration: TOAST_DURATION_MS },
+  join: { led: "talk", duration: JOIN_TOAST_DURATION_MS },
 };
+
+/**
+ * How many times each visible join card has been shown under its id. The
+ * time bar is keyed on it, so a repeat restarts the bar without remounting
+ * the card.
+ */
+const joinRevisions = new Map<string | number, number>();
 
 /* ------------------------------------------------------------------ */
 /* Clearance                                                            */
@@ -224,6 +243,10 @@ export function ToastCard({
   action,
   led,
   duration,
+  media,
+  onOpen,
+  openLabel,
+  revision,
 }: {
   id: string | number;
   kind: ToastKind;
@@ -233,11 +256,46 @@ export function ToastCard({
   led?: LedState;
   /** Time left, for the bar. Omitted or infinite: no bar. */
   duration?: number;
+  media?: React.ReactNode;
+  onOpen?: () => void;
+  openLabel?: string;
+  /** `join`: bumped by each repeat of the id, which restarts the bar. */
+  revision?: number;
 }) {
   const spec = KIND[kind];
   const inverted = kind === "call";
   const timed =
     duration !== undefined && Number.isFinite(duration) && duration > 0;
+  const bar = timed ? (
+    <DitherDots
+      key={revision}
+      ink={inverted ? "ground" : "accent"}
+      coverage={0.6}
+      cell={2}
+      className="rm-toast-time h-1 w-full"
+      style={
+        {
+          "--toast-duration": `${duration}ms`,
+          "--toast-steps": Math.max(1, Math.round(duration / 1000)),
+        } as React.CSSProperties
+      }
+    />
+  ) : null;
+  if (kind === "join") {
+    return (
+      <JoinCard
+        id={id}
+        message={message}
+        description={description}
+        action={action}
+        led={led ?? spec.led}
+        media={media}
+        onOpen={onOpen}
+        openLabel={openLabel}
+        bar={bar}
+      />
+    );
+  }
   // No role here: sonner's <section aria-live="polite"> already announces
   // each toast as it is added, and a nested status region inside it makes
   // some screen readers read the toast twice.
@@ -307,20 +365,104 @@ export function ToastCard({
           <Icon name="close" size="sm" />
         </button>
       </div>
-      {timed ? (
-        <DitherDots
-          ink={inverted ? "ground" : "accent"}
-          coverage={0.6}
-          cell={2}
-          className="rm-toast-time h-1 w-full"
-          style={
-            {
-              "--toast-duration": `${duration}ms`,
-              "--toast-steps": Math.max(1, Math.round(duration / 1000)),
-            } as React.CSSProperties
-          }
-        />
+      {bar}
+    </div>
+  );
+}
+
+/**
+ * The `join` card (voice-join-notify): LED, face stack, two lines, and the
+ * whole card as one open target. The target is a real button around the two
+ * lines whose ::after covers the card; Join and Dismiss are its siblings,
+ * above it. One fixed height whatever the copy.
+ */
+function JoinCard({
+  id,
+  message,
+  description,
+  action,
+  led,
+  media,
+  onOpen,
+  openLabel,
+  bar,
+}: {
+  id: string | number;
+  message: React.ReactNode;
+  description?: React.ReactNode;
+  action?: ToastOptions["action"];
+  led: LedState;
+  media?: React.ReactNode;
+  onOpen?: () => void;
+  openLabel?: string;
+  bar: React.ReactNode;
+}) {
+  const lines = (
+    <>
+      <span className="block font-display text-[15px] leading-5 font-bold text-ink-1">
+        {message}
+      </span>
+      <span
+        className={cn("mt-1 block text-ui-sm text-ink-2", action && "pr-14")}
+      >
+        {description}
+      </span>
+    </>
+  );
+  return (
+    <div
+      data-kind="join"
+      // The face stack's cut is the card's own ply, so it follows the hover.
+      className="group/toast relative isolate w-full overflow-hidden rounded-[2px] border border-line-strong bg-ply-3 text-ink-1 shadow-float transition-colors duration-(--dur-1) ease-out [--toast-ply:var(--ply-3)] pointer-fine:hover:bg-ply-4 pointer-fine:hover:[--toast-ply:var(--ply-4)] [[data-preview-hover]_&]:bg-ply-4 [[data-preview-hover]_&]:[--toast-ply:var(--ply-4)] forced-colors:border-[CanvasText]"
+    >
+      <div className="flex h-[68px] items-center gap-3 py-3 pr-3 pl-4">
+        <Led state={led} size={8} />
+        {media}
+        <div className="min-w-0 flex-1 pr-7">
+          {onOpen ? (
+            <button
+              type="button"
+              aria-label={openLabel}
+              onClick={() => {
+                onOpen();
+                sonner.dismiss(id);
+              }}
+              className="block w-full min-w-0 text-left outline-none select-none [-webkit-tap-highlight-color:transparent] after:absolute after:inset-0 after:content-[''] focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-focus active:after:bg-tint-3"
+            >
+              {lines}
+            </button>
+          ) : (
+            <div>{lines}</div>
+          )}
+        </div>
+      </div>
+      {action ? (
+        <button
+          type="button"
+          onClick={() => {
+            action.onClick();
+            sonner.dismiss(id);
+          }}
+          className={cn(
+            "silkscreen absolute right-3 bottom-[15px] z-10 inline-flex min-h-[18px] items-center border-b-2 border-ink-1 text-ink-1 transition-colors duration-(--dur-1) ease-out pointer-fine:hover:border-accent-ink",
+            HIT,
+          )}
+        >
+          {action.label}
+        </button>
       ) : null}
+      <button
+        type="button"
+        aria-label="Dismiss"
+        onClick={() => sonner.dismiss(id)}
+        className={cn(
+          "absolute top-1 right-1 z-10 grid size-8 place-items-center rounded-[2px] text-ink-3 transition-[color,background-color,opacity] duration-(--dur-1) ease-out pointer-fine:opacity-0 pointer-fine:group-hover/toast:opacity-100 pointer-fine:group-focus-within/toast:opacity-100 pointer-fine:hover:bg-tint-2 pointer-fine:hover:text-ink-1 [[data-preview-hover]_&]:pointer-fine:opacity-100",
+          HIT,
+        )}
+      >
+        <Icon name="close" size="sm" />
+      </button>
+      {bar}
     </div>
   );
 }
@@ -328,8 +470,17 @@ export function ToastCard({
 function show(kind: ToastKind, message: React.ReactNode, opts?: ToastOptions) {
   measureToastClearance();
   const duration = opts?.duration ?? KIND[kind].duration;
-  const forget = (t: { id: string | number }) => accountToasts.delete(t.id);
+  const forget = (t: { id: string | number }) => {
+    accountToasts.delete(t.id);
+    joinRevisions.delete(t.id);
+    opts?.onClose?.();
+  };
   if (opts?.id !== undefined) goneToasts.delete(opts.id);
+  let revision = 0;
+  if (kind === "join" && opts?.id !== undefined) {
+    revision = (joinRevisions.get(opts.id) ?? 0) + 1;
+    joinRevisions.set(opts.id, revision);
+  }
   const id = sonner.custom(
     (id) => {
       const card = (
@@ -341,13 +492,20 @@ function show(kind: ToastKind, message: React.ReactNode, opts?: ToastOptions) {
           action={opts?.action}
           led={opts?.led}
           duration={duration}
+          media={opts?.media}
+          onOpen={opts?.onOpen}
+          openLabel={opts?.openLabel}
+          revision={revision}
         />
       );
       return opts?.account ? <AccountToast id={id}>{card}</AccountToast> : card;
     },
     {
       id: opts?.id,
-      duration,
+      // Sonner restarts a repeat's timer only from what is left of its
+      // duration, and keeps that unless the duration changes. A join refills
+      // the time, so the value alternates by a millisecond per revision.
+      duration: duration + (revision % 2),
       onDismiss: forget,
       onAutoClose: forget,
     },
@@ -368,6 +526,9 @@ export const toast = {
   /** Inverted: a call-state change (muted, deafened, disconnected, moved). */
   call: (message: React.ReactNode, opts?: ToastOptions) =>
     show("call", message, opts),
+  /** Someone joined a voice channel; a repeat of `id` rewrites it in place. */
+  join: (message: React.ReactNode, opts?: ToastOptions) =>
+    show("join", message, opts),
   dismiss: (id?: string | number) => sonner.dismiss(id),
 };
 
