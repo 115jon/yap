@@ -910,6 +910,12 @@ export type User = {
    */
   share_activity?: boolean | null;
   /**
+   * "Voice channel joins" (`GET /api/users/me` only): tell me when someone
+   * joins a voice channel I am not in. Absent from servers that predate
+   * it, which means on.
+   */
+  voice_join_notify?: boolean | null;
+  /**
    * "Who can DM you" (`everyone`, `friends_and_servers`, `nobody`;
    * `GET /api/users/me` only); absent from servers that predate it,
    * which means everyone.

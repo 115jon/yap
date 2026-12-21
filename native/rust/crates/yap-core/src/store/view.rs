@@ -1189,6 +1189,11 @@ pub struct SettingsView {
     pub dm_permission: String,
     pub dm_permission_saving: String,
     pub dm_permission_error: String,
+    /// "Voice channel joins" (on when the account has no say yet), whether
+    /// a save is running, and the last failure.
+    pub voice_join_notify: bool,
+    pub voice_join_notify_saving: bool,
+    pub voice_join_notify_error: String,
     pub revoking_share: String,
     /// (share id, error copy) of the last failed revoke.
     pub share_error: (String, String),
@@ -1339,6 +1344,9 @@ pub enum ViewUpdate {
     /// A voice join card to show, rewrite or dismiss: the in-app card with
     /// the window in front, else the Windows toast.
     VoiceJoin(Box<crate::voice_join::JoinEvent>),
+    /// This device's old local "Voice channel joins" setting reached the
+    /// account (or the account already agreed): the shell forgets it.
+    VoiceJoinSynced,
     /// A UI sound. The shell drops it when sounds are off.
     Sound(Sound),
     /// The tray badge changed.

@@ -1869,7 +1869,8 @@ impl State {
             Command::SetGameActivity(activity) => self.set_game_activity(activity.map(|a| *a)),
             Command::SaveTheme { theme, sync } => self.save_theme(fx, theme, sync),
             Command::JoinVoice(id) => self.join_voice(fx, id),
-            Command::VoiceJoinNotify(on) => self.set_voice_join_notify(fx, on),
+            Command::SetVoiceJoinNotify(on) => self.set_voice_join_notify(fx, on),
+            Command::VoiceJoinMigrate => self.voice_join_migrate_asked(fx),
             Command::VoiceJoinCard {
                 channel_id,
                 server_id,
@@ -2567,6 +2568,7 @@ impl State {
             // Its read states and notifications were asked for already.
             self.persist(fx, CacheWrite::Me(Box::new(me)));
             self.sync_push(fx);
+            self.follow_voice_join_setting(fx);
             return;
         }
         fx.push(Effect::StoreToken(session.token.clone()));
@@ -2580,6 +2582,7 @@ impl State {
         session.me = Some(me.clone());
         self.persist(fx, CacheWrite::Me(Box::new(me)));
         self.sync_push(fx);
+        self.follow_voice_join_setting(fx);
         // Reached after launch retries: the gateway reports its own now.
         self.set_link(fx, 0, false);
         self.load_unread(fx);

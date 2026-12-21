@@ -768,6 +768,7 @@ impl State {
             let me = me.clone();
             fx.view(ViewUpdate::Me(view::me(&me, &self.api_base)));
             self.persist(fx, CacheWrite::Me(Box::new(me)));
+            self.follow_voice_join_setting(fx);
         }
         if let Some(user) = self.known_user(id) {
             let name = user.label().to_owned();

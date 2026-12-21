@@ -39,8 +39,6 @@ pub mod qobject {
         #[qproperty(bool, sound_calls, cxx_name = "soundCalls")]
         /// Shares capture games with the OBS-signed hook where they can.
         #[qproperty(bool, game_capture_hook, cxx_name = "gameCaptureHook")]
-        /// A card when someone joins a voice channel you are not in.
-        #[qproperty(bool, voice_join_notify, cxx_name = "voiceJoinNotify")]
         /// Unread notifications (capped at 99); 0 with `badgeDot` or nothing.
         #[qproperty(i32, badge_count, cxx_name = "badgeCount")]
         #[qproperty(bool, badge_dot, cxx_name = "badgeDot")]
@@ -82,7 +80,7 @@ pub mod qobject {
         fn voice_join_toast_dismiss(self: Pin<&mut Desktop>, channel_id: QString);
 
         /// Changes one setting (`closeToTray`, `startMinimized`,
-        /// `openOnStartup`, `notifications`, `sounds`, `voiceJoinNotify`, or
+        /// `openOnStartup`, `notifications`, `sounds`, or
         /// a sound category:
         /// `soundNotifications`, `soundVoiceJoinLeave`, `soundConnect`,
         /// `soundMute`, `soundScreenShare`, `soundStreamViewers`) and saves it.
@@ -222,7 +220,6 @@ pub struct DesktopRust {
     skip_start_call: bool,
     sound_calls: bool,
     game_capture_hook: bool,
-    voice_join_notify: bool,
     badge_count: i32,
     badge_dot: bool,
     badge_tooltip: QString,
@@ -309,10 +306,29 @@ pub fn send_local_settings() {
     });
 }
 
-/// The "Voice channel joins" setting, for the core's rules: at start and on
-/// each change.
-pub fn send_voice_join_notify() {
-    client::command(Command::VoiceJoinNotify(current().voice_join_notify));
+/// This device kept "Voice channel joins" off before the account had the
+/// setting, and the account has not heard of it yet: the core writes it up.
+pub fn voice_join_migration_due() -> bool {
+    current().voice_join_migration_due()
+}
+
+/// The core wrote the old local "off" to the account (or the account
+/// already agreed): remember it, never carry it over again.
+pub(crate) fn on_voice_join_synced() {
+    let mut next = current();
+    if next.voice_join_notify_synced {
+        return;
+    }
+    next.voice_join_notify_synced = true;
+    let dir = with_shared(|s| {
+        s.settings = next;
+        s.dir.clone()
+    });
+    if let Some(dir) = dir {
+        if let Err(error) = settings::save_settings(&dir, &next) {
+            eprintln!("[desktop] settings not saved: {error}");
+        }
+    }
 }
 
 /// What the tray shows: the core's badge, or nothing with notifications
@@ -372,7 +388,6 @@ fn apply_settings(mut desktop: Pin<&mut qobject::Desktop>, s: DesktopSettings) {
     desktop.as_mut().set_sound_calls(sound.calls);
     desktop.as_mut().set_game_capture_hook(s.game_capture_hook);
     yap_capture::set_game_capture_hook(s.game_capture_hook);
-    desktop.as_mut().set_voice_join_notify(s.voice_join_notify);
     desktop.set_sounds(s.sounds);
 }
 
@@ -390,7 +405,6 @@ fn store(mut desktop: Pin<&mut qobject::Desktop>, next: DesktopSettings) {
     apply_settings(desktop.as_mut(), next);
     apply_badge(desktop);
     send_local_settings();
-    send_voice_join_notify();
     yap_audio::player::set_soundboard_volume(next.sound_settings.soundboard_volume);
 }
 
@@ -610,7 +624,6 @@ impl qobject::Desktop {
             "skipStartCall" => &mut next.skip_start_call_confirm,
             "soundCalls" => &mut sound.calls,
             "gameCaptureHook" => &mut next.game_capture_hook,
-            "voiceJoinNotify" => &mut next.voice_join_notify,
             _ => {
                 eprintln!("[desktop] unknown setting {key}");
                 return;

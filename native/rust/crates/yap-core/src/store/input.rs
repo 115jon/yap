@@ -228,8 +228,14 @@ pub enum Command {
     /// `None` when the pointer left it.
     MentionHover(Option<String>),
     JoinVoice(String),
-    /// The "Voice channel joins" setting (on by default).
-    VoiceJoinNotify(bool),
+    /// The user flipped "Voice channel joins" (the account's setting, on by
+    /// default): shown at once, saved with `PATCH /api/update-profile`,
+    /// put back if the save fails.
+    SetVoiceJoinNotify(bool),
+    /// This device kept the setting locally before the account had it and
+    /// turned it off. Written to the account once (when the account says on),
+    /// then the shell hears [`ViewUpdate::VoiceJoinSynced`](super::ViewUpdate).
+    VoiceJoinMigrate,
     /// A voice join card's click, or the shell saying it closed: the next
     /// join to that channel starts a new card.
     VoiceJoinCard {

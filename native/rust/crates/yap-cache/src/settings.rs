@@ -122,9 +122,21 @@ pub struct DesktopSettings {
     /// Capture games with the OBS-signed game capture hook instead of
     /// window capture where it can (`gameCaptureHook`, on by default).
     pub game_capture_hook: bool,
-    /// A card (or a toast) when someone joins a voice channel you are not
-    /// in (`voiceJoinNotify`, on by default).
+    /// The "Voice channel joins" setting this device kept before the
+    /// account had it (`voiceJoinNotify`, on by default). The account holds
+    /// it now; this is only read to carry an "off" over, once.
     pub voice_join_notify: bool,
+    /// The local "off" above reached the account (or the account already
+    /// had it): never carried over again (`voiceJoinNotifySynced`).
+    pub voice_join_notify_synced: bool,
+}
+
+impl DesktopSettings {
+    /// This device turned "Voice channel joins" off before the account had
+    /// the setting, and that has not been written to the account yet.
+    pub fn voice_join_migration_due(&self) -> bool {
+        !self.voice_join_notify && !self.voice_join_notify_synced
+    }
 }
 
 impl Default for DesktopSettings {
@@ -140,6 +152,7 @@ impl Default for DesktopSettings {
             skip_start_call_confirm: false,
             game_capture_hook: true,
             voice_join_notify: true,
+            voice_join_notify_synced: false,
         }
     }
 }
@@ -484,6 +497,26 @@ mod tests {
         )
         .expect("write");
         assert!(!load_settings(dir.path()).voice_join_notify);
+    }
+
+    #[test]
+    fn the_voice_join_migration_should_be_due_only_for_a_local_off_not_yet_synced() {
+        let mut settings = DesktopSettings::default();
+        assert!(!settings.voice_join_migration_due(), "on needs nothing");
+        settings.voice_join_notify = false;
+        assert!(settings.voice_join_migration_due());
+        settings.voice_join_notify_synced = true;
+        assert!(!settings.voice_join_migration_due(), "done stays done");
+
+        let dir = tempfile::tempdir().expect("dir");
+        save_settings(dir.path(), &settings).expect("save");
+        assert!(load_settings(dir.path()).voice_join_notify_synced);
+        std::fs::write(
+            dir.path().join(SETTINGS_FILE),
+            r#"{"voiceJoinNotify": false}"#,
+        )
+        .expect("write");
+        assert!(load_settings(dir.path()).voice_join_migration_due());
     }
 
     #[test]

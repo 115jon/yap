@@ -73,6 +73,9 @@ pub mod qobject {
         #[qproperty(QString, share_activity_error, cxx_name = "shareActivityError")]
         /// "Who can DM you" (`everyone`, `friends_and_servers`, `nobody`),
         /// the value being saved (empty: none) and the last failure.
+        #[qproperty(bool, voice_join_notify, cxx_name = "voiceJoinNotify")]
+        #[qproperty(bool, voice_join_notify_saving, cxx_name = "voiceJoinNotifySaving")]
+        #[qproperty(QString, voice_join_notify_error, cxx_name = "voiceJoinNotifyError")]
         #[qproperty(QString, dm_permission, cxx_name = "dmPermission")]
         #[qproperty(QString, dm_permission_saving, cxx_name = "dmPermissionSaving")]
         #[qproperty(QString, dm_permission_error, cxx_name = "dmPermissionError")]
@@ -198,6 +201,12 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "shareMyActivity"]
         fn share_my_activity(self: &Settings, on: bool);
+
+        /// Settings > Notifications > "Voice channel joins" (the account's
+        /// setting: the desktop and the phone share it).
+        #[qinvokable]
+        #[cxx_name = "setVoiceJoinNotify"]
+        fn set_voice_join_notify_on(self: &Settings, on: bool);
 
         /// Settings > Privacy > "Who can DM you".
         #[qinvokable]
@@ -330,6 +339,9 @@ pub struct SettingsRust {
     share_activity: bool,
     share_activity_saving: bool,
     share_activity_error: QString,
+    voice_join_notify: bool,
+    voice_join_notify_saving: bool,
+    voice_join_notify_error: QString,
     dm_permission: QString,
     dm_permission_saving: QString,
     dm_permission_error: QString,
@@ -558,6 +570,11 @@ fn apply(mut object: Pin<&mut qobject::Settings>, view: &SettingsView) {
         .set_share_activity_saving(view.share_activity_saving);
     o.as_mut()
         .set_share_activity_error(q(&view.share_activity_error));
+    o.as_mut().set_voice_join_notify(view.voice_join_notify);
+    o.as_mut()
+        .set_voice_join_notify_saving(view.voice_join_notify_saving);
+    o.as_mut()
+        .set_voice_join_notify_error(q(&view.voice_join_notify_error));
     o.as_mut().set_dm_permission(q(&view.dm_permission));
     o.as_mut()
         .set_dm_permission_saving(q(&view.dm_permission_saving));
@@ -824,6 +841,10 @@ impl qobject::Settings {
 
     pub fn share_my_activity(&self, on: bool) {
         client::command(Command::SetShareActivity(on));
+    }
+
+    pub fn set_voice_join_notify_on(&self, on: bool) {
+        client::command(Command::SetVoiceJoinNotify(on));
     }
 
     pub fn change_dm_permission(&self, value: &QString) {

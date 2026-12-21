@@ -30,8 +30,10 @@ Column {
         }
         SwitchSetting {
             rowId: "voice-join-notify"
-            checked: Desktop.voiceJoinNotify
-            onToggled: Desktop.setSetting("voiceJoinNotify", !Desktop.voiceJoinNotify)
+            checked: Settings.voiceJoinNotify
+            disabled: Settings.voiceJoinNotifySaving
+            onToggled: Settings.setVoiceJoinNotify(!Settings.voiceJoinNotify)
+            footer: RowError { text: Settings.voiceJoinNotifyError }
         }
     }
 

@@ -257,6 +257,11 @@ pub struct User {
     /// that predate it, which means on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub share_activity: Option<bool>,
+    /// "Voice channel joins" (`GET /api/users/me` only): tell me when someone
+    /// joins a voice channel I am not in. Absent from servers that predate
+    /// it, which means on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_join_notify: Option<bool>,
     /// "Who can DM you" (`everyone`, `friends_and_servers`, `nobody`;
     /// `GET /api/users/me` only); absent from servers that predate it,
     /// which means everyone.

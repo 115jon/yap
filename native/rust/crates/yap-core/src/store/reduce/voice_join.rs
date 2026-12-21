@@ -4,11 +4,15 @@
 //! with the window in front, else the Windows toast) and says when a card
 //! closed.
 
+use serde_json::json;
+
 use super::{Effects, VOICE_ROSTER_GRACE};
+use crate::api::ApiError;
 use crate::notification_levels::NotificationTargetType;
+use crate::settings::describe_api_error;
 use crate::store::state::State;
 use crate::store::view::{absolute_url, ViewUpdate};
-use crate::store::{Effect, Input, Occupant};
+use crate::store::{ApiRequest, ApiResponse, Effect, Input, Occupant};
 use crate::voice_join::{level_suppresses, ChannelInfo, Context, JoinEvent, Person};
 
 /// What a card's click asks for.
@@ -114,13 +118,113 @@ impl State {
         emit(fx, events);
     }
 
-    /// The "Voice channel joins" setting; off takes every card down.
+    /// The user flipped "Voice channel joins" (the web's `setVoiceJoinNotify`):
+    /// shown at once, saved to the account, put back if the save fails. An
+    /// explicit choice also settles the one-time migration for good.
     pub(super) fn set_voice_join_notify(&mut self, fx: &mut Effects, on: bool) {
-        self.voice_joins.enabled = on;
-        if !on {
-            let events = self.voice_joins.clear();
-            emit(fx, events);
+        // One write at a time, the migration's included.
+        if self.settings.voice_join_saving.is_some()
+            || self.pending.settings.voice_join_migrate.is_some()
+        {
+            return;
         }
+        let Some(before) = self.me().map(|me| me.voice_join_notify) else {
+            return;
+        };
+        self.settle_voice_join_migration(fx);
+        if (before != Some(false)) == on {
+            return;
+        }
+        self.edit_me(fx, |me| me.voice_join_notify = Some(on));
+        let request = ApiRequest::UpdateProfile(json!({ "voiceJoinNotify": on }));
+        self.pending.settings.voice_join = self.http(fx, request);
+        self.settings.voice_join_saving = Some(before);
+        self.settings.voice_join_error.clear();
+        self.follow_voice_join_setting(fx);
+    }
+
+    pub(super) fn on_voice_join_saved(
+        &mut self,
+        fx: &mut Effects,
+        result: Result<ApiResponse, ApiError>,
+    ) {
+        let Some(before) = self.settings.voice_join_saving.take() else {
+            return;
+        };
+        if let Err(error) = result {
+            self.edit_me(fx, |me| me.voice_join_notify = before);
+            self.settings.voice_join_error =
+                describe_api_error(&error, "save your voice channel joins setting");
+            self.follow_voice_join_setting(fx);
+        }
+    }
+
+    /// The account's value arrived (`GET /api/users/me`, or another of the
+    /// user's sessions through `USER_PROFILE_UPDATE`, or an edit here): the
+    /// rules follow it. Absent means on. Off takes every card down. Also
+    /// where a device's old local "off" is written up, once.
+    pub(super) fn follow_voice_join_setting(&mut self, fx: &mut Effects) {
+        let Some(me) = self.me() else {
+            return;
+        };
+        let on = me.voice_join_notify != Some(false);
+        let server_on = me.voice_join_notify.unwrap_or(true);
+        if self.voice_joins.enabled != on {
+            self.voice_joins.enabled = on;
+            if !on {
+                let events = self.voice_joins.clear();
+                emit(fx, events);
+            }
+        }
+        // The migration needs the account's answer, not an optimistic edit
+        // of ours in flight.
+        if self.voice_join_migrate
+            && self.pending.settings.voice_join_migrate.is_none()
+            && self.settings.voice_join_saving.is_none()
+        {
+            if server_on {
+                // Local off, account on (the default): the local choice
+                // wins, once.
+                let request = ApiRequest::UpdateProfile(json!({ "voiceJoinNotify": false }));
+                self.pending.settings.voice_join_migrate = self.http(fx, request);
+            } else {
+                self.settle_voice_join_migration(fx);
+            }
+        }
+    }
+
+    /// The shell has an old local "off" for this device.
+    pub(super) fn voice_join_migrate_asked(&mut self, fx: &mut Effects) {
+        self.voice_join_migrate = true;
+        self.follow_voice_join_setting(fx);
+    }
+
+    /// The migration is over (written, not needed, or overruled by an
+    /// explicit choice): the shell may forget the local value.
+    fn settle_voice_join_migration(&mut self, fx: &mut Effects) {
+        if self.voice_join_migrate {
+            self.voice_join_migrate = false;
+            fx.view(ViewUpdate::VoiceJoinSynced);
+        }
+    }
+
+    /// The migration's write answered. Marked done only after it succeeded;
+    /// a failure (offline) tries again at the next account load.
+    pub(super) fn on_voice_join_migrated(
+        &mut self,
+        fx: &mut Effects,
+        result: Result<ApiResponse, ApiError>,
+    ) {
+        if result.is_err() {
+            return;
+        }
+        // An explicit choice made meanwhile stays; else the account now
+        // holds the old local value.
+        if self.voice_join_migrate && self.settings.voice_join_saving.is_none() {
+            self.edit_me(fx, |me| me.voice_join_notify = Some(false));
+            self.follow_voice_join_setting(fx);
+        }
+        self.settle_voice_join_migration(fx);
     }
 
     /// Signed out: every card goes, and the announcements are forgotten.
