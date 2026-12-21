@@ -25,6 +25,9 @@ impl Realtime for NativeRealtime {
         // Signed in: if the last process died in a call, the room hears it
         // left now (its first sign-in only).
         voice::send_stale_beacon(&api, &user_id);
+        // The account holds "Voice channel joins" now; a local "off" from
+        // before that is written up once for each account.
+        crate::desktop::voice_join_signed_in(&user_id);
         let (outgoing, rx) = mpsc::unbounded_channel();
         let task = tokio::spawn(gateway::run(api, user_id, rx, events));
         GatewayHandle { outgoing, task }
@@ -72,11 +75,6 @@ impl Platform for Desktop {
         crate::updater::start();
         // Keybinds fire store commands on the command channel.
         crate::hotkeys::start();
-        // The account holds "Voice channel joins" now; a local "off" from
-        // before that is written up once.
-        if crate::desktop::voice_join_migration_due() {
-            let _ = commands.send(Command::VoiceJoinMigrate);
-        }
     }
 
     fn shutting_down(&self) {

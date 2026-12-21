@@ -347,6 +347,28 @@ fn a_failed_migration_should_not_be_marked_done_and_should_retry() {
 }
 
 #[test]
+fn sign_out_should_drop_a_pending_migration_for_the_next_account() {
+    let mut client = Client::online(json!({}), true);
+    client.fail(&write(false));
+    client.command(Command::SignOut);
+
+    // The next account signs in and the shell does not ask for it (that
+    // account already has the device's old off): nothing is written.
+    client.asked.clear();
+    client.command(Command::UseToken("tok_fixture_two".into()));
+    client.respond(&ApiRequest::Me, fixture("user-me.json"));
+    assert!(
+        client
+            .asked
+            .iter()
+            .all(|(_, request)| !matches!(request, ApiRequest::UpdateProfile(_))),
+        "{:#?}",
+        client.asked
+    );
+    assert_eq!(client.synced, 0);
+}
+
+#[test]
 fn a_local_on_should_never_migrate() {
     let client = Client::online(json!({}), false);
     assert!(client

@@ -233,8 +233,10 @@ pub enum Command {
     /// put back if the save fails.
     SetVoiceJoinNotify(bool),
     /// This device kept the setting locally before the account had it and
-    /// turned it off. Written to the account once (when the account says on),
-    /// then the shell hears [`ViewUpdate::VoiceJoinSynced`](super::ViewUpdate).
+    /// turned it off, and the signed-in account has not had that yet (the
+    /// shell keeps track per user). Written to the account once (when the
+    /// account says on), then the shell hears
+    /// [`ViewUpdate::VoiceJoinSynced`](super::ViewUpdate). Sign-out drops it.
     VoiceJoinMigrate,
     /// A voice join card's click, or the shell saying it closed: the next
     /// join to that channel starts a new card.

@@ -1345,7 +1345,8 @@ pub enum ViewUpdate {
     /// the window in front, else the Windows toast.
     VoiceJoin(Box<crate::voice_join::JoinEvent>),
     /// This device's old local "Voice channel joins" setting reached the
-    /// account (or the account already agreed): the shell forgets it.
+    /// signed-in account (or it already agreed): the shell marks that
+    /// account done.
     VoiceJoinSynced,
     /// A UI sound. The shell drops it when sounds are off.
     Sound(Sound),

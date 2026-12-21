@@ -193,7 +193,8 @@ impl State {
         }
     }
 
-    /// The shell has an old local "off" for this device.
+    /// The shell has an old local "off" for this device that the signed-in
+    /// account has not had yet.
     pub(super) fn voice_join_migrate_asked(&mut self, fx: &mut Effects) {
         self.voice_join_migrate = true;
         self.follow_voice_join_setting(fx);
@@ -228,7 +229,9 @@ impl State {
     }
 
     /// Signed out: every card goes, and the announcements are forgotten.
+    /// The migration was this account's: the next one is asked for again.
     pub(super) fn forget_voice_joins(&mut self, fx: &mut Effects) {
+        self.voice_join_migrate = false;
         let enabled = self.voice_joins.enabled;
         let events = self.voice_joins.clear();
         emit(fx, events);

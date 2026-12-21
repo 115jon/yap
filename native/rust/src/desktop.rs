@@ -306,28 +306,31 @@ pub fn send_local_settings() {
     });
 }
 
-/// This device kept "Voice channel joins" off before the account had the
-/// setting, and the account has not heard of it yet: the core writes it up.
-pub fn voice_join_migration_due() -> bool {
-    current().voice_join_migration_due()
+/// The account signed in now (its gateway's user id), whose voice join
+/// migration a [`ViewUpdate::VoiceJoinSynced`](yap_core::ViewUpdate) settles.
+static SIGNED_IN: Mutex<Option<String>> = Mutex::new(None);
+
+/// An account signed in. This device kept "Voice channel joins" off before
+/// the account had the setting, and this account has not heard of it yet:
+/// the core writes it up. Each account on the device gets it once.
+pub fn voice_join_signed_in(user_id: &str) {
+    *SIGNED_IN.lock().unwrap_or_else(PoisonError::into_inner) = Some(user_id.to_owned());
+    let due = with_shared(|s| s.dir.clone())
+        .is_some_and(|dir| settings::voice_join_migration_due(&dir, user_id));
+    if due {
+        client::command(Command::VoiceJoinMigrate);
+    }
 }
 
-/// The core wrote the old local "off" to the account (or the account
-/// already agreed): remember it, never carry it over again.
+/// The core wrote the old local "off" to the signed-in account (or it
+/// already agreed): never carried over to that account again.
 pub(crate) fn on_voice_join_synced() {
-    let mut next = current();
-    if next.voice_join_notify_synced {
+    let user = SIGNED_IN.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let (Some(user), Some(dir)) = (user, with_shared(|s| s.dir.clone())) else {
         return;
-    }
-    next.voice_join_notify_synced = true;
-    let dir = with_shared(|s| {
-        s.settings = next;
-        s.dir.clone()
-    });
-    if let Some(dir) = dir {
-        if let Err(error) = settings::save_settings(&dir, &next) {
-            eprintln!("[desktop] settings not saved: {error}");
-        }
+    };
+    if let Err(error) = settings::mark_voice_join_notify_synced(&dir, &user) {
+        eprintln!("[desktop] voice join migration not saved: {error}");
     }
 }
 
