@@ -184,11 +184,19 @@ impl State {
         let owner_id = self.server(server_id).and_then(|s| s.owner_id.as_deref());
         let members = self.members.get(server_id).map_or(&[][..], Vec::as_slice);
         let mine = members.iter().find(|m| m.user.id == me.id);
+        let permissions = mine.map_or(0, member_permissions);
+        let may = |permission| {
+            owner_id == Some(me.id.as_str()) || has_permission(permissions, permission)
+        };
+        let (may_kick, may_ban) = (may(perm::KICK_MEMBERS), may(perm::BAN_MEMBERS));
+        if !may_kick && !may_ban {
+            return Removals::default();
+        }
         let actor = RemovalFacts {
             actor_id: &me.id,
             target_id: &me.id,
             owner_id,
-            actor_permissions: mine.map_or(0, member_permissions),
+            actor_permissions: permissions,
             actor_top_position: mine.map_or(0, top_position),
             target_top_position: 0,
         };
@@ -203,9 +211,7 @@ impl State {
                     .map(|m| (m.user.id.as_str(), top_position(m))),
             )
             .collect();
-        let offered = |action, permission| {
-            let may = owner_id == Some(me.id.as_str())
-                || has_permission(actor.actor_permissions, permission);
+        let offered = |action, may: bool| {
             let kept = targets
                 .iter()
                 .filter(|_| may)
@@ -221,8 +227,8 @@ impl State {
                 .collect();
             (may, kept)
         };
-        let (kick, unkickable) = offered(Removal::Kick, perm::KICK_MEMBERS);
-        let (ban, unbannable) = offered(Removal::Ban, perm::BAN_MEMBERS);
+        let (kick, unkickable) = offered(Removal::Kick, may_kick);
+        let (ban, unbannable) = offered(Removal::Ban, may_ban);
         Removals {
             kick,
             ban,
