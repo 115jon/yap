@@ -41,7 +41,7 @@ async function _getActorPermissions(
   return calculatePermissions(results.map((row) => row.permissions as number));
 }
 
-async function getActorRoleContext(
+export async function getActorRoleContext(
   db: D1Database,
   serverId: string,
   userId: string,
@@ -80,7 +80,7 @@ async function getActorRoleContext(
   };
 }
 
-async function getRoleRecord(
+export async function getRoleRecord(
   db: D1Database,
   serverId: string,
   roleId: string,
@@ -127,6 +127,12 @@ async function assertManageRolesAuthority(
     return actorContext;
   }
 
+  // Server-wide: channel overrides don't count.
+  const isAdministrator = hasPermission(
+    actorContext.totalPermissions,
+    PERMISSIONS.ADMINISTRATOR,
+  );
+
   if (targetRole) {
     const targetRolePosition = (targetRole.position as number) ?? 0;
     if (targetRolePosition >= actorContext.topPosition) {
@@ -136,13 +142,14 @@ async function assertManageRolesAuthority(
     }
   }
 
-  if (
-    requestedPermissions !== undefined &&
-    hasPermission(requestedPermissions, PERMISSIONS.ADMINISTRATOR)
-  ) {
-    throw ServiceError.forbidden(
-      "Only the server owner can grant administrator",
-    );
+  // Others may only switch bits they hold; the rest stay as saved.
+  if (requestedPermissions !== undefined && !isAdministrator) {
+    const saved = (targetRole?.permissions as number) ?? 0;
+    if ((requestedPermissions ^ saved) & ~actorContext.totalPermissions) {
+      throw ServiceError.forbidden(
+        "Cannot change a permission you do not have",
+      );
+    }
   }
 
   if (
@@ -173,10 +180,11 @@ async function assertManageRolesAuthority(
         );
       }
       if (
+        !isAdministrator &&
         hasPermission(role.permissions as number, PERMISSIONS.ADMINISTRATOR)
       ) {
         throw ServiceError.forbidden(
-          "Only the server owner can assign administrator",
+          "Only the server owner or an administrator can assign administrator",
         );
       }
     }
@@ -186,6 +194,10 @@ async function assertManageRolesAuthority(
     const targetContext = await getActorRoleContext(db, serverId, targetUserId);
     if (!targetContext) {
       throw ServiceError.notFound("User is not a member of this server");
+    }
+    // By id: their top role may be below the actor's.
+    if (targetContext.isOwner) {
+      throw ServiceError.forbidden("Cannot manage the server owner's roles");
     }
     if (targetContext.topPosition >= actorContext.topPosition) {
       throw ServiceError.forbidden(
@@ -215,7 +227,10 @@ export async function listServerRoles(
   }
 
   const { results } = await db
-    .prepare(`SELECT * FROM roles WHERE server_id = ? ORDER BY position DESC`)
+    // Positions can tie: the second and third keys keep the order stable.
+    .prepare(
+      `SELECT * FROM roles WHERE server_id = ? ORDER BY position DESC, created_at, id`,
+    )
     .bind(serverId)
     .all();
 
@@ -246,46 +261,52 @@ export async function createRole(
     throw ServiceError.badRequest("Name is required");
   }
 
-  const actorContext = await assertManageRolesAuthority(db, serverId, actorId, {
-    requestedPermissions: input.permissions ?? 0,
-  });
+  // The server owner may create a role without holding any role that says so.
+  const server = (await db
+    .prepare(`SELECT owner_id FROM servers WHERE id = ?`)
+    .bind(serverId)
+    .first()) as { owner_id: string } | null;
+
+  if (server?.owner_id !== actorId) {
+    const { topPosition } = await assertManageRolesAuthority(
+      db,
+      serverId,
+      actorId,
+      { requestedPermissions: input.permissions ?? 0 },
+    );
+    // A creator at @everyone's position would not outrank the new role.
+    if (topPosition <= 0) {
+      throw ServiceError.forbidden(
+        "Cannot create a role at or above your top role",
+      );
+    }
+  }
 
   const roleId = crypto.randomUUID();
   const now = new Date().toISOString();
 
-  const lastRole = (await db
-    .prepare(
-      `SELECT MAX(position) as max_pos FROM roles WHERE server_id = ? AND is_default = 0`,
-    )
-    .bind(serverId)
-    .first()) as { max_pos: number | null } | null;
-
-  const newPosition =
-    lastRole && typeof lastRole.max_pos === "number"
-      ? Math.min(lastRole.max_pos + 1, actorContext.topPosition - 1)
-      : 1;
-
-  if (newPosition >= actorContext.topPosition) {
-    throw ServiceError.forbidden(
-      "Cannot create a role at or above your top role",
-    );
-  }
-
-  await db
-    .prepare(
-      `INSERT INTO roles (id, server_id, name, color, permissions, position, is_default, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, 0, ?)`,
-    )
-    .bind(
-      roleId,
-      serverId,
-      name,
-      input.color ?? null,
-      input.permissions ?? 0,
-      newPosition,
-      now,
-    )
-    .run();
+  // The new role goes just above @everyone. The others move up first, in the
+  // same transaction, so their order and ties stay as they were.
+  await db.batch([
+    db
+      .prepare(
+        `UPDATE roles SET position = position + 1 WHERE server_id = ? AND is_default = 0`,
+      )
+      .bind(serverId),
+    db
+      .prepare(
+        `INSERT INTO roles (id, server_id, name, color, permissions, position, is_default, created_at)
+         VALUES (?, ?, ?, ?, ?, 1, 0, ?)`,
+      )
+      .bind(
+        roleId,
+        serverId,
+        name,
+        input.color ?? null,
+        input.permissions ?? 0,
+        now,
+      ),
+  ]);
 
   const newRole = (await db
     .prepare(`SELECT * FROM roles WHERE id = ?`)
@@ -344,6 +365,14 @@ export async function updateRole(
     requestedPermissions: input.permissions,
     requestedPosition: input.position,
   });
+
+  // @everyone stays at 0 and every other role above it.
+  if (
+    input.position !== undefined &&
+    (existingRole.is_default === 1 ? input.position !== 0 : input.position <= 0)
+  ) {
+    throw ServiceError.badRequest("Invalid role position");
+  }
 
   // Preserve @everyone name for default roles
   const name =

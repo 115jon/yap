@@ -73,6 +73,9 @@ QtObject {
     // The card's Queue key: the Listen Together panel opens above `anchor`
     // (Shell hosts it, so it opens off the stage too).
     signal listenPanelRequested(Item anchor)
+    // The Queue key is in the card and the panel in the shell: the key tells
+    // this about its presses, the shell which popup it is.
+    readonly property PopupToggle listenPanelToggle: PopupToggle {}
 
     // A category label was clicked: the tree's rows ease their fold for
     // the next 300 ms (dur-3 and a frame or two), and take any other

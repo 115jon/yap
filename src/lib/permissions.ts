@@ -45,6 +45,22 @@ export const ALL_PERMISSIONS = Object.values(PERMISSIONS).reduce(
   0,
 );
 
+// What a channel override may set. The rest are server-wide, and
+// ADMINISTRATOR comes from roles only.
+export const CHANNEL_PERMISSIONS =
+  PERMISSIONS.MANAGE_CHANNELS |
+  PERMISSIONS.VIEW_CHANNELS |
+  PERMISSIONS.SEND_MESSAGES |
+  PERMISSIONS.MANAGE_MESSAGES |
+  PERMISSIONS.ADD_REACTIONS |
+  PERMISSIONS.ATTACH_FILES |
+  PERMISSIONS.CONNECT |
+  PERMISSIONS.SPEAK |
+  PERMISSIONS.VIDEO |
+  PERMISSIONS.MUTE_MEMBERS |
+  PERMISSIONS.DEAFEN_MEMBERS |
+  PERMISSIONS.MOVE_MEMBERS;
+
 // Helper to calculate total permissions from a list of bitmasks
 export function calculatePermissions(rolePermissions: number[]): number {
   return rolePermissions.reduce((total, perms) => total | perms, 0);

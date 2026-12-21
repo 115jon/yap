@@ -37,7 +37,10 @@ T.AbstractButton {
     Accessible.name: text
     Accessible.description: nameAt(currentIndex)
 
-    onClicked: list.visible ? list.close() : list.popup(control, 0, control.height + 4)
+    PopupToggle { id: popupToggle; popup: list }
+    onPressed: popupToggle.press()
+    onCanceled: popupToggle.cancel()
+    onClicked: popupToggle.click(() => list.popup(control, 0, control.height + 4))
 
     contentItem: Text {
         textFormat: Text.PlainText

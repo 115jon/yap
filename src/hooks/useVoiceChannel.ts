@@ -12,6 +12,7 @@ import {
   type VoiceMoveDetail,
 } from "@/lib/voice/voice-move-client";
 import { clearVoiceMoveGrant } from "@/lib/voice/voice-move-grants";
+import { recordVoiceServer } from "@/lib/voice/voice-server";
 import { buildCameraVideoConstraints } from "@/lib/camera-quality";
 import {
   acquireLocalStream,
@@ -804,6 +805,11 @@ export function useVoiceChannel({
   // While this session is in a call, a deploy recovery reload waits for the
   // user (lib/call-reload) instead of dropping the call.
   useEffect(() => holdReloadDuringCall(voiceSession), [voiceSession]);
+  // Losing a server ends this session only if it is there.
+  useEffect(
+    () => recordVoiceServer(voiceSession, serverId),
+    [voiceSession, serverId],
+  );
   const standbySilenceRef = useRef<SilentAudioTrack | null>(null);
   const releaseStandbySilence = useCallback((nextTrack?: MediaStreamTrack) => {
     const silence = standbySilenceRef.current;

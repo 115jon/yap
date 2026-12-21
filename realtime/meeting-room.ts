@@ -5669,9 +5669,15 @@ export class MeetingRoom extends DurableObject<Env> {
   private getDispatchChannelId(msg: ServerMsg): string | null {
     if (!this.isPlainObject(msg.d)) return null;
     const data = msg.d.data;
-    if (!this.isPlainObject(data) || typeof data.channel_id !== "string")
-      return null;
-    return data.channel_id;
+    if (!this.isPlainObject(data)) return null;
+    if (typeof data.channel_id === "string") return data.channel_id;
+    // An event that carries the channel itself is as private as the channel.
+    // A delete and an id-only update carry none and stay server wide, so
+    // someone who just lost the channel still hears them.
+    const channel = data.channel;
+    return this.isPlainObject(channel) && typeof channel.id === "string"
+      ? channel.id
+      : null;
   }
 
   private async canReplayEntry(
@@ -6181,11 +6187,8 @@ export class MeetingRoom extends DurableObject<Env> {
       session.user_id,
       messageRow.channel_id,
     );
-    const canManage =
-      !!access &&
-      access.serverId !== null &&
-      hasChannelPermission(access, PERMISSIONS.MANAGE_MESSAGES);
-    if (!access || (messageRow.author_id !== session.user_id && !canManage)) {
+    // Author only: Manage Messages deletes and pins, it never rewrites.
+    if (!access || messageRow.author_id !== session.user_id) {
       this.sendTo(ws, {
         op: Op.Error,
         d: { code: 4004, message: "Message not found or not owner" },
@@ -6205,7 +6208,7 @@ export class MeetingRoom extends DurableObject<Env> {
         this.env.DB.prepare(
           `UPDATE messages
              SET content = ?, updated_at = ?, content_revision = content_revision + 1
-             WHERE id = ? AND channel_id = ? AND (author_id = ? OR ? = 1)
+             WHERE id = ? AND channel_id = ? AND author_id = ?
              RETURNING content_revision`,
         ).bind(
           d.content.trim(),
@@ -6213,7 +6216,6 @@ export class MeetingRoom extends DurableObject<Env> {
           d.message_id,
           messageRow.channel_id,
           session.user_id,
-          canManage ? 1 : 0,
         ),
         this.env.DB.prepare(
           `INSERT INTO message_postprocessing_jobs

@@ -79,8 +79,10 @@ export async function deleteCategory(
 }> {
   // Nullify channels referencing this category (safe even if FK cascade is in place)
   await db
-    .prepare(`UPDATE channels SET category_id = NULL WHERE category_id = ?`)
-    .bind(categoryId)
+    .prepare(
+      `UPDATE channels SET category_id = NULL WHERE category_id = ? AND server_id = ?`,
+    )
+    .bind(categoryId, serverId)
     .run();
 
   await db

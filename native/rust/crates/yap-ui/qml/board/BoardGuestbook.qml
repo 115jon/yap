@@ -121,7 +121,10 @@ WidgetPlate {
                         tip: qsTr("More")
                         Accessible.name: qsTr("Note from %1: more").arg(note.name)
                         visible: (note.canDelete || note.canBlock) && (!Theme.hoverUi || noteHover.hovered || hovered || menu.active)
-                        onClicked: menu.load()?.popup(more, 0, more.height + 4)
+                        PopupToggle { id: moreToggle; popup: menu.item }
+                        onPressed: moreToggle.press()
+                        onCanceled: moreToggle.cancel()
+                        onClicked: moreToggle.click(() => menu.load()?.popup(more, 0, more.height + 4))
                     }
                     LazyPopup {
                         id: menu

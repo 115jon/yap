@@ -567,6 +567,8 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     leftPadding: 10
                     Accessible.name: qsTr("Open listen together queue")
+                    onPressed: ShellState.listenPanelToggle.press()
+                    onCanceled: ShellState.listenPanelToggle.cancel()
                     onClicked: ShellState.listenPanelRequested(queueKey)
                     contentItem: Row {
                         spacing: 6

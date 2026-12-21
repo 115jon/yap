@@ -18,7 +18,10 @@ T.AbstractButton {
     hoverEnabled: Theme.hoverUi
     Accessible.role: Accessible.ButtonMenu
     Accessible.name: label
-    onClicked: caret.menuOpen ? caret.menu.item.close() : caret.menu.load()?.openAbove(caret)
+    PopupToggle { id: popupToggle; popup: caret.menu.item }
+    onPressed: popupToggle.press()
+    onCanceled: popupToggle.cancel()
+    onClicked: popupToggle.click(() => caret.menu.load()?.openAbove(caret))
 
     // The chevron's ink; the hover and pressed wash below takes the same
     // ink, as IconKey's does.

@@ -558,8 +558,9 @@ Rectangle {
             Accessible.role: Accessible.Button
             Accessible.name: full ? qsTr("Board is full") : qsTr("Add a widget")
             activeFocusOnTab: true
-            Keys.onSpacePressed: openPicker()
-            Keys.onReturnPressed: openPicker()
+            PopupToggle { id: addToggle; popup: picker.item }
+            Keys.onSpacePressed: addToggle.click(openPicker)
+            Keys.onReturnPressed: addToggle.click(openPicker)
             function openPicker() {
                 // The picker gives focus back to what had it: this slot, not
                 // whatever had it before (the composer).
@@ -615,7 +616,11 @@ Rectangle {
                 }
             }
             HoverHandler { id: addHover; cursorShape: Qt.PointingHandCursor }
-            TapHandler { onTapped: addSlot.openPicker() }
+            TapHandler {
+                onPressedChanged: pressed ? addToggle.press() : addToggle.release()
+                onCanceled: addToggle.cancel()
+                onTapped: addToggle.click(addSlot.openPicker)
+            }
         }
 
         // The keys.

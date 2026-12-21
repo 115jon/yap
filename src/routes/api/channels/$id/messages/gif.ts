@@ -16,7 +16,7 @@ import {
 import { hasPermission, PERMISSIONS } from "@/lib/permissions";
 import { checkRateLimitDO, RATE_LIMITS } from "@/lib/rate-limit";
 import { requireChannelAccess } from "@/lib/require-channel-access";
-import { getUserPermissions } from "@/lib/require-permission";
+import { getUserChannelPermissions } from "@/lib/require-permission";
 import { isTikTokMediaHostname } from "@/lib/tiktok-hosts";
 import { tooLargeMessage } from "@/lib/upload-limits";
 import { validateBody } from "@/lib/validate-body";
@@ -132,7 +132,7 @@ const POST = async ({ params, request }: any) => {
 
   const { serverId } = accessResult as { serverId: string | null };
   if (serverId) {
-    const perms = await getUserPermissions(serverId, userId);
+    const perms = await getUserChannelPermissions(serverId, channelId, userId);
     if (perms === null || !hasPermission(perms, PERMISSIONS.ATTACH_FILES)) {
       return apiError("You do not have permission to upload GIFs", 403);
     }

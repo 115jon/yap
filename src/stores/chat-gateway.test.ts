@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { initialState, type ChatState } from "@/lib/chat-reducer";
+import { chatReducer, initialState, type ChatState } from "@/lib/chat-reducer";
 import { readAuthState, resetAuthStateForTests } from "@/lib/auth-state";
 import { acceptExplicitSignIn } from "@/lib/desktop-auth";
 import type { ChatRestActions } from "./chat-actions";
@@ -169,9 +169,10 @@ function createFixture({
   const actions = {
     bootstrapChat: mocks.bootstrapChat,
     loadMessages: mocks.loadMessages,
+    loadChannels: vi.fn(),
   } as unknown as ChatRestActions;
   const gateway = createChatGateway(() => state, dispatch, actions);
-  return { gateway, dispatch };
+  return { gateway, dispatch, actions, state };
 }
 
 describe("chat gateway continuity", () => {
@@ -1784,6 +1785,64 @@ describe("chat gateway through an account check", () => {
     writeRecord({ token: "token-user-2", userId: "user-2" }, false);
 
     expect(socket.readyState).toBe(FakeWebSocket.CLOSED);
+    gateway.disconnectGateway();
+  });
+});
+
+// The server sends deletes and id-only updates to every member, including
+// ones who could never see the channel.
+describe("chat gateway events for a channel this client never had", () => {
+  beforeEach(() => {
+    FakeWebSocket.instances = [];
+    mocks.fetchSocketProtocols.mockResolvedValue([]);
+    vi.stubGlobal("WebSocket", FakeWebSocket);
+  });
+
+  it("only refetches: the open channel and the list stay", async () => {
+    const lobby = {
+      id: "channel-1",
+      server_id: "server-1",
+      name: "lobby",
+    } as ChatState["channels"][number];
+    const { gateway, dispatch, actions, state } = createFixture({
+      overrides: { activeServerId: "server-1", channels: [lobby] },
+    });
+    gateway.initGateway("user-1");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const socket = FakeWebSocket.instances[0]!;
+    socket.open();
+    socket.message({ op: 8, d: { heartbeat_interval: 45_000 } });
+    socket.message({ op: 2, d: { participant_id: "session-1" } });
+    dispatch.mockClear();
+    vi.mocked(toast.error).mockClear();
+
+    socket.message({
+      op: 19,
+      d: {
+        seq: 1,
+        event: "CHANNEL_DELETE",
+        data: { id: "hidden", server_id: "server-1" },
+      },
+    });
+    socket.message({
+      op: 19,
+      d: {
+        seq: 2,
+        event: "CHANNEL_UPDATE",
+        data: { server_id: "server-1", id: "hidden" },
+      },
+    });
+
+    const remove = { type: "REMOVE_CHANNEL", channelId: "hidden" } as const;
+    expect(dispatch.mock.calls).toEqual([[remove]]);
+    expect(actions.loadChannels).toHaveBeenCalledExactlyOnceWith("server-1", {
+      force: true,
+    });
+    expect(toast.error).not.toHaveBeenCalled();
+    const next = chatReducer(state, remove);
+    expect(next.channels).toEqual([lobby]);
+    expect(next.activeChannelId).toBe("channel-1");
+
     gateway.disconnectGateway();
   });
 });

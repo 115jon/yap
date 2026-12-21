@@ -79,6 +79,7 @@ fn main() {
         QmlFile::from("qml/components/ProfileMutuals.qml"),
         QmlFile::from("qml/components/ProviderMark.qml"),
         QmlFile::from("qml/components/RoleDraft.qml"),
+        QmlFile::from("qml/components/PopupToggle.qml"),
         QmlFile::from("qml/components/PresenceIn.qml"),
         QmlFile::from("qml/components/PresenceOut.qml"),
         QmlFile::from("qml/components/PresencePicker.qml"),

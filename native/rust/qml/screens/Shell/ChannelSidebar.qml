@@ -115,9 +115,11 @@ Rectangle {
         activeFocusOnTab: true
         Accessible.role: Accessible.Button
         Accessible.name: qsTr("Open server menu")
-        Accessible.onPressAction: serverMenu.load()?.popup(header, 8, header.height + 4)
-        Keys.onReturnPressed: serverMenu.load()?.popup(header, 8, header.height + 4)
-        Keys.onSpacePressed: serverMenu.load()?.popup(header, 8, header.height + 4)
+        PopupToggle { id: serverToggle; popup: serverMenu.item }
+        function toggleMenu() { serverToggle.click(() => serverMenu.load()?.popup(header, 8, header.height + 4)) }
+        Accessible.onPressAction: toggleMenu()
+        Keys.onReturnPressed: toggleMenu()
+        Keys.onSpacePressed: toggleMenu()
 
         Text {
             anchors.left: parent.left
@@ -145,8 +147,10 @@ Rectangle {
         // A click opens it at the pointer (ChannelSidebar.tsx openMenu);
         // the keyboard opens it under the header.
         TapHandler {
-            onTapped: eventPoint => serverMenu.item?.visible ? serverMenu.item.close()
-                : serverMenu.load()?.popup(header, eventPoint.position.x, eventPoint.position.y)
+            onPressedChanged: pressed ? serverToggle.press() : serverToggle.release()
+            onCanceled: serverToggle.cancel()
+            onTapped: eventPoint => serverToggle.click(
+                () => serverMenu.load()?.popup(header, eventPoint.position.x, eventPoint.position.y))
         }
         Rectangle {
             anchors.fill: parent

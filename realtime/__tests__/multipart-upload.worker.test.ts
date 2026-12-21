@@ -96,7 +96,7 @@ function handlers(f: Fixture, overrides: Partial<MultipartUploadDeps> = {}) {
       }
       return { serverId: channelId === f.readOnly ? "srv-ro" : "srv-1" };
     },
-    serverPermissions: async (serverId) =>
+    channelPermissions: async (serverId) =>
       serverId === "srv-ro"
         ? PERMISSIONS.SEND_MESSAGES
         : PERMISSIONS.ATTACH_FILES,

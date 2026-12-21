@@ -20,7 +20,6 @@ import { Drawer, DrawerContent, DrawerHandle } from "@/components/ui/drawer";
 import { PRESS } from "@/components/ui/interaction";
 import { apiGet } from "@/lib/api-client";
 import { getDisplayName } from "@/lib/display-name";
-import { hasPermission, PERMISSIONS } from "@/lib/permissions";
 import { resolveProfileReferenceDate } from "@/lib/profile-dates";
 import type { Role, User } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -33,6 +32,7 @@ import { IconButton } from "@/components/ui/IconButton";
 import { Suspense, useEffect, useState } from "react";
 import { lazy } from "@/lib/recoverable-lazy";
 import { useShallow } from "zustand/shallow";
+import { canRemoveMember } from "./removable-member";
 import { dispatchOpenProfileStudioEvent } from "@/lib/profile-studio-events";
 
 const ProfilePanel = lazy(
@@ -123,12 +123,8 @@ export default function MobileProfileSheet({
     createdAt: resolvedUser.created_at ?? null,
   });
 
-  const myMember = members.find((m) => m.user.id === chatUser?.id);
-  const myTotalPerms =
-    myMember?.roles?.reduce((acc, r) => acc | r.permissions, 0) ?? 0;
-  const canKick =
-    !isMe && hasPermission(myTotalPerms, PERMISSIONS.KICK_MEMBERS);
-  const canBan = !isMe && hasPermission(myTotalPerms, PERMISSIONS.BAN_MEMBERS);
+  const canKick = useChatStore((s) => canRemoveMember(s, "kick", user.id));
+  const canBan = useChatStore((s) => canRemoveMember(s, "ban", user.id));
 
   const actions = useProfileActions({
     userId: user.id,

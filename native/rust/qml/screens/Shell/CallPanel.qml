@@ -156,7 +156,10 @@ Rectangle {
                     || (spatialPanel.item?.opened ?? false) ? "toggled" : "muted"
                 iconName: "sliders"
                 tip: qsTr("Voice options")
-                onClicked: root.openAbove(optionsMenu.load(), optionsKey, true)
+                PopupToggle { id: optionsToggle; popup: optionsMenu.item }
+                onPressed: optionsToggle.press()
+                onCanceled: optionsToggle.cancel()
+                onClicked: optionsToggle.click(() => root.openAbove(optionsMenu.load(), optionsKey, true))
             }
         }
     }
@@ -400,7 +403,10 @@ Rectangle {
             tone: streamMenu.item?.visible ? "toggled" : "muted"
             iconName: "more"
             tip: qsTr("Stream settings")
-            onClicked: root.openAbove(streamMenu.load(), streamKey, true)
+            PopupToggle { id: streamToggle; popup: streamMenu.item }
+            onPressed: streamToggle.press()
+            onCanceled: streamToggle.cancel()
+            onClicked: streamToggle.click(() => root.openAbove(streamMenu.load(), streamKey, true))
         }
     }
 
@@ -452,7 +458,10 @@ Rectangle {
                 iconName: "activities"
                 tone: activitiesPopup.item?.opened ? "toggled" : "rest"
                 tip: qsTr("Activities")
-                onClicked: root.togglePopover(activitiesPopup, activitiesKey)
+                PopupToggle { id: activitiesToggle; popup: activitiesPopup.item }
+                onPressed: activitiesToggle.press()
+                onCanceled: activitiesToggle.cancel()
+                onClicked: activitiesToggle.click(() => root.openPopover(activitiesPopup, activitiesKey))
             }
             IconKey {
                 id: soundboardKey
@@ -463,7 +472,10 @@ Rectangle {
                 tone: soundboardPopup.item?.opened ? "toggled" : "rest"
                 tip: qsTr("Soundboard")
                 Accessible.name: qsTr("Soundboard")
-                onClicked: root.togglePopover(soundboardPopup, soundboardKey)
+                PopupToggle { id: soundboardToggle; popup: soundboardPopup.item }
+                onPressed: soundboardToggle.press()
+                onCanceled: soundboardToggle.cancel()
+                onClicked: soundboardToggle.click(() => root.openPopover(soundboardPopup, soundboardKey))
             }
             IconKey {
                 id: moreKey
@@ -473,7 +485,10 @@ Rectangle {
                 iconName: "more"
                 tone: (moreMenu.item?.visible ?? false) || soundboardPopup.item?.opened ? "toggled" : "rest"
                 tip: qsTr("More call actions")
-                onClicked: root.openAbove(moreMenu.load(), moreKey, false)
+                PopupToggle { id: moreToggle; popup: moreMenu.item }
+                onPressed: moreToggle.press()
+                onCanceled: moreToggle.cancel()
+                onClicked: moreToggle.click(() => root.openAbove(moreMenu.load(), moreKey, false))
             }
         }
         IconKey {
@@ -507,10 +522,7 @@ Rectangle {
 
     // The call's apps, as the stage dock opens them (VoiceView.qml):
     // Activities opens the activities dialog (Wordle; the rest are on hold).
-    property double popoverClosedAt: 0
-    function togglePopover(loader, key) {
-        if (Date.now() - popoverClosedAt < 300)
-            return
+    function openPopover(loader, key) {
         loader.active = true
         if (loader.status === Loader.Ready)
             loader.item.openAt(key)
@@ -529,7 +541,6 @@ Rectangle {
         id: soundboardPopup
         active: false
         sourceComponent: SoundboardPicker {
-            onClosed: root.popoverClosedAt = Date.now()
             // VoiceDashboard.tsx openListenTogetherPicker: at the soundboard
             // key, or at More when the key is folded away.
             onListenTogether: {
@@ -541,14 +552,13 @@ Rectangle {
     Loader {
         id: listenPopup
         active: false
-        sourceComponent: ListenPanel { onClosed: root.popoverClosedAt = Date.now() }
+        sourceComponent: ListenPanel {}
     }
     Loader {
         id: activitiesPopup
         active: false
         sourceComponent: ActivitiesDialog {
             people: Nav.voicePanelId === Voice.channelId ? Math.max(1, Nav.voicePanelCount) : 1
-            onClosed: root.popoverClosedAt = Date.now()
         }
     }
     // The stream settings menu (VoiceDashboard.tsx, side top, align end).
@@ -608,12 +618,12 @@ Rectangle {
             MenuRow {
                 glyph: "activities"
                 text: qsTr("Activities")
-                onTriggered: root.togglePopover(activitiesPopup, moreKey)
+                onTriggered: root.openPopover(activitiesPopup, moreKey)
             }
             MenuRow {
                 glyph: "soundboard"
                 text: qsTr("Soundboard")
-                onTriggered: root.togglePopover(soundboardPopup, moreKey)
+                onTriggered: root.openPopover(soundboardPopup, moreKey)
             }
         }
     }
