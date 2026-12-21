@@ -1,11 +1,11 @@
 // Production wiring for the chunked-upload handlers: Kova auth, channel
-// membership, server permissions, the global rate limiter and the bound
+// membership, channel permissions, the global rate limiter and the bound
 // D1/R2. The handlers themselves live in services/multipart-upload.service.
 
 import { getBucket, getDB, requireAuth } from "@/lib/api-helpers";
 import { checkRateLimitDO, RATE_LIMITS } from "@/lib/rate-limit";
 import { requireChannelAccess } from "@/lib/require-channel-access";
-import { getUserPermissions } from "@/lib/require-permission";
+import { getUserChannelPermissions } from "@/lib/require-permission";
 import {
   attachmentLimitForUser,
   createMultipartUploadHandlers,
@@ -31,7 +31,7 @@ function handlers() {
     bucket: getBucket() as unknown as R2Bucket,
     authenticate: (request) => requireAuth(request),
     channelAccess: requireChannelAccess,
-    serverPermissions: getUserPermissions,
+    channelPermissions: getUserChannelPermissions,
     rateLimit: (userId, action) => {
       const [name, options] = RATE_LIMIT_BY_ACTION[action];
       return checkRateLimitDO(userId, name, options);
