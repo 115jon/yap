@@ -46,6 +46,16 @@ ApplicationWindow {
     Component.onCompleted: {
         Session.start()
         Desktop.setWindowShown(shownOnScreen)
+        Desktop.setWindowActive(active)
+    }
+
+    // Voice join cards: the card in the window while it is the active one,
+    // else a Windows toast (never both, Desktop decides). Coming to the
+    // front takes the toasts away without showing their cards again.
+    onActiveChanged: {
+        Desktop.setWindowActive(active)
+        if (active)
+            DesktopShell.clearVoiceJoinToasts()
     }
 
     // Off screen (minimised or in the tray): a voice standby goes after a
@@ -80,6 +90,12 @@ ApplicationWindow {
         function onOpenOnStartupChanged() {
             DesktopShell.setAutostart(Desktop.openOnStartup)
         }
+        function onVoiceJoinToast(json) {
+            DesktopShell.showVoiceJoinToast(json)
+        }
+        function onVoiceJoinToastDismiss(channelId) {
+            DesktopShell.dismissVoiceJoinToast(channelId)
+        }
     }
     // Private images are never cached, but older copies may be: the next
     // account must not see them.
@@ -94,6 +110,17 @@ ApplicationWindow {
         target: DesktopShell
         function onToastActivated(channelId, serverId) {
             Desktop.openChannel(channelId, serverId)
+        }
+        // A voice join toast: its body (the channel), Join, or it is over
+        // (dismissed, expired, cleared): the core hears which.
+        function onVoiceJoinToastOpened(channelId, serverId) {
+            Desktop.voiceJoinCard(channelId, serverId, "open")
+        }
+        function onVoiceJoinToastJoined(channelId, serverId) {
+            Desktop.voiceJoinCard(channelId, serverId, "join")
+        }
+        function onVoiceJoinToastClosed(channelId, serverId) {
+            Desktop.voiceJoinCard(channelId, serverId, "closed")
         }
     }
 

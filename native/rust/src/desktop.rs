@@ -68,6 +68,19 @@ pub mod qobject {
         #[cxx_name = "voiceJoin"]
         fn voice_join(self: Pin<&mut Desktop>, json: QString);
 
+        /// A voice join card for the Windows toast (the window is not in
+        /// front): `json` is `{id, channelId, serverId, title, body, logo,
+        /// inCall, revision}`, `logo` a local PNG or empty. The same channel
+        /// again rewrites its toast.
+        #[qsignal]
+        #[cxx_name = "voiceJoinToast"]
+        fn voice_join_toast(self: Pin<&mut Desktop>, json: QString);
+
+        /// The core took a voice join card down: its toast goes too.
+        #[qsignal]
+        #[cxx_name = "voiceJoinToastDismiss"]
+        fn voice_join_toast_dismiss(self: Pin<&mut Desktop>, channel_id: QString);
+
         /// Changes one setting (`closeToTray`, `startMinimized`,
         /// `openOnStartup`, `notifications`, `sounds`, `voiceJoinNotify`, or
         /// a sound category:
@@ -159,22 +172,35 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "setWindowShown"]
         fn set_window_shown(self: &Desktop, shown: bool);
+
+        /// The window became (or stopped being) the active one: a voice
+        /// join shows as an in-app card while it is, else as a toast.
+        #[qinvokable]
+        #[cxx_name = "setWindowActive"]
+        fn set_window_active(self: &Desktop, active: bool);
     }
 
+    impl cxx_qt::Threading for Desktop {}
     impl cxx_qt::Initialize for Desktop {}
 }
 
 use core::pin::Pin;
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
+
+use cxx_qt::{CxxQtThread, Threading};
 
 use cxx_qt_lib::QString;
 use yap_cache::settings::{self, DesktopSettings, WindowState};
 use yap_core::shell::{self, BadgeView, Rect, ToastView};
 use yap_core::store::VoiceJoinAction;
+use yap_core::voice_join::{CardView, JoinEvent};
 
 use crate::client::{self, Command};
 use crate::gui;
+use crate::voice_join_toast::{self as face, Routes, Step};
 
 #[derive(Default)]
 pub struct DesktopRust {
@@ -393,18 +419,123 @@ pub(crate) fn on_toast(toast: &ToastView) {
     }
 }
 
-/// The core decided a voice join card: shown in the app while the window is
-/// in front.
-pub(crate) fn on_voice_join(event: &yap_core::voice_join::JoinEvent) {
-    // TODO(voice-join toast): with the window not in front (behind a game,
-    // minimised, in the tray) the card goes to the Windows toast instead,
-    // when desktop notifications are on (never both for one join). Until
-    // that route lands, the card is only drawn when the window is active
-    // (the QML host checks), and nothing extra happens otherwise.
-    let json = serde_json::to_string(event).unwrap_or_default();
-    if let Some(desktop) = gui::object::<qobject::Desktop>() {
-        desktop.voice_join(QString::from(json.as_str()));
+/// The window is the active one (not behind a game, minimised or in the
+/// tray), as QML last said.
+static WINDOW_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// The `Desktop` object's thread, for a face that arrives from the network.
+static DESKTOP: Mutex<Option<CxxQtThread<qobject::Desktop>>> = Mutex::new(None);
+
+thread_local! {
+    /// Where each voice join card went (the GUI thread's).
+    static ROUTES: RefCell<Routes> = RefCell::new(Routes::default());
+}
+
+/// The core decided a voice join card. With the window in front it is the
+/// in-app card; else it is a Windows toast (with desktop notifications on),
+/// and never both for one join.
+pub(crate) fn on_voice_join(event: &JoinEvent) {
+    let steps = ROUTES.with_borrow_mut(|routes| {
+        routes.plan(
+            event,
+            WINDOW_ACTIVE.load(Ordering::Acquire),
+            current().desktop_notifications,
+        )
+    });
+    for step in steps {
+        run_step(step);
     }
+}
+
+fn run_step(step: Step) {
+    match step {
+        Step::InApp(event) => {
+            let json = serde_json::to_string(&event).unwrap_or_default();
+            if let Some(desktop) = gui::object::<qobject::Desktop>() {
+                desktop.voice_join(QString::from(json.as_str()));
+            }
+        }
+        Step::Toast(card) => show_voice_join_toast(&card, None),
+        Step::ToastDismiss(channel_id) => {
+            if let Some(desktop) = gui::object::<qobject::Desktop>() {
+                desktop.voice_join_toast_dismiss(QString::from(channel_id.as_str()));
+            }
+        }
+        Step::Closed {
+            channel_id,
+            server_id,
+        } => client::command(Command::VoiceJoinCard {
+            channel_id,
+            server_id,
+            action: VoiceJoinAction::Closed,
+        }),
+        Step::Fetch(card) => fetch_face(card),
+    }
+}
+
+/// The toast, with the first joiner's face as its logo when there is one.
+fn show_voice_join_toast(card: &CardView, logo: Option<&std::path::Path>) {
+    let Some(desktop) = gui::object::<qobject::Desktop>() else {
+        return;
+    };
+    let logo = logo.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let json = serde_json::json!({
+        "id": card.id,
+        "channelId": card.channel_id,
+        "serverId": card.server_id,
+        "title": card.toast_title,
+        "body": card.toast_body,
+        "logo": logo,
+        "inCall": card.in_call,
+        "revision": card.revision,
+    });
+    desktop.voice_join_toast(QString::from(json.to_string().as_str()));
+}
+
+/// The face is in (or is not coming): the toast goes up, unless its card was
+/// taken down meanwhile or the window came to the front (the toast would
+/// double the card the window now shows).
+fn face_ready(channel_id: &str, logo: Option<PathBuf>) {
+    let Some(card) = ROUTES.with_borrow_mut(|routes| routes.finish(channel_id)) else {
+        return;
+    };
+    if WINDOW_ACTIVE.load(Ordering::Acquire) {
+        run_step(Step::Closed {
+            channel_id: card.channel_id,
+            server_id: card.server_id,
+        });
+        return;
+    }
+    show_voice_join_toast(&card, logo.as_deref());
+}
+
+/// Gets the first joiner's face (a kept copy, else the network), then
+/// shows the toast. Any failure shows it without a logo.
+fn fetch_face(card: CardView) {
+    let channel_id = card.channel_id.clone();
+    let url = card.faces.first().map(|p| p.avatar.clone()).unwrap_or_default();
+    let dir = with_shared(|s| s.dir.clone());
+    let Some(path) = dir.map(|dir| face::face_path(&dir, &url)) else {
+        return face_ready(&channel_id, None);
+    };
+    if path.is_file() {
+        return face_ready(&channel_id, Some(path));
+    }
+    let qt = DESKTOP
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let (Some(runtime), Some(qt)) = (crate::webm::media_runtime(), qt) else {
+        return face_ready(&channel_id, None);
+    };
+    runtime.spawn(async move {
+        let made = face::make_face(&url, &path).await;
+        if let Err(error) = &made {
+            eprintln!("[desktop] voice join face: {error}");
+        }
+        let logo = made.is_ok().then_some(path);
+        let _ = qt.queue(move |_| face_ready(&channel_id, logo));
+    });
 }
 
 impl gui::Slot for qobject::Desktop {
@@ -418,13 +549,15 @@ impl gui::Slot for qobject::Desktop {
 }
 
 impl cxx_qt::Initialize for qobject::Desktop {
-    fn initialize(self: Pin<&mut Self>) {
-        gui::register(self);
+    fn initialize(mut self: Pin<&mut Self>) {
+        *DESKTOP.lock().unwrap_or_else(PoisonError::into_inner) = Some(self.qt_thread());
+        gui::register(self.as_mut());
     }
 }
 
 impl Drop for DesktopRust {
     fn drop(&mut self) {
+        *DESKTOP.lock().unwrap_or_else(PoisonError::into_inner) = None;
         gui::unregister::<qobject::Desktop>();
     }
 }
@@ -535,11 +668,17 @@ impl qobject::Desktop {
             "join" => VoiceJoinAction::Join,
             _ => VoiceJoinAction::Closed,
         };
+        // Whatever it asked, the card is over.
+        ROUTES.with_borrow_mut(|routes| routes.closed(&channel_id.to_string()));
         client::command(Command::VoiceJoinCard {
             channel_id: channel_id.to_string(),
             server_id: server_id.to_string(),
             action,
         });
+    }
+
+    pub fn set_window_active(&self, active: bool) {
+        WINDOW_ACTIVE.store(active, Ordering::Release);
     }
 
     pub fn reply_from_toast(&self, channel_id: &QString, message_id: &QString, text: &QString) {

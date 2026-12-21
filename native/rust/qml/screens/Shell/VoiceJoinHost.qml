@@ -9,7 +9,9 @@ import Yap.Ui
 // (Settings too), not one inside the chat view. The core's rules decide
 // what shows (voice_join.rs); this only draws its events, keyed by card
 // id, and says when a card closed (its time ran out, or Dismiss) or was
-// clicked.
+// clicked. Desktop sends it only the cards of a window that is in front:
+// with it behind a game, minimised or in the tray the card is a Windows
+// toast instead, never both.
 //
 // `show` and `update` both write the card for that id: a card already up
 // is rewritten in place (it never leaves and re-enters), else it is added.
@@ -21,12 +23,6 @@ Popup {
     readonly property ListModel cards: ListModel {}
     // The pointer is over the stack: every card's time holds.
     readonly property bool hold: stack.hovered
-
-    // TODO(voice-join toast): the cards draw here whatever the window's
-    // state. With the window not in front (behind a game, minimised, in the
-    // tray) the card is to go to the Windows toast instead, when desktop
-    // notifications are on, and never to both: route in Desktop.on_voice_join
-    // (desktop.rs) by the window's active state, and leave this host alone.
 
     function indexOf(id) {
         for (let i = 0; i < cards.count; i++) {

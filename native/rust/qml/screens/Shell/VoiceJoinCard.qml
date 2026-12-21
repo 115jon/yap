@@ -54,8 +54,12 @@ Item {
         secondsLeft = total
         tick.restart()
     }
+    // The popup never takes focus (the composer keeps it), so a screen
+    // reader hears the card once, when it appears; a rewrite changes the
+    // name, it does not announce again.
     Accessible.role: Accessible.AlertMessage
     Accessible.name: view.accessibleName ?? ""
+    Component.onCompleted: Accessible.announce(view.accessibleName ?? "")
 
     HoverHandler { id: hover }
 
@@ -75,8 +79,10 @@ Item {
         id: openKey
         anchors.fill: parent
         hoverEnabled: Theme.hoverUi
+        // A click must not move focus off the message composer.
+        focusPolicy: Qt.TabFocus
         Accessible.role: Accessible.Button
-        Accessible.name: card.view.accessibleName ?? ""
+        Accessible.name: qsTr("%1, open channel").arg(card.view.accessibleName ?? "")
         onClicked: card.opened()
         contentItem: Item {}
         background: Rectangle {
@@ -309,7 +315,7 @@ Item {
             width: joinText.implicitWidth + 8
             height: 24
             hoverEnabled: Theme.hoverUi
-            focusPolicy: Qt.StrongFocus
+            focusPolicy: Qt.TabFocus
             Accessible.role: Accessible.Button
             Accessible.name: qsTr("Join")
             onClicked: card.joined()
@@ -347,7 +353,7 @@ Item {
         iconName: "close"
         tip: qsTr("Dismiss")
         opacity: !Theme.hoverUi || card.hovering || visualFocus || openKey.visualFocus || joinKey.visualFocus ? 1 : 0
-        focusPolicy: Qt.StrongFocus
+        focusPolicy: Qt.TabFocus
         Behavior on opacity { NumberAnimation { duration: Theme.dur1 } }
         onClicked: card.closed()
     }
