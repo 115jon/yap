@@ -179,7 +179,7 @@ SettingsFrame {
             description: qsTr("Show a notification when someone joins a voice channel you're not in.")
             checked: Settings.voiceJoinNotify
             locked: Settings.voiceJoinNotifySaving
-            onToggled: Settings.setVoiceJoinNotify(!Settings.voiceJoinNotify)
+            onToggled: Settings.saveVoiceJoinNotify(!Settings.voiceJoinNotify)
         }
         SettingsErrorText { text: Settings.voiceJoinNotifyError }
     }

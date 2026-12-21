@@ -205,8 +205,8 @@ pub mod qobject {
         /// Settings > Notifications > "Voice channel joins" (the account's
         /// setting: the desktop and the phone share it).
         #[qinvokable]
-        #[cxx_name = "setVoiceJoinNotify"]
-        fn set_voice_join_notify_on(self: &Settings, on: bool);
+        #[cxx_name = "saveVoiceJoinNotify"]
+        fn save_voice_join_notify(self: &Settings, on: bool);
 
         /// Settings > Privacy > "Who can DM you".
         #[qinvokable]
@@ -843,7 +843,7 @@ impl qobject::Settings {
         client::command(Command::SetShareActivity(on));
     }
 
-    pub fn set_voice_join_notify_on(&self, on: bool) {
+    pub fn save_voice_join_notify(&self, on: bool) {
         client::command(Command::SetVoiceJoinNotify(on));
     }
 

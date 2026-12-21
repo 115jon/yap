@@ -32,7 +32,7 @@ Column {
             rowId: "voice-join-notify"
             checked: Settings.voiceJoinNotify
             disabled: Settings.voiceJoinNotifySaving
-            onToggled: Settings.setVoiceJoinNotify(!Settings.voiceJoinNotify)
+            onToggled: Settings.saveVoiceJoinNotify(!Settings.voiceJoinNotify)
             footer: RowError { text: Settings.voiceJoinNotifyError }
         }
     }
