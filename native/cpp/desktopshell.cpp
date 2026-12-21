@@ -291,6 +291,9 @@ QImage badgedIcon(int count, bool dot, int size)
                       Qt::SmoothTransformation);
 }
 
+// Longest a sign-out or the quit waits for Windows to take toasts down.
+constexpr std::chrono::milliseconds kToastClearWait{ 1000 };
+
 } // namespace
 
 // rust/src/client/mod.rs: leaves a call (with the beacon) and commits the
@@ -322,6 +325,8 @@ DesktopShell::DesktopShell(QObject* parent)
       emit quittingChanged();
     saveNow();
     removeTray();
+    // Nothing answers a message toast once this process is gone.
+    toast::clear(aumid(), toast::Messages, kToastClearWait);
     toast::shutdown();
     // The core's way out (leave the call, the beacon, the cache) while the
     // app is whole: main.cpp ends the process without the engine's
@@ -400,6 +405,8 @@ void DesktopShell::attach(QQuickWindow* window, QObject* desktop)
   m_window = window;
   m_desktop = desktop;
   registerAumid();
+  // A crash skips the quit's clear. Not waited for: the start goes on.
+  toast::clear(aumid(), toast::Messages, std::chrono::milliseconds(0));
 
   m_server = new QLocalServer(this);
   m_server->setSocketOptions(QLocalServer::UserAccessOption);
@@ -970,7 +977,8 @@ void DesktopShell::setBadgeTooltip(const QString& tooltip)
 
 void DesktopShell::showToast(const QString& title, const QString& summary,
                              const QString& body, const QString& channelId,
-                             const QString& serverId, const QString& messageId)
+                             const QString& serverId, const QString& messageId,
+                             const QString& account)
 {
   // No tag: each message is its own toast, as on the desktop app.
   toast::Content content{ wide(title), wide(summary), wide(body), {} };
@@ -980,13 +988,13 @@ void DesktopShell::showToast(const QString& title, const QString& summary,
   const QString server = serverId;
   const QString message = messageId;
   std::function<void(toast::Action, const std::wstring&)> activated =
-    [self, channel, server, message](toast::Action action,
-                                     const std::wstring& reply) {
+    [self, channel, server, message, account](toast::Action action,
+                                              const std::wstring& reply) {
       const QString text = QString::fromStdWString(reply).trimmed();
       // A WinRT thread: hop to the GUI thread.
       QMetaObject::invokeMethod(
         qApp,
-        [self, channel, server, message, action, text] {
+        [self, channel, server, message, account, action, text] {
           if (!self)
             return;
           switch (action) {
@@ -995,15 +1003,15 @@ void DesktopShell::showToast(const QString& title, const QString& summary,
               std::fprintf(stderr, "[toast] reply (%d chars)\n",
                            int(text.size()));
               if (!text.isEmpty())
-                emit self->toastReply(channel, message, text);
+                emit self->toastReply(channel, message, text, account);
               break;
             case toast::Action::MarkRead:
               std::fprintf(stderr, "[toast] mark as read\n");
-              emit self->toastMarkRead(channel);
+              emit self->toastMarkRead(channel, account);
               break;
             case toast::Action::Open:
               self->reveal();
-              emit self->toastActivated(channel, server);
+              emit self->toastActivated(channel, server, account);
               break;
           }
         },
@@ -1184,12 +1192,19 @@ void DesktopShell::clearVoiceJoinToasts()
   if (m_voiceToasts.isEmpty())
     return;
   const auto toasts = std::exchange(m_voiceToasts, {});
-  toast::clearVoiceJoins(aumid());
+  toast::clear(aumid(), toast::VoiceJoins, kToastClearWait);
   std::fprintf(stderr, "[toast] voice-join cleared (%d)\n", int(toasts.size()));
   for (auto it = toasts.cbegin(); it != toasts.cend(); ++it) {
     if (!it->dismissed)
       emit voiceJoinToastClosed(it.key(), it->serverId);
   }
+}
+
+void DesktopShell::clearToasts()
+{
+  // The core has already dropped its cards, so no toast reports back.
+  m_voiceToasts.clear();
+  toast::clear(aumid(), toast::Messages | toast::VoiceJoins, kToastClearWait);
 }
 
 void DesktopShell::flashTaskbar(bool on)

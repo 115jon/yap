@@ -194,6 +194,12 @@ impl State {
         fx.view(ViewUpdate::Phase(phase));
     }
 
+    /// A toast for the signed-in account.
+    fn emit_toast(&self, fx: &mut Effects, mut toast: shell::ToastView) {
+        toast.account = self.me().map(|me| me.id.clone()).unwrap_or_default();
+        fx.view(ViewUpdate::Toast(Box::new(toast)));
+    }
+
     fn set_status(&mut self, fx: &mut Effects, text: impl Into<String>) {
         self.page_status = false;
         self.status = text.into();
@@ -1733,6 +1739,12 @@ impl State {
                 sent_at,
             } => self.toast_reply(fx, &channel_id, message_id, content.trim(), nonce, sent_at),
             Command::ToastMarkRead(channel_id) => self.toast_mark_read(fx, &channel_id),
+            Command::FromToast { account, command } => {
+                // A toast outlives the account it was shown for.
+                if self.me().is_some_and(|me| me.id == account) {
+                    self.on_command(fx, *command);
+                }
+            }
             Command::MarkServerRead(server_id) => self.mark_server_read(fx, &server_id),
             Command::MarkChannelRead(channel_id) => self.mark_channel_read(fx, &channel_id),
             Command::ToggleCategory(id) => self.toggle_category(fx, &id),
@@ -4074,7 +4086,7 @@ impl State {
                 {
                     let toast = shell::notification_toast(&notification);
                     self.toasted.note(&toast.message_id);
-                    fx.view(ViewUpdate::Toast(Box::new(toast)));
+                    self.emit_toast(fx, toast);
                 }
                 if !notification.is_read {
                     self.notifications.push(*notification);
@@ -4360,7 +4372,7 @@ impl State {
             let mut toast = shell::message_toast(&message, name, server);
             toast.server_id = self.server_of(&channel).unwrap_or_default();
             self.toasted.note(&toast.message_id);
-            fx.view(ViewUpdate::Toast(Box::new(toast)));
+            self.emit_toast(fx, toast);
         }
         if open && !mine && !self.focused {
             match self.divider.as_mut().filter(|d| !d.locked) {

@@ -6,7 +6,9 @@
 
 #include <cstdio>
 #include <deque>
+#include <future>
 #include <mutex>
+#include <thread>
 
 #include <roapi.h>
 #include <windows.data.xml.dom.h>
@@ -193,7 +195,9 @@ bool failed(HRESULT hr, const char* step)
 }
 
 
-// Voice join toasts: one group, so the app can clear them all at once.
+// Message toasts and voice join toasts: a group each, so the app can clear
+// them all at once.
+constexpr wchar_t kMessageGroup[] = L"messages";
 constexpr wchar_t kVoiceGroup[] = L"voice-join";
 
 // Test runs (YAP_NO_TOASTS): nothing reaches the desktop; what would be
@@ -321,6 +325,26 @@ std::wstring voiceXml(const toast::VoiceJoin& content)
   return out;
 }
 
+void removeGroups(const std::wstring& aumid, unsigned groups)
+{
+  ComPtr<IToastNotificationManagerStatics> manager;
+  ComPtr<IToastNotificationManagerStatics2> withHistory;
+  ComPtr<IToastNotificationHistory> history;
+  if (FAILED(RoGetActivationFactory(
+        HStringReference(
+          RuntimeClass_Windows_UI_Notifications_ToastNotificationManager)
+          .Get(),
+        IID_PPV_ARGS(&manager))) ||
+      FAILED(manager.As(&withHistory)) ||
+      FAILED(withHistory->get_History(&history)))
+    return;
+  const HStringReference app(aumid.c_str());
+  if (groups & toast::Messages)
+    history->RemoveGroupWithId(HStringReference(kMessageGroup).Get(), app.Get());
+  if (groups & toast::VoiceJoins)
+    history->RemoveGroupWithId(HStringReference(kVoiceGroup).Get(), app.Get());
+}
+
 } // namespace
 
 namespace toast {
@@ -367,7 +391,7 @@ bool show(const std::wstring& aumid, const Content& content,
 
   ComPtr<IToastNotification2> tagged;
   if (SUCCEEDED(notification.As(&tagged))) {
-    tagged->put_Group(HStringReference(L"messages").Get());
+    tagged->put_Group(HStringReference(kMessageGroup).Get());
     if (!content.tag.empty()) {
       const std::wstring tag = content.tag.substr(0, 64);
       tagged->put_Tag(HStringReference(tag.c_str()).Get());
@@ -583,24 +607,31 @@ void removeVoiceJoin(const std::wstring& aumid, const std::wstring& tag)
                                     HStringReference(aumid.c_str()).Get());
 }
 
-void clearVoiceJoins(const std::wstring& aumid)
+void clear(const std::wstring& aumid, unsigned groups,
+           std::chrono::milliseconds wait)
 {
+  if (groups & Messages) {
+    std::lock_guard guard(g_lock);
+    g_kept.clear();
+  }
   if (toastsOff()) {
-    std::fprintf(stderr, "[toast] voice-join clear group (off)\n");
+    if (groups & Messages)
+      std::fprintf(stderr, "[toast] messages clear group (off)\n");
+    if (groups & VoiceJoins)
+      std::fprintf(stderr, "[toast] voice-join clear group (off)\n");
     return;
   }
-  ComPtr<IToastNotificationManagerStatics> manager;
-  ComPtr<IToastNotificationManagerStatics2> withHistory;
-  ComPtr<IToastNotificationHistory> history;
-  if (SUCCEEDED(RoGetActivationFactory(
-        HStringReference(
-          RuntimeClass_Windows_UI_Notifications_ToastNotificationManager)
-          .Get(),
-        IID_PPV_ARGS(&manager))) &&
-      SUCCEEDED(manager.As(&withHistory)) &&
-      SUCCEEDED(withHistory->get_History(&history)))
-    history->RemoveGroupWithId(HStringReference(kVoiceGroup).Get(),
-                               HStringReference(aumid.c_str()).Get());
+  // On a thread of its own, so the caller can stop waiting.
+  std::packaged_task<void()> task([aumid, groups] {
+    if (FAILED(RoInitialize(RO_INIT_MULTITHREADED)))
+      return;
+    removeGroups(aumid, groups);
+    RoUninitialize();
+  });
+  const std::future<void> done = task.get_future();
+  std::thread(std::move(task)).detach();
+  if (wait.count() > 0 && done.wait_for(wait) != std::future_status::ready)
+    std::fprintf(stderr, "[toast] clear: Windows did not answer in time\n");
 }
 
 void shutdown()

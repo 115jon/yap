@@ -588,6 +588,7 @@ fn on_elevated(exe: &str, seen: &mut Vec<String>) {
                     channel_id: String::new(),
                     server_id: String::new(),
                     message_id: String::new(),
+                    account: String::new(),
                 });
             }
         });
