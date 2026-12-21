@@ -35,10 +35,10 @@ const PUT = async ({ request, params }: any) => {
   if (bodyResult instanceof Response) return bodyResult;
   const body = bodyResult;
 
+  // Whole and non-negative, in the 31 bits the bit operators read.
   if (
-    !["role", "user"].includes(body.target_type) ||
-    typeof body.allow !== "number" ||
-    typeof body.deny !== "number"
+    (body.allow & 0x7fffffff) !== body.allow ||
+    (body.deny & 0x7fffffff) !== body.deny
   ) {
     return apiError("Invalid payload", 400);
   }
@@ -66,6 +66,7 @@ const PUT = async ({ request, params }: any) => {
     const result = await upsertPermissionOverride(
       db,
       channelId,
+      userId,
       targetId,
       body.target_type,
       body.allow,
@@ -108,7 +109,12 @@ const DELETE = async ({ request: _request, params }: any) => {
   if (permResult instanceof Response) return permResult;
 
   try {
-    const result = await deletePermissionOverride(db, channelId, targetId);
+    const result = await deletePermissionOverride(
+      db,
+      channelId,
+      userId,
+      targetId,
+    );
     await executeBroadcast(result.broadcast);
     return apiSuccess({ success: true });
   } catch (e) {

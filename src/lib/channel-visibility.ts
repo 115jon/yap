@@ -93,6 +93,9 @@ export function resolveVisibleChannelPermissions<T extends { id: string }>(
       finalPermissions |= userOverride.allow;
     }
 
+    // Only a role makes an administrator, never an override.
+    finalPermissions &= ~PERMISSIONS.ADMINISTRATOR;
+
     if (hasPermission(finalPermissions, PERMISSIONS.VIEW_CHANNELS)) {
       acc[channel.id] = finalPermissions;
     }

@@ -4,6 +4,12 @@
 
 import { AuditLogAction } from "@/lib/audit-logger";
 import { sanitizeChannelName } from "@/lib/channel-name";
+import {
+  CHANNEL_PERMISSIONS,
+  hasPermission,
+  PERMISSIONS,
+} from "@/lib/permissions";
+import { getUserChannelPermissionsForDb } from "@/lib/require-permission";
 import { ServiceError } from "@/lib/service-error";
 import type { VoiceChannelStatus } from "@/lib/types";
 import { sanitizeVoiceChannelStatus } from "@/lib/voice-channel-status";
@@ -12,6 +18,7 @@ import type {
   D1PreparedStatement,
   D1Result,
 } from "@cloudflare/workers-types";
+import { getActorRoleContext, getRoleRecord } from "./role.service";
 import type { AuditLogDescriptor, BroadcastDescriptor } from "./server.service";
 
 type RawChannelRecord = {
@@ -500,11 +507,113 @@ export async function listPermissionOverrides(
   return results ?? [];
 }
 
+// ─── Who may change an override ──────────────────────────────────────────────
+
+interface OverrideBits {
+  allow: number;
+  deny: number;
+}
+
+async function getStoredOverride(
+  db: D1Database,
+  channelId: string,
+  targetId: string,
+): Promise<(OverrideBits & { target_type: "role" | "user" }) | null> {
+  return await db
+    .prepare(
+      `SELECT target_type, allow, deny
+       FROM channel_permission_overrides
+       WHERE channel_id = ? AND target_id = ?`,
+    )
+    .bind(channelId, targetId)
+    .first();
+}
+
+/** Throws unless the actor may turn `saved` into `next` for this target. */
+async function assertOverrideAuthority(
+  db: D1Database,
+  {
+    serverId,
+    channelId,
+    actorId,
+    targetId,
+    targetType,
+    saved,
+    next,
+  }: {
+    serverId: string;
+    channelId: string;
+    actorId: string;
+    targetId: string;
+    targetType: "role" | "user";
+    saved: OverrideBits;
+    /** `null` removes the override. */
+    next: OverrideBits | null;
+  },
+): Promise<void> {
+  const actor = await getActorRoleContext(db, serverId, actorId);
+  if (!actor) {
+    throw ServiceError.forbidden("Insufficient permissions");
+  }
+
+  const role =
+    targetType === "role" ? await getRoleRecord(db, serverId, targetId) : null;
+  const member =
+    targetType === "user"
+      ? await getActorRoleContext(db, serverId, targetId)
+      : null;
+  // Undefined: a deleted role or a departed member. Removal stays possible.
+  const targetPosition =
+    targetType === "role"
+      ? (role?.position as number | undefined)
+      : member?.topPosition;
+
+  if (next && targetPosition === undefined) {
+    throw ServiceError.notFound(
+      targetType === "role"
+        ? "Role not found"
+        : "User is not a member of this server",
+    );
+  }
+
+  if (actor.isOwner) return;
+
+  if (member?.isOwner) {
+    throw ServiceError.forbidden(
+      "Only the server owner can change the owner's permissions",
+    );
+  }
+
+  // Server-wide: channel overrides don't count.
+  if (hasPermission(actor.totalPermissions, PERMISSIONS.ADMINISTRATOR)) return;
+
+  // Their own top role and themself are not below them either.
+  if (targetPosition !== undefined && targetPosition >= actor.topPosition) {
+    throw ServiceError.forbidden(
+      targetType === "role"
+        ? "Cannot manage a role with equal or higher position"
+        : "Cannot manage a member with equal or higher top role",
+    );
+  }
+
+  // Others may only switch bits they hold here; the rest stay as saved.
+  // Bits outside CHANNEL_PERMISSIONS grant nothing, so clearing them is free.
+  const held =
+    (await getUserChannelPermissionsForDb(db, serverId, channelId, actorId)) ??
+    0;
+  const changed =
+    (saved.allow ^ (next?.allow ?? 0)) | (saved.deny ^ (next?.deny ?? 0));
+  if (changed & CHANNEL_PERMISSIONS & ~held) {
+    throw ServiceError.forbidden("Cannot change a permission you do not have");
+  }
+}
+
 // ─── upsertPermissionOverride ────────────────────────────────────────────────
 
 export async function upsertPermissionOverride(
   db: D1Database,
   channelId: string,
+  actorId: string,
   targetId: string,
   targetType: "role" | "user",
   allow: number,
@@ -518,6 +627,25 @@ export async function upsertPermissionOverride(
   if (!channel?.server_id) {
     throw ServiceError.notFound("Channel not found");
   }
+
+  const saved = (await getStoredOverride(db, channelId, targetId)) ?? {
+    allow: 0,
+    deny: 0,
+  };
+  // A stored bit may stay, but no override gains one outside the channel's.
+  const added = (allow & ~saved.allow) | (deny & ~saved.deny);
+  if (added & ~CHANNEL_PERMISSIONS) {
+    throw ServiceError.badRequest("Not a channel permission");
+  }
+  await assertOverrideAuthority(db, {
+    serverId: channel.server_id,
+    channelId,
+    actorId,
+    targetId,
+    targetType,
+    saved,
+    next: { allow, deny },
+  });
 
   const id = crypto.randomUUID();
 
@@ -546,6 +674,7 @@ export async function upsertPermissionOverride(
 export async function deletePermissionOverride(
   db: D1Database,
   channelId: string,
+  actorId: string,
   targetId: string,
 ): Promise<{ serverId: string; broadcast: BroadcastDescriptor }> {
   const channel = (await db
@@ -555,6 +684,19 @@ export async function deletePermissionOverride(
 
   if (!channel?.server_id) {
     throw ServiceError.notFound("Channel not found");
+  }
+
+  const saved = await getStoredOverride(db, channelId, targetId);
+  if (saved) {
+    await assertOverrideAuthority(db, {
+      serverId: channel.server_id,
+      channelId,
+      actorId,
+      targetId,
+      targetType: saved.target_type,
+      saved,
+      next: null,
+    });
   }
 
   await db
