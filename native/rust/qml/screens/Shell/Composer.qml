@@ -654,12 +654,19 @@ Item {
                     sourceComponent: Tooltip { visible: gifHover.hovered; text: qsTr("GIFs"); y: -implicitHeight - 8 }
                 }
                 HoverHandler { id: gifHover; cursorShape: Qt.PointingHandCursor }
+                PopupToggle {
+                    id: gifToggle
+                    popup: gifPicker.item
+                    mine: gifPicker.item?.openedAs === "gifs"
+                }
                 TapHandler {
                     id: gifTap
-                    onTapped: {
+                    onPressedChanged: pressed ? gifToggle.press() : gifToggle.release()
+                    onCanceled: gifToggle.cancel()
+                    onTapped: gifToggle.click(() => {
                         emojiPicker.item?.close()
-                        gifPicker.load()?.toggleFor(gifKey, "gifs")
-                    }
+                        gifPicker.load()?.showFor(gifKey, "gifs")
+                    })
                 }
             }
             // Stickers: the GIF picker on its Stickers tab (`openGifPicker`).
@@ -672,10 +679,20 @@ Item {
                 tip: qsTr("Stickers")
                 Accessible.name: qsTr("Open sticker picker")
                 tone: root.gifMedia === "stickers" ? "toggled" : "ghost"
-                onClicked: {
-                    emojiPicker.item?.close()
-                    gifPicker.load()?.toggleFor(stickerKey, "stickers")
+                // A click takes no focus: the picker closing under a held press gives
+                // the input the focus, and losing it would cancel the press.
+                focusPolicy: Qt.TabFocus
+                PopupToggle {
+                    id: stickerToggle
+                    popup: gifPicker.item
+                    mine: gifPicker.item?.openedAs === "stickers"
                 }
+                onPressed: stickerToggle.press()
+                onCanceled: stickerToggle.cancel()
+                onClicked: stickerToggle.click(() => {
+                    emojiPicker.item?.close()
+                    gifPicker.load()?.showFor(stickerKey, "stickers")
+                })
             }
             IconKey {
                 id: emojiKey
@@ -686,14 +703,14 @@ Item {
                 tip: qsTr("Emoji")
                 Accessible.name: qsTr("Open emoji picker")
                 tone: root.emojiOpen ? "toggled" : "ghost"
-                onClicked: {
-                    if (root.emojiOpen) {
-                        emojiPicker.item.close()
-                    } else {
-                        gifPicker.item?.close()
-                        emojiPicker.load()?.openAt(emojiKey)
-                    }
-                }
+                focusPolicy: Qt.TabFocus
+                PopupToggle { id: emojiToggle; popup: emojiPicker.item }
+                onPressed: emojiToggle.press()
+                onCanceled: emojiToggle.cancel()
+                onClicked: emojiToggle.click(() => {
+                    gifPicker.item?.close()
+                    emojiPicker.load()?.openAt(emojiKey)
+                })
             }
         }
     }

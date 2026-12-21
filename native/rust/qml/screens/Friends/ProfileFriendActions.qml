@@ -146,7 +146,10 @@ Column {
             iconName: "more"
             tone: "rest"
             tip: qsTr("More actions for %1").arg(root.name)
-            onClicked: moreMenu.popup(more, 0, more.height + 4)
+            PopupToggle { id: moreToggle; popup: moreMenu }
+            onPressed: moreToggle.press()
+            onCanceled: moreToggle.cancel()
+            onClicked: moreToggle.click(() => moreMenu.popup(more, 0, more.height + 4))
         }
     }
 

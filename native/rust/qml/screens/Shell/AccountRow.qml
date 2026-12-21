@@ -62,18 +62,8 @@ Rectangle {
         readonly property bool restHovered: identityHover.hovered
         readonly property bool accountOpen: account.item?.visible ?? false
 
-        // A press on the identity while the popout is up closes it (a press
-        // outside it); the tap that follows must not open it again, however
-        // long the press is held. The press notes it was up (or had just
-        // closed); keys, which have no press, go by the time alone.
-        property double accountClosedAt: 0
-        property bool accountUpAtPress: false
-        function toggleAccount() {
-            if (accountOpen)
-                account.item.close()
-            else if (Date.now() - accountClosedAt >= 300)
-                account.load()?.openAbove(identity)
-        }
+        PopupToggle { id: accountToggle; popup: account.item }
+        function toggleAccount() { accountToggle.click(() => account.load()?.openAbove(identity)) }
 
         Rectangle {
             anchors.fill: parent
@@ -188,14 +178,9 @@ Rectangle {
         HoverHandler { id: identityHover; cursorShape: Qt.PointingHandCursor }
         TapHandler {
             id: identityTap
-            onPressedChanged: if (pressed)
-                identity.accountUpAtPress = identity.accountOpen || Date.now() - identity.accountClosedAt < 300
-            onTapped: {
-                if (identity.accountUpAtPress)
-                    account.item?.close()
-                else
-                    identity.toggleAccount()
-            }
+            onPressedChanged: pressed ? accountToggle.press() : accountToggle.release()
+            onCanceled: accountToggle.cancel()
+            onTapped: identity.toggleAccount()
         }
         LazyPopup {
             when: identity.restHovered && !identity.accountOpen
@@ -215,6 +200,8 @@ Rectangle {
             focusPolicy: Qt.TabFocus
             containmentMask: noHit
             Accessible.name: qsTr("%1, %2, %3. Account and status").arg(Session.meName).arg(Session.meUsername).arg(root.presenceWord)
+            onPressed: accountToggle.press()
+            onCanceled: accountToggle.cancel()
             onClicked: identity.toggleAccount()
             Keys.onReturnPressed: click()
             Keys.onEnterPressed: click()
@@ -230,7 +217,7 @@ Rectangle {
 
         LazyPopup {
             id: account
-            sourceComponent: AccountPopout { onClosed: identity.accountClosedAt = Date.now() }
+            sourceComponent: AccountPopout {}
         }
     }
 

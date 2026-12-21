@@ -27,13 +27,8 @@ Rectangle {
     property var tileRows: []
     // Speaker's follow state (CallLayout.speakerStep).
     property var follow: callLayout.emptyFollow()
-    // When the More options menu last started closing, so its key's click
-    // does not reopen it.
-    property double layoutMenuClosedAt: 0
     // Our activity in this call (Daily Word takes the stage's place).
     readonly property string activity: joined ? (JSON.parse(Apps.state || "{}").activity ?? "") : ""
-    // When a popover last closed, so its key's click does not reopen it.
-    property double popoverClosedAt: 0
     // The members tray above the stage bar while a tile is on stage (the
     // dock's "Hide members"; VoiceStage.tsx `showMembers`, on by default).
     property bool membersShown: true
@@ -41,9 +36,7 @@ Rectangle {
     // (VoiceControls.tsx `data-floating-avoid`). Nothing while not joined.
     readonly property real avoidBottom: dock.height
 
-    function togglePopover(loader, key) {
-        if (Date.now() - popoverClosedAt < 300)
-            return
+    function openPopover(loader, key) {
         loader.active = true
         if (loader.status === Loader.Ready)
             loader.item.openAt(key)
@@ -133,7 +126,9 @@ Rectangle {
                 activeFocusOnTab: true
                 Accessible.role: Accessible.Button
                 Accessible.name: qsTr("Voice details")
-                Keys.onSpacePressed: details.toggleAt(detailsKey)
+                PopupToggle { id: detailsToggle; popup: details }
+                function toggleDetails() { detailsToggle.click(() => details.toggleAt(detailsKey)) }
+                Keys.onSpacePressed: toggleDetails()
                 LedLabel {
                     id: detailsLabel
                     anchors.centerIn: parent
@@ -141,7 +136,11 @@ Rectangle {
                     ledState: Voice.live ? "talk" : "idle"
                 }
                 HoverHandler { id: detailsHover; cursorShape: Qt.PointingHandCursor }
-                TapHandler { onTapped: details.toggleAt(detailsKey) }
+                TapHandler {
+                    onPressedChanged: pressed ? detailsToggle.press() : detailsToggle.release()
+                    onCanceled: detailsToggle.cancel()
+                    onTapped: detailsKey.toggleDetails()
+                }
             }
             // On stage: who, and Live for media (VoiceHeader.tsx).
             Rectangle {
@@ -723,7 +722,10 @@ Rectangle {
                 iconName: "activities"
                 tone: root.activity.length > 0 ? "live" : activitiesPopup.item?.opened ? "toggled" : "rest"
                 tip: qsTr("Activities")
-                onClicked: root.togglePopover(activitiesPopup, activitiesKey)
+                PopupToggle { id: activitiesToggle; popup: activitiesPopup.item }
+                onPressed: activitiesToggle.press()
+                onCanceled: activitiesToggle.cancel()
+                onClicked: activitiesToggle.click(() => root.openPopover(activitiesPopup, activitiesKey))
             }
             IconKey {
                 id: soundboardKey
@@ -731,7 +733,10 @@ Rectangle {
                 iconName: "soundboard"
                 tone: soundboardPopup.item?.opened ? "toggled" : "rest"
                 tip: qsTr("Soundboard")
-                onClicked: root.togglePopover(soundboardPopup, soundboardKey)
+                PopupToggle { id: soundboardToggle; popup: soundboardPopup.item }
+                onPressed: soundboardToggle.press()
+                onCanceled: soundboardToggle.cancel()
+                onClicked: soundboardToggle.click(() => root.openPopover(soundboardPopup, soundboardKey))
             }
             IconKey {
                 id: reactKey
@@ -739,7 +744,10 @@ Rectangle {
                 iconName: "sticker"
                 tone: reactions.opened ? "toggled" : "rest"
                 tip: qsTr("GIF & sticker reactions")
-                onClicked: reactions.opened ? reactions.close() : reactions.openAt(reactKey)
+                PopupToggle { id: reactToggle; popup: reactions }
+                onPressed: reactToggle.press()
+                onCanceled: reactToggle.cancel()
+                onClicked: reactToggle.click(() => reactions.openAt(reactKey))
             }
             IconKey {
                 id: listenKey
@@ -747,7 +755,10 @@ Rectangle {
                 iconName: "music"
                 tone: listenPopup.item?.opened ? "toggled" : "rest"
                 tip: qsTr("Listen Together")
-                onClicked: root.togglePopover(listenPopup, listenKey)
+                PopupToggle { id: listenToggle; popup: listenPopup.item }
+                onPressed: listenToggle.press()
+                onCanceled: listenToggle.cancel()
+                onClicked: listenToggle.click(() => root.openPopover(listenPopup, listenKey))
             }
             Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
@@ -805,14 +816,10 @@ Rectangle {
                 tone: layoutMenu.item?.visible ? "toggled" : "rest"
                 tip: qsTr("More options")
                 Accessible.name: qsTr("More options")
-                // A press outside closes the menu first: that press's click
-                // must not open it again.
-                onClicked: {
-                    if (layoutMenu.item?.visible)
-                        layoutMenu.item.close()
-                    else if (Date.now() - root.layoutMenuClosedAt >= 300)
-                        root.openAbove(layoutMenu.load(), layoutKey)
-                }
+                PopupToggle { id: layoutToggle; popup: layoutMenu.item }
+                onPressed: layoutToggle.press()
+                onCanceled: layoutToggle.cancel()
+                onClicked: layoutToggle.click(() => root.openAbove(layoutMenu.load(), layoutKey))
             }
             IconKey {
                 size: 48
@@ -859,7 +866,6 @@ Rectangle {
         sourceComponent: MenuPanel {
             // Grown from the corner at its key.
             transformOrigin: T.Popup.BottomRight
-            onAboutToHide: root.layoutMenuClosedAt = Date.now()
             MenuLabel { text: qsTr("Layout") }
             MenuChoice {
                 text: qsTr("Grid")
@@ -897,7 +903,6 @@ Rectangle {
         id: soundboardPopup
         active: false
         sourceComponent: SoundboardPicker {
-            onClosed: root.popoverClosedAt = Date.now()
             // VoiceDashboard.tsx openListenTogetherPicker: at the same key.
             onListenTogether: {
                 listenPopup.active = true
@@ -908,14 +913,13 @@ Rectangle {
     Loader {
         id: listenPopup
         active: false
-        sourceComponent: ListenPanel { onClosed: root.popoverClosedAt = Date.now() }
+        sourceComponent: ListenPanel {}
     }
     Loader {
         id: activitiesPopup
         active: false
         sourceComponent: ActivitiesDialog {
             people: root.count
-            onClosed: root.popoverClosedAt = Date.now()
         }
     }
 }
