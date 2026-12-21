@@ -88,11 +88,7 @@ export const VOICE_PERMISSIONS: PermissionDef[] = [
     name: "Video",
     desc: "Turn on a camera or share a screen.",
   },
-  {
-    mask: PERMISSIONS.MUTE_MEMBERS,
-    name: "Mute members",
-    desc: "Mute other people in this channel.",
-  },
+  // Mute members isn't listed: nothing enforces it yet. A stored bit is kept.
   {
     mask: PERMISSIONS.MOVE_MEMBERS,
     name: "Move members",
