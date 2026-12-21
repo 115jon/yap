@@ -234,6 +234,7 @@
   --color-on-badge: var(--on-badge);
   --color-scrim: var(--scrim);
   --color-scrim-stacked: var(--scrim-stacked);
+  --color-key-plate: var(--key-plate);
 
   /* shadcn layer (aliases of the roles, see tokens.css) */
   --color-background: var(--background);

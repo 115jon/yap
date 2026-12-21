@@ -32,6 +32,7 @@ const ALL_ON: SoundSettings = {
   streamWatcherActivity: true,
   messageReceived: true,
   calls: true,
+  voiceChannelJoins: true,
   customSounds: true,
   soundVolume: 100,
   soundboardVolume: 100,

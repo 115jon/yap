@@ -43,6 +43,7 @@
   --t-line-field-mix: 40%;
   --t-guide-mix: 12%;
   --t-scrim: 0.56;
+  --t-key-plate: 0.58;
   /* LEDs: fixed hues, per-scheme lightness */
   --t-talk: #3ddc84;
   --t-on-talk: #000000;
@@ -85,6 +86,7 @@
   --t-line-field-mix: 48%;
   --t-guide-mix: 18%;
   --t-scrim: 0.28;
+  --t-key-plate: 0.78;
   --t-talk: #1a9a52;
   /* black: white on this green is 3.6:1, black is 5.8:1 (also on idle
      and live fills, which share the ink) */
@@ -129,6 +131,7 @@
   --t-line-field-mix: 40%;
   --t-guide-mix: 12%;
   --t-scrim: 0.56;
+  --t-key-plate: 0.58;
   --t-talk: #3ddc84;
   --t-on-talk: #000000;
   --t-success-ink: #3ddc84;
@@ -170,6 +173,7 @@
   --t-line-field-mix: 48%;
   --t-guide-mix: 18%;
   --t-scrim: 0.28;
+  --t-key-plate: 0.78;
   --t-talk: #1a9a52;
   /* black: white on this green is 3.6:1, black is 5.8:1 (also on idle
      and live fills, which share the ink) */
@@ -214,6 +218,7 @@
   --t-line-field-mix: 40%;
   --t-guide-mix: 12%;
   --t-scrim: 0.56;
+  --t-key-plate: 0.58;
   --t-talk: #3ddc84;
   --t-on-talk: #000000;
   --t-success-ink: #3ddc84;
@@ -255,6 +260,7 @@
   --t-line-field-mix: 48%;
   --t-guide-mix: 18%;
   --t-scrim: 0.28;
+  --t-key-plate: 0.78;
   --t-talk: #1a9a52;
   /* black: white on this green is 3.6:1, black is 5.8:1 (also on idle
      and live fills, which share the ink) */
@@ -379,6 +385,14 @@
     rgb(var(--shadow-rgb) / calc(0.72 * var(--t-shadow-alpha)));
   --scrim: rgb(0 0 0 / var(--t-scrim));
   --scrim-stacked: rgb(0 0 0 / 0.24);
+  /* A pill behind keys that sit over art (the account row's keys over a
+     nameplate): the panel's own ply, translucent so the art shows through and
+     opaque enough that the theme's inks read on it in either scheme. */
+  --key-plate: color-mix(
+    in srgb,
+    var(--ply-1) calc(var(--t-key-plate) * 100%),
+    transparent
+  );
   --selection: color-mix(in srgb, var(--brand) 32%, transparent);
 
   /* ---------- Layer 3: legacy aliases (do not use in new code) ---------- */

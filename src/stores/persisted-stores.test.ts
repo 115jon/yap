@@ -157,6 +157,7 @@ describe("useSoundSettingsStore", () => {
       streamWatcherActivity: true,
       messageReceived: true,
       calls: true,
+      voiceChannelJoins: true,
       customSounds: false,
       soundVolume: 40,
       soundboardVolume: 100,

@@ -92,6 +92,7 @@ const enabled: SoundSettings = {
   streamWatcherActivity: true,
   messageReceived: true,
   calls: true,
+  voiceChannelJoins: true,
   customSounds: false,
   soundVolume: 100,
   soundboardVolume: 100,
