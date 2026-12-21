@@ -24,6 +24,7 @@
 #include <utility>
 #include <vector>
 
+#include "compat.h"
 #include "profile.h"
 #include "toast_win.h"
 
@@ -294,6 +295,28 @@ QImage badgedIcon(int count, bool dot, int size)
 // Longest a sign-out or the quit waits for Windows to take toasts down.
 constexpr std::chrono::milliseconds kToastClearWait{ 1000 };
 
+#ifdef Q_OS_WIN
+// WM_ENDSESSION reaches every top-level window and the first one decides:
+// Qt's are heard here, the tray's in handleTrayMessage.
+class SessionEndFilter : public QAbstractNativeEventFilter
+{
+public:
+  explicit SessionEndFilter(DesktopShell* shell) : m_shell(shell) {}
+
+  bool nativeEventFilter(const QByteArray&, void* message, qintptr*) override
+  {
+    // wParam false: something else kept the session from ending.
+    const auto* msg = static_cast<const MSG*>(message);
+    if (msg->message == WM_ENDSESSION && msg->wParam)
+      m_shell->endSession();
+    return false;
+  }
+
+private:
+  DesktopShell* m_shell;
+};
+#endif
+
 } // namespace
 
 // rust/src/client/mod.rs: leaves a call (with the beacon) and commits the
@@ -319,20 +342,49 @@ DesktopShell::DesktopShell(QObject* parent)
   });
   connect(qApp, &QCoreApplication::aboutToQuit, this, [this] {
     std::fprintf(stderr, "[quit] aboutToQuit\n");
-    // The session ending (WM_ENDSESSION) quits without quit(): the window
-    // closes for good there too.
-    if (!std::exchange(m_quitting, true))
-      emit quittingChanged();
-    saveNow();
-    removeTray();
-    // Nothing answers a message toast once this process is gone.
-    toast::clear(aumid(), toast::Messages, kToastClearWait);
-    toast::shutdown();
-    // The core's way out (leave the call, the beacon, the cache) while the
-    // app is whole: main.cpp ends the process without the engine's
-    // teardown, and the session ending (WM_ENDSESSION) gets none either.
-    yap_core_shutdown();
+    cleanUp();
   });
+#ifdef Q_OS_WIN
+  m_sessionFilter = std::make_unique<SessionEndFilter>(this);
+  qApp->installNativeEventFilter(m_sessionFilter.get());
+#endif
+}
+
+void DesktopShell::cleanUp()
+{
+  if (std::exchange(m_cleanedUp, true))
+    return;
+  QElapsedTimer took;
+  took.start();
+  // The session ending gets here without quit(): the window closes for good
+  // there too.
+  if (!std::exchange(m_quitting, true))
+    emit quittingChanged();
+  saveNow();
+  removeTray();
+  // Nothing answers a message toast once this process is gone.
+  toast::clear(aumid(), toast::Messages, kToastClearWait);
+  toast::shutdown();
+  // The core's way out (leave the call, the beacon, the cache) while the
+  // app is whole: main.cpp ends the process without the engine's teardown.
+  yap_core_shutdown();
+  std::fprintf(stderr, "[quit] cleanup took %lld ms\n",
+               static_cast<long long>(took.elapsed()));
+}
+
+// A sign-out, restart or shutdown. Qt is built without its session manager, so
+// nothing emits aboutToQuit for it, and Windows may end the process once the
+// message is answered: the way out runs inside it.
+void DesktopShell::endSession()
+{
+  if (std::exchange(m_sessionEnding, true))
+    return;
+  std::fprintf(stderr, "[quit] session ending\n");
+  cleanUp();
+  // Or the next start counts a start without a frame.
+  Compat::quitting();
+  // Not quit(): that asks the windows to close first.
+  QCoreApplication::exit(0);
 }
 
 DesktopShell::~DesktopShell()
@@ -905,8 +957,14 @@ void DesktopShell::trayCommand(unsigned chosen)
   }
 }
 
-bool DesktopShell::handleTrayMessage(unsigned message, quintptr, qintptr lParam)
+bool DesktopShell::handleTrayMessage(unsigned message, quintptr wParam,
+                                     qintptr lParam)
 {
+  if (message == WM_ENDSESSION) {
+    if (wParam)
+      endSession();
+    return true;
+  }
   if (message == m_taskbarCreated && m_taskbarCreated != 0) {
     // Explorer restarted: the icon is gone; add it again.
     m_trayAdded = false;

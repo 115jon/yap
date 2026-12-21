@@ -1143,7 +1143,8 @@ int main(int argc, char* argv[])
 #ifdef Q_OS_WIN
   // Install on quit (rust/src/updater.rs): a downloaded update goes to
   // Velopack's Update.exe, which waits for this process to exit.
-  yap_updater_quit(GetSystemMetrics(SM_SHUTTINGDOWN) != 0);
+  yap_updater_quit(shell->sessionEnding() ||
+                   GetSystemMetrics(SM_SHUTTINGDOWN) != 0);
   logfile::finish(500);
   TerminateProcess(GetCurrentProcess(), UINT(code));
 #endif

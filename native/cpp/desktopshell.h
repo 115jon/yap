@@ -40,8 +40,11 @@
 #include <QtCore/QRect>
 #include <QtCore/QString>
 #include <QtCore/QStringList>
+#include <QtCore/QAbstractNativeEventFilter>
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QTimer>
+
+#include <memory>
 
 class QLocalServer;
 class QQuickWindow;
@@ -101,6 +104,9 @@ public:
   QString profile() const;
   QUrl licensesUrl() const;
   bool quitting() const { return m_quitting; }
+  bool sessionEnding() const { return m_sessionEnding; }
+  // Windows is ending the session (WM_ENDSESSION): the whole way out, now.
+  void endSession();
   void setBadgeTooltip(const QString& tooltip);
 
   // A non-empty `messageId` adds Reply and Mark as Read. The signals below
@@ -163,6 +169,8 @@ signals:
 private:
   void createTray();
   void removeTray();
+  // What must happen before the process ends, once.
+  void cleanUp();
   void updateTrayIcon();
   // At the cursor; `test` (YAP_TEST_MENU=tray) opens it at `at` without
   // taking the foreground and runs no command.
@@ -210,6 +218,9 @@ private:
   bool m_badgeQueued = false;
   bool m_flashing = false;
   bool m_quitting = false;
+  bool m_sessionEnding = false;
+  bool m_cleanedUp = false;
+  std::unique_ptr<QAbstractNativeEventFilter> m_sessionFilter;
 
   // The last normal (not maximized, not minimized) rect.
   QRect m_normal;
