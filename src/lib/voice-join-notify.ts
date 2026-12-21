@@ -167,6 +167,12 @@ export interface VoiceJoinContext {
   enabled: boolean;
   /** The first snapshot or a reconnect replay (areReconnectSoundsSuppressed). */
   replay: boolean;
+  /**
+   * The tab is on screen. Only gates NEW joiners: a hidden tab still takes
+   * people out of a card that is up, or closes it, since the timer is paused
+   * while hidden and the card would be stale on return.
+   */
+  visible: boolean;
   /** The signed-in user's own status. */
   ownStatus: "online" | "idle" | "dnd" | "offline" | undefined;
   activeChannelId: string | null;
@@ -299,6 +305,7 @@ export function planVoiceJoin(
     if (ctx.now - at >= VOICE_JOIN_COOLDOWN_MS) announced.delete(key);
   }
   const allowed =
+    ctx.visible &&
     ctx.enabled &&
     ctx.channel !== null &&
     ctx.channel.id === channelId &&

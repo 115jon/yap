@@ -1380,7 +1380,7 @@ describe("chat gateway voice join cards", () => {
     vi.mocked(areReconnectSoundsSuppressed).mockReturnValue(true);
   });
 
-  async function connect() {
+  async function connect(beforeReady?: () => void) {
     const { gateway } = createFixture({
       overrides: {
         activeServerId: "server-a",
@@ -1395,6 +1395,7 @@ describe("chat gateway voice join cards", () => {
     const socket = FakeWebSocket.instances[0]!;
     socket.open();
     socket.message({ op: 8, d: { heartbeat_interval: 45_000 } });
+    beforeReady?.();
     socket.message({ op: 2, d: { participant_id: "session-1" } });
     let seq = 0;
     const dispatchEvent = (event: string, data: unknown) =>
@@ -1438,6 +1439,48 @@ describe("chat gateway voice join cards", () => {
     });
     expect(applyVoiceJoinAction).not.toHaveBeenCalled();
     visibility.mockRestore();
+    gateway.disconnectGateway();
+  });
+
+  it("opens the gate after a quiet window when no snapshot comes", async () => {
+    const { gateway, dispatchEvent } = await connect(() => vi.useFakeTimers());
+    try {
+      const join = (id: string) =>
+        dispatchEvent("VOICE_CHANNEL_STATE_UPDATE", {
+          channel_id: "voice-1",
+          members: [member(id, id)],
+        });
+      join("user-2");
+      expect(applyVoiceJoinAction).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(5000);
+      join("user-3");
+      expect(applyVoiceJoinAction).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      gateway.disconnectGateway();
+    }
+  });
+
+  it("takes a leaver out of a card while the tab is hidden", async () => {
+    const { gateway, dispatchEvent } = await connect();
+    dispatchEvent("VOICE_CHANNEL_STATES", { voice_states: {} });
+    dispatchEvent("VOICE_CHANNEL_STATE_UPDATE", {
+      channel_id: "voice-1",
+      members: [member("user-2", "Ana"), member("user-3", "Ben")],
+    });
+    expect(applyVoiceJoinAction).toHaveBeenCalledTimes(1);
+
+    const visibility = vi
+      .spyOn(document, "visibilityState", "get")
+      .mockReturnValue("hidden");
+    dispatchEvent("VOICE_CHANNEL_STATE_UPDATE", {
+      channel_id: "voice-1",
+      members: [member("user-2", "Ana")],
+    });
+    visibility.mockRestore();
+    expect(applyVoiceJoinAction).toHaveBeenCalledTimes(2);
+    const [rewrite] = vi.mocked(applyVoiceJoinAction).mock.calls[1]!;
+    expect(rewrite).toMatchObject({ kind: "update" });
     gateway.disconnectGateway();
   });
 

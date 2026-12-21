@@ -45,6 +45,7 @@ function ctx(overrides: Partial<VoiceJoinContext> = {}): VoiceJoinContext {
     selfId: "me",
     enabled: true,
     replay: false,
+    visible: true,
     ownStatus: "online",
     activeChannelId: "ch-text",
     activeServerId: "srv-a",
@@ -195,6 +196,57 @@ describe("voice join: when a card shows", () => {
 
   it("is not fooled by members already in the channel", () => {
     expect(plan([member("ana")], [member("ana", "Ana")]).actions).toEqual([]);
+  });
+});
+
+describe("voice join: hidden tab", () => {
+  it("shows no new card while the tab is hidden", () => {
+    expect(plan([], [member("ana")], { visible: false }).actions).toEqual([]);
+  });
+
+  it("adds no new face to a card that is up while hidden", () => {
+    const first = plan([], [member("ana", "Ana")]);
+    const hidden = plan(
+      [member("ana")],
+      [member("ana"), member("ben", "Ben")],
+      { visible: false },
+      first.state,
+    );
+    expect(hidden.actions).toEqual([]);
+    expect(hidden.state.cards.get("ch-lounge")?.people).toHaveLength(1);
+  });
+
+  it("still takes a leaver out of a card, hidden then visible", () => {
+    const first = plan([], [member("ana", "Ana"), member("ben", "Ben")]);
+    const hiddenLeave = plan(
+      [member("ana"), member("ben")],
+      [member("ana")],
+      { visible: false },
+      first.state,
+    );
+    const update = shown(hiddenLeave.actions);
+    expect(update.kind).toBe("update");
+    expect(voiceJoinLine1Plain(update.copy.line1)).toBe("Ana joined");
+    // Back on screen: the next join builds on the rewritten card.
+    const back = plan(
+      [member("ana")],
+      [member("ana"), member("cy", "Cy")],
+      {},
+      hiddenLeave.state,
+    );
+    expect(shown(back.actions).people.map((p) => p.name)).toEqual([
+      "Ana",
+      "Cy",
+    ]);
+  });
+
+  it("still closes a card whose last person leaves while hidden", () => {
+    const first = plan([], [member("ana", "Ana")]);
+    const left = plan([member("ana")], [], { visible: false }, first.state);
+    expect(left.actions).toEqual([
+      { kind: "dismiss", id: "voice-join:ch-lounge", channelId: "ch-lounge" },
+    ]);
+    expect(left.state.cards.size).toBe(0);
   });
 });
 

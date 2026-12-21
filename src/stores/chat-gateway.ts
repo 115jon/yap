@@ -313,6 +313,18 @@ export function createChatGateway(
   // Voice-join cards (lib/voice-join-notify.ts). The first snapshot of a
   // session is not a join, so cards wait for it.
   let voiceSnapshotSeen = false;
+  let voiceSnapshotTimer: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * The server sends VOICE_CHANNEL_STATES after Ready only when some visible
+   * voice channel has people in it (realtime/meeting-room.ts,
+   * sendVoiceChannelStates), so a quiet server never opens the gate by
+   * itself. After this window the snapshot is taken as empty.
+   */
+  const VOICE_SNAPSHOT_QUIET_MS = 5000;
+  const clearVoiceSnapshotTimer = () => {
+    if (voiceSnapshotTimer !== null) clearTimeout(voiceSnapshotTimer);
+    voiceSnapshotTimer = null;
+  };
   let voiceJoinState: VoiceJoinState = EMPTY_VOICE_JOIN_STATE;
 
   const showVoiceJoinCard = (
@@ -321,9 +333,7 @@ export function createChatGateway(
     nextMembers: VoiceChannelMember[],
     myId: string | null | undefined,
   ) => {
-    // Only a tab the user is looking at; the tree shows it on return.
     if (typeof document === "undefined") return;
-    if (document.visibilityState !== "visible") return;
     const state = get();
     const channel = Object.entries(state.channelsByServerId)
       .flatMap(([serverId, list]) =>
@@ -355,6 +365,9 @@ export function createChatGateway(
         enabled: useSoundSettingsStore.getState().getSettings(myId)
           .voiceChannelJoins,
         replay: areReconnectSoundsSuppressed() || !voiceSnapshotSeen,
+        // Only a tab the user is looking at gets new cards; the tree shows
+        // the join on return. Leaves still reach a card that is up.
+        visible: document.visibilityState === "visible",
         ownStatus: state.user?.status,
         activeChannelId: state.activeChannelId,
         activeServerId: state.activeServerId,
@@ -766,6 +779,7 @@ export function createChatGateway(
         break;
       case "VOICE_CHANNEL_STATES":
         voiceSnapshotSeen = true;
+        clearVoiceSnapshotTimer();
         dispatch({
           type: "SET_VOICE_CHANNEL_STATES",
           states: d.data.voice_states ?? {},
@@ -1037,8 +1051,14 @@ export function createChatGateway(
   };
 
   const handleGatewayReady = (sessionId?: string) => {
-    // The voice snapshot comes again after every Ready.
+    // The voice snapshot comes again after every Ready, unless nobody is in
+    // a voice channel; then the quiet window opens the gate.
     voiceSnapshotSeen = false;
+    clearVoiceSnapshotTimer();
+    voiceSnapshotTimer = setTimeout(() => {
+      voiceSnapshotTimer = null;
+      voiceSnapshotSeen = true;
+    }, VOICE_SNAPSHOT_QUIET_MS);
     if (sessionId) {
       gatewaySessionId = sessionId;
       lastReceivedSeq = 0;
@@ -1184,6 +1204,7 @@ export function createChatGateway(
     socket.stop();
     initiatingChannelId = null;
     initiateQueued = false;
+    clearVoiceSnapshotTimer();
     releaseReconnectSoundSuppression?.();
     releaseReconnectSoundSuppression = null;
     resetSubscriptions();
