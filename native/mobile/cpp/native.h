@@ -300,7 +300,7 @@ public:
   void onMediaPicked(const QStringList& paths, int failed);
   void onContentReceived(const QStringList& paths, int failed);
   void onImageSaved(const QString& path, int result);
-  void onOpenRequest(const QString& channelId, const QString& serverId, const QString& userId);
+  void onOpenRequest(const QString& channelId, const QString& serverId, const QString& userId, bool join);
   void onLinkRequest(const QString& url);
   void onShareRequest(const QString& text, int files, int dropped);
   void onShareCopied(const QStringList& paths, int failed);

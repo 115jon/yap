@@ -27,7 +27,7 @@ public final class PushShim {
     private static final String TAG = "yap-push";
 
     static native void nativeToken(String token);
-    static native void nativeOpen(String channelId, String serverId, String userId);
+    static native void nativeOpen(String channelId, String serverId, String userId, boolean join);
     static native void nativeReply(String channelId, String messageId, String text);
     static native void nativeMarkRead(String channelId);
 
@@ -53,6 +53,7 @@ public final class PushShim {
         PushStore.remember(app, dataDir, apiBase);
         running = true;
         MessageNotifier.ensureChannels(app);
+        VoiceJoinNotifier.ensureChannel(app);
         Intent tap;
         synchronized (PushShim.class) {
             tap = pending;
@@ -81,7 +82,7 @@ public final class PushShim {
         }
     }
 
-    /** A notification's tap: the conversation to open. */
+    /** A notification's tap: the conversation to open (and a voice join's call to join). */
     private static void handleIntent(Intent intent) {
         if (intent == null || !MessageNotifier.ACTION_OPEN.equals(intent.getAction())) return;
         // Each once: the activity keeps its intent (left as it is: the back
@@ -94,7 +95,9 @@ public final class PushShim {
         String server = intent.getStringExtra(MessageNotifier.EXTRA_SERVER);
         String user = intent.getStringExtra(MessageNotifier.EXTRA_USER);
         if (channel == null || channel.isEmpty()) return;
-        nativeOpen(channel, server == null ? "" : server, user == null ? "" : user);
+        // The voice join notification's Join action (VoiceJoinNotifier).
+        boolean join = intent.getIntExtra(VoiceJoinNotifier.EXTRA_JOIN, 0) == 1;
+        nativeOpen(channel, server == null ? "" : server, user == null ? "" : user, join);
     }
 
     private static void fetchToken(Context app) {
@@ -135,6 +138,7 @@ public final class PushShim {
         if (active != null && activity != null) {
             // Seen now: its notification goes.
             MessageNotifier.cancel(activity.getApplicationContext(), active);
+            VoiceJoinNotifier.cancel(activity.getApplicationContext(), active);
         }
     }
 
@@ -187,6 +191,7 @@ public final class PushShim {
     public static void forgetNotifications() {
         if (activity == null) return;
         MessageNotifier.forgetAll(activity.getApplicationContext());
+        VoiceJoinNotifier.forgetAll(activity.getApplicationContext());
         IncomingCalls.forget(activity);
     }
 }

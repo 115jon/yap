@@ -74,7 +74,7 @@ final class MessageNotifier {
     static final String EXTRA_CHANNEL = "yap.channelId";
     static final String EXTRA_SERVER = "yap.serverId";
     static final String EXTRA_USER = "yap.userId";
-    private static final String ACTIVITY = "dev.yap.qtproto.YapActivity";
+    static final String ACTIVITY = "dev.yap.qtproto.YapActivity";
 
     static void ensureChannels(Context context) {
         NotificationManagerCompat manager = NotificationManagerCompat.from(context);
@@ -161,12 +161,12 @@ final class MessageNotifier {
     }
 
     /** How long a push waits for its text before it shows the fallback. */
-    private static final long TEXT_TIMEOUT_MS = 5_000;
+    static final long TEXT_TIMEOUT_MS = 5_000;
     /**
      * How long show() may take in all (text, then avatar): well inside the
      * time FCM gives onMessageReceived (10 s on older Android).
      */
-    private static final long SHOW_BUDGET_MS = 8_000;
+    static final long SHOW_BUDGET_MS = 8_000;
 
     /** Runs the fetches, so a socket that ignores its timeout cannot hold show(). */
     private static final ExecutorService FETCHES = Executors.newCachedThreadPool(r -> {
@@ -176,7 +176,7 @@ final class MessageNotifier {
     });
 
     /** `task`'s result by `deadline` (elapsedRealtime), else null. */
-    private static <T> T bounded(Callable<T> task, long deadline) {
+    static <T> T bounded(Callable<T> task, long deadline) {
         long left = deadline - SystemClock.elapsedRealtime();
         if (left <= 0) return null;
         Future<T> future = FETCHES.submit(task);
@@ -534,12 +534,12 @@ final class MessageNotifier {
         return id != 0 ? id : context.getApplicationInfo().icon;
     }
 
-    private static int accent(Context context) {
+    static int accent(Context context) {
         int id = context.getResources().getIdentifier("yap_accent", "color", context.getPackageName());
         return id != 0 ? context.getColor(id) : NotificationCompat.COLOR_DEFAULT;
     }
 
-    private static Bitmap circle(Bitmap source) {
+    static Bitmap circle(Bitmap source) {
         int size = Math.min(source.getWidth(), source.getHeight());
         Bitmap output = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
         BitmapShader shader = new BitmapShader(source, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);

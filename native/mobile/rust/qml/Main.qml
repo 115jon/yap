@@ -112,6 +112,11 @@ Window {
         // The core opens a DM the list does not have yet once it answers;
         // the chat slides in when the conversation is the open one.
         window.openUnseen(() => Nav.openChannel(request.channelId, request.serverId))
+        // A voice join's Join: the call, not its (text-less) channel view.
+        if (request.join) {
+            window.joinVoice(request.channelId)
+            return
+        }
         if (request.userId)
             pager.showDmWhenOpen(request.userId)
         else

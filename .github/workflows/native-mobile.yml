@@ -224,6 +224,17 @@ jobs:
             test/dev/yap/qtproto/crash/CrashReportTest.java
           java -cp "$out" dev.yap.qtproto.crash.CrashReportTest
 
+      # The voice join push's parser (plain Java, no Android or JUnit).
+      - name: Voice join push tests
+        if: ${{ matrix.abi == 'x86_64' }}
+        working-directory: native/mobile/android
+        run: |
+          out="$RUNNER_TEMP/push-tests"
+          javac -Xlint:all -Werror -d "$out" \
+            src/dev/yap/qtproto/push/YapPush.java \
+            test/dev/yap/qtproto/push/VoiceJoinPushTest.java
+          java -cp "$out" dev.yap.qtproto.push.VoiceJoinPushTest
+
       # No Firebase configuration (YAP_GOOGLE_SERVICES_JSON unset): the
       # Firebase project knows dev.yap.app only, and a CI build is not a
       # tester's app. Pushes are tested with local and release builds.
