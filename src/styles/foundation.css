@@ -317,6 +317,34 @@ html {
   animation-play-state: paused;
 }
 
+/* A face that joins a visible join card (components/chat/voice-join-toast.tsx)
+   fades in while sliding 4px out from under the stack. Only the new face
+   animates; the card never re-enters. Reduced motion: the fade alone. */
+@keyframes rm-join-face-in {
+  from {
+    opacity: 0;
+    transform: translateX(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.rm-join-face-in {
+  animation: rm-join-face-in var(--dur-3) var(--ease-out) backwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .rm-join-face-in {
+    animation-name: rm-join-face-fade;
+    animation-duration: 100ms;
+  }
+}
+@keyframes rm-join-face-fade {
+  from {
+    opacity: 0;
+  }
+}
+
 /* A menu toggle row's LED lights while its row is checked. */
 [data-checked] > .rm-led[data-toggle]::before,
 [data-checked] > .rm-led[data-toggle]::after,

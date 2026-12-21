@@ -66,19 +66,26 @@ export function parseNotificationSettings(
   );
 }
 
+/** A user's stored rows for one channel and its server; null = no row. */
+export interface StoredChannelSettings {
+  channel: NotificationSetting | null;
+  server: NotificationSetting | null;
+}
+
 /**
- * The effective settings in one channel for each of `userIds`: each user's
- * channel row, then their server row (none for a DM).
+ * Each of `userIds`' stored rows for a channel and its server (none for a
+ * DM), as stored: nothing inherited or defaulted.
  */
-export async function effectiveSettingsForUsers(
+export async function storedSettingsForUsers(
   db: D1Database,
   channel: { id: string; serverId: string | null; isDm: boolean },
   userIds: readonly string[],
-  nowMs: number = Date.now(),
-): Promise<Map<string, EffectiveNotificationSettings>> {
+): Promise<Map<string, StoredChannelSettings>> {
   const unique = [...new Set(userIds)];
-  const channelRows = new Map<string, NotificationSetting>();
-  const serverRows = new Map<string, NotificationSetting>();
+  const stored = new Map<string, StoredChannelSettings>();
+  for (const userId of unique) {
+    stored.set(userId, { channel: null, server: null });
+  }
   for (let offset = 0; offset < unique.length; offset += USER_IDS_PER_CHUNK) {
     const chunk = unique.slice(offset, offset + USER_IDS_PER_CHUNK);
     const placeholders = chunk.map(() => "?").join(",");
@@ -99,19 +106,34 @@ export async function effectiveSettingsForUsers(
       .all();
     for (const row of results ?? []) {
       const setting = rowToSetting(row);
-      const target =
-        setting.target_type === "channel" ? channelRows : serverRows;
-      target.set(row.user_id as string, setting);
+      const entry = stored.get(row.user_id as string);
+      if (!entry) continue;
+      if (setting.target_type === "channel") entry.channel = setting;
+      else entry.server = setting;
     }
   }
+  return stored;
+}
+
+/**
+ * The effective settings in one channel for each of `userIds`: each user's
+ * channel row, then their server row (none for a DM).
+ */
+export async function effectiveSettingsForUsers(
+  db: D1Database,
+  channel: { id: string; serverId: string | null; isDm: boolean },
+  userIds: readonly string[],
+  nowMs: number = Date.now(),
+): Promise<Map<string, EffectiveNotificationSettings>> {
+  const stored = await storedSettingsForUsers(db, channel, userIds);
   const effective = new Map<string, EffectiveNotificationSettings>();
-  for (const userId of unique) {
+  for (const [userId, rows] of stored) {
     effective.set(
       userId,
       resolveNotificationSettings({
         isDm: channel.isDm,
-        channel: channelRows.get(userId),
-        server: serverRows.get(userId),
+        channel: rows.channel,
+        server: rows.server,
         nowMs,
       }),
     );

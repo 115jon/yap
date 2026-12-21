@@ -186,7 +186,13 @@ import {
   sendCallRingStopPushes,
   type CallRingStopReason,
 } from "../src/services/call.service";
-import { fcmSenderFor } from "../src/server/fcm";
+import { fcmSenderFor, type FcmSender } from "../src/server/fcm";
+import { sendVoiceJoinPushes } from "../src/services/push.service";
+import {
+  VOICE_JOIN_WINDOW_MS,
+  VoiceJoinTracker,
+  voiceJoinPushEnabled,
+} from "../src/lib/voice-join-push";
 import {
   fetchMessageAttachmentKeys,
   isFreshSend,
@@ -233,6 +239,8 @@ interface Env {
   MEETING_ROOM?: DurableObjectNamespace;
   /** Service-account JSON for FCM; unset = no call ring pushes. */
   FCM_SERVICE_ACCOUNT?: string;
+  /** Only "1" or "true" sends voice-join pushes; anything else is off. */
+  VOICE_JOIN_PUSH_ENABLED?: string;
   /** Verifies voice move grants on VoiceChannelJoin (the ticket secret). */
   REALTIME_TICKET_SECRET?: string;
 }
@@ -589,6 +597,17 @@ export class MeetingRoom extends DurableObject<Env> {
   /** Voice channel presence: channelId → Map<userId, member info> */
   private voiceChannelMembers: Map<string, Map<string, VoiceChannelMember>> =
     new Map();
+  /**
+   * Global gateway: when each (channel, person) join was last counted for a
+   * voice-join push, and which channels have a window open. In memory: losing
+   * it costs one repeated or missed push, never a wrong one.
+   */
+  private readonly voiceJoinTracker = new VoiceJoinTracker();
+  /** How long a channel's first join waits for others (a test shortens it). */
+  private voiceJoinWindowMs = VOICE_JOIN_WINDOW_MS;
+  /** The push sender (a test replaces it). */
+  private voiceJoinSender: () => FcmSender | null = () =>
+    fcmSenderFor(this.env.FCM_SERVICE_ACCOUNT);
   /** Pending calls: calleeId → PendingCall (only one pending per callee) */
   private pendingCalls: Map<string, PendingCall> = new Map();
   /** Recently accepted calls (callId), acts as a TTL cache to prevent Op 33/Op 37 race conditions */
@@ -2536,7 +2555,16 @@ export class MeetingRoom extends DurableObject<Env> {
     return visiblePermissions[channelId] !== undefined;
   }
 
-  private async sendVoiceChannelStates(ws: WebSocket) {
+  /**
+   * Sends the sidebar's voice rosters (every visible channel with someone in
+   * it). `always`: the snapshot is the answer to a Ready or Resumed, so it is
+   * sent even when it is empty (a quiet server), and a client can tell "nobody
+   * is in voice" from "the roster has not arrived". Only the global gateway
+   * mirrors rosters; a channel room has none to send. A channel subscribe
+   * keeps the early return: it is no snapshot gate, and a snapshot there
+   * would only replace what Ready already gave.
+   */
+  private async sendVoiceChannelStates(ws: WebSocket, always = false) {
     const session = this.getSession(ws);
     if (!session?.user_id) return;
 
@@ -2550,7 +2578,12 @@ export class MeetingRoom extends DurableObject<Env> {
     }
 
     const filtered = filterVoiceChannelStatesPayload(data, visibleChannelIds);
-    if (Object.keys(filtered.voice_states).length === 0) return;
+    if (
+      Object.keys(filtered.voice_states).length === 0 &&
+      !(always && this.roomSlug === VOICE_ROSTER_GATEWAY)
+    ) {
+      return;
+    }
 
     this.sendTo(ws, {
       op: Op.Dispatch,
@@ -3168,6 +3201,13 @@ export class MeetingRoom extends DurableObject<Env> {
       this.persistVoiceChannelMembers();
     }
     for (const userId of inserted) this.acceptRingOnJoin(userId, channelId);
+    if (inserted.length > 0) {
+      this.ctx.waitUntil(
+        this.noteVoiceJoins(channelId, next, inserted).catch((error) => {
+          log.error("Voice join push bookkeeping failed:", error);
+        }),
+      );
+    }
     if (previous.size > 0 || next.size > 0) {
       this.ctx.waitUntil(
         this.broadcastVoiceChannelState(
@@ -3178,6 +3218,68 @@ export class MeetingRoom extends DurableObject<Env> {
       );
     }
     return true;
+  }
+
+  /**
+   * Counts `inserted` (people who just entered a server voice channel; a
+   * standby session is not in the roster until it is promoted, and promotion
+   * arrives here as a join) toward a voice-join push. The first counted join
+   * opens a window; when it ends, one push goes out for everyone counted in
+   * the last two minutes who is still there (rules: src/lib/voice-join-push.ts).
+   *
+   * The window is a plain setTimeout, not the DO alarm: the alarm is one
+   * multiplexed deadline the voice presence sweep owns, and a window this short
+   * would cost a storage write each time. A pending timer keeps the object
+   * resident, and if it is evicted anyway the push is lost, which a join
+   * notification can afford. DM and group calls keep their ring and get none.
+   */
+  private async noteVoiceJoins(
+    channelId: string,
+    members: ReadonlyMap<string, VoiceChannelMember>,
+    inserted: readonly string[],
+  ): Promise<void> {
+    const channel = await this.getChannelMeta(channelId);
+    if (!channel?.server_id || channel.channel_type === "dm") return;
+
+    const now = Date.now();
+    let opened = false;
+    for (const userId of inserted) {
+      const outcome = this.voiceJoinTracker.recordJoin(
+        channelId,
+        userId,
+        now,
+        members.get(userId)?.joined_at,
+      );
+      if (outcome === "opened") opened = true;
+    }
+    if (!opened) return;
+    setTimeout(() => {
+      this.ctx.waitUntil(
+        this.flushVoiceJoins(channelId).catch((error) => {
+          log.error("Voice join push failed:", error);
+        }),
+      );
+    }, this.voiceJoinWindowMs);
+  }
+
+  /** The window ended: one push for the cumulative group, if anyone is left. */
+  private async flushVoiceJoins(channelId: string): Promise<void> {
+    const present = new Set(this.voiceChannelMembers.get(channelId)?.keys());
+    const group = this.voiceJoinTracker.closeWindow(
+      channelId,
+      present,
+      Date.now(),
+    );
+    if (group.length === 0) return;
+    const channel = await this.getChannelMeta(channelId);
+    if (!channel?.server_id) return;
+    await sendVoiceJoinPushes(this.env.DB, this.voiceJoinSender(), {
+      channelId,
+      serverId: channel.server_id,
+      joinerIds: group,
+      inChannelIds: present,
+      enabled: voiceJoinPushEnabled(this.env.VOICE_JOIN_PUSH_ENABLED),
+    });
   }
 
   /** The callee joined the ringing DM's voice instead of pressing Accept. */
@@ -4234,7 +4336,7 @@ export class MeetingRoom extends DurableObject<Env> {
         },
       });
 
-      this.ctx.waitUntil(this.sendVoiceChannelStates(ws));
+      this.ctx.waitUntil(this.sendVoiceChannelStates(ws, true));
       if (attachment.voice_channel_id) {
         this.ctx.waitUntil(
           this.broadcastVoiceChannelState(attachment.voice_channel_id),
@@ -4636,7 +4738,7 @@ export class MeetingRoom extends DurableObject<Env> {
       // Send current voice channel states so the client can reconcile their
       // sidebar. During the disconnect window, the client may have missed
       // VOICE_CHANNEL_STATE_UPDATE events — this full sync corrects that.
-      await this.sendVoiceChannelStates(ws);
+      await this.sendVoiceChannelStates(ws, true);
     } catch (error) {
       meetingLog.error("Resume failed; continuity is invalid:", error);
       try {

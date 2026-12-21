@@ -54,6 +54,7 @@ import { Route as ApiSharesIdRouteImport } from './routes/api/shares/$id'
 import { Route as ApiSharedMessagesTokenRouteImport } from './routes/api/shared-messages/$token'
 import { Route as ApiServersIconUploadRouteImport } from './routes/api/servers/icon-upload'
 import { Route as ApiServerIconsSplatRouteImport } from './routes/api/server-icons/$'
+import { Route as ApiPushVoiceJoinRouteImport } from './routes/api/push/voice-join'
 import { Route as ApiProfileAssetsManageRouteImport } from './routes/api/profile-assets/manage'
 import { Route as ApiProfileAssetsSplatRouteImport } from './routes/api/profile-assets/$'
 import { Route as ApiMyinstantsFavoritesRouteImport } from './routes/api/myinstants/favorites'
@@ -368,6 +369,11 @@ const ApiServersIconUploadRoute = ApiServersIconUploadRouteImport.update({
 const ApiServerIconsSplatRoute = ApiServerIconsSplatRouteImport.update({
   id: '/api/server-icons/$',
   path: '/api/server-icons/$',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiPushVoiceJoinRoute = ApiPushVoiceJoinRouteImport.update({
+  id: '/api/push/voice-join',
+  path: '/api/push/voice-join',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiProfileAssetsManageRoute = ApiProfileAssetsManageRouteImport.update({
@@ -905,6 +911,7 @@ export interface FileRoutesByFullPath {
   '/api/myinstants/favorites': typeof ApiMyinstantsFavoritesRoute
   '/api/profile-assets/$': typeof ApiProfileAssetsSplatRoute
   '/api/profile-assets/manage': typeof ApiProfileAssetsManageRoute
+  '/api/push/voice-join': typeof ApiPushVoiceJoinRoute
   '/api/server-icons/$': typeof ApiServerIconsSplatRoute
   '/api/servers/icon-upload': typeof ApiServersIconUploadRoute
   '/api/shared-messages/$token': typeof ApiSharedMessagesTokenRouteWithChildren
@@ -1041,6 +1048,7 @@ export interface FileRoutesByTo {
   '/api/myinstants/favorites': typeof ApiMyinstantsFavoritesRoute
   '/api/profile-assets/$': typeof ApiProfileAssetsSplatRoute
   '/api/profile-assets/manage': typeof ApiProfileAssetsManageRoute
+  '/api/push/voice-join': typeof ApiPushVoiceJoinRoute
   '/api/server-icons/$': typeof ApiServerIconsSplatRoute
   '/api/servers/icon-upload': typeof ApiServersIconUploadRoute
   '/api/shared-messages/$token': typeof ApiSharedMessagesTokenRouteWithChildren
@@ -1178,6 +1186,7 @@ export interface FileRoutesById {
   '/api/myinstants/favorites': typeof ApiMyinstantsFavoritesRoute
   '/api/profile-assets/$': typeof ApiProfileAssetsSplatRoute
   '/api/profile-assets/manage': typeof ApiProfileAssetsManageRoute
+  '/api/push/voice-join': typeof ApiPushVoiceJoinRoute
   '/api/server-icons/$': typeof ApiServerIconsSplatRoute
   '/api/servers/icon-upload': typeof ApiServersIconUploadRoute
   '/api/shared-messages/$token': typeof ApiSharedMessagesTokenRouteWithChildren
@@ -1315,6 +1324,7 @@ export interface FileRouteTypes {
     | '/api/myinstants/favorites'
     | '/api/profile-assets/$'
     | '/api/profile-assets/manage'
+    | '/api/push/voice-join'
     | '/api/server-icons/$'
     | '/api/servers/icon-upload'
     | '/api/shared-messages/$token'
@@ -1450,6 +1460,7 @@ export interface FileRouteTypes {
     | '/api/myinstants/favorites'
     | '/api/profile-assets/$'
     | '/api/profile-assets/manage'
+    | '/api/push/voice-join'
     | '/api/server-icons/$'
     | '/api/servers/icon-upload'
     | '/api/shared-messages/$token'
@@ -1585,6 +1596,7 @@ export interface FileRouteTypes {
     | '/api/myinstants/favorites'
     | '/api/profile-assets/$'
     | '/api/profile-assets/manage'
+    | '/api/push/voice-join'
     | '/api/server-icons/$'
     | '/api/servers/icon-upload'
     | '/api/shared-messages/$token'
@@ -1718,6 +1730,7 @@ export interface RootRouteChildren {
   ApiMediaGrantRoute: typeof ApiMediaGrantRoute
   ApiProfileAssetsSplatRoute: typeof ApiProfileAssetsSplatRoute
   ApiProfileAssetsManageRoute: typeof ApiProfileAssetsManageRoute
+  ApiPushVoiceJoinRoute: typeof ApiPushVoiceJoinRoute
   ApiServerIconsSplatRoute: typeof ApiServerIconsSplatRoute
   ApiSharedMessagesTokenRoute: typeof ApiSharedMessagesTokenRouteWithChildren
   ApiSharesIdRoute: typeof ApiSharesIdRoute
@@ -2057,6 +2070,13 @@ declare module '@tanstack/react-router' {
       path: '/api/server-icons/$'
       fullPath: '/api/server-icons/$'
       preLoaderRoute: typeof ApiServerIconsSplatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/push/voice-join': {
+      id: '/api/push/voice-join'
+      path: '/api/push/voice-join'
+      fullPath: '/api/push/voice-join'
+      preLoaderRoute: typeof ApiPushVoiceJoinRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/profile-assets/manage': {
@@ -3103,6 +3123,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiMediaGrantRoute: ApiMediaGrantRoute,
   ApiProfileAssetsSplatRoute: ApiProfileAssetsSplatRoute,
   ApiProfileAssetsManageRoute: ApiProfileAssetsManageRoute,
+  ApiPushVoiceJoinRoute: ApiPushVoiceJoinRoute,
   ApiServerIconsSplatRoute: ApiServerIconsSplatRoute,
   ApiSharedMessagesTokenRoute: ApiSharedMessagesTokenRouteWithChildren,
   ApiSharesIdRoute: ApiSharesIdRoute,

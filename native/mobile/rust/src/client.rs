@@ -389,6 +389,7 @@ impl Platform for Mobile {
                 | ViewUpdate::Sound(_)
                 | ViewUpdate::StopSound(_)
                 | ViewUpdate::Badge(_)
+                | ViewUpdate::VoiceJoin(_)
         )
     }
 }

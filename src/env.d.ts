@@ -42,6 +42,11 @@ declare global {
     PG?: Hyperdrive;
     /** Only "true" or "1" turns Postgres on. Unset = off. */
     POSTGRES_ENABLED?: string;
+    /**
+     * Voice-join pushes (src/lib/voice-join-push.ts). Only "1" or "true"
+     * sends them; unset or anything else is off. The text endpoint stays live.
+     */
+    VOICE_JOIN_PUSH_ENABLED?: string;
     /** Dev builds also need "1" here before Postgres is used. */
     POSTGRES_DEV?: string;
     /** Admin user ids ("id1, id2"): /api/admin/search/backfill. */
