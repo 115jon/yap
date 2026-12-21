@@ -495,7 +495,6 @@ export default function UserPanel({
   const userHandle = user.username || displayName;
   const currentStatusLabel = statusLabels[currentStatus] ?? "Online";
   const hasNameplate = nameplatePresentation.hasNameplate;
-  const nameplateTheme = hasNameplate ? nameplatePresentation.theme : null;
   const isMicMuted = settings.isMuted || !effectiveHasMic;
   const presenceStatus = normalizeUserStatus(currentStatus);
   // What you are playing takes the custom status's line, as others see it;
@@ -523,9 +522,6 @@ export default function UserPanel({
             "hidden min-w-0 truncate font-sans leading-4 text-ink-2",
             CUSTOM_STATUS_SHOWN,
           )}
-          style={
-            nameplateTheme ? { color: nameplateTheme.buttonText } : undefined
-          }
         >
           <InlineEmojiText text={customStatus} />
         </span>
@@ -534,9 +530,6 @@ export default function UserPanel({
         state={PRESENCE_LED[presenceStatus]}
         led={false}
         className={cn("max-w-full", customStatus && CUSTOM_STATUS_REPLACES)}
-        style={
-          nameplateTheme ? { color: nameplateTheme.buttonText } : undefined
-        }
       >
         <span className={cn("hidden", statusWord.full)}>
           {currentStatusLabel}

@@ -2936,6 +2936,12 @@ const ACCOUNT_ROW_CASES: Array<{
   { label: "light plate", status: "online", plate: "light" },
   { label: "dark plate", status: "online", plate: "dark" },
   {
+    label: "light + custom",
+    status: "online",
+    custom: "shipping the redesign",
+    plate: "light",
+  },
+  {
     label: "dark + custom",
     status: "dnd",
     custom: "heads down until 5",
