@@ -1071,7 +1071,9 @@ void DesktopShell::showVoiceJoinToast(const QString& json)
         emit voiceJoinToastClosed(channelId, known->serverId);
         return;
       case toast::UpdateResult::Failed:
-        break; // a fresh toast below
+        // The same tag and group: the fresh toast replaces whatever is there.
+        std::fprintf(stderr, "[toast] voice-join update failed: fresh toast\n");
+        break;
     }
   }
 

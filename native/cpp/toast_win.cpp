@@ -213,6 +213,19 @@ bool pretendGone()
   return n > 0 && n < 16 && std::wstring(value) == L"voice:gone";
 }
 
+// YAP_TEST_TOAST_ACTION=voice:fail-update: the first rewrite of a toast
+// reports a failure (with real toasts: the fresh toast that replaces it).
+bool pretendFailedUpdate()
+{
+  static bool spent = false;
+  wchar_t value[24] = {};
+  const DWORD n = GetEnvironmentVariableW(L"YAP_TEST_TOAST_ACTION", value, 24);
+  if (spent || n == 0 || n >= 24 || std::wstring(value) != L"voice:fail-update")
+    return false;
+  spent = true;
+  return true;
+}
+
 // The notification for `text`, no event handlers yet.
 bool create(const std::wstring& text, ComPtr<IToastNotification>& notification)
 {
@@ -513,6 +526,11 @@ UpdateResult updateVoiceJoin(const std::wstring& aumid,
                  title.c_str(), body.c_str());
     return gone ? UpdateResult::NotFound : UpdateResult::Updated;
   }
+  if (pretendFailedUpdate()) {
+    std::fprintf(stderr, "[toast] voice-join update (test) tag=%ls -> failed\n",
+                 tag.c_str());
+    return UpdateResult::Failed;
+  }
   const ComPtr<INotificationData> data = boundText(title, body, sequence);
   const ComPtr<IToastNotifier> notifier = notifierFor(aumid);
   ComPtr<IToastNotifier2> updater;
@@ -525,6 +543,14 @@ UpdateResult updateVoiceJoin(const std::wstring& aumid,
                HStringReference(kVoiceGroup).Get(), &result),
              "UpdateWithTagAndGroup"))
     return UpdateResult::Failed;
+  std::fprintf(stderr, "[toast] voice-join UpdateWithTagAndGroup result=%d (%s)\n",
+               static_cast<int>(result),
+               result == ABI::Windows::UI::Notifications::NotificationUpdateResult_Succeeded
+                 ? "succeeded"
+                 : result == ABI::Windows::UI::Notifications::
+                               NotificationUpdateResult_NotificationNotFound
+                     ? "not found"
+                     : "failed");
   switch (result) {
     case ABI::Windows::UI::Notifications::NotificationUpdateResult_Succeeded:
       return UpdateResult::Updated;
