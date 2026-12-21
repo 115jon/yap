@@ -1483,6 +1483,12 @@ export class MeetingRoom extends DurableObject<Env> {
     }
     if (url.pathname === ADMIN_DISCONNECT_PATH && request.method === "POST") {
       const body: unknown = await request.json().catch(() => null);
+      // `everyone` empties a call room (its server was deleted); the global
+      // gateway only ever disconnects one user.
+      const everyone =
+        this.isPlainObject(body) &&
+        body.everyone === true &&
+        this.roomSlug !== VOICE_ROSTER_GATEWAY;
       const userId =
         this.isPlainObject(body) && typeof body.user_id === "string"
           ? body.user_id
@@ -1491,14 +1497,20 @@ export class MeetingRoom extends DurableObject<Env> {
         this.isPlainObject(body) && typeof body.reason === "string"
           ? body.reason.slice(0, 100)
           : "Disconnected by an admin";
-      if (!userId) return Response.json({ error: "invalid" }, { status: 400 });
-      const { closed, participantIds } = await this.adminDisconnectUser(
-        userId,
+      if (!userId && !everyone) {
+        return Response.json({ error: "invalid" }, { status: 400 });
+      }
+      const { closed, participants } = await this.adminDisconnectUser(
+        everyone ? null : userId,
         reason,
       );
       this.flushDirtyStorage();
       // The ids let the caller end the same sessions on the VoiceRoom.
-      return Response.json({ closed, participant_ids: participantIds });
+      return Response.json({
+        closed,
+        participant_ids: participants.map((p) => p.participant_id),
+        participants,
+      });
     }
 
     if (
@@ -1662,19 +1674,46 @@ export class MeetingRoom extends DurableObject<Env> {
   }
 
   /**
-   * Closes every socket `userId` holds here with AdmissionRejected (the
-   * client must not reconnect) and ends their sessions without a resume
-   * hold. Returns how many sockets closed and every session id it ended.
+   * Closes every socket `userId` holds here (everyone's when null) with
+   * AdmissionRejected (the client must not reconnect) and ends their sessions
+   * without a resume hold, standby ones included. Returns how many sockets
+   * closed and every session it ended.
    */
   private async adminDisconnectUser(
-    userId: string,
+    userId: string | null,
     reason: string,
-  ): Promise<{ closed: number; participantIds: string[] }> {
-    const sockets = [...this.sessions].filter(
-      ([, session]) => session.user_id === userId,
+  ): Promise<{
+    closed: number;
+    participants: Array<{ participant_id: string; user_id: string }>;
+  }> {
+    const matches = (id: string | undefined): id is string =>
+      !!id && (userId === null || id === userId);
+    const participants: Array<{ participant_id: string; user_id: string }> = [];
+    // A socket still identifying has no session yet: closing it makes the
+    // Identify give up (abandonStaleIdentify).
+    const joining = this.ctx
+      .getWebSockets()
+      .filter(
+        (ws) =>
+          !this.sessions.has(ws) &&
+          ws.readyState === WebSocket.OPEN &&
+          matches(this.getSessionAdmission(ws)?.subject),
+      );
+    for (const ws of joining) {
+      try {
+        ws.close(CloseCode.AdmissionRejected, reason);
+      } catch {
+        /* already closed */
+      }
+    }
+    const sockets = [...this.sessions].filter(([, session]) =>
+      matches(session.user_id),
     );
-    const participantIds = sockets.map(([, session]) => session.id);
-    for (const [ws] of sockets) {
+    for (const [ws, session] of sockets) {
+      participants.push({
+        participant_id: session.id,
+        user_id: session.user_id!,
+      });
       try {
         ws.close(CloseCode.AdmissionRejected, reason);
       } catch {
@@ -1683,16 +1722,15 @@ export class MeetingRoom extends DurableObject<Env> {
       await this.handleLeave(ws, true, false);
     }
     // Sessions held for a resume go too, so none comes back.
-    const held = [...this.resumableSessions]
-      .filter(([, session]) => session.user_id === userId)
-      .map(([sessionId]) => sessionId);
-    for (const sessionId of held) {
-      await this.disconnectSessionImmediately(userId, sessionId);
+    const held = [...this.resumableSessions].filter(([, session]) =>
+      matches(session.user_id),
+    );
+    for (const [sessionId, session] of held) {
+      const owner = session.user_id!;
+      participants.push({ participant_id: sessionId, user_id: owner });
+      await this.disconnectSessionImmediately(owner, sessionId);
     }
-    return {
-      closed: sockets.length,
-      participantIds: [...participantIds, ...held],
-    };
+    return { closed: sockets.length + joining.length, participants };
   }
 
   async webSocketMessage(ws: WebSocket, rawMsg: string | ArrayBuffer) {

@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   executeAuditLog: vi.fn(),
   executeBroadcast: vi.fn(),
   getDB: vi.fn(),
+  endServerCallsAfterResponse: vi.fn(),
   kickMember: vi.fn(),
   leaveServer: vi.fn(),
   requireAuth: vi.fn(),
@@ -18,7 +19,11 @@ vi.mock("@/lib/api-helpers", () => ({
     Response.json({ error: message }, { status }),
   apiSuccess: (data: unknown, status = 200) => Response.json(data, { status }),
   getDB: mocks.getDB,
+  getEnv: () => ({}),
   requireAuth: mocks.requireAuth,
+}));
+vi.mock("@/services/user-sockets.service", () => ({
+  endServerCallsAfterResponse: mocks.endServerCallsAfterResponse,
 }));
 vi.mock("@/services/server.service", () => ({
   kickMember: mocks.kickMember,
