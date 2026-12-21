@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Templates as T
 import com.yap.native
 import Yap.Ui
 
@@ -55,9 +56,8 @@ Rectangle {
         anchors.right: keys.left
         anchors.rightMargin: 4
         height: 48
-        Accessible.role: Accessible.Button
-        Accessible.name: qsTr("%1, %2, %3. Account and status").arg(Session.meName).arg(Session.meUsername).arg(root.presenceWord)
-        Accessible.onPressAction: account.load()?.openAbove(identity)
+        // Reached by keyboard through identityKey (below).
+        Accessible.ignored: true
 
         // The avatar is its own key: the wash and the status swap are for
         // the rest of the identity.
@@ -67,7 +67,7 @@ Rectangle {
             anchors.fill: parent
             radius: Theme.radius
             color: Theme.ink1
-            opacity: identityTap.pressed && !avatarTap.pressed ? 0.12 : identity.restHovered ? 0.06 : 0
+            opacity: identityTap.pressed && !avatarKey.down ? 0.12 : identity.restHovered ? 0.06 : 0
             Behavior on opacity { NumberAnimation { duration: Theme.dur1 } }
         }
 
@@ -191,17 +191,21 @@ Rectangle {
             }
         }
 
-        // The avatar: a key to your full profile, with a ring while the
-        // pointer is on it (the speaking ring sits just inside it).
-        Item {
+        // The avatar: a key to your full profile (Tab reaches it; Space or
+        // Return press it), with a ring while the pointer is on it (the
+        // speaking ring sits just inside it).
+        T.AbstractButton {
             id: avatarKey
             x: avatar.x
             y: avatar.y
             width: avatar.width
             height: avatar.height
-            Accessible.role: Accessible.Button
+            padding: 0
+            background: null
             Accessible.name: qsTr("View profile")
-            Accessible.onPressAction: ShellState.showFullProfile(Session.meId, avatarKey)
+            onClicked: ShellState.showFullProfile(Session.meId, avatarKey)
+            Keys.onReturnPressed: click()
+            Keys.onEnterPressed: click()
 
             Rectangle {
                 anchors.fill: parent
@@ -213,14 +217,19 @@ Rectangle {
                 opacity: Theme.hoverUi && avatarHover.hovered ? 1 : 0
                 Behavior on opacity { NumberAnimation { duration: Theme.dur1 } }
             }
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: -2
+                visible: avatarKey.visualFocus
+                color: "transparent"
+                radius: Theme.radius
+                border.width: 2
+                border.color: Theme.focus
+            }
             HoverHandler {
                 id: avatarHover
                 enabled: Theme.hoverUi
                 cursorShape: Qt.PointingHandCursor
-            }
-            TapHandler {
-                id: avatarTap
-                onTapped: ShellState.showFullProfile(Session.meId, avatarKey)
             }
             LazyPopup {
                 when: avatarHover.hovered
@@ -229,6 +238,29 @@ Rectangle {
                     text: qsTr("View profile")
                 }
             }
+        }
+
+        // The rest of the identity as a key for the keyboard: after the
+        // avatar in the tab order, it opens the account popout. The pointer
+        // goes to the handlers above, not to this.
+        T.AbstractButton {
+            id: identityKey
+            anchors.fill: parent
+            padding: 0
+            focusPolicy: Qt.TabFocus
+            containmentMask: noHit
+            Accessible.name: qsTr("%1, %2, %3. Account and status").arg(Session.meName).arg(Session.meUsername).arg(root.presenceWord)
+            onClicked: account.load()?.openAbove(identity)
+            Keys.onReturnPressed: click()
+            Keys.onEnterPressed: click()
+            background: Rectangle {
+                color: "transparent"
+                radius: Theme.radius
+                border.width: 2
+                border.color: Theme.focus
+                visible: identityKey.visualFocus
+            }
+            Item { id: noHit }
         }
 
         LazyPopup { id: account; sourceComponent: AccountPopout {} }
