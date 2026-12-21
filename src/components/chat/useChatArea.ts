@@ -30,6 +30,7 @@ import {
 } from "react";
 import { useShallow } from "zustand/shallow";
 import type { BanTarget } from "./BanMemberDialog";
+import { canRemoveMember } from "./removable-member";
 import type { VirtualMessageListHandle } from "./VirtualMessageList";
 
 function messageHistoryCursor(message: Pick<Message, "created_at" | "id">) {
@@ -1171,12 +1172,8 @@ export function useChatArea({
     hasPermission(userPermissions, PERMISSIONS.MANAGE_CHANNELS) ||
     hasPermission(userPermissions, PERMISSIONS.ADMINISTRATOR);
 
-  const canBan = useMemo(() => {
-    return (
-      hasPermission(userPermissions, PERMISSIONS.BAN_MEMBERS) ||
-      hasPermission(userPermissions, PERMISSIONS.ADMINISTRATOR)
-    );
-  }, [userPermissions]);
+  // Whether to wire Ban up at all; each menu then checks its own target.
+  const canBan = useChatStore((s) => canRemoveMember(s, "ban"));
 
   // Ban opens BanMemberDialog (reason + confirm); the request runs from it.
   const [banTarget, setBanTarget] = useState<BanTarget | null>(null);

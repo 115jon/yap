@@ -75,6 +75,7 @@ import { UserNameplateLayer } from "./UserNameplateLayer";
 import { UserPlatformIndicators } from "./UserPlatformIndicators";
 import UserProfilePopover from "./UserProfilePopover";
 import { PlayIcon } from "./VideoIcons";
+import { canRemoveMember } from "./removable-member";
 import { getUserNameplatePresentation } from "./user-nameplate-presentation";
 
 const log = clog("MemberList");
@@ -476,6 +477,11 @@ export default function MemberList({
         callState.channelId === dmForUser.id &&
         callState.hasJoinedSFU;
       const hideCallOption = isRingingThisUser || isInCallWithUser;
+      // Read as the menu opens, so rows never subscribe to ranks.
+      const ban =
+        onBan && canRemoveMember(useChatStore.getState(), "ban", member.user.id)
+          ? onBan
+          : undefined;
 
       openMenu(e, [
         {
@@ -526,21 +532,21 @@ export default function MemberList({
           label: "Copy ID",
           icon: <Icon name="copy" size="sm" />,
           onClick: () => void copyToClipboard(member.user.id, "User ID copied"),
-          divider: !!onBan && member.user.id !== currentUserId,
+          divider: !!ban,
         },
-        ...(onBan && member.user.id !== currentUserId
+        ...(ban
           ? [
               {
                 label: "Ban",
                 icon: <Icon name="ban" size="sm" />,
-                onClick: () => onBan(member.user.id, member.user.username),
+                onClick: () => ban(member.user.id, member.user.username),
                 variant: "danger" as const,
               },
             ]
           : []),
       ]);
     },
-    [openMenu, setProfileUser, openDm, dispatch, onBan, currentUserId],
+    [openMenu, setProfileUser, openDm, dispatch, onBan],
   );
 
   // Kick waits on a ConfirmDialog; the request runs from its confirm button.

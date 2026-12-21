@@ -76,6 +76,7 @@ import {
   getReplyPreviewText,
 } from "./ReplyPreviewContent";
 import { mentionsViewer, roleInk, topRoleColor } from "./message-author";
+import { canRemoveMember } from "./removable-member";
 import { ensureShiftAttribute, isShiftHeld } from "./message-shift";
 import { useMessageTimeFormat } from "./message-time";
 
@@ -921,6 +922,14 @@ const MessageItem = memo(
         />
       );
 
+      // The author's rank is read as the menu opens, not by every row.
+      const banAuthor =
+        onBan &&
+        !isOwnMessage &&
+        canRemoveMember(useChatStore.getState(), "ban", message.author_id)
+          ? onBan
+          : undefined;
+
       const items: ContextMenuItem[] = [
         ...(isSettled
           ? [
@@ -1039,7 +1048,8 @@ const MessageItem = memo(
                 icon: <Icon name="copyId" size="sm" />,
                 onClick: () =>
                   void copyToClipboard(message.id, "Message ID copied"),
-                divider: isOwnMessage || canDeleteMessages || Boolean(onBan),
+                divider:
+                  isOwnMessage || canDeleteMessages || Boolean(banAuthor),
               },
             ]
           : []),
@@ -1054,11 +1064,11 @@ const MessageItem = memo(
         });
       }
 
-      if (!isOwnMessage && onBan) {
+      if (banAuthor) {
         items.push({
           label: "Ban user",
           icon: <Icon name="ban" size="sm" />,
-          onClick: () => onBan(message.author_id, authorInfo.username),
+          onClick: () => banAuthor(message.author_id, authorInfo.username),
           variant: "danger",
         });
       }
