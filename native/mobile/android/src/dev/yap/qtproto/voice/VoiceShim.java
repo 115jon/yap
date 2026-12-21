@@ -60,7 +60,8 @@ public final class VoiceShim {
     /** The natives above are registered and libwebrtc took the context. */
     private static volatile boolean ready;
 
-    private static boolean active;
+    /** Read from the FCM thread too (VoiceJoinNotifier). */
+    private static volatile boolean active;
     private static long startedAt;
     private static String title = "";
     private static boolean muted;
