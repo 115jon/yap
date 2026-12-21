@@ -22,6 +22,7 @@ final class PushStore {
     private static final String KEY_DATA_DIR = "dataDir";
     private static final String KEY_API_BASE = "apiBase";
     private static final String KEY_ASKED = "askedPermission";
+    private static final String KEY_JOIN_SECRET = "joinSecret";
 
     /** The session as the Java side sees it: the API and the bearer token. */
     static final class Session {
@@ -67,6 +68,21 @@ final class PushStore {
         if (dir == null || base == null) return null;
         String token = TokenVault.readToken(new File(dir));
         return token == null ? null : new Session(base, token);
+    }
+
+    /**
+     * This install's voice join secret (JoinSecret): made once and kept, so
+     * a Join action posted before a restart still works after it.
+     */
+    static synchronized String joinSecret(Context context) {
+        SharedPreferences prefs = prefs(context);
+        String secret = prefs.getString(KEY_JOIN_SECRET, null);
+        if (secret == null || secret.isEmpty()) {
+            secret = JoinSecret.create();
+            // Written before it goes into a notification.
+            prefs.edit().putString(KEY_JOIN_SECRET, secret).commit();
+        }
+        return secret;
     }
 
     // ---- Names for the fallback -------------------------------------------

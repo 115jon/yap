@@ -47,6 +47,12 @@ public class YapActivity extends QtActivity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        PushShim.onResume(this);
+    }
+
+    @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (!IncomingCalls.offer(this, intent)) {

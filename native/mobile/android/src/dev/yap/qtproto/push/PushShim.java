@@ -95,8 +95,16 @@ public final class PushShim {
         String server = intent.getStringExtra(MessageNotifier.EXTRA_SERVER);
         String user = intent.getStringExtra(MessageNotifier.EXTRA_USER);
         if (channel == null || channel.isEmpty()) return;
-        // The voice join notification's Join action (VoiceJoinNotifier).
-        boolean join = intent.getIntExtra(VoiceJoinNotifier.EXTRA_JOIN, 0) == 1;
+        // The voice join notification's Join action (VoiceJoinNotifier): the
+        // activity is exported, so only an intent that carries this
+        // install's secret may start a call; any other is a plain open.
+        boolean join = intent.getIntExtra(VoiceJoinNotifier.EXTRA_JOIN, 0) == 1
+                && activity != null
+                && JoinSecret.matches(
+                        PushStore.joinSecret(activity.getApplicationContext()),
+                        intent.getStringExtra(VoiceJoinNotifier.EXTRA_JOIN_SECRET));
+        // Joined (or opened): the notification has done its job.
+        if (join) VoiceJoinNotifier.cancel(activity.getApplicationContext(), channel);
         nativeOpen(channel, server == null ? "" : server, user == null ? "" : user, join);
     }
 
@@ -140,6 +148,11 @@ public final class PushShim {
             MessageNotifier.cancel(activity.getApplicationContext(), active);
             VoiceJoinNotifier.cancel(activity.getApplicationContext(), active);
         }
+    }
+
+    /** The app came to the front: the voice join notifications go (the cards show who joined). */
+    public static void onResume(Context context) {
+        VoiceJoinNotifier.forgetAll(context.getApplicationContext());
     }
 
     static String activeConversation() {

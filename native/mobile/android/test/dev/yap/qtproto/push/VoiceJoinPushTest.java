@@ -29,6 +29,8 @@ public final class VoiceJoinPushTest {
         shouldRejectMissingIds();
         shouldRejectABadCount();
         shouldLeaveOtherPushesAlone();
+        shouldMakeAnUnguessableSecret();
+        shouldJoinOnlyWithTheSecret();
         for (String failure : failures) System.err.println("FAIL " + failure);
         System.out.println(passed + " passed, " + failures.size() + " failed");
         if (!failures.isEmpty()) System.exit(1);
@@ -125,5 +127,33 @@ public final class VoiceJoinPushTest {
         check("message still a message", YapPush.message(message) != null, "message lost");
         check("join is not a message", YapPush.message(push()) == null, "join read as message");
         check("join is not a read", YapPush.readChannel(push()) == null, "join read as read");
+    }
+
+    static void shouldMakeAnUnguessableSecret() {
+        String a = JoinSecret.create();
+        String b = JoinSecret.create();
+        check("secret length", a.length() == 64, "length " + a.length());
+        check("secret is hex", a.matches("[0-9a-f]+"), a);
+        check("secrets differ", !a.equals(b), "two equal secrets");
+    }
+
+    static void shouldJoinOnlyWithTheSecret() {
+        String secret = JoinSecret.create();
+        check("the secret matches", JoinSecret.matches(secret, secret), "own secret refused");
+        check("a copy matches", JoinSecret.matches(secret, new String(secret.toCharArray())), "copy refused");
+        check("no secret given", !JoinSecret.matches(secret, null), "forged join accepted");
+        check("empty secret given", !JoinSecret.matches(secret, ""), "empty accepted");
+        check("another secret", !JoinSecret.matches(secret, JoinSecret.create()), "wrong secret accepted");
+        check("a prefix", !JoinSecret.matches(secret, secret.substring(0, 63)), "prefix accepted");
+        check("a longer one", !JoinSecret.matches(secret, secret + "0"), "longer accepted");
+        check("one digit off", !JoinSecret.matches(secret, flip(secret)), "near miss accepted");
+        check("none stored, none given", !JoinSecret.matches(null, null), "null matched null");
+        check("none stored", !JoinSecret.matches(null, secret), "accepted without a stored secret");
+        check("empty stored, empty given", !JoinSecret.matches("", ""), "empty matched empty");
+    }
+
+    private static String flip(String hex) {
+        char last = hex.charAt(hex.length() - 1);
+        return hex.substring(0, hex.length() - 1) + (last == '0' ? '1' : '0');
     }
 }

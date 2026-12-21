@@ -6,6 +6,7 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
+import android.net.Uri;
 import android.os.SystemClock;
 import android.service.notification.StatusBarNotification;
 import android.util.Log;
@@ -21,9 +22,11 @@ import dev.yap.qtproto.voice.VoiceShim;
 /**
  * "Ada joined General" (a `voice_join` push): one quiet notification per
  * voice channel, updated in place while more people join, gone after five
- * minutes, when the channel is opened in the app or when the app is in
- * front. Tapping it opens the channel's server; Join also joins the call
- * (PushShim.handleIntent, then the core). The words come from the API
+ * minutes, when the channel is opened in the app, when Join is tapped and
+ * whenever the app comes to the front (PushShim.onResume); none is drawn
+ * with the app in front. Tapping it opens the channel's server; Join also
+ * joins the call, but only with this install's secret (JoinSecret,
+ * PushShim.handleIntent, then the core). The words come from the API
  * (PushApi.voiceJoinText): the push has ids only, and the server decides
  * whether anything is drawn at all (the setting, mutes, being in the call).
  */
@@ -40,6 +43,8 @@ final class VoiceJoinNotifier {
     private static final long TIMEOUT_MS = 5 * 60 * 1000L;
     /** Set on the Join action's open intent (PushShim.handleIntent reads it). */
     static final String EXTRA_JOIN = "yap.join";
+    /** The Join action's proof it is ours (JoinSecret). */
+    static final String EXTRA_JOIN_SECRET = "yap.join_secret";
 
     static void ensureChannel(Context context) {
         NotificationManagerCompat.from(context).createNotificationChannel(
@@ -125,9 +130,10 @@ final class VoiceJoinNotifier {
 
     /**
      * Opens the app at the channel (PushShim.handleIntent reads it), with
-     * `join` also joining its call. The two differ only in an extra, which
-     * PendingIntent ignores: each has its own request code, apart from the
-     * message notifications' (Conversation.requestCode).
+     * `join` also joining its call. The two differ only in extras, which
+     * PendingIntent ignores, so each has its own data (never a message
+     * notification's, which has none) as well as its own request code: a
+     * request code collision cannot turn one into another.
      */
     private static PendingIntent open(Context context, YapPush.VoiceJoin push, boolean join) {
         Intent intent = new Intent(MessageNotifier.ACTION_OPEN)
@@ -135,7 +141,10 @@ final class VoiceJoinNotifier {
                 .putExtra(MessageNotifier.EXTRA_CHANNEL, push.channelId)
                 .putExtra(MessageNotifier.EXTRA_SERVER, push.serverId)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        if (join) intent.putExtra(EXTRA_JOIN, 1);
+        intent.setData(Uri.fromParts("yap-voice-join", push.channelId + (join ? "/join" : "/open"), null));
+        if (join) {
+            intent.putExtra(EXTRA_JOIN, 1).putExtra(EXTRA_JOIN_SECRET, PushStore.joinSecret(context));
+        }
         int request = (TAG_PREFIX + push.channelId).hashCode() * 2 + (join ? 1 : 0);
         return PendingIntent.getActivity(context, request, intent,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);

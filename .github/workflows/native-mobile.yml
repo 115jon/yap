@@ -224,7 +224,8 @@ jobs:
             test/dev/yap/qtproto/crash/CrashReportTest.java
           java -cp "$out" dev.yap.qtproto.crash.CrashReportTest
 
-      # The voice join push's parser (plain Java, no Android or JUnit).
+      # The voice join push's parser and the Join action's secret check
+      # (plain Java, no Android or JUnit).
       - name: Voice join push tests
         if: ${{ matrix.abi == 'x86_64' }}
         working-directory: native/mobile/android
