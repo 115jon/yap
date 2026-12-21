@@ -7,7 +7,7 @@
 
 use std::ffi::{c_char, CStr};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 use yap_core::auth::TokenStore;
@@ -362,8 +362,8 @@ impl Platform for Mobile {
                 show_voice_join(&event);
                 return true;
             }
-            ViewUpdate::VoiceJoinSynced => {
-                voice_join_synced();
+            ViewUpdate::VoiceJoinSynced { user_id } => {
+                voice_join_synced(&user_id);
                 return true;
             }
             _ => {}
@@ -430,30 +430,26 @@ pub extern "C" fn yap_mobile_voice_join_card(
     });
 }
 
-/// The account signed in now (its gateway's user id), whose voice join
-/// migration a [`ViewUpdate::VoiceJoinSynced`] settles.
-static SIGNED_IN: Mutex<Option<String>> = Mutex::new(None);
-
 /// An account signed in. A local "Voice channel joins" off this phone kept
 /// before the account had the setting is written up once per account, as
 /// on the desktop.
 fn voice_join_signed_in(user_id: &str) {
-    *SIGNED_IN.lock().unwrap_or_else(PoisonError::into_inner) = Some(user_id.to_owned());
     let due = yap_cache::settings::app_dir()
         .is_some_and(|dir| yap_cache::settings::voice_join_migration_due(&dir, user_id));
     if due {
-        yap_ui::client::command(Command::VoiceJoinMigrate);
+        yap_ui::client::command(Command::VoiceJoinMigrate {
+            user_id: user_id.to_owned(),
+        });
     }
 }
 
-/// The core wrote that off to the signed-in account (or it already
-/// agreed): never carried over to that account again.
-fn voice_join_synced() {
-    let user = SIGNED_IN.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    let (Some(user), Some(dir)) = (user, yap_cache::settings::app_dir()) else {
+/// The core wrote that off to `user_id` (or it already agreed): never
+/// carried over to that account again.
+fn voice_join_synced(user_id: &str) {
+    let Some(dir) = yap_cache::settings::app_dir() else {
         return;
     };
-    if let Err(error) = yap_cache::settings::mark_voice_join_notify_synced(&dir, &user) {
+    if let Err(error) = yap_cache::settings::mark_voice_join_notify_synced(&dir, user_id) {
         eprintln!("[settings] voice join migration not saved: {error}");
     }
 }

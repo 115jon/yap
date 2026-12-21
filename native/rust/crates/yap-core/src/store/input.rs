@@ -237,7 +237,11 @@ pub enum Command {
     /// shell keeps track per user). Written to the account once (when the
     /// account says on), then the shell hears
     /// [`ViewUpdate::VoiceJoinSynced`](super::ViewUpdate). Sign-out drops it.
-    VoiceJoinMigrate,
+    VoiceJoinMigrate {
+        /// The account the shell asks for; ignored unless it is the
+        /// signed-in one (a stale ask from the last account).
+        user_id: String,
+    },
     /// A voice join card's click, or the shell saying it closed: the next
     /// join to that channel starts a new card.
     VoiceJoinCard {

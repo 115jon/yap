@@ -90,7 +90,7 @@ impl Platform for Desktop {
             ViewUpdate::StopSound(sound) => crate::sound::stop(sound),
             ViewUpdate::Badge(badge) => crate::desktop::on_badge(badge),
             ViewUpdate::VoiceJoin(event) => crate::desktop::on_voice_join(&event),
-            ViewUpdate::VoiceJoinSynced => crate::desktop::on_voice_join_synced(),
+            ViewUpdate::VoiceJoinSynced { user_id } => crate::desktop::on_voice_join_synced(&user_id),
             ViewUpdate::MediaAuth(token) => yap_ui::media::set_token(token),
             _ => return false,
         }

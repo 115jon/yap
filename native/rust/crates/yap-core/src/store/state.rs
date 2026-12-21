@@ -52,6 +52,9 @@ pub struct Session {
     pub(super) token: Token,
     /// Set once `/api/users/me` answered; until then the session is booting.
     pub me: Option<User>,
+    /// `me` came from `/api/users/me` in this session, not from the cache:
+    /// what must not be written back from a stale copy waits for it.
+    pub(super) fresh_me: bool,
     pub gateway: GatewayStatus,
 }
 
@@ -1365,8 +1368,9 @@ pub struct State {
     /// nobody. Only the newest window's end counts.
     pub(super) voice_join_quiet: bool,
     pub(super) voice_join_generation: u64,
-    /// This device's old local "off" still to be written to the account.
-    pub(super) voice_join_migrate: bool,
+    /// This device's old local "off" still to be written to the account:
+    /// the user the shell asked it for (always the signed-in one).
+    pub(super) voice_join_migrate: Option<String>,
     pub(super) settings: SettingsState,
     pub(super) admin: super::AdminState,
     /// Threads, pins and jumps.
@@ -1521,7 +1525,7 @@ impl State {
             voice_joins: crate::voice_join::VoiceJoins::default(),
             voice_join_quiet: false,
             voice_join_generation: 0,
-            voice_join_migrate: false,
+            voice_join_migrate: None,
             settings: SettingsState::default(),
             admin: super::AdminState::default(),
             panels: Default::default(),

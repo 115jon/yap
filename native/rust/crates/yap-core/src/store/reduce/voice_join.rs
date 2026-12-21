@@ -169,6 +169,7 @@ impl State {
         };
         let on = me.voice_join_notify != Some(false);
         let server_on = me.voice_join_notify.unwrap_or(true);
+        let me_id = me.id.clone();
         if self.voice_joins.enabled != on {
             self.voice_joins.enabled = on;
             if !on {
@@ -178,7 +179,13 @@ impl State {
         }
         // The migration needs the account's answer, not an optimistic edit
         // of ours in flight.
-        if self.voice_join_migrate
+        // Only a fresh account answer counts: the cached copy may be as old
+        // as the last launch, and writing "off" over a newer "on" would
+        // undo a choice made on another device.
+        let fresh = self.session.as_ref().is_some_and(|s| s.fresh_me);
+        let asked = self.voice_join_migrate.as_deref() == Some(me_id.as_str());
+        if fresh
+            && asked
             && self.pending.settings.voice_join_migrate.is_none()
             && self.settings.voice_join_saving.is_none()
         {
@@ -195,17 +202,21 @@ impl State {
 
     /// The shell has an old local "off" for this device that the signed-in
     /// account has not had yet.
-    pub(super) fn voice_join_migrate_asked(&mut self, fx: &mut Effects) {
-        self.voice_join_migrate = true;
+    /// `user_id` is the account the shell kept it for: anything but the
+    /// signed-in one (asked before a sign-out, arriving after) is ignored.
+    pub(super) fn voice_join_migrate_asked(&mut self, fx: &mut Effects, user_id: String) {
+        if self.me().map(|me| me.id.as_str()) != Some(user_id.as_str()) {
+            return;
+        }
+        self.voice_join_migrate = Some(user_id);
         self.follow_voice_join_setting(fx);
     }
 
     /// The migration is over (written, not needed, or overruled by an
     /// explicit choice): the shell may forget the local value.
     fn settle_voice_join_migration(&mut self, fx: &mut Effects) {
-        if self.voice_join_migrate {
-            self.voice_join_migrate = false;
-            fx.view(ViewUpdate::VoiceJoinSynced);
+        if let Some(user_id) = self.voice_join_migrate.take() {
+            fx.view(ViewUpdate::VoiceJoinSynced { user_id });
         }
     }
 
@@ -221,7 +232,7 @@ impl State {
         }
         // An explicit choice made meanwhile stays; else the account now
         // holds the old local value.
-        if self.voice_join_migrate && self.settings.voice_join_saving.is_none() {
+        if self.voice_join_migrate.is_some() && self.settings.voice_join_saving.is_none() {
             self.edit_me(fx, |me| me.voice_join_notify = Some(false));
             self.follow_voice_join_setting(fx);
         }
@@ -231,7 +242,7 @@ impl State {
     /// Signed out: every card goes, and the announcements are forgotten.
     /// The migration was this account's: the next one is asked for again.
     pub(super) fn forget_voice_joins(&mut self, fx: &mut Effects) {
-        self.voice_join_migrate = false;
+        self.voice_join_migrate = None;
         let enabled = self.voice_joins.enabled;
         let events = self.voice_joins.clear();
         emit(fx, events);

@@ -11,11 +11,11 @@ use std::path::PathBuf;
 use serde_json::{json, Value};
 use yap_core::store::view::SettingsView;
 use yap_core::store::{
-    reduce, ApiRequest, Command, Dispatch, Effect, GatewayEvent, Input, RequestId, State,
+    reduce, ApiRequest, Command, Dispatch, Effect, GatewayEvent, Input, RequestId, Snapshot, State,
     ViewUpdate,
 };
 use yap_core::voice_join::JoinEvent;
-use yap_core::ApiError;
+use yap_core::{ApiError, Token};
 
 const BASE: &str = "https://api.fixture.invalid";
 const SERVER: &str = "srv_fixture";
@@ -36,6 +36,8 @@ struct Client {
     settings: SettingsView,
     /// How many times the shell was told to forget its local value.
     synced: usize,
+    /// For which accounts.
+    synced_for: Vec<String>,
 }
 
 impl Client {
@@ -45,7 +47,10 @@ impl Client {
             match effect {
                 Effect::Http { id, request, .. } => self.asked.push((*id, request.clone())),
                 Effect::View(ViewUpdate::Settings(view)) => self.settings = (**view).clone(),
-                Effect::View(ViewUpdate::VoiceJoinSynced) => self.synced += 1,
+                Effect::View(ViewUpdate::VoiceJoinSynced { user_id }) => {
+                    self.synced += 1;
+                    self.synced_for.push(user_id.clone());
+                }
                 _ => {}
             }
         }
@@ -92,23 +97,25 @@ impl Client {
 
     /// Signed in as `me` (extra fields on the account), the gateway ready
     /// and its quiet window over, so rosters announce joins. `migrate`
-    /// is the device's old local "off", told before the account loads.
+    /// is the device's old local "off", told as the gateway starts (after
+    /// the account loaded).
     fn online(me: Value, migrate: bool) -> Self {
         let mut client = Self {
             state: State::new(BASE),
             asked: Vec::new(),
             settings: SettingsView::default(),
             synced: 0,
+            synced_for: Vec::new(),
         };
         let mut account = fixture("user-me.json");
         if let (Some(account), Some(extra)) = (account.as_object_mut(), me.as_object()) {
             account.extend(extra.clone());
         }
         client.command(Command::UseToken("tok_fixture".into()));
-        if migrate {
-            client.command(Command::VoiceJoinMigrate);
-        }
         client.respond(&ApiRequest::Me, account);
+        if migrate {
+            client.command(migrate_for(ME));
+        }
         client.respond(&ApiRequest::Servers, fixture("servers-list.json"));
         let channels = ApiRequest::Channels {
             server_id: SERVER.into(),
@@ -140,6 +147,12 @@ impl Client {
             "VOICE_CHANNEL_STATE_UPDATE",
             json!({ "channel_id": VOICE, "members": members }),
         )
+    }
+}
+
+fn migrate_for(user_id: &str) -> Command {
+    Command::VoiceJoinMigrate {
+        user_id: user_id.into(),
     }
 }
 
@@ -402,4 +415,143 @@ fn a_flip_during_the_migration_write_should_wait_for_it() {
     client.respond(&write(false), json!({ "user": {} }));
     let fx = client.command(Command::SetVoiceJoinNotify(true));
     assert_eq!(patch(&fx), Some(json!({ "voiceJoinNotify": true })));
+}
+
+const OTHER: &str = "user_fixture_other";
+
+/// The last launch's session, shown from the cache with `cached` as the
+/// account's fields: the account's own answer has not come yet.
+fn cached_launch(cached: Value) -> Client {
+    let mut client = Client {
+        state: State::new(BASE),
+        asked: Vec::new(),
+        settings: SettingsView::default(),
+        synced: 0,
+        synced_for: Vec::new(),
+    };
+    let mut account = fixture("user-me.json");
+    if let (Some(account), Some(extra)) = (account.as_object_mut(), cached.as_object()) {
+        account.extend(extra.clone());
+    }
+    let snapshot = Snapshot {
+        me: serde_json::from_value(account).expect("me"),
+        servers: serde_json::from_value(fixture("servers-list.json")).expect("servers"),
+        channels: vec![(
+            SERVER.into(),
+            serde_json::from_value(fixture("channels-response.json")).expect("channels"),
+        )],
+        active_server: Some(SERVER.into()),
+        active_channel: None,
+        messages: Vec::new(),
+        written_at_ms: 0,
+        voice: None,
+        scroll_positions: Vec::new(),
+        last_channels: Vec::new(),
+        collapsed_categories: Vec::new(),
+    };
+    client.command(Command::Start);
+    client.input(Input::TokenLoaded(Some(Token::new("tok_fixture"))));
+    client.input(Input::SnapshotLoaded(Some(Box::new(snapshot))));
+    client
+}
+
+fn writes_asked(client: &Client) -> bool {
+    client
+        .asked
+        .iter()
+        .any(|(_, request)| matches!(request, ApiRequest::UpdateProfile(_)))
+}
+
+#[test]
+fn a_cached_launch_should_follow_the_cached_accounts_off_at_once() {
+    let ready = |json: Value| {
+        let mut client = cached_launch(json);
+        let session = client.state.session().expect("session").id;
+        let fx = client.input(Input::Gateway {
+            session,
+            event: GatewayEvent::Ready,
+        });
+        for effect in fx {
+            if let Effect::Later { input, .. } = effect {
+                if matches!(*input, Input::VoiceJoinQuietEnd { .. }) {
+                    client.input(*input);
+                }
+            }
+        }
+        client
+    };
+    // Before the account answered: the cached off already holds.
+    let mut off = ready(json!({ "voice_join_notify": false }));
+    assert!(!join_shows(&mut off, "user_fixture_alice"));
+    // Control: a cached account without the field announces.
+    let mut on = ready(json!({}));
+    assert!(join_shows(&mut on, "user_fixture_alice"));
+    // The fresh answer says on: it follows.
+    off.respond(&ApiRequest::Me, fixture("user-me.json"));
+    assert!(join_shows(&mut off, "user_fixture_bob"));
+}
+
+#[test]
+fn a_migration_asked_on_a_cached_launch_should_wait_for_the_fresh_account() {
+    let mut client = cached_launch(json!({}));
+    client.command(migrate_for(ME));
+    assert!(
+        !writes_asked(&client),
+        "the cached copy may be old: {:#?}",
+        client.asked
+    );
+    assert_eq!(client.synced, 0);
+
+    client.respond(&ApiRequest::Me, fixture("user-me.json"));
+    assert!(
+        client
+            .asked
+            .iter()
+            .any(|(_, request)| *request == write(false)),
+        "{:#?}",
+        client.asked
+    );
+    client.respond(&write(false), json!({ "user": {} }));
+    assert_eq!(client.synced_for, vec![ME.to_owned()]);
+}
+
+#[test]
+fn a_cached_off_the_fresh_account_does_not_have_should_not_settle_a_migration() {
+    // Cached: off (an old copy). Fresh: on. The migration waits for the
+    // fresh answer, so it writes "off" (the device's word), once.
+    let mut client = cached_launch(json!({ "voice_join_notify": false }));
+    client.command(migrate_for(ME));
+    assert_eq!(client.synced, 0, "the cached off is not the account's word");
+    assert!(!writes_asked(&client));
+    client.respond(&ApiRequest::Me, fixture("user-me.json"));
+    assert!(client
+        .asked
+        .iter()
+        .any(|(_, request)| *request == write(false)));
+}
+
+#[test]
+fn a_stale_migration_for_the_last_account_should_be_ignored() {
+    let mut client = Client::online(json!({}), false);
+    client.command(Command::SignOut);
+
+    // Another account signs in; the first account's ask arrives late.
+    client.asked.clear();
+    client.command(Command::UseToken("tok_fixture_two".into()));
+    let mut other = fixture("user-me.json");
+    other["id"] = json!(OTHER);
+    client.respond(&ApiRequest::Me, other);
+    client.command(migrate_for(ME));
+    assert!(!writes_asked(&client), "{:#?}", client.asked);
+    assert_eq!(client.synced, 0);
+    assert!(client.settings.voice_join_notify);
+
+    // Its own ask still works, and settles for that account only.
+    client.command(migrate_for(OTHER));
+    assert!(client
+        .asked
+        .iter()
+        .any(|(_, request)| *request == write(false)));
+    client.respond(&write(false), json!({ "user": {} }));
+    assert_eq!(client.synced_for, vec![OTHER.to_owned()]);
 }

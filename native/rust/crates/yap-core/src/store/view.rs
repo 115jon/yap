@@ -1347,7 +1347,10 @@ pub enum ViewUpdate {
     /// This device's old local "Voice channel joins" setting reached the
     /// signed-in account (or it already agreed): the shell marks that
     /// account done.
-    VoiceJoinSynced,
+    VoiceJoinSynced {
+        /// The account that was settled, which the shell marks done.
+        user_id: String,
+    },
     /// A UI sound. The shell drops it when sounds are off.
     Sound(Sound),
     /// The tray badge changed.
