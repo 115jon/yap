@@ -1410,6 +1410,34 @@ fn an_unknown_channel_update_should_refetch_the_tree() {
     )));
 }
 
+// The server sends deletes and id-only updates to every member, including
+// ones who could never see the channel.
+#[test]
+fn events_for_a_channel_never_listed_should_change_nothing_shown() {
+    let mut client = Client::owner();
+    let tree = format!("{:?}", client.tree_ids());
+    let deleted = client.dispatch(
+        "CHANNEL_DELETE",
+        json!({ "id": "chan_hidden", "server_id": SERVER }),
+    );
+    assert!(deleted.is_empty(), "{deleted:?}");
+    let updated = client.dispatch(
+        "CHANNEL_UPDATE",
+        json!({ "server_id": SERVER, "id": "chan_hidden" }),
+    );
+    assert!(
+        updated.iter().all(|e| matches!(
+            e,
+            Effect::Http {
+                request: ApiRequest::Channels { .. },
+                ..
+            }
+        )),
+        "{updated:?}"
+    );
+    assert_eq!(format!("{:?}", client.tree_ids()), tree);
+}
+
 #[test]
 fn deleting_the_open_channel_should_move_to_the_next_text_channel() {
     let mut client = Client::owner();

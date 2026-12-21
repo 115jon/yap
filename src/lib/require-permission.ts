@@ -166,7 +166,8 @@ export async function getUserChannelPermissionsForDb(
     finalPermissions |= userOverride.allow as number;
   }
 
-  return finalPermissions;
+  // Only a role makes an administrator, never an override.
+  return finalPermissions & ~PERMISSIONS.ADMINISTRATOR;
 }
 
 /**

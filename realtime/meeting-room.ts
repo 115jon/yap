@@ -5669,9 +5669,15 @@ export class MeetingRoom extends DurableObject<Env> {
   private getDispatchChannelId(msg: ServerMsg): string | null {
     if (!this.isPlainObject(msg.d)) return null;
     const data = msg.d.data;
-    if (!this.isPlainObject(data) || typeof data.channel_id !== "string")
-      return null;
-    return data.channel_id;
+    if (!this.isPlainObject(data)) return null;
+    if (typeof data.channel_id === "string") return data.channel_id;
+    // An event that carries the channel itself is as private as the channel.
+    // A delete and an id-only update carry none and stay server wide, so
+    // someone who just lost the channel still hears them.
+    const channel = data.channel;
+    return this.isPlainObject(channel) && typeof channel.id === "string"
+      ? channel.id
+      : null;
   }
 
   private async canReplayEntry(
