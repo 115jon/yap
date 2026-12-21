@@ -1,5 +1,18 @@
 # Changelog
 
+## [4.12.0](https://github.com/115jon/yap/compare/v4.11.0...v4.12.0) (2026-12-21)
+
+
+### Features
+
+* **server:** ✨ turn on voice join pushes in prod ([#501](https://github.com/115jon/yap/issues/501)) ([90f1fa6](https://github.com/115jon/yap/commit/90f1fa630718e73da3131dbca5d5948ae83b164f))
+
+
+### Bug Fixes
+
+* **native:** let the account row toggle its popout again ([#504](https://github.com/115jon/yap/issues/504)) ([e92c1bd](https://github.com/115jon/yap/commit/e92c1bda21256b8cf54ae485f051342c956b9c56))
+* **server:** 🐛 turn on voice join pushes in the deployed prod config ([#503](https://github.com/115jon/yap/issues/503)) ([367af5c](https://github.com/115jon/yap/commit/367af5cf03bd0cf07a062e6ae3c1300966a954af))
+
 ## [4.11.0](https://github.com/115jon/yap/compare/v4.10.2...v4.11.0) (2026-12-21)
 
 
