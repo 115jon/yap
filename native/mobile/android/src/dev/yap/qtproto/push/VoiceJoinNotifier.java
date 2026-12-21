@@ -29,6 +29,8 @@ import dev.yap.qtproto.voice.VoiceShim;
  * PushShim.handleIntent, then the core). The words come from the API
  * (PushApi.voiceJoinText): the push has ids only, and the server decides
  * whether anything is drawn at all (the setting, mutes, being in the call).
+ * FCM delivers one push at a time on one thread, so a voice join never
+ * holds it for more than WORK_BUDGET_MS, and an old one is dropped unread.
  */
 final class VoiceJoinNotifier {
     private VoiceJoinNotifier() {}
@@ -45,6 +47,10 @@ final class VoiceJoinNotifier {
     static final String EXTRA_JOIN = "yap.join";
     /** The Join action's proof it is ours (JoinSecret). */
     static final String EXTRA_JOIN_SECRET = "yap.join_secret";
+    /** The most a push may take (the text, then the avatar): FCM waits for it. */
+    private static final long WORK_BUDGET_MS = 3_000;
+    /** Without this much of the budget left the avatar is skipped. */
+    private static final long AVATAR_MIN_LEFT_MS = 1_000;
 
     static void ensureChannel(Context context) {
         NotificationManagerCompat.from(context).createNotificationChannel(
@@ -57,21 +63,22 @@ final class VoiceJoinNotifier {
     /** Draws (or updates) the channel's notification, or nothing. */
     @SuppressLint("MissingPermission")
     static void show(Context context, YapPush.VoiceJoin push) {
+        // Late (the phone was off, or FCM held it): not news anymore.
+        if (push.stale(System.currentTimeMillis())) return;
         NotificationManagerCompat manager = NotificationManagerCompat.from(context);
         if (!manager.areNotificationsEnabled()) return;
         // In front, the app shows who joined.
         if (MessageNotifier.inForeground()) return;
         PushStore.Session session = PushStore.session(context);
         if (session == null) return;
-        long deadline = SystemClock.elapsedRealtime() + MessageNotifier.SHOW_BUDGET_MS;
-        long textDeadline = Math.min(deadline, SystemClock.elapsedRealtime() + MessageNotifier.TEXT_TIMEOUT_MS);
+        long deadline = SystemClock.elapsedRealtime() + WORK_BUDGET_MS;
         PushApi.VoiceJoinText words = MessageNotifier.bounded(
-                () -> PushApi.voiceJoinText(session, push, textDeadline), textDeadline);
+                () -> PushApi.voiceJoinText(session, push, deadline), deadline);
         // 204 or a failure: the server said nothing is drawn, or we cannot tell.
         if (words == null) return;
 
         Bitmap avatar = null;
-        if (words.avatarUrl != null) {
+        if (words.avatarUrl != null && deadline - SystemClock.elapsedRealtime() >= AVATAR_MIN_LEFT_MS) {
             final String url = words.avatarUrl;
             Bitmap bitmap = MessageNotifier.bounded(() -> PushApi.avatar(session, url), deadline);
             if (bitmap != null) avatar = MessageNotifier.circle(bitmap);

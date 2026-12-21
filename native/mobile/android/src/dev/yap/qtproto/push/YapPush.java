@@ -61,6 +61,14 @@ final class YapPush {
         /** Everyone in the channel now: at least userIds.size(). */
         int count;
         long at;
+
+        /** Older than this is not news (the notification itself goes after as long). */
+        static final long MAX_AGE_MS = 5 * 60 * 1000L;
+
+        /** Whether it happened more than MAX_AGE_MS before `now` (epoch ms). */
+        boolean stale(long now) {
+            return now - at > MAX_AGE_MS;
+        }
     }
 
     static boolean isOurs(Map<String, String> data) {

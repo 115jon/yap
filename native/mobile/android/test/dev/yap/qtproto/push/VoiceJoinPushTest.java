@@ -29,6 +29,7 @@ public final class VoiceJoinPushTest {
         shouldRejectMissingIds();
         shouldRejectABadCount();
         shouldLeaveOtherPushesAlone();
+        shouldDropAnOldJoin();
         shouldMakeAnUnguessableSecret();
         shouldJoinOnlyWithTheSecret();
         for (String failure : failures) System.err.println("FAIL " + failure);
@@ -127,6 +128,20 @@ public final class VoiceJoinPushTest {
         check("message still a message", YapPush.message(message) != null, "message lost");
         check("join is not a message", YapPush.message(push()) == null, "join read as message");
         check("join is not a read", YapPush.readChannel(push()) == null, "join read as read");
+    }
+
+    static void shouldDropAnOldJoin() {
+        YapPush.VoiceJoin v = YapPush.voiceJoin(push());
+        if (v == null) {
+            check("old join read", false, "null");
+            return;
+        }
+        long at = v.at;
+        check("fresh", !v.stale(at), "stale at once");
+        check("a minute old", !v.stale(at + 60_000), "stale after a minute");
+        check("exactly five minutes", !v.stale(at + YapPush.VoiceJoin.MAX_AGE_MS), "stale at the limit");
+        check("six minutes old", v.stale(at + 6 * 60_000), "fresh after six minutes");
+        check("from the future", !v.stale(at - 60_000), "stale before it happened");
     }
 
     static void shouldMakeAnUnguessableSecret() {
