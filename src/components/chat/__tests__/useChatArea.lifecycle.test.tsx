@@ -63,6 +63,7 @@ vi.mock("@/stores/chat-store", () => ({
 }));
 
 vi.mock("@/lib/api-client", () => ({ apiPost: vi.fn() }));
+vi.mock("../removable-member", () => ({ canRemoveMember: vi.fn(() => false) }));
 vi.mock("@/lib/chat-scroll-debug", () => ({ debugChatScroll: vi.fn() }));
 vi.mock("@/lib/display-name", () => ({ getDisplayName: vi.fn() }));
 vi.mock("@/lib/gif-picker", () => ({ getGifAttachmentProvider: vi.fn() }));
