@@ -95,6 +95,7 @@ describe("deleteCategory", () => {
 
     db.assertCalledWith(/UPDATE channels SET category_id = NULL/, [
       CATEGORY_ID,
+      SERVER_ID,
     ]);
     db.assertCalledWith(/DELETE FROM categories/, [CATEGORY_ID, SERVER_ID]);
     expect(result.broadcast).toEqual({
@@ -110,6 +111,7 @@ describe("deleteCategory", () => {
 
     db.assertCalledWith(/UPDATE channels SET category_id = NULL/, [
       CATEGORY_ID,
+      SERVER_ID,
     ]);
   });
 
