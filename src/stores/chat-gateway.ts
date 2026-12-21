@@ -50,6 +50,7 @@ import {
 } from "@/lib/realtime-socket";
 import { fetchSocketProtocols } from "@/lib/voice/socket-ticket-client";
 import { voiceMoveGrantFor } from "@/lib/voice/voice-move-grants";
+import { hasVoiceSessionOn } from "@/lib/voice/voice-server";
 import {
   areReconnectSoundsSuppressed,
   beginReconnectSoundSuppression,
@@ -572,12 +573,16 @@ export function createChatGateway(
         const state = get();
 
         if (removedUserId === state.user?.id) {
+          // Only what is in that server ends: a DM call or a call elsewhere
+          // carries on.
           const activeChannel = state.activeChannelId;
-          if (activeChannel) {
+          if (activeChannel && state.activeServerId === removedServerId) {
             unsubscribeChannel(activeChannel);
           }
-          sendGateway({ op: GatewayOp.VoiceChannelLeave, d: {} });
-          window.dispatchEvent(new CustomEvent("force-voice-disconnect"));
+          if (hasVoiceSessionOn(removedServerId)) {
+            sendGateway({ op: GatewayOp.VoiceChannelLeave, d: {} });
+            window.dispatchEvent(new CustomEvent("force-voice-disconnect"));
+          }
           dispatch({ type: "REMOVE_SERVER", serverId: removedServerId });
         } else {
           dispatch({
