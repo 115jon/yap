@@ -13,6 +13,7 @@ import {
   issueSocketTicket,
   verifySocketTicket,
 } from "../../src/lib/voice/socket-ticket";
+import { VOICE_JOIN_COOLDOWN_MS } from "../../src/lib/voice-join-push";
 import type { FcmMessage, FcmSender } from "../../src/server/fcm";
 import { voiceJoinPushRoutes } from "../../src/server/routes/voice-join-push";
 import { memoryAuth, testServices } from "../../src/server/testing";
@@ -69,6 +70,54 @@ async function fakePush(flag: string | null = "1"): Promise<Sent[]> {
 }
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** The gateway's join window, as the tests below drive it. */
+interface JoinWindow {
+  voiceJoinWindowMs: number;
+  voiceJoinTracker: {
+    joins: ReadonlyMap<string, { channelId: string; userId: string }>;
+  };
+  flushVoiceJoins: (channelId: string) => Promise<void>;
+}
+
+/**
+ * Holds the window open until `endWindow`, for tests where something has to
+ * happen inside it: a loaded machine can be slower than any short window.
+ * The timer it leaves behind fires after its joins have expired, so sends
+ * nothing into a later test.
+ */
+async function holdWindow() {
+  await runInDurableObject(gateway(), (instance) => {
+    (instance as unknown as JoinWindow).voiceJoinWindowMs =
+      2 * VOICE_JOIN_COOLDOWN_MS;
+  });
+}
+
+/** Resolves once the gateway has counted this person's join. */
+async function counted(channelId: string, user: TestUser) {
+  await vi.waitFor(
+    async () => {
+      const found = await runInDurableObject(gateway(), (instance) =>
+        [
+          ...(
+            instance as unknown as JoinWindow
+          ).voiceJoinTracker.joins.values(),
+        ].some(
+          (join) => join.channelId === channelId && join.userId === user.id,
+        ),
+      );
+      expect(found).toBe(true);
+    },
+    { timeout: 5_000 },
+  );
+}
+
+/** Ends the channel's window; resolves once its pushes have gone out. */
+async function endWindow(channelId: string) {
+  await runInDurableObject(gateway(), (instance) =>
+    (instance as unknown as JoinWindow).flushVoiceJoins(channelId),
+  );
+}
 
 beforeAll(async () => {
   const statements = schema
@@ -282,16 +331,16 @@ describe("voice-join pushes from the global gateway", () => {
       new Date().toISOString(),
     );
 
+    await holdWindow();
     await roster(channelId, [zed]);
+    await counted(channelId, zed);
     await roster(channelId, [zed, ana]);
-    await pause(WINDOW_MS / 4);
+    await counted(channelId, ana);
     await roster(channelId, [zed, ana, ben]);
+    await counted(channelId, ben);
     // Nothing goes out while the window is open.
     expect(sent).toEqual([]);
-    await vi.waitFor(() => expect(sent.length).toBeGreaterThan(0), {
-      timeout: 5_000,
-    });
-    await pause(WINDOW_MS);
+    await endWindow(channelId);
 
     const pushes = byUser(sent);
     expect([...pushes.keys()].sort()).toEqual([rae.id, tia.id].sort());
@@ -363,9 +412,11 @@ describe("voice-join pushes from the global gateway", () => {
     const rae = await newUser("rae");
     const { channelId } = await voiceServer([ana, rae]);
 
+    await holdWindow();
     await roster(channelId, [ana]);
+    await counted(channelId, ana);
     await roster(channelId, []);
-    await pause(WINDOW_MS * 3);
+    await endWindow(channelId);
     expect(sent).toEqual([]);
   });
 
