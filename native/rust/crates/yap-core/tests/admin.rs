@@ -1311,6 +1311,32 @@ fn a_newer_save_should_replace_a_held_everyone_override() {
 }
 
 #[test]
+fn a_newer_save_without_everyone_should_take_over_a_held_one() {
+    let mut client = Client::owner();
+    with_overrides(&mut client);
+    client.command(AdminCommand::SaveOverrides(vec![
+        deny_send(EVERYONE),
+        deny_send(MOD),
+    ]));
+    let first = puts(&client)[0].0;
+    client.command(AdminCommand::CloseChannel);
+    client.command(AdminCommand::OpenChannel(TEXT.into()));
+    client.command(AdminCommand::SaveOverrides(vec![deny_send("role_other")]));
+    client.input(Input::Http {
+        id: first,
+        result: Ok(ApiResponse::Admin(yap_core::store::AdminResponse::Done)),
+    });
+    assert_eq!(put_targets(&client), [MOD, "role_other"]);
+    answer_put(&mut client, true);
+    assert_eq!(put_targets(&client), [MOD, "role_other", EVERYONE]);
+    assert!(client.act("overrides").busy);
+    answer_put(&mut client, true);
+    assert_eq!(put_targets(&client), [MOD, "role_other", EVERYONE]);
+    let act = client.act("overrides");
+    assert_eq!((act.busy, act.done, act.error.as_str()), (false, 1, ""));
+}
+
+#[test]
 fn a_channel_save_should_send_only_what_changed() {
     let mut client = Client::owner();
     client.command(AdminCommand::OpenChannel(TEXT.into()));

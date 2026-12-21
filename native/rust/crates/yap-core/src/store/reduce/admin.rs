@@ -1087,14 +1087,9 @@ impl State {
         let (mut held, mut now): (Vec<_>, Vec<_>) = drafts
             .into_iter()
             .partition(|d| Some(d.target_id.as_str()) == everyone_id);
+        let says_everyone = !held.is_empty();
         if now.is_empty() {
             now.append(&mut held);
-        }
-        // A newer save replaces what an older one of this channel still holds.
-        for older in self.admin.override_batches.values_mut() {
-            if older.channel_id == channel_id {
-                older.everyone = None;
-            }
         }
         self.admin.override_saves += 1;
         let batch = self.admin.override_saves;
@@ -1107,11 +1102,19 @@ impl State {
         if sent == 0 {
             self.act_fail("overrides", "Sign in again to do that.".into());
         } else {
+            // What an older save of this channel still holds is replaced by an
+            // @everyone change here, and otherwise taken over to go last.
+            let mut inherited = None;
+            for older in self.admin.override_batches.values_mut() {
+                if older.channel_id == channel_id {
+                    inherited = older.everyone.take().or(inherited);
+                }
+            }
             let pending = OverrideBatch {
                 channel_id,
                 left: sent,
                 error: None,
-                everyone: held.pop(),
+                everyone: if says_everyone { held.pop() } else { inherited },
             };
             self.admin.override_batches.insert(batch, pending);
         }
