@@ -746,6 +746,14 @@ describe("the shop catalog card", () => {
     expect(String(upstream.mock.calls[0]![0])).toBe(
       "https://api.yapper.dev/v4/categories/catalog",
     );
+    // Identifies itself; nothing borrowed from a browser or the shop's site.
+    const sent = new Headers(upstream.mock.calls[0]![1]?.headers);
+    expect(sent.get("user-agent")).toBe(
+      "YapCatalogSync/1 (+https://yap.115jon.com)",
+    );
+    expect(sent.get("accept")).toBe("application/json");
+    expect(sent.get("origin")).toBeNull();
+    expect(sent.get("referer")).toBeNull();
     expect(body.catalog).toMatchObject({
       stale: false,
       last_outcome: "not_modified",
@@ -780,6 +788,52 @@ describe("the shop catalog card", () => {
     });
     expect(upstream).toHaveBeenCalledTimes(1);
     expect(await auditRows("catalog.refresh")).toHaveLength(1);
+  });
+
+  it("hides the retired catalog job's last run from the cron sweeps", async () => {
+    await run(`DELETE FROM scheduled_job_runs`);
+    const ranAt = new Date().toISOString();
+    for (const name of ["Collectibles catalog sync", "Badge sweep"]) {
+      await run(
+        `INSERT INTO scheduled_job_runs (name, cron, ok, duration_ms, error, ran_at)
+         VALUES (?, '17 * * * *', 0, 100, 'upstream 403', ?)`,
+        name,
+        ranAt,
+      );
+    }
+    const live = (await (await as("GET", "/api/live")).json()) as {
+      cron: { name: string }[];
+    };
+    expect(live.cron.map((job) => job.name)).toEqual(["Badge sweep"]);
+  });
+
+  it("reads as never updated when nothing is stored", async () => {
+    await run(`DELETE FROM collectible_catalog_cache`);
+    const live = (await (await as("GET", "/api/live")).json()) as {
+      catalog: Record<string, unknown>;
+    };
+    expect(live.catalog).toMatchObject({
+      synced_at: null,
+      items: 0,
+      categories: 0,
+      stale: true,
+    });
+  });
+
+  it("is stale only once the catalog is more than 24 hours old", async () => {
+    const syncedAgo = async (hours: number) => {
+      await run(
+        `UPDATE collectible_catalog_cache SET synced_at = ? WHERE source = 'discord-collectibles'`,
+        new Date(Date.now() - hours * 3_600_000).toISOString(),
+      );
+      const live = (await (await as("GET", "/api/live")).json()) as {
+        catalog: { stale: boolean };
+      };
+      return live.catalog.stale;
+    };
+    expect(await syncedAgo(5)).toBe(false);
+    expect(await syncedAgo(23)).toBe(false);
+    expect(await syncedAgo(25)).toBe(true);
   });
 
   it("a fetcher push does not start the cooldown", async () => {

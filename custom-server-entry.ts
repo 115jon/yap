@@ -57,10 +57,7 @@ import { retryR2Cleanup } from "./src/services/r2-cleanup.service";
 import { sweepAutoBadges } from "./src/services/badge.service";
 import { pruneProfileActivity } from "./src/services/profile-activity.service";
 import { cleanupStalePendingUploads } from "./src/services/multipart-upload.service";
-import {
-  COLLECTIBLES_SYNC_CRON,
-  runCollectiblesCatalogCron,
-} from "./src/lib/collectibles-catalog";
+import { COLLECTIBLES_SYNC_CRON } from "./src/lib/collectibles-catalog";
 import {
   isDailySlot,
   recordScheduledJobRuns,
@@ -544,28 +541,6 @@ const worker = {
                   `${result.failed} account purge(s) failed; they retry next hour`,
                 );
               }
-            },
-          },
-        ],
-      },
-      collectibles: {
-        crons: [COLLECTIBLES_SYNC_CRON],
-        jobs: [
-          {
-            name: "Collectibles catalog sync",
-            run: async () => {
-              // Upstream blocks Workers egress; an off-Cloudflare fetcher
-              // pushes to /api/collectibles/ingest. While it keeps up, a
-              // failed fetch here is only a warning (null); otherwise the
-              // job fails with the reason and the fetcher's last push.
-              const catalog = await runCollectiblesCatalogCron(env.DB);
-              if (!catalog) return;
-              console.info("Collectibles catalog sync completed", {
-                categories: catalog.categories.length,
-                items: catalog.items.length,
-                outcome: catalog.sync?.lastOutcome,
-                syncedAt: catalog.syncedAt,
-              });
             },
           },
         ],

@@ -31,7 +31,8 @@ export const COMPATIBILITY = {
 
 /**
  * "0 *\/6 * * *": yt-dlp sync, R2 cleanup, message postprocessing retries.
- * "17 * * * *": collectibles catalog and the Deadlock art mirror.
+ * "17 * * * *": hourly sweeps and the Deadlock art mirror. The collectibles
+ * catalog has no job here: the off-Cloudflare fetcher pushes it.
  * "*\/10 * * * *": Deadlock widget stats for accounts that are due.
  */
 export const CRONS = ["0 */6 * * *", "17 * * * *", "*/10 * * * *"];

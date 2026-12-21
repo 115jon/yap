@@ -46,8 +46,8 @@ export function subscribeCollectiblesCatalog(listener: CatalogListener) {
 }
 
 /**
- * The server's cached catalog. Refreshing it upstream is the cron's and the
- * admin console's job; the app only reads.
+ * The server's cached catalog. The fetcher's ingest and the admin console
+ * refresh it; the app only reads.
  */
 export async function loadCollectiblesCatalog() {
   if (cachedCatalog && shouldReuse(cachedCatalog)) {

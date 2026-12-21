@@ -217,18 +217,21 @@ export interface AdminJobBacklog {
 }
 
 /**
- * The collectibles shop catalog. The main Worker's hourly cron tries the
- * upstream itself; an off-Cloudflare fetcher pushes it in (ingest) because
- * upstream blocks Cloudflare.
+ * The collectibles shop catalog. Upstream refuses Worker egress, so an
+ * off-Cloudflare fetcher pushes it in (ingest); "Refresh now" is the only
+ * thing that asks upstream from here.
  */
 export interface AdminCatalogStatus {
-  /** When the stored catalog was last refreshed; null if nothing is stored. */
+  /**
+   * When the stored catalog was last updated, by a fetcher push or a manual
+   * refresh; null if nothing is stored.
+   */
   synced_at: string | null;
   items: number;
   categories: number;
-  /** Older than four hours, so several refreshes in a row were missed. */
+  /** Updated more than 24 hours ago, or never: the fetcher has stopped. */
   stale: boolean;
-  /** The last refresh of any kind: cron, manual, request or ingest. */
+  /** The last refresh of any kind: manual, request or ingest. */
   last_attempt_at: string | null;
   last_success_at: string | null;
   last_failure_at: string | null;
