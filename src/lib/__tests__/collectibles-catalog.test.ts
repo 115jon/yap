@@ -23,7 +23,6 @@ import {
   normalizeYapperCatalog,
   parseCollectiblesAdminIds,
   resetCollectiblesCatalogMemory,
-  runCollectiblesCatalogCron,
   syncCollectiblesCatalog,
   validateNormalizedCatalog,
   type CollectiblesCatalog,
@@ -527,24 +526,21 @@ describe("syncCollectiblesCatalog", () => {
 });
 
 describe("getCollectiblesCatalog", () => {
-  it("serves a stale cache immediately and refreshes in the background", async () => {
+  it("serves a stale cache as-is and never goes to upstream for it", async () => {
     const cached = normalizeYapperCatalog(fixture);
     const { db } = createDatabase({ row: legacyRow(cached, hoursAgo(10)) });
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockReturnValue(new Promise<Response>(() => {}));
+    const fetchMock = vi.fn<typeof fetch>();
     vi.stubGlobal("fetch", fetchMock);
-    const waitUntil = vi.fn();
 
-    const served = await getCollectiblesCatalog(db, { waitUntil });
+    const served = await getCollectiblesCatalog(db);
 
     expect(served.stale).toBe(true);
     expect(served.items.length).toBe(cached.items.length);
     expect(served.sync).toEqual({ consecutiveFailures: 0 });
-    expect(waitUntil).toHaveBeenCalledTimes(1);
 
-    await getCollectiblesCatalog(db, { waitUntil });
-    expect(waitUntil).toHaveBeenCalledTimes(1);
+    // The in-memory copy is just as quiet.
+    expect((await getCollectiblesCatalog(db)).stale).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("serves a fresh cache without touching upstream", async () => {
@@ -552,13 +548,11 @@ describe("getCollectiblesCatalog", () => {
     const { db } = createDatabase({ row: legacyRow(cached, hoursAgo(1)) });
     const fetchMock = vi.fn<typeof fetch>();
     vi.stubGlobal("fetch", fetchMock);
-    const waitUntil = vi.fn();
 
-    const served = await getCollectiblesCatalog(db, { waitUntil });
+    const served = await getCollectiblesCatalog(db);
 
     expect(served.stale).toBe(false);
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(waitUntil).not.toHaveBeenCalled();
   });
 
   it("flags a cache from an older normaliser as stale", async () => {
@@ -573,16 +567,19 @@ describe("getCollectiblesCatalog", () => {
     expect(served.stale).toBe(true);
   });
 
-  it("blocks on upstream only when nothing is cached", async () => {
-    const { db } = createDatabase();
-    vi.stubGlobal(
-      "fetch",
-      vi.fn<typeof fetch>().mockRejectedValue(new Error("down")),
-    );
+  it("is unavailable, without asking upstream, when nothing is cached", async () => {
+    const { db, getStatus } = createDatabase();
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", fetchMock);
 
     await expect(getCollectiblesCatalog(db)).rejects.toThrow(
       "Unable to load collectibles catalog",
     );
+    await expect(getCollectiblesCatalog(db)).rejects.toThrow(
+      "Unable to load collectibles catalog",
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(getStatus()).toBeNull();
   });
 });
 
@@ -803,13 +800,15 @@ describe("cron fallback while ingest keeps up", () => {
   });
 });
 
-describe("the hourly cron job", () => {
-  // What Cloudflare answers a Worker today: an HTML block page, 403.
+describe("a manual refresh against a blocked upstream", () => {
+  // What the upstream answers a Worker: an HTML block page, 403.
   const blockPage = () =>
     new Response(
-      `<!DOCTYPE html>\n<html><head><title>Attention Required! | Cloudflare</title></head><body>${"x".repeat(400)}</body></html>`,
+      `<!DOCTYPE html>
+<html><head><title>Attention Required! | Cloudflare</title></head><body>${"x".repeat(400)}</body></html>`,
       { status: 403, statusText: "Forbidden" },
     );
+  const MANUAL = { ...SMALL, trigger: "manual" } as const;
 
   it("records a success with its trigger", async () => {
     const { db, getStatus } = createDatabase();
@@ -818,12 +817,12 @@ describe("the hourly cron job", () => {
       vi.fn<typeof fetch>().mockResolvedValue(okResponse(fixture)),
     );
 
-    const catalog = await runCollectiblesCatalogCron(db, SMALL);
+    const catalog = await syncCollectiblesCatalog(db, MANUAL);
 
-    expect(catalog?.items.length).toBeGreaterThan(0);
+    expect(catalog.items.length).toBeGreaterThan(0);
     expect(getStatus()).toMatchObject({
       last_outcome: "updated",
-      last_trigger: "cron",
+      last_trigger: "manual",
       last_error: null,
       consecutive_failures: 0,
       last_success_at: expect.any(String),
@@ -839,66 +838,46 @@ describe("the hourly cron job", () => {
         .mockResolvedValueOnce(okResponse(fixture))
         .mockImplementation(async () => blockPage()),
     );
-    await runCollectiblesCatalogCron(db, SMALL);
+    await syncCollectiblesCatalog(db, MANUAL);
     const lastSuccess = getStatus()?.last_success_at;
     const payload = getRow()?.payload;
 
-    // No fetcher has ever pushed, and the job's own error says so.
-    await expect(runCollectiblesCatalogCron(db, SMALL)).rejects.toThrow(
-      'Yapper catalog fetch failed with 403 Forbidden: an HTML page titled "Attention Required! | Cloudflare"; the fetcher last pushed never',
-    );
-    await expect(runCollectiblesCatalogCron(db, SMALL)).rejects.toThrow();
+    const reason =
+      'Yapper catalog fetch failed with 403 Forbidden: an HTML page titled "Attention Required! | Cloudflare"';
+    await expect(syncCollectiblesCatalog(db, MANUAL)).rejects.toThrow(reason);
+    await expect(syncCollectiblesCatalog(db, MANUAL)).rejects.toThrow();
 
     expect(getRow()?.payload).toBe(payload);
     expect(getStatus()).toMatchObject({
       last_outcome: "failed",
-      last_trigger: "cron",
+      last_trigger: "manual",
       consecutive_failures: 2,
       last_success_at: lastSuccess,
       last_failure_at: expect.any(String),
-      last_error:
-        'Yapper catalog fetch failed with 403 Forbidden: an HTML page titled "Attention Required! | Cloudflare"',
+      last_error: reason,
     });
   });
 
-  it("names the fetcher's last push once ingest has fallen behind", async () => {
-    const { db, getIngestStatus } = createDatabase();
-    vi.stubGlobal(
-      "fetch",
-      vi.fn<typeof fetch>().mockImplementation(async () => blockPage()),
-    );
-    vi.useFakeTimers({ toFake: ["Date"] });
-    try {
-      await ingestCollectiblesCatalog(
-        db,
-        { body: JSON.stringify(fixture), etag: "e1" },
-        SMALL,
-      );
-      const pushedAt = getIngestStatus()?.last_success_at as string;
-      vi.setSystemTime(Date.now() + INGEST_FALLBACK_WINDOW_MS + 60_000);
-
-      await expect(runCollectiblesCatalogCron(db, SMALL)).rejects.toThrow(
-        `; the fetcher last pushed ${pushedAt}`,
-      );
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("is quiet while a recent ingest keeps the catalog current", async () => {
+  it("sends an honest identity and nothing borrowed from the shop", async () => {
     const { db } = createDatabase();
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    vi.stubGlobal(
-      "fetch",
-      vi.fn<typeof fetch>().mockImplementation(async () => blockPage()),
-    );
-    await ingestCollectiblesCatalog(
-      db,
-      { body: JSON.stringify(fixture), etag: "e1" },
-      SMALL,
-    );
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async () => okResponse(fixture, "etag-1"));
+    vi.stubGlobal("fetch", fetchMock);
+    await syncCollectiblesCatalog(db, MANUAL);
+    await syncCollectiblesCatalog(db, MANUAL);
 
-    await expect(runCollectiblesCatalogCron(db, SMALL)).resolves.toBeNull();
+    const headers = requestHeaders(fetchMock, 1);
+    expect(headers["User-Agent"]).toBe(
+      "YapCatalogSync/1 (+https://yap.115jon.com)",
+    );
+    expect(headers.Accept).toBe("application/json");
+    expect(headers["If-None-Match"]).toBe("etag-1");
+    const names = Object.keys(headers).map((name) => name.toLowerCase());
+    expect(names).not.toContain("origin");
+    expect(names).not.toContain("referer");
+    expect(names).not.toContain("app-properties");
+    expect(headers["User-Agent"]).not.toMatch(/mozilla|chrome/i);
   });
 });
 
@@ -943,8 +922,10 @@ describe("getCollectiblesCatalogHealth", () => {
           new Response("{}", { status: 503, statusText: "Unavailable" }),
         ),
     );
-    await runCollectiblesCatalogCron(db, SMALL);
-    await runCollectiblesCatalogCron(db, SMALL).catch(() => undefined);
+    await syncCollectiblesCatalog(db, { ...SMALL, trigger: "manual" });
+    await syncCollectiblesCatalog(db, { ...SMALL, trigger: "manual" }).catch(
+      () => undefined,
+    );
 
     const health = await getCollectiblesCatalogHealth(db);
     expect(health.catalog).toEqual({
@@ -955,17 +936,20 @@ describe("getCollectiblesCatalogHealth", () => {
     });
     expect(health.sync).toMatchObject({
       lastOutcome: "failed",
-      lastTrigger: "cron",
+      lastTrigger: "manual",
       consecutiveFailures: 1,
       lastError: "Yapper catalog fetch failed with 503 Unavailable: {}",
       lastSuccessAt: expect.any(String),
     });
     expect(health.ingest).toEqual({ consecutiveFailures: 0 });
 
-    const later = Date.parse(getRow()!.synced_at) + 5 * 60 * 60 * 1000;
-    expect((await getCollectiblesCatalogHealth(db, later)).catalog?.stale).toBe(
-      true,
-    );
+    // Stale means a day without an update, not a few missed hourly runs.
+    const syncedAtMs = Date.parse(getRow()!.synced_at);
+    const staleAt = (hours: number) =>
+      getCollectiblesCatalogHealth(db, syncedAtMs + hours * 60 * 60 * 1000);
+    expect((await staleAt(5)).catalog?.stale).toBe(false);
+    expect((await staleAt(23)).catalog?.stale).toBe(false);
+    expect((await staleAt(25)).catalog?.stale).toBe(true);
   });
 });
 

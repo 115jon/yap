@@ -120,6 +120,11 @@ export interface AdminDeps {
 
 const PEOPLE_LIMIT = 2000;
 const DAY_MS = 86_400_000;
+/**
+ * Scheduled jobs that no longer exist. Their last run stays in
+ * scheduled_job_runs, so the console would show it for good; it hides them.
+ */
+const RETIRED_SCHEDULED_JOBS = ["Collectibles catalog sync"];
 
 function json(data: unknown, status = 200): Response {
   return Response.json(data, {
@@ -928,8 +933,9 @@ interface CatalogRefreshAudit {
 }
 
 /**
- * "Refresh now": the same fetch, validate and store path as the cron, run
- * here with trigger "manual" (the main Worker has no refresh of its own).
+ * "Refresh now": one upstream fetch, then the same validate and store path as
+ * an ingest, run here with trigger "manual" (nothing else asks upstream). The
+ * cooldown spares it.
  * Like a disconnect, the audit row is written first ("requested") and then
  * holds the outcome. A failed fetch keeps the last good catalog and answers
  * 502 with the reason, which the status row also records.
@@ -1525,9 +1531,13 @@ async function liveSnapshot(
       d1Overview(db).catch(() => ({ tables: [], size_bytes: null })),
       storageByKind(db),
       safeAll<AdminCronRun>(
-        db.prepare(
-          `SELECT name, cron, ok, duration_ms, error, ran_at FROM scheduled_job_runs ORDER BY name`,
-        ),
+        db
+          .prepare(
+            `SELECT name, cron, ok, duration_ms, error, ran_at FROM scheduled_job_runs
+             WHERE name NOT IN (${RETIRED_SCHEDULED_JOBS.map(() => "?").join(", ")})
+             ORDER BY name`,
+          )
+          .bind(...RETIRED_SCHEDULED_JOBS),
       ),
       jobBacklog(db),
       deps.deploy?.().catch(() => null) ?? Promise.resolve(null),
