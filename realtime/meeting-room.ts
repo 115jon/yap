@@ -306,6 +306,7 @@ interface WsAttachment {
     accessMode: "authenticated" | "public-demo";
     participantId: string;
     subject: string;
+    serverId?: string;
     /**
      * Where this socket's participant gets voice credentials: set by
      * /api/voice/admission tickets (SocketTicketMedia).
@@ -1107,6 +1108,8 @@ export class MeetingRoom extends DurableObject<Env> {
             accessMode: admission.accessMode,
             participantId: admission.participantId,
             subject: admission.subject,
+            // A server voice room's: checked when a standby is promoted.
+            ...(admission.serverId ? { serverId: admission.serverId } : {}),
             ...(admission.media ? { media: admission.media } : {}),
             ...(timeZone ? { timeZone } : {}),
             ...(admission.authSession
@@ -4890,6 +4893,58 @@ export class MeetingRoom extends DurableObject<Env> {
     });
   }
 
+  /**
+   * A standby was admitted when it was warmed, maybe long ago, and the
+   * disconnect that follows losing a server can fail or race. So a promotion
+   * in a server's voice room is checked behind the join: a session whose user
+   * is no longer a member ends. A normal join needs no check (its ticket is
+   * fresh), and a D1 error changes nothing.
+   */
+  private checkPromotedMembership(session: WsAttachment): void {
+    const serverId = session.admission?.serverId;
+    const userId = session.user_id;
+    const sessionId = session.id;
+    if (!serverId || !userId || !this.roomSlug.startsWith("voice-")) return;
+    const check = async () => {
+      const member = await this.env.DB.prepare(
+        "SELECT 1 FROM server_members WHERE server_id = ? AND user_id = ? LIMIT 1",
+      )
+        .bind(serverId, userId)
+        .first();
+      if (member) return;
+      // Whichever socket holds the session now (it may have resumed, or be
+      // held for a resume); no other session of the user is touched.
+      try {
+        this.getSessionSocket(sessionId)?.close(
+          CloseCode.AdmissionRejected,
+          "You are no longer a member of this server",
+        );
+      } catch {
+        /* already closed */
+      }
+      if (!(await this.disconnectSessionImmediately(userId, sessionId))) return;
+      this.flushDirtyStorage();
+      const voiceRoom = this.env.VOICE_ROOM;
+      if (!voiceRoom) return;
+      const response = await voiceRoom
+        .get(voiceRoom.idFromName(this.roomSlug))
+        .fetch("https://internal/disconnect-participant", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            participant_id: sessionId,
+            user_id: userId,
+          }),
+        });
+      await response.body?.cancel();
+    };
+    this.ctx.waitUntil(
+      check().catch((error: unknown) => {
+        meetingLog.warn("Promoted standby's membership check failed", error);
+      }),
+    );
+  }
+
   // ── Op 15: VoiceStateUpdate (C→S) — mute/camera state changes ──────
 
   private handleVoiceStateUpdate(
@@ -4932,6 +4987,7 @@ export class MeetingRoom extends DurableObject<Env> {
             ws,
           );
         }
+        this.checkPromotedMembership(session);
       }
       return;
     }
