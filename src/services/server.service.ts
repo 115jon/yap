@@ -316,6 +316,8 @@ export async function deleteServer(
   soundboardFileKeys: string[];
   /** The channels the delete cascades away, for the search index purge. */
   channelIds: string[];
+  /** Those with a call room, whose calls the delete ends. */
+  voiceChannelIds: string[];
 }> {
   const server = (await db
     .prepare(`SELECT owner_id FROM servers WHERE id = ?`)
@@ -347,7 +349,7 @@ export async function deleteServer(
     .all();
 
   const { results: channelRows } = await db
-    .prepare(`SELECT id FROM channels WHERE server_id = ?`)
+    .prepare(`SELECT id, channel_type FROM channels WHERE server_id = ?`)
     .bind(serverId)
     .all();
 
@@ -365,6 +367,10 @@ export async function deleteServer(
       .map((row: Record<string, unknown>) => row.file_key)
       .filter((fileKey): fileKey is string => typeof fileKey === "string"),
     channelIds: (channelRows ?? [])
+      .map((row: Record<string, unknown>) => row.id)
+      .filter((id): id is string => typeof id === "string"),
+    voiceChannelIds: (channelRows ?? [])
+      .filter((row: Record<string, unknown>) => row.channel_type === "voice")
       .map((row: Record<string, unknown>) => row.id)
       .filter((id): id is string => typeof id === "string"),
   };

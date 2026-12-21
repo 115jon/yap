@@ -1,13 +1,15 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { waitUntil } from "cloudflare:workers";
 import { Schema } from "effect";
 
-import { apiSuccess, getDB, requireAuth } from "@/lib/api-helpers";
+import { apiSuccess, getDB, getEnv, requireAuth } from "@/lib/api-helpers";
 import { checkRateLimit, RATE_LIMITS } from "@/lib/rate-limit";
 import { looseStruct } from "@/lib/schema";
 import { ServiceError } from "@/lib/service-error";
 import { validateBody } from "@/lib/validate-body";
 import { banUser, listBans, unbanUser } from "@/services/ban.service";
 import { executeAuditLog, executeBroadcast } from "@/services/service-helpers";
+import { endServerCallsAfterResponse } from "@/services/user-sockets.service";
 
 export const banCreateBodySchema = looseStruct({
   user_id: Schema.optional(Schema.String),
@@ -70,6 +72,13 @@ const POST = async ({ request, params }: any) => {
     for (const broadcast of result.broadcasts) {
       await executeBroadcast(broadcast);
     }
+    endServerCallsAfterResponse(
+      getEnv(),
+      db,
+      serverId,
+      body.user_id,
+      waitUntil,
+    );
     await executeAuditLog(db, result.auditLog);
 
     return apiSuccess({ banned: true, user_id: body.user_id }, 201);
