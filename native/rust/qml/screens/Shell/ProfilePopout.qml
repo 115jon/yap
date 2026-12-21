@@ -226,7 +226,10 @@ T.Popup {
                     iconName: "add"
                     tone: "rest"
                     tip: qsTr("Add a role")
-                    onClicked: roleMenu.popup(addRole, 0, addRole.height + 4)
+                    PopupToggle { id: roleToggle; popup: roleMenu }
+                    onPressed: roleToggle.press()
+                    onCanceled: roleToggle.cancel()
+                    onClicked: roleToggle.click(() => roleMenu.popup(addRole, 0, addRole.height + 4))
                 }
             }
             RowError {

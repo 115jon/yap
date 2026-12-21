@@ -263,6 +263,9 @@ export async function resolveChannelAccessForUsers(
         finalPermissions |= userOverride.allow;
       }
 
+      // Only a role makes an administrator, never an override.
+      finalPermissions &= ~PERMISSIONS.ADMINISTRATOR;
+
       decisions.set(
         userId,
         hasPermission(finalPermissions, PERMISSIONS.VIEW_CHANNELS)

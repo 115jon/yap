@@ -530,9 +530,12 @@ Popup {
                     sourceComponent: Tooltip { visible: toneHover.hovered; text: qsTr("Skin tone"); side: "bottom" }
                 }
                 HoverHandler { id: toneHover; cursorShape: Qt.PointingHandCursor }
+                PopupToggle { id: toneToggle; popup: toneMenu }
                 TapHandler {
                     id: toneTap
-                    onTapped: toneMenu.visible ? toneMenu.close() : toneMenu.open()
+                    onPressedChanged: pressed ? toneToggle.press() : toneToggle.release()
+                    onCanceled: toneToggle.cancel()
+                    onTapped: toneToggle.click(() => toneMenu.open())
                 }
             }
             IconKey {

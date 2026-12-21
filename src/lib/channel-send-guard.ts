@@ -132,7 +132,7 @@ guard AS (
        ELSE
          (SELECT n > 0
              AND ((base_bits & ${ADMIN}) <> 0
-               OR ((bits & ${ADMIN | VIEW}) <> 0 AND (bits & ${ADMIN | SEND}) <> 0))
+               OR ((bits & ${VIEW}) <> 0 AND (bits & ${SEND}) <> 0))
             FROM calc)
      END
 )`;

@@ -596,7 +596,7 @@ RowLayout {
         LazyPopup {
             id: listenPanel
             host: root
-            sourceComponent: ListenPanel { onClosed: root.listenClosedAt = Date.now() }
+            sourceComponent: ListenPanel {}
         }
         // User settings (kept while the theme preview hides it), the profile
         // editor over it (or alone, from the account card) and the theme
@@ -658,9 +658,12 @@ RowLayout {
         }
     }
 
-    // When the Listen Together panel last closed, so the key that opened it
-    // does not reopen it on the click that dismissed it.
-    property double listenClosedAt: 0
+    // The Listen Together panel as the card's Queue key sees it.
+    Binding {
+        target: ShellState.listenPanelToggle
+        property: "popup"
+        value: listenPanel.item
+    }
 
     // "Start a call" from a person (MemberList.tsx, FriendsView.tsx): open
     // their DM, then call there once it is the shown conversation (the web
@@ -699,9 +702,7 @@ RowLayout {
             fullProfile.load()?.openFor(userId)
         }
         function onListenPanelRequested(anchor) {
-            if (Date.now() - root.listenClosedAt < 300)
-                return
-            listenPanel.load()?.openAt(anchor)
+            ShellState.listenPanelToggle.click(() => listenPanel.load()?.openAt(anchor))
         }
         function onPeerMenuRequested(userId, name, anchor, at, channelId) {
             peerMenu.load()?.openFor(userId, name, anchor, at.x, at.y, channelId)

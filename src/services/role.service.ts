@@ -41,7 +41,7 @@ async function _getActorPermissions(
   return calculatePermissions(results.map((row) => row.permissions as number));
 }
 
-async function getActorRoleContext(
+export async function getActorRoleContext(
   db: D1Database,
   serverId: string,
   userId: string,
@@ -80,7 +80,7 @@ async function getActorRoleContext(
   };
 }
 
-async function getRoleRecord(
+export async function getRoleRecord(
   db: D1Database,
   serverId: string,
   roleId: string,

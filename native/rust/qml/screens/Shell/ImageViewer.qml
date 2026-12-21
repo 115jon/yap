@@ -676,7 +676,10 @@ Popup {
                     tip: moreMenu.visible ? "" : qsTr("More")
                     tipSide: "bottom"
                     Accessible.name: qsTr("More attachment actions")
-                    onClicked: moreMenu.popup(moreKey, moreKey.width - moreMenu.width, moreKey.height + 8)
+                    PopupToggle { id: moreToggle; popup: moreMenu }
+                    onPressed: moreToggle.press()
+                    onCanceled: moreToggle.cancel()
+                    onClicked: moreToggle.click(() => moreMenu.popup(moreKey, moreKey.width - moreMenu.width, moreKey.height + 8))
                 }
                 Item {
                     width: 9

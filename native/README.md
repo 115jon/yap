@@ -615,6 +615,17 @@ root of any drive; `-QtDir`, `YAP_QT_DIR`, `YAP_LIBWEBRTC_DIR` and
 `build.ps1` enters the VS developer shell, configures with CMake, and builds
 with Ninja. A dynamic Qt also works; you then need `windeployqt` to run it.
 
+### QML tests
+
+Qt Quick Test cases for shared components that need no app, such as the
+popup triggers, run with a desktop (shared) Qt's runner; the static kit's
+has no offscreen platform:
+
+```powershell
+$env:QT_QPA_PLATFORM = 'offscreen'
+C:/path/to/qt/bin/qmltestrunner.exe -input rust/crates/yap-ui/tests/qml
+```
+
 ### Dependency audit (cargo-deny)
 
 `rust/deny.toml` checks the Rust workspace for RustSec advisories

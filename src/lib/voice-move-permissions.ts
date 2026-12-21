@@ -9,7 +9,7 @@ import { hasPermission, PERMISSIONS } from "@/lib/permissions";
 export type VoiceMoveDenial =
   /** The mover lacks MOVE_MEMBERS on a channel, or cannot join the target. */
   | "missing_permissions"
-  /** The moved member's top role is not below the mover's (as for kicks). */
+  /** The moved member's top role is not below the mover's. */
   | "role_hierarchy";
 
 export interface VoiceMoveActor {
@@ -61,9 +61,9 @@ export function canMoveMembersInto(permissions: number | null): boolean {
 /**
  * The mover needs MOVE_MEMBERS in both channels (channel overrides apply;
  * ADMINISTRATOR implies it) and must be able to see and join the target.
- * The server owner always may. Like kicking, a member whose top role is at
- * or above the mover's cannot be moved unless the mover is an administrator,
- * and only the owner moves the owner.
+ * The server owner always may. A member whose top role is at or above the
+ * mover's cannot be moved unless the mover is an administrator (kick and ban
+ * give administrators no such exemption), and only the owner moves the owner.
  */
 export function decideVoiceMove(
   mover: VoiceMoveActor,
