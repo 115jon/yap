@@ -79,7 +79,10 @@ PlateDialog {
                     size: 28
                     tone: "muted"
                     tip: qsTr("Insert emoji")
-                    onClicked: picker.openAt(emojiKey)
+                    PopupToggle { id: emojiToggle; popup: picker }
+                    onPressed: emojiToggle.press()
+                    onCanceled: emojiToggle.cancel()
+                    onClicked: emojiToggle.click(() => picker.openAt(emojiKey))
                 }
             }
         }

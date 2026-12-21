@@ -195,19 +195,17 @@ Popup {
         place()
         open()
     }
-    // The composer's keys: the same key again closes, the other switches
-    // the tab (InputControls.tsx `openGifPicker`).
-    function toggleFor(anchor, media) {
-        if (visible && core.openedAs === media) {
-            close()
-            return
-        }
+    // The composer's GIF and sticker keys: a picker that is still up (or on
+    // its way out) switches to the key's tab (InputControls.tsx
+    // `openGifPicker`); PopupToggle closes it on the same key.
+    function showFor(anchor, media) {
         core.defaultMediaType = media
         if (visible) {
             core.openedAs = media
             anchorItem = anchor
             place()
             core.changeMediaType(media)
+            open()
             return
         }
         openAt(anchor)
@@ -1513,8 +1511,8 @@ Popup {
                     Accessible.role: switchable ? Accessible.ComboBox : Accessible.StaticText
                     Accessible.name: switchable ? qsTr("GIF provider") : core.providerLabel
                     Accessible.description: core.providerLabel
-                    Keys.onReturnPressed: if (switchable) providerMenu.open()
-                    Keys.onSpacePressed: if (switchable) providerMenu.open()
+                    Keys.onReturnPressed: if (switchable) providerToggle.click(() => providerMenu.open())
+                    Keys.onSpacePressed: if (switchable) providerToggle.click(() => providerMenu.open())
                     Rectangle {
                         anchors.fill: parent
                         anchors.margins: -2
@@ -1542,7 +1540,13 @@ Popup {
                         }
                     }
                     HoverHandler { id: providerHover; enabled: providerKey.switchable; cursorShape: Qt.PointingHandCursor }
-                    TapHandler { enabled: providerKey.switchable; onTapped: providerMenu.open() }
+                    PopupToggle { id: providerToggle; popup: providerMenu }
+                    TapHandler {
+                        enabled: providerKey.switchable
+                        onPressedChanged: pressed ? providerToggle.press() : providerToggle.release()
+                        onCanceled: providerToggle.cancel()
+                        onTapped: providerToggle.click(() => providerMenu.open())
+                    }
                     MenuPanel {
                         id: providerMenu
                         x: Math.round((providerKey.width - width) / 2)

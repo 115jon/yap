@@ -323,7 +323,12 @@ Rectangle {
                     ledState: Voice.live ? "talk" : "idle"
                 }
                 HoverHandler { id: detailsHover; cursorShape: Qt.PointingHandCursor }
-                TapHandler { onTapped: detailsPopup.load()?.toggleAt(details) }
+                PopupToggle { id: detailsToggle; popup: detailsPopup.item }
+                TapHandler {
+                    onPressedChanged: pressed ? detailsToggle.press() : detailsToggle.release()
+                    onCanceled: detailsToggle.cancel()
+                    onTapped: detailsToggle.click(() => detailsPopup.load()?.toggleAt(details))
+                }
             }
             // Leading: the call's chat toggle (VoiceControls `showChatToggle`:
             // with video, not expanded).
