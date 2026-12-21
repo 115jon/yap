@@ -384,3 +384,29 @@ describe("fixed LED hues", () => {
     }
   });
 });
+
+describe.each(THEMES)("key plate: %s", (theme) => {
+  const t = themeInputs(theme);
+  const alpha = Number(t["--t-key-plate"]);
+
+  it("is translucent, and more opaque in light themes", () => {
+    expect(alpha).toBeGreaterThan(0.5);
+    expect(alpha).toBeLessThan(1);
+    expect(alpha).toBe(t["--t-scheme"] === "light" ? 0.78 : 0.58);
+  });
+
+  // The keys' own ink (ink-1) holds 3:1 (icon contrast) over any art. Their
+  // quieter ink (ink-2, carets) holds it over black and mid-grey art; over
+  // pure white art a dark theme's plate lets it through, which nameplates
+  // practically never are.
+  it.each([
+    ["black", [0, 0, 0], ["--t-ink-1", "--t-ink-2"]],
+    ["mid-grey", [0.5, 0.5, 0.5], ["--t-ink-1", "--t-ink-2"]],
+    ["white", [1, 1, 1], ["--t-ink-1"]],
+  ] as const)("keeps its inks at 3:1 over %s art", (_, art, inks) => {
+    const plate = over(hex(t["--t-ply-1"]), `${alpha * 100}%`, [...art]);
+    for (const ink of inks) {
+      expect(contrast(hex(t[ink]), plate), ink).toBeGreaterThanOrEqual(3);
+    }
+  });
+});

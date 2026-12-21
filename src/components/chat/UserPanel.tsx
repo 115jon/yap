@@ -555,26 +555,6 @@ export default function UserPanel({
     ? cn(statusWord.line, "@min-[54px]:block")
     : statusWord.line;
 
-  /* Over a nameplate image the controls take the nameplate's ink (computed
-   * per image for contrast); muted keeps the danger tint with an ink that
-   * reads on the nameplate's tone. */
-  const nameplateInk = (muted: boolean) =>
-    nameplateTheme
-      ? {
-          color: muted
-            ? nameplateTheme.isLightAccent
-              ? "var(--muted-state)"
-              : "color-mix(in oklab, var(--muted-state) 35%, white)"
-            : nameplateTheme.buttonText,
-        }
-      : undefined;
-  const caretStyle = (open: boolean) =>
-    nameplateTheme
-      ? {
-          color: open ? nameplateTheme.buttonText : nameplateTheme.buttonMuted,
-        }
-      : undefined;
-
   const settingsUserId = voiceSettingsUserId ?? user?.id;
   const toggleMic = () => {
     if (!effectiveHasMic) return;
@@ -621,7 +601,6 @@ export default function UserPanel({
                   ? "bg-tint-2 text-ink-1"
                   : "text-ink-3 pointer-fine:hover:text-ink-1",
               )}
-              style={caretStyle(open)}
             >
               <Icon name="chevronDown" size="xs" />
             </button>
@@ -830,7 +809,16 @@ export default function UserPanel({
           </TooltipContent>
         </Tooltip>
 
-        <div className="relative z-10 flex shrink-0 items-center">
+        {/* Over a nameplate the keys sit on a still translucent pill (the
+            panel's ply, a line border) so the theme's own inks read on any
+            art. It adds no layout: its inset is taken back by the margin. */}
+        <div
+          className={cn(
+            "relative z-10 flex shrink-0 items-center",
+            hasNameplate &&
+              "-m-0.5 rounded-sm border border-line bg-key-plate p-px",
+          )}
+        >
           {/* Mic: a split button (toggle + input device caret) */}
           <div className="flex items-center">
             <DockButton
@@ -842,8 +830,6 @@ export default function UserPanel({
               aria-pressed={isMicMuted}
               disabled={!effectiveHasMic}
               onClick={toggleMic}
-              className={cn(nameplateTheme && !isMicMuted && "bg-transparent")}
-              style={nameplateInk(isMicMuted)}
             />
             {caret("input")}
           </div>
@@ -858,10 +844,6 @@ export default function UserPanel({
               tooltip={deafenLabel}
               aria-pressed={settings.isDeafened}
               onClick={toggleDeafen}
-              className={cn(
-                nameplateTheme && !settings.isDeafened && "bg-transparent",
-              )}
-              style={nameplateInk(settings.isDeafened)}
             />
             {caret("output")}
           </div>
@@ -871,7 +853,6 @@ export default function UserPanel({
             size={40}
             variant="ghost"
             tooltip="User settings"
-            style={nameplateInk(false)}
             onClick={() => {
               openSettings("account");
             }}
