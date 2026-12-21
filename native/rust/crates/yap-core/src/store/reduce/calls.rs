@@ -255,15 +255,18 @@ impl State {
             self.active_channel.as_deref(),
             self.focused,
         ) {
-            self.emit_toast(fx, ToastView {
-                title: c::ring_toast_title(&name),
-                summary: "Incoming call".into(),
-                body: "Open Yap to answer.".into(),
-                channel_id: ring.channel_id.clone(),
-                server_id: String::new(),
-                message_id: String::new(),
-                account: String::new(),
-            });
+            self.emit_toast(
+                fx,
+                ToastView {
+                    title: c::ring_toast_title(&name),
+                    summary: "Incoming call".into(),
+                    body: "Open Yap to answer.".into(),
+                    channel_id: ring.channel_id.clone(),
+                    server_id: String::new(),
+                    message_id: String::new(),
+                    account: String::new(),
+                },
+            );
         }
         self.calls.end_reason.clear();
         self.calls.ring = Some(Ring {

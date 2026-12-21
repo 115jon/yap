@@ -2738,7 +2738,18 @@ impl State {
     }
 
     fn apply_servers(&mut self, fx: &mut Effects, servers: Vec<Server>) {
+        // The call's server was on the old list and is not on the new one.
+        let lost = self
+            .voice
+            .as_ref()
+            .map(|call| call.server_id.clone())
+            .filter(|id| {
+                self.servers.iter().any(|s| &s.id == id) && !servers.iter().any(|s| &s.id == id)
+            });
         self.select_servers(fx, servers);
+        if let Some(server_id) = lost {
+            self.leave_voice_in(fx, &server_id);
+        }
         self.prefetch_trees(fx);
     }
 
@@ -4655,6 +4666,18 @@ impl State {
             room: None,
         });
         self.emit_voice(fx);
+    }
+
+    /// Leaves the call if it is in `server_id`, which this account lost. A DM
+    /// or room call has no server.
+    fn leave_voice_in(&mut self, fx: &mut Effects, server_id: &str) {
+        if self
+            .voice
+            .as_ref()
+            .is_some_and(|call| call.server_id == server_id)
+        {
+            self.leave_voice(fx);
+        }
     }
 
     /// A user leave (STATE_MACHINE.md "Teardown"): a joined call plays the
