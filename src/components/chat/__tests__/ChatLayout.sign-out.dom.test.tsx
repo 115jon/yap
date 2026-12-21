@@ -232,9 +232,11 @@ it("still leaves when the tab that started the sign-out died: any tab finishes i
   render(<ChatLayout userId="user-a" />);
   vi.useFakeTimers({ shouldAdvanceTime: true });
 
-  // The other tab starts a sign-out and is closed before it writes again.
+  // The other tab starts a sign-out and is closed before it writes again. The
+  // clock moves only when the case moves it: real time would eat the margin.
+  vi.setTimerTickMode("manual");
   act(() => otherTabWrites({ state: "signing-out", token: "tok_a" }));
-  expect(await screen.findByText("Signing out…")).toBeInTheDocument();
+  expect(screen.getByText("Signing out…")).toBeInTheDocument();
   const started = state.readAuthState()!;
 
   await act(() =>
@@ -244,7 +246,7 @@ it("still leaves when the tab that started the sign-out died: any tab finishes i
   expect(replace).not.toHaveBeenCalled();
 
   await act(() => vi.advanceTimersByTimeAsync(100));
-  await waitFor(() => expect(replace).toHaveBeenCalledWith("/sign-in"));
+  await vi.waitFor(() => expect(replace).toHaveBeenCalledWith("/sign-in"));
   // One write ends it, from the record the sign-out left.
   expect(state.readAuthState()).toMatchObject({
     rev: started.rev + 1,

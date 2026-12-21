@@ -16,6 +16,9 @@ vi.mock("@/lib/collectibles-catalog", async (importOriginal) => {
     await importOriginal<typeof import("@/lib/collectibles-catalog")>();
   return {
     ...actual,
+    // Small here: the route streams up to the cap, and inflating the real one
+    // (megabytes, in 16 KiB chunks) takes seconds on a busy machine.
+    MAX_INGEST_BODY_BYTES: 64 * 1024,
     ingestCollectiblesCatalog: mocks.ingestCollectiblesCatalog,
     getCollectiblesIngestState: mocks.getCollectiblesIngestState,
   };
