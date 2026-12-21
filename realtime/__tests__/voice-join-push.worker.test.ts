@@ -559,6 +559,29 @@ describe("GET /api/push/voice-join", () => {
     expect((await fetchText(ben, serverId, ana.id)).status).toBe(204);
   });
 
+  it("names only members of the channel's server", async () => {
+    const ana = await newUser("ana", { tokens: 0 });
+    const outsider = await newUser("out", { tokens: 0 });
+    const rae = await newUser("rae");
+    const { channelId } = await voiceServer([ana, rae]);
+
+    // Asking about a user who is no member of the server names nothing.
+    const alone = await fetchText(rae, channelId, outsider.id);
+    expect([alone.status, alone.body]).toEqual([204, ""]);
+    // Mixed in with a member, the outsider is dropped like a blocked joiner.
+    const mixed = await fetchText(
+      rae,
+      channelId,
+      `${outsider.id},${ana.id}`,
+      2,
+    );
+    expect(mixed).toMatchObject({
+      status: 200,
+      body: { title: "ana Display joined", user_ids: [ana.id], count: 1 },
+    });
+    expect(JSON.stringify(mixed.body)).not.toContain("out");
+  });
+
   it("rejects a bad request and an unsigned caller", async () => {
     const rae = await newUser("rae");
     const { channelId } = await voiceServer([rae]);

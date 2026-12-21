@@ -737,12 +737,15 @@ export async function voiceJoinPushText(
     decision.count,
     count - (joinerIds.length - decision.count),
   );
+  // Only members of the channel's server are named: the ids come from the
+  // caller, and a name or avatar is not for anyone to ask of any user id.
   const { results } = await db
     .prepare(
-      `SELECT id, username, display_name, avatar_url FROM users
-       WHERE id IN (${decision.userIds.map(() => "?").join(",")})`,
+      `SELECT u.id, u.username, u.display_name, u.avatar_url FROM users u
+       JOIN server_members sm ON sm.user_id = u.id AND sm.server_id = ?
+       WHERE u.id IN (${decision.userIds.map(() => "?").join(",")})`,
     )
-    .bind(...decision.userIds)
+    .bind(serverId, ...decision.userIds)
     .all();
   const byId = new Map(
     (results ?? []).map((row) => [row.id as string, row] as const),
@@ -753,6 +756,11 @@ export async function voiceJoinPushText(
   });
   const first = named[0];
   if (!first) return null;
+  // Ids that are no member of the server are dropped like blocked ones.
+  const shown = Math.max(
+    total - (decision.userIds.length - named.length),
+    named.length,
+  );
   const nameOf = (row: Record<string, unknown>) =>
     (row.display_name as string | null)?.trim() ||
     (row.username as string | null) ||
@@ -762,7 +770,7 @@ export async function voiceJoinPushText(
     server_id: serverId,
     title: voiceJoinTitle(
       named.map(({ row }) => nameOf(row)),
-      Math.max(total, named.length),
+      shown,
     ),
     text: voiceJoinText(
       channel.name?.trim() || "Voice channel",
@@ -770,7 +778,7 @@ export async function voiceJoinPushText(
     ),
     avatar_url: (first.row.avatar_url as string | null) ?? null,
     user_ids: named.map(({ id }) => id),
-    count: Math.max(total, named.length),
+    count: shown,
   };
 }
 
