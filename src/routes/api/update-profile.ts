@@ -43,6 +43,7 @@ const profilePatchSchema = looseStruct({
   themeSyncEnabled: Schema.optional(Schema.Unknown),
   mediaContentFilter: Schema.optional(Schema.Unknown),
   shareActivity: Schema.optional(Schema.Unknown),
+  voiceJoinNotify: Schema.optional(Schema.Unknown),
   dmPermission: Schema.optional(Schema.Unknown),
   avatarDisplay: Schema.optional(Schema.Unknown),
   avatarUrl: Schema.optional(Schema.Unknown),
@@ -73,6 +74,7 @@ export const PATCH = async ({ request: req }: any) => {
     themeSyncEnabled,
     mediaContentFilter,
     shareActivity,
+    voiceJoinNotify,
     dmPermission,
     avatarDisplay,
     avatarUrl,
@@ -100,6 +102,10 @@ export const PATCH = async ({ request: req }: any) => {
 
   if (shareActivity !== undefined && typeof shareActivity !== "boolean") {
     return apiError("Invalid activity sharing flag", 400);
+  }
+
+  if (voiceJoinNotify !== undefined && typeof voiceJoinNotify !== "boolean") {
+    return apiError("Invalid voice join notification flag", 400);
   }
 
   if (dmPermission !== undefined && !isDmPermission(dmPermission)) {
@@ -313,6 +319,11 @@ export const PATCH = async ({ request: req }: any) => {
       binds.push(shareActivity ? 1 : 0);
     }
 
+    if (voiceJoinNotify !== undefined) {
+      updates.push("voice_join_notify = ?");
+      binds.push(voiceJoinNotify ? 1 : 0);
+    }
+
     if (dmPermission !== undefined) {
       updates.push("dm_permission = ?");
       binds.push(dmPermission);
@@ -397,7 +408,7 @@ export const PATCH = async ({ request: req }: any) => {
     const updatedUser = await withPronounsColumn(db, () =>
       db
         .prepare(
-          `SELECT id, username, display_name, avatar_url, avatar_display, banner_url, banner_content_type, nameplate_url, nameplate_content_type, profile_accent_color, profile_background_color, profile_banner_color, display_name_style, theme_preference, theme_sync_enabled, media_content_filter, share_activity, dm_permission, updated_at, bio, pronouns FROM users WHERE id = ?`,
+          `SELECT id, username, display_name, avatar_url, avatar_display, banner_url, banner_content_type, nameplate_url, nameplate_content_type, profile_accent_color, profile_background_color, profile_banner_color, display_name_style, theme_preference, theme_sync_enabled, media_content_filter, share_activity, voice_join_notify, dm_permission, updated_at, bio, pronouns FROM users WHERE id = ?`,
         )
         .bind(userId)
         .first<{
@@ -418,6 +429,7 @@ export const PATCH = async ({ request: req }: any) => {
           theme_sync_enabled: number;
           media_content_filter: string;
           share_activity: number | null;
+          voice_join_notify: number | null;
           dm_permission: string | null;
           updated_at: string | null;
           bio: string | null;
@@ -476,6 +488,17 @@ export const PATCH = async ({ request: req }: any) => {
       });
     }
 
+    // Private as well: only the user's own sessions hear the voice join switch.
+    if (voiceJoinNotify !== undefined) {
+      await broadcastToUser(userId, "USER_PROFILE_UPDATE", {
+        user_id: userId,
+        voice_join_notify: updatedUser
+          ? updatedUser.voice_join_notify !== 0
+          : voiceJoinNotify,
+        updated_at: updatedUser?.updated_at ?? null,
+      });
+    }
+
     // Private as well: only the user's own sessions hear who may DM them.
     if (dmPermission !== undefined) {
       await broadcastToUser(userId, "USER_PROFILE_UPDATE", {
@@ -505,6 +528,9 @@ export const PATCH = async ({ request: req }: any) => {
         theme_sync_enabled: updatedUser?.theme_sync_enabled === 1,
         media_content_filter: updatedUser?.media_content_filter,
         share_activity: updatedUser ? updatedUser.share_activity !== 0 : true,
+        voice_join_notify: updatedUser
+          ? updatedUser.voice_join_notify !== 0
+          : true,
         dm_permission: dmPermissionOf(updatedUser?.dm_permission),
         bio: updatedUser?.bio,
         pronouns: updatedUser?.pronouns,

@@ -730,6 +730,18 @@ const SETTINGS_PANELS: SettingsPanelDef[] = [
     blurb: "The sounds Yap plays.",
     sections: [
       {
+        id: "alerts",
+        title: "Alerts",
+        rows: [
+          {
+            id: "voice-channel-joins",
+            label: "Voice channel joins",
+            desc: "Show a notification when someone joins a voice channel you're not in.",
+            keywords: ["voice", "join", "joined", "notification", "popup"],
+          },
+        ],
+      },
+      {
         id: "sounds",
         title: "Sounds",
         rows: [

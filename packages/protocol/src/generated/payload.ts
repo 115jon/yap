@@ -413,6 +413,10 @@ export type UserProfileUpdate = {
    */
   share_activity?: boolean | null;
   /**
+   * "Voice channel joins", sent only to the user's own sessions.
+   */
+  voice_join_notify?: boolean | null;
+  /**
    * "Who can DM you", sent only to the user's own sessions.
    */
   dm_permission?: string | null;

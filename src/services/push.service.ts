@@ -11,9 +11,20 @@ import type { D1Database } from "@cloudflare/workers-types";
 
 import { resolveChannelAccessForUsers } from "@/lib/channel-access";
 import { shouldNotify } from "@/lib/notification-levels";
+import {
+  decideVoiceJoinPush,
+  planVoiceJoinPushes,
+  VOICE_JOIN_PUSH_IDS,
+  voiceJoinText,
+  voiceJoinTitle,
+  type VoiceJoinRecipient,
+} from "@/lib/voice-join-push";
 import type { FcmMessage, FcmSender } from "@/server/fcm";
-import { blockBetween } from "@/services/block.service";
-import { effectiveSettingsForUsers } from "@/services/notification-settings.service";
+import { blockBetween, usersBlockedEitherWay } from "@/services/block.service";
+import {
+  effectiveSettingsForUsers,
+  storedSettingsForUsers,
+} from "@/services/notification-settings.service";
 
 // ─── Tokens ──────────────────────────────────────────────────────────────────
 
@@ -423,6 +434,352 @@ export async function sendMessagePushes(
   } catch (error: unknown) {
     console.error("push.fanout_failed", error);
   }
+}
+
+// ─── Voice joins ─────────────────────────────────────────────────────────────
+//
+// "Ana joined Lounge": one data push per device of each person who should hear
+// of it (rules in src/lib/voice-join-push.ts). Like message pushes it carries
+// ids only; the device fetches the words with `GET /api/push/voice-join`
+// (`voiceJoinPushText`), which checks the rules again at that moment.
+
+/** How long FCM holds a voice-join push for an offline device. */
+const VOICE_JOIN_PUSH_TTL = "300s";
+
+/** One person's voice-join push: ids only. */
+export interface VoiceJoinPush {
+  channelId: string;
+  serverId: string;
+  /** The first VOICE_JOIN_PUSH_IDS joiners, in join order. */
+  userIds: readonly string[];
+  /** How many joined in all. */
+  count: number;
+  /** ISO time the push was made. */
+  at: string;
+}
+
+/**
+ * The data-only FCM message for a voice join. `userIds` is the joiners' ids
+ * joined with commas (FCM data values are strings); no name, text or avatar
+ * goes through FCM. Normal priority: the phone may batch it, and it is not
+ * worth waking from Doze.
+ */
+export function buildNativeVoiceJoinPush(push: VoiceJoinPush): FcmMessage {
+  return {
+    data: {
+      ralph: NATIVE_FORMAT,
+      kind: "voice_join",
+      channelId: push.channelId,
+      serverId: push.serverId,
+      userIds: push.userIds.slice(0, VOICE_JOIN_PUSH_IDS).join(","),
+      count: String(push.count),
+      at: push.at,
+    },
+    android: { priority: "NORMAL", ttl: VOICE_JOIN_PUSH_TTL },
+  };
+}
+
+/** A person to weigh for a voice-join push, before the database rules. */
+interface VoiceJoinCandidate {
+  userId: string;
+  dnd: boolean;
+  voiceJoinNotify: boolean;
+}
+
+/**
+ * Fills in what the rules read for `candidates`: channel access, stored
+ * settings and the joiners each blocked or was blocked by. Throws when the
+ * database does, so a failure never reads as "not eligible".
+ */
+async function voiceJoinRecipients(
+  db: D1Database,
+  channel: { id: string; serverId: string },
+  candidates: readonly VoiceJoinCandidate[],
+  joinerIds: readonly string[],
+): Promise<VoiceJoinRecipient[]> {
+  if (candidates.length === 0) return [];
+  const ids = candidates.map((candidate) => candidate.userId);
+  const [access, stored, blockedBy] = await Promise.all([
+    resolveChannelAccessForUsers(db, channel.id, ids),
+    storedSettingsForUsers(
+      db,
+      { id: channel.id, serverId: channel.serverId, isDm: false },
+      ids,
+    ),
+    Promise.all(
+      joinerIds.map(
+        async (joinerId) =>
+          [joinerId, await usersBlockedEitherWay(db, joinerId)] as const,
+      ),
+    ),
+  ]);
+  return candidates.map((candidate) => {
+    const decision = access.get(candidate.userId);
+    if (decision?.kind === "error") {
+      throw new Error("voiceJoinRecipients: channel access lookup failed");
+    }
+    return {
+      ...candidate,
+      canSee: decision?.kind === "allowed",
+      channel: stored.get(candidate.userId)?.channel ?? null,
+      server: stored.get(candidate.userId)?.server ?? null,
+      blockedJoinerIds: new Set(
+        blockedBy.flatMap(([joinerId, blocked]) =>
+          blocked.has(candidate.userId) ? [joinerId] : [],
+        ),
+      ),
+    };
+  });
+}
+
+/** Sends `message` to `token`; deletes the token when FCM calls it dead. */
+async function sendToToken(
+  db: D1Database,
+  sender: FcmSender,
+  token: string,
+  message: FcmMessage,
+): Promise<void> {
+  const result = await sender.send(token, message);
+  if (result.ok) return;
+  if (!result.staleToken) {
+    console.warn("push.failed", { status: result.status });
+    return;
+  }
+  await deleteStaleToken(db, token);
+}
+
+/** The server members who have a device token and are not on Do Not Disturb. */
+async function voiceJoinCandidates(
+  db: D1Database,
+  serverId: string,
+): Promise<{
+  candidates: VoiceJoinCandidate[];
+  tokens: Map<string, string[]>;
+}> {
+  const { results } = await db
+    .prepare(
+      `SELECT t.user_id, t.token, u.voice_join_notify
+       FROM server_members sm
+       JOIN push_tokens t ON t.user_id = sm.user_id
+       JOIN users u ON u.id = sm.user_id
+       WHERE sm.server_id = ? AND COALESCE(u.status, 'online') != 'dnd'`,
+    )
+    .bind(serverId)
+    .all();
+  const tokens = new Map<string, string[]>();
+  const candidates = new Map<string, VoiceJoinCandidate>();
+  for (const row of results ?? []) {
+    const userId = row.user_id as string;
+    tokens.set(userId, [...(tokens.get(userId) ?? []), row.token as string]);
+    candidates.set(userId, {
+      userId,
+      // Left out by the query above.
+      dnd: false,
+      voiceJoinNotify: Number(row.voice_join_notify) !== 0,
+    });
+  }
+  return { candidates: [...candidates.values()], tokens };
+}
+
+/**
+ * Pushes "these people joined" for a server voice channel to everyone who
+ * should hear of it, on every device. `joinerIds` is the cumulative group in
+ * join order and `inChannelIds` everyone in the channel now. A null sender
+ * (push not configured) does nothing. Never throws.
+ */
+export async function sendVoiceJoinPushes(
+  db: D1Database,
+  sender: FcmSender | null,
+  input: {
+    channelId: string;
+    serverId: string;
+    joinerIds: readonly string[];
+    inChannelIds: ReadonlySet<string>;
+    /** The VOICE_JOIN_PUSH_ENABLED flag; off, nothing is looked up or sent. */
+    enabled: boolean;
+  },
+  nowMs: number = Date.now(),
+): Promise<void> {
+  if (!input.enabled || !sender || input.joinerIds.length === 0) return;
+  try {
+    const { candidates, tokens } = await voiceJoinCandidates(
+      db,
+      input.serverId,
+    );
+    const joiners = new Set(input.joinerIds);
+    const recipients = await voiceJoinRecipients(
+      db,
+      { id: input.channelId, serverId: input.serverId },
+      // Joiners and people in the channel are out before any lookup.
+      candidates.filter(
+        (candidate) =>
+          !joiners.has(candidate.userId) &&
+          !input.inChannelIds.has(candidate.userId),
+      ),
+      input.joinerIds,
+    );
+    const plan = planVoiceJoinPushes(
+      recipients,
+      input.joinerIds,
+      input.inChannelIds,
+      nowMs,
+    );
+    const at = new Date(nowMs).toISOString();
+    const sends = plan.flatMap((entry) => {
+      const message = buildNativeVoiceJoinPush({
+        channelId: input.channelId,
+        serverId: input.serverId,
+        userIds: entry.userIds,
+        count: entry.count,
+        at,
+      });
+      return (tokens.get(entry.recipientId) ?? []).map((token) =>
+        sendToToken(db, sender, token, message),
+      );
+    });
+    const outcomes = await Promise.allSettled(sends);
+    const rejected = outcomes.filter((o) => o.status === "rejected").length;
+    if (rejected > 0) console.warn("push.errored", { count: rejected });
+  } catch (error: unknown) {
+    console.error("push.voice_join_failed", error);
+  }
+}
+
+/** What `GET /api/push/voice-join` answers: the words of one voice-join push. */
+export interface VoiceJoinPushText {
+  channel_id: string;
+  server_id: string;
+  /** "Ana joined", "Ana and Ben joined", "Ana and 2 others joined". */
+  title: string;
+  /** "Lounge · Server name". */
+  text: string;
+  /** The first joiner's stored avatar URL as-is; may be a relative path. */
+  avatar_url: string | null;
+  /** The joiners the title names, in join order (blocked ones left out). */
+  user_ids: string[];
+  /** How many joined in all, as the title counts them. */
+  count: number;
+}
+
+/**
+ * The words of the voice-join push for `userId`, or null when the device
+ * should draw nothing: not a server voice channel, the user is a joiner, is
+ * in the channel now (`inChannel`, which only the gateway knows), is on Do
+ * Not Disturb, has the setting off, cannot see the channel, muted it or
+ * chose Mentions or Nothing for it, or blocked (or is blocked by) every
+ * joiner named. The state is the one at this moment, not at send time. A
+ * database failure throws (the route answers 500), never null.
+ */
+export async function voiceJoinPushText(
+  db: D1Database,
+  userId: string,
+  channelId: string,
+  joinerIds: readonly string[],
+  count: number,
+  inChannel: boolean,
+  nowMs: number = Date.now(),
+): Promise<VoiceJoinPushText | null> {
+  const [channel, user] = await Promise.all([
+    db
+      .prepare(
+        `SELECT c.name, c.channel_type, c.server_id, s.name AS server_name
+         FROM channels c
+         LEFT JOIN servers s ON s.id = c.server_id
+         WHERE c.id = ?`,
+      )
+      .bind(channelId)
+      .first<{
+        name: string | null;
+        channel_type: string;
+        server_id: string | null;
+        server_name: string | null;
+      }>(),
+    db
+      .prepare(
+        `SELECT status, voice_join_notify FROM users WHERE id = ? LIMIT 1`,
+      )
+      .bind(userId)
+      .first<{ status: string | null; voice_join_notify: number | null }>(),
+  ]);
+  if (
+    !channel ||
+    !user ||
+    channel.channel_type === "dm" ||
+    !channel.server_id
+  ) {
+    return null;
+  }
+  const serverId = channel.server_id;
+
+  const [recipient] = await voiceJoinRecipients(
+    db,
+    { id: channelId, serverId },
+    [
+      {
+        userId,
+        dnd: user.status === "dnd",
+        voiceJoinNotify: Number(user.voice_join_notify ?? 1) !== 0,
+      },
+    ],
+    joinerIds,
+  );
+  if (!recipient) return null;
+  const decision = decideVoiceJoinPush(
+    recipient,
+    joinerIds,
+    inChannel ? new Set([userId]) : new Set(),
+    nowMs,
+  );
+  if (!decision.deliver) return null;
+
+  // Blocked joiners were left out of the ids; the total shrinks with them.
+  const total = Math.max(
+    decision.count,
+    count - (joinerIds.length - decision.count),
+  );
+  // Only members of the channel's server are named: the ids come from the
+  // caller, and a name or avatar is not for anyone to ask of any user id.
+  const { results } = await db
+    .prepare(
+      `SELECT u.id, u.username, u.display_name, u.avatar_url FROM users u
+       JOIN server_members sm ON sm.user_id = u.id AND sm.server_id = ?
+       WHERE u.id IN (${decision.userIds.map(() => "?").join(",")})`,
+    )
+    .bind(serverId, ...decision.userIds)
+    .all();
+  const byId = new Map(
+    (results ?? []).map((row) => [row.id as string, row] as const),
+  );
+  const named = decision.userIds.flatMap((id) => {
+    const row = byId.get(id);
+    return row ? [{ id, row }] : [];
+  });
+  const first = named[0];
+  if (!first) return null;
+  // Ids that are no member of the server are dropped like blocked ones.
+  const shown = Math.max(
+    total - (decision.userIds.length - named.length),
+    named.length,
+  );
+  const nameOf = (row: Record<string, unknown>) =>
+    (row.display_name as string | null)?.trim() ||
+    (row.username as string | null) ||
+    "Someone";
+  return {
+    channel_id: channelId,
+    server_id: serverId,
+    title: voiceJoinTitle(
+      named.map(({ row }) => nameOf(row)),
+      shown,
+    ),
+    text: voiceJoinText(
+      channel.name?.trim() || "Voice channel",
+      channel.server_name?.trim() || "Server",
+    ),
+    avatar_url: (first.row.avatar_url as string | null) ?? null,
+    user_ids: named.map(({ id }) => id),
+    count: shown,
+  };
 }
 
 // ─── Read elsewhere ──────────────────────────────────────────────────────────

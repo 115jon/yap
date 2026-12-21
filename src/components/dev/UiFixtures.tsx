@@ -2896,14 +2896,31 @@ function VoiceDashboardFixture({ surface }: { surface: string }) {
  * The account row (UserPanel) across sidebar widths and presence states:
  * the min (208, avatar only), the identity threshold, the default 264 and
  * the max 368, for each status, with and without a custom status, plus a
- * voice-connected strip. `&w=264` keeps one width.
+ * voice-connected strip, and a light and a dark nameplate behind the keys.
+ * `&w=264` keeps one width; `&keys=muted|deafened` sets the mic (and deafen)
+ * state every row shows.
  */
 const ACCOUNT_ROW_WIDTHS = [208, 220, 240, 264, 312, 368];
+/**
+ * Nameplate art for the account row: a still SVG, light or dark. The row
+ * seeds its ink from the URL when no palette is set, so the trailing number
+ * is picked to give the plate's own light or dark accent.
+ */
+function accountRowPlateUrl(kind: "light" | "dark") {
+  const [from, to, stripe, seed] =
+    kind === "light"
+      ? ["#fff3b0", "#ffd1e8", "#ffffff", 0]
+      : ["#0b1230", "#2a0f4a", "#000000", 80];
+  const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='312' height='64' viewBox='0 0 312 64' preserveAspectRatio='none'><defs><linearGradient id='g'><stop offset='0' stop-color='${from}'/><stop offset='1' stop-color='${to}'/></linearGradient></defs><rect width='312' height='64' fill='url(#g)'/><path d='M180 0l30 64h24l-30-64zM246 0l30 64h24l-30-64z' fill='${stripe}'/></svg>`;
+  return `data:image/svg+xml,${encodeURIComponent(svg)}#${seed}`;
+}
+
 const ACCOUNT_ROW_CASES: Array<{
   label: string;
   status: User["status"];
   custom?: string;
   voice?: boolean;
+  plate?: "light" | "dark";
 }> = [
   { label: "online", status: "online" },
   { label: "idle", status: "idle" },
@@ -2916,10 +2933,41 @@ const ACCOUNT_ROW_CASES: Array<{
     custom: "shipping the redesign, then sleeping for a week :sleeping:",
   },
   { label: "voice + dnd", status: "dnd", voice: true },
+  { label: "light plate", status: "online", plate: "light" },
+  { label: "dark plate", status: "online", plate: "dark" },
+  {
+    label: "light + custom",
+    status: "online",
+    custom: "shipping the redesign",
+    plate: "light",
+  },
+  {
+    label: "dark + custom",
+    status: "dnd",
+    custom: "heads down until 5",
+    plate: "dark",
+  },
 ];
 
 function AccountRowMatrix() {
   useFixtureDevices();
+  useState(() => {
+    const keys = fixtureParam("keys");
+    const settings = useVoiceSettingsStore.getState();
+    useVoiceSettingsStore.setState({
+      currentUser: "u-me",
+      userSettings: {
+        ...settings.userSettings,
+        "u-me": {
+          ...settings.getSettings("u-me"),
+          isMuted: keys === "muted" || keys === "deafened",
+          isDeafened: keys === "deafened",
+        },
+      },
+      _cache: {},
+    });
+    return true;
+  });
   const only = Number(fixtureParam("w"));
   const widths = only ? [only] : ACCOUNT_ROW_WIDTHS;
   return (
@@ -2953,9 +3001,13 @@ function AccountRowMatrix() {
                     ...users.me!,
                     status: row.status,
                     custom_status: row.custom ?? null,
+                    nameplate_url: row.plate
+                      ? accountRowPlateUrl(row.plate)
+                      : null,
                   }}
                   serverId="s-1"
                   serverName="Yap HQ"
+                  hasMicrophone
                   voiceConnected={Boolean(row.voice)}
                   voiceChannelId={row.voice ? "ch-lounge" : null}
                   voiceChannelName={row.voice ? "Lounge" : undefined}

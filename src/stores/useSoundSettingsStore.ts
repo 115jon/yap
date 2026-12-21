@@ -51,6 +51,12 @@ export interface SoundSettings {
   messageReceived: boolean;
   /** Play ringing / call connected / call ended sounds */
   calls: boolean;
+  /**
+   * Silent in-app card when someone joins a voice channel you're not in. Not
+   * a sound, so the master switch does not gate it. Kept on this device for
+   * now (never in the synced payload).
+   */
+  voiceChannelJoins: boolean;
   /** Experimental: play the audio files imported on this device instead of the built-in sounds */
   customSounds: boolean;
   /** Volume multiplier for all sound effects (0-100) */
@@ -84,6 +90,7 @@ const defaultSoundSettings: SoundSettings = {
   streamWatcherActivity: true,
   messageReceived: true,
   calls: true,
+  voiceChannelJoins: true,
   customSounds: false,
   soundVolume: 100,
   soundboardVolume: 100,
@@ -123,6 +130,10 @@ const readPersistedSoundSettings = readObject<{
         defaultSoundSettings.messageReceived,
       ),
       calls: orElse(readBoolean, defaultSoundSettings.calls),
+      voiceChannelJoins: orElse(
+        readBoolean,
+        defaultSoundSettings.voiceChannelJoins,
+      ),
       customSounds: orElse(readBoolean, defaultSoundSettings.customSounds),
       soundVolume: orElse(readNumber, defaultSoundSettings.soundVolume),
       soundboardVolume: orElse(
