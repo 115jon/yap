@@ -269,3 +269,264 @@ describe("voice move with a moderator role", () => {
     });
   });
 });
+
+/** The role's stored row. */
+function stored(roleId: string) {
+  return sqlite
+    .prepare(
+      "SELECT name, color, permissions, position FROM roles WHERE id = ?",
+    )
+    .get(roleId) as {
+    name: string;
+    color: string | null;
+    permissions: number;
+    position: number;
+  };
+}
+
+function ownerRoleId(): string {
+  const row = sqlite
+    .prepare("SELECT id FROM roles WHERE server_id = ? AND name = 'Owner'")
+    .get(serverId) as { id: string };
+  return row.id;
+}
+
+describe("a Manage Roles holder changing permissions", () => {
+  const { ADMINISTRATOR, BAN_MEMBERS, KICK_MEMBERS, MANAGE_ROLES } =
+    PERMISSIONS;
+  let lower: string;
+
+  beforeEach(async () => {
+    await appoint("Leads", MANAGE_ROLES, "lead");
+    lower = await appoint("Bouncers", BAN_MEMBERS);
+  });
+
+  it("cannot create a role with a permission they lack", async () => {
+    const before = positions();
+
+    await expect(
+      createRole(db, serverId, "lead", {
+        name: "Mine",
+        permissions: BAN_MEMBERS,
+      }),
+    ).rejects.toHaveProperty("status", 403);
+    expect(positions()).toEqual(before);
+  });
+
+  it("cannot add a permission they lack to a lower role", async () => {
+    await expect(
+      updateRole(db, serverId, lower, "lead", {
+        permissions: BAN_MEMBERS | KICK_MEMBERS,
+      }),
+    ).rejects.toHaveProperty("status", 403);
+    expect(stored(lower).permissions).toBe(BAN_MEMBERS);
+  });
+
+  it("cannot add a permission they lack to @everyone", async () => {
+    await expect(
+      updateRole(db, serverId, everyoneRoleId(), "lead", {
+        permissions: DEFAULT_EVERYONE_PERMISSIONS | BAN_MEMBERS,
+      }),
+    ).rejects.toHaveProperty("status", 403);
+    expect(stored(everyoneRoleId()).permissions).toBe(
+      DEFAULT_EVERYONE_PERMISSIONS,
+    );
+  });
+
+  it("cannot remove a permission they lack", async () => {
+    await expect(
+      updateRole(db, serverId, lower, "lead", { permissions: 0 }),
+    ).rejects.toHaveProperty("status", 403);
+    expect(stored(lower).permissions).toBe(BAN_MEMBERS);
+  });
+
+  it("does not count a channel override as holding a permission", async () => {
+    const channel = sqlite
+      .prepare("SELECT id FROM channels WHERE server_id = ? LIMIT 1")
+      .get(serverId) as { id: string };
+    sqlite
+      .prepare(
+        "INSERT INTO channel_permission_overrides (id, channel_id, target_id, target_type, allow, deny) VALUES ('grant', ?, 'lead', 'user', ?, 0)",
+      )
+      .run(channel.id, BAN_MEMBERS);
+
+    await expect(
+      createRole(db, serverId, "lead", {
+        name: "Mine",
+        permissions: BAN_MEMBERS,
+      }),
+    ).rejects.toHaveProperty("status", 403);
+  });
+
+  it("can switch a permission they hold on a role with others they lack", async () => {
+    await updateRole(db, serverId, lower, "lead", {
+      permissions: BAN_MEMBERS | MANAGE_ROLES,
+    });
+    expect(stored(lower).permissions).toBe(BAN_MEMBERS | MANAGE_ROLES);
+  });
+
+  it("can rename and recolour a role with permissions they lack", async () => {
+    const deputies = await appoint("Deputies", ADMINISTRATOR | BAN_MEMBERS);
+
+    await updateRole(db, serverId, deputies, "lead", {
+      name: "Door",
+      color: "#3e9b4f",
+      permissions: ADMINISTRATOR | BAN_MEMBERS,
+    });
+    expect(stored(deputies)).toMatchObject({
+      name: "Door",
+      color: "#3e9b4f",
+      permissions: ADMINISTRATOR | BAN_MEMBERS,
+    });
+  });
+
+  it("can still assign a lower role that has more than they do", async () => {
+    join("plain");
+
+    const assigned = await updateMemberRoles(db, serverId, "plain", "lead", [
+      lower,
+    ]);
+    expect(assigned.roles.map((role) => role.id)).toContain(lower);
+  });
+
+  it("is not held to it as the owner", async () => {
+    await expect(
+      createRole(db, serverId, "owner", {
+        name: "ByOwner",
+        permissions: ADMINISTRATOR | BAN_MEMBERS,
+      }),
+    ).resolves.toMatchObject({ data: { position: 1 } });
+  });
+
+  it("cannot give anyone, themself included, a role at or above their own", async () => {
+    join("plain");
+    const own = sqlite
+      .prepare("SELECT id FROM roles WHERE server_id = ? AND name = 'Leads'")
+      .get(serverId) as { id: string };
+
+    for (const [target, roleId] of [
+      ["plain", own.id],
+      ["plain", ownerRoleId()],
+      ["lead", own.id],
+      ["lead", lower],
+    ]) {
+      await expect(
+        updateMemberRoles(db, serverId, target, "lead", [roleId]),
+      ).rejects.toHaveProperty("status", 403);
+    }
+  });
+
+  it("cannot take roles from a member at their own level", async () => {
+    await appoint("Seconds", 0, "second");
+    const own = sqlite
+      .prepare("SELECT id FROM roles WHERE server_id = ? AND name = 'Leads'")
+      .get(serverId) as { id: string };
+    await updateMemberRoles(db, serverId, "second", "owner", [own.id]);
+
+    await expect(
+      updateMemberRoles(db, serverId, "second", "lead", []),
+    ).rejects.toHaveProperty("status", 403);
+  });
+});
+
+describe("an administrator who is not the owner", () => {
+  const { ADMINISTRATOR } = PERMISSIONS;
+  let chiefs: string;
+  let helpers: string;
+
+  beforeEach(async () => {
+    chiefs = await appoint("Chiefs", ADMINISTRATOR, "chief");
+    helpers = await appoint("Helpers", 0);
+    join("plain");
+  });
+
+  it("can add ADMINISTRATOR to a lower role", async () => {
+    await updateRole(db, serverId, helpers, "chief", {
+      permissions: ADMINISTRATOR,
+    });
+    expect(stored(helpers).permissions).toBe(ADMINISTRATOR);
+  });
+
+  it("can create an ADMINISTRATOR role below their own", async () => {
+    await expect(
+      createRole(db, serverId, "chief", {
+        name: "Deputies",
+        permissions: ADMINISTRATOR,
+      }),
+    ).resolves.toMatchObject({ data: { position: 1 } });
+    expect(stored(chiefs).position).toBe(3);
+  });
+
+  it("can assign a lower ADMINISTRATOR role", async () => {
+    await updateRole(db, serverId, helpers, "owner", {
+      permissions: ADMINISTRATOR,
+    });
+
+    const assigned = await updateMemberRoles(db, serverId, "plain", "chief", [
+      helpers,
+    ]);
+    expect(assigned.roles.map((role) => role.id)).toContain(helpers);
+  });
+
+  it("is still bound by role order", async () => {
+    for (const roleId of [chiefs, ownerRoleId()]) {
+      await expect(
+        updateRole(db, serverId, roleId, "chief", { name: "Mine" }),
+      ).rejects.toHaveProperty("status", 403);
+      await expect(
+        updateMemberRoles(db, serverId, "plain", "chief", [roleId]),
+      ).rejects.toHaveProperty("status", 403);
+    }
+    await expect(
+      updateRole(db, serverId, helpers, "chief", {
+        position: stored(chiefs).position,
+      }),
+    ).rejects.toHaveProperty("status", 403);
+  });
+});
+
+describe("moving a role", () => {
+  let lower: string;
+  let own: string;
+
+  beforeEach(async () => {
+    own = await appoint("Leads", PERMISSIONS.MANAGE_ROLES, "lead");
+    lower = await appoint("Greeters", 0);
+  });
+
+  it("does not let a non-owner move a role to or above their own", async () => {
+    for (const [roleId, position] of [
+      [lower, stored(own).position],
+      [lower, stored(own).position + 5],
+      [own, 1],
+      [ownerRoleId(), 1],
+    ] as const) {
+      await expect(
+        updateRole(db, serverId, roleId, "lead", { position }),
+      ).rejects.toHaveProperty("status", 403);
+    }
+  });
+
+  it("keeps custom roles above @everyone, for the owner too", async () => {
+    for (const actor of ["lead", "owner"]) {
+      for (const position of [0, -1]) {
+        await expect(
+          updateRole(db, serverId, lower, actor, { position }),
+        ).rejects.toHaveProperty("status", 400);
+      }
+    }
+    expect(stored(lower).position).toBe(1);
+  });
+
+  it("keeps @everyone at 0", async () => {
+    for (const actor of ["lead", "owner"]) {
+      for (const position of [1, -1]) {
+        await expect(
+          updateRole(db, serverId, everyoneRoleId(), actor, { position }),
+        ).rejects.toHaveProperty("status", 400);
+      }
+    }
+    await updateRole(db, serverId, everyoneRoleId(), "owner", { position: 0 });
+    expect(stored(everyoneRoleId()).position).toBe(0);
+  });
+});

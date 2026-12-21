@@ -127,6 +127,12 @@ async function assertManageRolesAuthority(
     return actorContext;
   }
 
+  // Server-wide: channel overrides don't count.
+  const isAdministrator = hasPermission(
+    actorContext.totalPermissions,
+    PERMISSIONS.ADMINISTRATOR,
+  );
+
   if (targetRole) {
     const targetRolePosition = (targetRole.position as number) ?? 0;
     if (targetRolePosition >= actorContext.topPosition) {
@@ -136,13 +142,14 @@ async function assertManageRolesAuthority(
     }
   }
 
-  if (
-    requestedPermissions !== undefined &&
-    hasPermission(requestedPermissions, PERMISSIONS.ADMINISTRATOR)
-  ) {
-    throw ServiceError.forbidden(
-      "Only the server owner can grant administrator",
-    );
+  // Others may only switch bits they hold; the rest stay as saved.
+  if (requestedPermissions !== undefined && !isAdministrator) {
+    const saved = (targetRole?.permissions as number) ?? 0;
+    if ((requestedPermissions ^ saved) & ~actorContext.totalPermissions) {
+      throw ServiceError.forbidden(
+        "Cannot change a permission you do not have",
+      );
+    }
   }
 
   if (
@@ -173,10 +180,11 @@ async function assertManageRolesAuthority(
         );
       }
       if (
+        !isAdministrator &&
         hasPermission(role.permissions as number, PERMISSIONS.ADMINISTRATOR)
       ) {
         throw ServiceError.forbidden(
-          "Only the server owner can assign administrator",
+          "Only the server owner or an administrator can assign administrator",
         );
       }
     }
@@ -353,6 +361,14 @@ export async function updateRole(
     requestedPermissions: input.permissions,
     requestedPosition: input.position,
   });
+
+  // @everyone stays at 0 and every other role above it.
+  if (
+    input.position !== undefined &&
+    (existingRole.is_default === 1 ? input.position !== 0 : input.position <= 0)
+  ) {
+    throw ServiceError.badRequest("Invalid role position");
+  }
 
   // Preserve @everyone name for default roles
   const name =
