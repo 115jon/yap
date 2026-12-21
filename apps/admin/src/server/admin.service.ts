@@ -120,6 +120,11 @@ export interface AdminDeps {
 
 const PEOPLE_LIMIT = 2000;
 const DAY_MS = 86_400_000;
+/**
+ * Scheduled jobs that no longer exist. Their last run stays in
+ * scheduled_job_runs, so the console would show it for good; it hides them.
+ */
+const RETIRED_SCHEDULED_JOBS = ["Collectibles catalog sync"];
 
 function json(data: unknown, status = 200): Response {
   return Response.json(data, {
@@ -1526,9 +1531,13 @@ async function liveSnapshot(
       d1Overview(db).catch(() => ({ tables: [], size_bytes: null })),
       storageByKind(db),
       safeAll<AdminCronRun>(
-        db.prepare(
-          `SELECT name, cron, ok, duration_ms, error, ran_at FROM scheduled_job_runs ORDER BY name`,
-        ),
+        db
+          .prepare(
+            `SELECT name, cron, ok, duration_ms, error, ran_at FROM scheduled_job_runs
+             WHERE name NOT IN (${RETIRED_SCHEDULED_JOBS.map(() => "?").join(", ")})
+             ORDER BY name`,
+          )
+          .bind(...RETIRED_SCHEDULED_JOBS),
       ),
       jobBacklog(db),
       deps.deploy?.().catch(() => null) ?? Promise.resolve(null),

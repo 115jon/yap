@@ -248,8 +248,6 @@ let readyTables = new WeakMap<D1Database, Promise<void>>();
 export const YAPPER_HEADERS = {
   Accept: "application/json",
   "User-Agent": "YapCatalogSync/1 (+https://yap.115jon.com)",
-  "App-Properties":
-    "eyJhcHBfdmVyc2lvbiI6IjcuNS44IiwiYXBwX3R5cGUiOiJTdGFibGUiLCJjbGllbnRfY29kZSI6ImRHOXdjeTh1ZVhad1lYUndaSE02TDJOa2NHNWxjaTR2TG1wemFIbGhaWEJvIn0=",
 };
 
 export class CatalogValidationError extends Error {

@@ -790,6 +790,23 @@ describe("the shop catalog card", () => {
     expect(await auditRows("catalog.refresh")).toHaveLength(1);
   });
 
+  it("hides the retired catalog job's last run from the cron sweeps", async () => {
+    await run(`DELETE FROM scheduled_job_runs`);
+    const ranAt = new Date().toISOString();
+    for (const name of ["Collectibles catalog sync", "Badge sweep"]) {
+      await run(
+        `INSERT INTO scheduled_job_runs (name, cron, ok, duration_ms, error, ran_at)
+         VALUES (?, '17 * * * *', 0, 100, 'upstream 403', ?)`,
+        name,
+        ranAt,
+      );
+    }
+    const live = (await (await as("GET", "/api/live")).json()) as {
+      cron: { name: string }[];
+    };
+    expect(live.cron.map((job) => job.name)).toEqual(["Badge sweep"]);
+  });
+
   it("is stale only once the catalog is more than 24 hours old", async () => {
     const syncedAgo = async (hours: number) => {
       await run(

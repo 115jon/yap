@@ -873,6 +873,7 @@ describe("a manual refresh against a blocked upstream", () => {
     const names = Object.keys(headers).map((name) => name.toLowerCase());
     expect(names).not.toContain("origin");
     expect(names).not.toContain("referer");
+    expect(names).not.toContain("app-properties");
     expect(headers["User-Agent"]).not.toMatch(/mozilla|chrome/i);
   });
 });
