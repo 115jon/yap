@@ -456,7 +456,7 @@ export function serverMembersStatement(
            FROM member_roles mr
            JOIN roles r ON r.id = mr.role_id
            WHERE mr.user_id = sm.user_id AND mr.server_id = sm.server_id
-           ORDER BY r.position DESC
+           ORDER BY r.position DESC, r.created_at, r.id
          ) as roles_json
        FROM server_members sm
        LEFT JOIN users u ON u.id = sm.user_id

@@ -215,7 +215,10 @@ export async function listServerRoles(
   }
 
   const { results } = await db
-    .prepare(`SELECT * FROM roles WHERE server_id = ? ORDER BY position DESC`)
+    // Positions can tie: the second and third keys keep the order stable.
+    .prepare(
+      `SELECT * FROM roles WHERE server_id = ? ORDER BY position DESC, created_at, id`,
+    )
     .bind(serverId)
     .all();
 
@@ -246,46 +249,52 @@ export async function createRole(
     throw ServiceError.badRequest("Name is required");
   }
 
-  const actorContext = await assertManageRolesAuthority(db, serverId, actorId, {
-    requestedPermissions: input.permissions ?? 0,
-  });
+  // The server owner may create a role without holding any role that says so.
+  const server = (await db
+    .prepare(`SELECT owner_id FROM servers WHERE id = ?`)
+    .bind(serverId)
+    .first()) as { owner_id: string } | null;
+
+  if (server?.owner_id !== actorId) {
+    const { topPosition } = await assertManageRolesAuthority(
+      db,
+      serverId,
+      actorId,
+      { requestedPermissions: input.permissions ?? 0 },
+    );
+    // A creator at @everyone's position would not outrank the new role.
+    if (topPosition <= 0) {
+      throw ServiceError.forbidden(
+        "Cannot create a role at or above your top role",
+      );
+    }
+  }
 
   const roleId = crypto.randomUUID();
   const now = new Date().toISOString();
 
-  const lastRole = (await db
-    .prepare(
-      `SELECT MAX(position) as max_pos FROM roles WHERE server_id = ? AND is_default = 0`,
-    )
-    .bind(serverId)
-    .first()) as { max_pos: number | null } | null;
-
-  const newPosition =
-    lastRole && typeof lastRole.max_pos === "number"
-      ? Math.min(lastRole.max_pos + 1, actorContext.topPosition - 1)
-      : 1;
-
-  if (newPosition >= actorContext.topPosition) {
-    throw ServiceError.forbidden(
-      "Cannot create a role at or above your top role",
-    );
-  }
-
-  await db
-    .prepare(
-      `INSERT INTO roles (id, server_id, name, color, permissions, position, is_default, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, 0, ?)`,
-    )
-    .bind(
-      roleId,
-      serverId,
-      name,
-      input.color ?? null,
-      input.permissions ?? 0,
-      newPosition,
-      now,
-    )
-    .run();
+  // The new role goes just above @everyone. The others move up first, in the
+  // same transaction, so their order and ties stay as they were.
+  await db.batch([
+    db
+      .prepare(
+        `UPDATE roles SET position = position + 1 WHERE server_id = ? AND is_default = 0`,
+      )
+      .bind(serverId),
+    db
+      .prepare(
+        `INSERT INTO roles (id, server_id, name, color, permissions, position, is_default, created_at)
+         VALUES (?, ?, ?, ?, ?, 1, 0, ?)`,
+      )
+      .bind(
+        roleId,
+        serverId,
+        name,
+        input.color ?? null,
+        input.permissions ?? 0,
+        now,
+      ),
+  ]);
 
   const newRole = (await db
     .prepare(`SELECT * FROM roles WHERE id = ?`)

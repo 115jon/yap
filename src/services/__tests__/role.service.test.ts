@@ -93,7 +93,6 @@ describe("createRole", () => {
 
   beforeEach(() => {
     db = createMockD1();
-    db.mockQuery(/SELECT MAX\(position\)/, { max_pos: 1 });
     db.mockQuery(
       /SELECT \* FROM roles WHERE id/,
       roleRow({ id: "new-role-id" }),
@@ -102,7 +101,7 @@ describe("createRole", () => {
       /SELECT r\.permissions, r\.position, s\.owner_id/,
       {
         results: [
-          { permissions: MANAGE_ROLES, position: 10, owner_id: "someone_else" },
+          { permissions: MANAGE_ROLES, position: 2, owner_id: "someone_else" },
         ],
       },
       [SERVER_ID, USER_ID],
@@ -118,19 +117,18 @@ describe("createRole", () => {
 
     expect(result.data.name).toBe("New Role");
     expect(result.data.id).toEqual(anyId());
-    // The role is inserted for this server under the id the caller gets back,
-    // one position above the highest existing role (max_pos 1 -> 2).
+    // Inserted for this server under the id the caller gets back, after the
+    // other roles have moved up to leave position 1 free.
+    db.assertCalledWith("UPDATE roles SET position = position + 1", [
+      SERVER_ID,
+    ]);
     db.assertCalledWith("INSERT INTO roles", [
       result.data.id,
       SERVER_ID,
       "New Role",
       "#00FF00",
       0,
-      2,
       anyTimestamp(),
-    ]);
-    db.assertCalledWith("SELECT MAX(position) as max_pos FROM roles", [
-      SERVER_ID,
     ]);
     expect(result.auditLog).toMatchObject({
       serverId: SERVER_ID,
@@ -144,7 +142,7 @@ describe("createRole", () => {
     db.mockQuery(
       /SELECT r\.permissions, r\.position, s\.owner_id/,
       {
-        results: [{ permissions: 0, position: 10, owner_id: "someone_else" }],
+        results: [{ permissions: 0, position: 2, owner_id: "someone_else" }],
       },
       [SERVER_ID, USER_ID],
     );
@@ -161,22 +159,6 @@ describe("createRole", () => {
     ).rejects.toHaveProperty("status", 400);
   });
 
-  it("places role above existing roles (max_pos + 1)", async () => {
-    const result = await createRole(db as any, SERVER_ID, USER_ID, {
-      name: "Role",
-    });
-
-    // max_pos is 1 and the actor's top role is 10, so the new role takes 2.
-    db.assertCalledWith("INSERT INTO roles", [
-      result.data.id,
-      SERVER_ID,
-      "Role",
-      null,
-      0,
-      2,
-      anyTimestamp(),
-    ]);
-  });
   it("throws 403 when non-owner tries to create an administrator role", async () => {
     await expect(
       createRole(db as any, SERVER_ID, USER_ID, {
@@ -198,7 +180,7 @@ describe("updateRole", () => {
       /SELECT r\.permissions, r\.position, s\.owner_id/,
       {
         results: [
-          { permissions: MANAGE_ROLES, position: 10, owner_id: "someone_else" },
+          { permissions: MANAGE_ROLES, position: 2, owner_id: "someone_else" },
         ],
       },
       [SERVER_ID, USER_ID],
@@ -227,7 +209,7 @@ describe("updateRole", () => {
     db.mockQuery(
       /SELECT r\.permissions, r\.position, s\.owner_id/,
       {
-        results: [{ permissions: 0, position: 10, owner_id: "someone_else" }],
+        results: [{ permissions: 0, position: 2, owner_id: "someone_else" }],
       },
       [SERVER_ID, USER_ID],
     );
@@ -319,7 +301,7 @@ describe("deleteRole", () => {
       /SELECT r\.permissions, r\.position, s\.owner_id/,
       {
         results: [
-          { permissions: MANAGE_ROLES, position: 10, owner_id: "someone_else" },
+          { permissions: MANAGE_ROLES, position: 2, owner_id: "someone_else" },
         ],
       },
       [SERVER_ID, USER_ID],
@@ -345,7 +327,7 @@ describe("deleteRole", () => {
     db.mockQuery(
       /SELECT r\.permissions, r\.position, s\.owner_id/,
       {
-        results: [{ permissions: 0, position: 10, owner_id: "someone_else" }],
+        results: [{ permissions: 0, position: 2, owner_id: "someone_else" }],
       },
       [SERVER_ID, USER_ID],
     );
@@ -389,7 +371,7 @@ describe("updateMemberRoles", () => {
       /SELECT r\.permissions, r\.position, s\.owner_id/,
       {
         results: [
-          { permissions: MANAGE_ROLES, position: 10, owner_id: "someone_else" },
+          { permissions: MANAGE_ROLES, position: 2, owner_id: "someone_else" },
         ],
       },
       [SERVER_ID, USER_ID],
