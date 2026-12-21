@@ -11,8 +11,9 @@ import Yap.Ui
 // during a call; they are kept between calls. The carets open the device
 // menus, which lead to Settings → Voice & video; the settings key opens
 // Settings on Account. The avatar wears the speaking ring (rm-speak) while
-// you talk. The avatar is its own key (your full profile); the rest of the
-// identity opens the account popout. Over a nameplate the keys sit on a
+// you talk. The whole identity, avatar included, opens and closes the
+// account popout (its own avatar opens your full profile, as another's
+// popout does). Over a nameplate the keys sit on a
 // translucent pill of the panel's ply, so their theme inks read on the art
 // (still or moving) in either scheme.
 Rectangle {
@@ -25,9 +26,8 @@ Rectangle {
     readonly property string presenceWord: Theme.ownPresenceWord(presence)
 
     // Over a nameplate the keys sit on a pill (below), so they keep the
-    // theme's own inks whatever the art is. The web's controls take the
-    // plate's ink instead (UserPanel.tsx nameplateInk), which moving art can
-    // outrun.
+    // theme's own inks whatever the art is, as the web's do (UserPanel.tsx,
+    // --key-plate).
     readonly property bool onPlate: Session.mePlate.length > 0
 
     implicitHeight: 64
@@ -59,15 +59,27 @@ Rectangle {
         // Reached by keyboard through identityKey (below).
         Accessible.ignored: true
 
-        // The avatar is its own key: the wash and the status swap are for
-        // the rest of the identity.
-        readonly property bool restHovered: identityHover.hovered && !avatarHover.hovered
+        readonly property bool restHovered: identityHover.hovered
+        readonly property bool accountOpen: account.item?.visible ?? false
+
+        // A press on the identity while the popout is up closes it (a press
+        // outside it); the tap that follows must not open it again, however
+        // long the press is held. The press notes it was up (or had just
+        // closed); keys, which have no press, go by the time alone.
+        property double accountClosedAt: 0
+        property bool accountUpAtPress: false
+        function toggleAccount() {
+            if (accountOpen)
+                account.item.close()
+            else if (Date.now() - accountClosedAt >= 300)
+                account.load()?.openAbove(identity)
+        }
 
         Rectangle {
             anchors.fill: parent
             radius: Theme.radius
             color: Theme.ink1
-            opacity: identityTap.pressed && !avatarKey.down ? 0.12 : identity.restHovered ? 0.06 : 0
+            opacity: identityTap.pressed ? 0.12 : identity.restHovered || identity.accountOpen ? 0.06 : 0
             Behavior on opacity { NumberAnimation { duration: Theme.dur1 } }
         }
 
@@ -176,73 +188,26 @@ Rectangle {
         HoverHandler { id: identityHover; cursorShape: Qt.PointingHandCursor }
         TapHandler {
             id: identityTap
-            // The avatar's own press opens the profile instead.
-            onTapped: eventPoint => {
-                if (!avatarKey.contains(identity.mapToItem(avatarKey, eventPoint.position)))
-                    account.load()?.openAbove(identity)
+            onPressedChanged: if (pressed)
+                identity.accountUpAtPress = identity.accountOpen || Date.now() - identity.accountClosedAt < 300
+            onTapped: {
+                if (identity.accountUpAtPress)
+                    account.item?.close()
+                else
+                    identity.toggleAccount()
             }
         }
         LazyPopup {
-            when: identity.restHovered && !(account.item?.visible ?? false)
+            when: identity.restHovered && !identity.accountOpen
             sourceComponent: Tooltip {
-                visible: identity.restHovered && !(account.item?.visible ?? false)
+                visible: identity.restHovered && !identity.accountOpen
                 readonly property string line: Session.meGame.length > 0 ? qsTr("Playing %1").arg(Session.meGame) : Session.meCustomStatus
                 text: qsTr("Account and status · %1").arg(line.length > 0 ? root.presenceWord + ": " + line : root.presenceWord)
             }
         }
 
-        // The avatar: a key to your full profile (Tab reaches it; Space or
-        // Return press it), with a ring while the pointer is on it (the
-        // speaking ring sits just inside it).
-        T.AbstractButton {
-            id: avatarKey
-            x: avatar.x
-            y: avatar.y
-            width: avatar.width
-            height: avatar.height
-            padding: 0
-            background: null
-            Accessible.name: qsTr("View profile")
-            onClicked: ShellState.showFullProfile(Session.meId, avatarKey)
-            Keys.onReturnPressed: click()
-            Keys.onEnterPressed: click()
-
-            Rectangle {
-                anchors.fill: parent
-                anchors.margins: -4
-                radius: Theme.radius + 2
-                color: "transparent"
-                border.width: 2
-                border.color: Theme.ink2
-                opacity: Theme.hoverUi && avatarHover.hovered ? 1 : 0
-                Behavior on opacity { NumberAnimation { duration: Theme.dur1 } }
-            }
-            Rectangle {
-                anchors.fill: parent
-                anchors.margins: -2
-                visible: avatarKey.visualFocus
-                color: "transparent"
-                radius: Theme.radius
-                border.width: 2
-                border.color: Theme.focus
-            }
-            HoverHandler {
-                id: avatarHover
-                enabled: Theme.hoverUi
-                cursorShape: Qt.PointingHandCursor
-            }
-            LazyPopup {
-                when: avatarHover.hovered
-                sourceComponent: Tooltip {
-                    visible: avatarHover.hovered
-                    text: qsTr("View profile")
-                }
-            }
-        }
-
-        // The rest of the identity as a key for the keyboard: after the
-        // avatar in the tab order, it opens the account popout. The pointer
-        // goes to the handlers above, not to this.
+        // The identity as a key for the keyboard: it opens and closes the
+        // account popout. The pointer goes to the handlers above, not to this.
         T.AbstractButton {
             id: identityKey
             anchors.fill: parent
@@ -250,7 +215,7 @@ Rectangle {
             focusPolicy: Qt.TabFocus
             containmentMask: noHit
             Accessible.name: qsTr("%1, %2, %3. Account and status").arg(Session.meName).arg(Session.meUsername).arg(root.presenceWord)
-            onClicked: account.load()?.openAbove(identity)
+            onClicked: identity.toggleAccount()
             Keys.onReturnPressed: click()
             Keys.onEnterPressed: click()
             background: Rectangle {
@@ -263,7 +228,10 @@ Rectangle {
             Item { id: noHit }
         }
 
-        LazyPopup { id: account; sourceComponent: AccountPopout {} }
+        LazyPopup {
+            id: account
+            sourceComponent: AccountPopout { onClosed: identity.accountClosedAt = Date.now() }
+        }
     }
 
     // Behind the keys, over a nameplate only: a still rectangle, no blur
