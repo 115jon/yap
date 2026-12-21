@@ -4,14 +4,17 @@
 //! with its error copy, plus the `GUILD_*` / `CHANNEL_*` dispatches that
 //! keep the tree and the open settings current.
 
+use std::collections::BTreeMap;
+
 use serde_json::{json, Map, Value};
 use yap_protocol::payload::{ChannelDeleteEvent, ChannelUpdateEvent};
 use yap_protocol::rest::{Channel, ChannelType, PermissionOverride, Role, Server};
 
 use super::Effects;
 use crate::admin::{
-    self, describe_audit, invite_link, invite_uses, is_role_color, member_permissions,
-    previous_role_states, sanitize_channel_name, ServerAccess, BAN_REASON_MAX,
+    self, describe_audit, has_permission, invite_link, invite_uses, is_role_color,
+    member_permissions, perm, previous_role_states, removal_refusal, sanitize_channel_name,
+    top_position, Removal, RemovalFacts, Removals, ServerAccess, BAN_REASON_MAX,
 };
 use crate::api::ApiError;
 use crate::settings::describe_api_error;
@@ -170,6 +173,62 @@ impl State {
             .and_then(|list| list.iter().find(|m| m.user.id == me.id))
             .map_or(0, member_permissions);
         ServerAccess::new(permissions, owner)
+    }
+
+    /// Who Kick and Ban are offered on in a server: the server's rank rule
+    /// over the loaded members.
+    fn removals(&self, server_id: &str) -> Removals {
+        let Some(me) = self.me() else {
+            return Removals::default();
+        };
+        let owner_id = self.server(server_id).and_then(|s| s.owner_id.as_deref());
+        let members = self.members.get(server_id).map_or(&[][..], Vec::as_slice);
+        let mine = members.iter().find(|m| m.user.id == me.id);
+        let actor = RemovalFacts {
+            actor_id: &me.id,
+            target_id: &me.id,
+            owner_id,
+            actor_permissions: mine.map_or(0, member_permissions),
+            actor_top_position: mine.map_or(0, top_position),
+            target_top_position: 0,
+        };
+        // Me and the owner also when the list doesn't hold them.
+        let targets: BTreeMap<&str, i64> = [Some(me.id.as_str()), owner_id]
+            .into_iter()
+            .flatten()
+            .map(|id| (id, 0))
+            .chain(
+                members
+                    .iter()
+                    .map(|m| (m.user.id.as_str(), top_position(m))),
+            )
+            .collect();
+        let offered = |action, permission| {
+            let may = owner_id == Some(me.id.as_str())
+                || has_permission(actor.actor_permissions, permission);
+            let kept = targets
+                .iter()
+                .filter(|_| may)
+                .filter(|(&target_id, &target_top_position)| {
+                    let facts = RemovalFacts {
+                        target_id,
+                        target_top_position,
+                        ..actor
+                    };
+                    removal_refusal(action, &facts).is_some()
+                })
+                .map(|(id, _)| (*id).to_owned())
+                .collect();
+            (may, kept)
+        };
+        let (kick, unkickable) = offered(Removal::Kick, perm::KICK_MEMBERS);
+        let (ban, unbannable) = offered(Removal::Ban, perm::BAN_MEMBERS);
+        Removals {
+            kick,
+            ban,
+            unkickable,
+            unbannable,
+        }
     }
 
     /// Manage channels in the tree's server (the tree's gear and menus).
@@ -1648,6 +1707,11 @@ impl State {
                 .as_deref()
                 .map(|id| self.access(id))
                 .unwrap_or_default(),
+            removals: self
+                .active_server
+                .as_deref()
+                .map(|id| self.removals(id))
+                .unwrap_or_default(),
             acts: a.acts.clone(),
             created_invite: a.created_invite.clone(),
             created_invite_link: if a.created_invite.is_empty() {
@@ -1703,6 +1767,7 @@ impl State {
                     allow_share_indexing: server.allow_share_indexing.unwrap_or(false),
                     pages: access.pages(),
                     access,
+                    removals: self.removals(&server.id),
                 }
             });
         view.roles = map_load(&a.roles, |roles| roles.iter().map(role_row).collect());

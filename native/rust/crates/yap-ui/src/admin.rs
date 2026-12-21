@@ -9,6 +9,8 @@ pub mod qobject {
     unsafe extern "C++" {
         include!("cxx-qt-lib/qstring.h");
         type QString = cxx_qt_lib::QString;
+        include!("cxx-qt-lib/qstringlist.h");
+        type QStringList = cxx_qt_lib::QStringList;
     }
 
     extern "RustQt" {
@@ -23,6 +25,9 @@ pub mod qobject {
         #[qproperty(bool, can_manage_categories, cxx_name = "canManageCategories")]
         #[qproperty(bool, can_kick, cxx_name = "canKick")]
         #[qproperty(bool, can_ban, cxx_name = "canBan")]
+        // Ids `canKick` / `canBan` don't cover (rank, the owner, me).
+        #[qproperty(QStringList, unkickable)]
+        #[qproperty(QStringList, unbannable)]
         #[qproperty(bool, can_create_invite, cxx_name = "canCreateInvite")]
         #[qproperty(bool, can_view_audit_log, cxx_name = "canViewAuditLog")]
         /// The web app's origin (channel links).
@@ -192,7 +197,7 @@ pub mod qobject {
 
 use core::pin::Pin;
 
-use cxx_qt_lib::QString;
+use cxx_qt_lib::{QString, QStringList};
 use serde::Deserialize;
 use serde_json::json;
 use yap_core::admin::{
@@ -215,6 +220,8 @@ pub struct AdminRust {
     can_manage_categories: bool,
     can_kick: bool,
     can_ban: bool,
+    unkickable: QStringList,
+    unbannable: QStringList,
     can_create_invite: bool,
     can_view_audit_log: bool,
     web_origin: QString,
@@ -248,8 +255,15 @@ fn apply(mut object: Pin<&mut qobject::Admin>, view: &AdminView) {
     object
         .as_mut()
         .set_can_manage_categories(access.manage_categories);
-    object.as_mut().set_can_kick(access.kick);
-    object.as_mut().set_can_ban(access.ban);
+    let removals = &view.removals;
+    object.as_mut().set_can_kick(removals.kick);
+    object.as_mut().set_can_ban(removals.ban);
+    object
+        .as_mut()
+        .set_unkickable(gui::string_list(&removals.unkickable));
+    object
+        .as_mut()
+        .set_unbannable(gui::string_list(&removals.unbannable));
     object.as_mut().set_can_create_invite(access.create_invite);
     object
         .as_mut()

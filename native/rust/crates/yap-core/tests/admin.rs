@@ -1049,6 +1049,90 @@ fn an_unban_should_leave_the_list() {
     assert_eq!(client.view.bans.ready().expect("bans").len(), 0);
 }
 
+// Kick and Ban by rank
+
+const BOTH: i64 = perm::KICK_MEMBERS | perm::BAN_MEMBERS;
+
+/// Me and Alice with one role each, `(permissions, position)`, in a server
+/// owned by `owner`.
+fn ranked(mine: (i64, i64), alices: (i64, i64), owner: &str) -> Client {
+    let mut client = Client::online(0);
+    let mut server = fixture("servers-list.json")[0].clone();
+    server["owner_id"] = json!(owner);
+    client.dispatch("GUILD_UPDATE", server);
+    client.command(AdminCommand::OpenServer(SERVER.into()));
+    for (id, (permissions, position)) in [(ME, mine), (ALICE, alices)] {
+        client.dispatch(
+            "GUILD_MEMBER_UPDATE",
+            json!({ "server_id": SERVER, "user_id": id, "roles": [
+                everyone(), role(&format!("role_{id}"), "r", permissions, position, false),
+            ] }),
+        );
+    }
+    client
+}
+
+#[test]
+fn a_member_of_equal_or_higher_rank_should_not_be_offered_removal() {
+    for theirs in [2, 3] {
+        let client = ranked((BOTH, 2), (0, theirs), "user_else");
+        let removals = &client.view.removals;
+        assert!(removals.ban && removals.kick, "{removals:?}");
+        assert!(
+            removals.unbannable.contains(&ALICE.to_owned()),
+            "{theirs}: {removals:?}"
+        );
+        assert!(
+            removals.unkickable.contains(&ALICE.to_owned()),
+            "{theirs}: {removals:?}"
+        );
+    }
+}
+
+#[test]
+fn a_lower_member_should_be_offered_and_the_owner_and_me_never() {
+    let client = ranked((BOTH, 2), (0, 1), "user_else");
+    let removals = &client.view.removals;
+    assert!(removals.ban, "{removals:?}");
+    assert!(
+        !removals.unbannable.contains(&ALICE.to_owned()),
+        "{removals:?}"
+    );
+    assert!(removals.unbannable.contains(&ME.to_owned()), "{removals:?}");
+    assert!(
+        removals.unbannable.contains(&"user_else".to_owned()),
+        "{removals:?}"
+    );
+}
+
+#[test]
+fn an_owner_with_no_permission_bits_should_be_offered_removal() {
+    let client = ranked((0, 0), (perm::ADMINISTRATOR, 5), ME);
+    let removals = &client.view.removals;
+    assert!(removals.ban && removals.kick, "{removals:?}");
+    assert!(
+        !removals.unbannable.contains(&ALICE.to_owned()),
+        "{removals:?}"
+    );
+    let open = client.view.server.as_ref().expect("open server");
+    assert_eq!(&open.removals, removals);
+}
+
+#[test]
+fn a_promotion_should_withdraw_the_offer() {
+    let mut client = ranked((BOTH, 2), (0, 1), "user_else");
+    client.dispatch(
+        "GUILD_MEMBER_UPDATE",
+        json!({ "server_id": SERVER, "user_id": ALICE,
+                "roles": [everyone(), role("role_up", "Up", 0, 4, false)] }),
+    );
+    let removals = &client.view.removals;
+    assert!(
+        removals.unkickable.contains(&ALICE.to_owned()),
+        "{removals:?}"
+    );
+}
+
 // Channel settings
 
 fn with_overrides(client: &mut Client) {
