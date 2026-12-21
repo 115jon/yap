@@ -43,6 +43,7 @@ import {
   type NotificationSettingsActions,
 } from "./notification-settings-actions";
 import { createChatSeed } from "./chat-seed";
+import { reconcileVoiceJoinNotify } from "@/lib/voice-join-setting-sync";
 import { useSoundSettingsStore } from "./useSoundSettingsStore";
 import {
   readBootstrapPayload,
@@ -382,6 +383,8 @@ type MeProfile = {
   dm_permission?: string;
   /** "Share my activity"; absent from servers that predate it. */
   share_activity?: boolean;
+  /** "Voice channel joins"; absent from servers that predate it. */
+  voice_join_notify?: boolean;
   updated_at?: string | null;
   created_at?: string | null;
   bio?: string | null;
@@ -1030,6 +1033,7 @@ export function createChatActions(
       useSoundSettingsStore
         .getState()
         .hydrateFromBackend(profile.sound_settings, profile.id);
+      reconcileVoiceJoinNotify(profile.id, profile.voice_join_notify);
       // SET_USER fully replaces state.user — merge D1 profile with existing state
       dispatch({
         type: "SET_USER",
