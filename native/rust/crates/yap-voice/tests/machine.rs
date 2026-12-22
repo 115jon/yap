@@ -23,6 +23,7 @@ fn target() -> CallTarget {
     CallTarget {
         server_id: "s1".into(),
         channel_id: "c1".into(),
+        me_id: "u-me".into(),
         me_name: "Jon".into(),
         me_username: "jon".into(),
         ..CallTarget::default()
@@ -1573,9 +1574,10 @@ fn a_share_should_wait_for_watch_then_pull_and_announce_it() {
     }));
     assert!(pulls(&fx).is_empty(), "screen video is opt-in");
 
-    let fx = m.handle(Input::Command(UserCommand::SetWatched(
-        ["ana".to_owned()].into(),
-    )));
+    let fx = m.handle(Input::Command(UserCommand::Watch {
+        participant_id: "ana".into(),
+        watch: true,
+    }));
     assert_eq!(pulls(&fx), vec!["sfu-ana-share"]);
     assert_eq!(rids_pulled(&fx), vec![None], "a share has one layer");
     assert_eq!(
@@ -1593,9 +1595,7 @@ fn unwatching_a_share_should_hide_it_and_keep_its_pull() {
         participant_id: "ana".into(),
         tracks: vec![share("ana", "sfu-ana-share")],
     }));
-    m.handle(Input::Command(UserCommand::SetWatched(
-        ["ana".to_owned()].into(),
-    )));
+    m.handle(watch("ana", true));
     m.handle(show(&[("screen-video-ana", 1280, 720)], None));
     let fx = m.handle(done("sfu-ana-share", "m-share"));
     assert_eq!(
@@ -1603,13 +1603,20 @@ fn unwatching_a_share_should_hide_it_and_keep_its_pull() {
         vec![("m-share".to_owned(), Some("screen-video-ana".to_owned()))]
     );
 
-    let fx = m.handle(Input::Command(UserCommand::SetWatched(Default::default())));
+    let fx = m.handle(watch("ana", false));
     assert_eq!(sinks(&fx), vec![("m-share".to_owned(), None)]);
     assert!(closes(&fx).is_empty(), "kept until the share ends");
     assert_eq!(
         sends(&fx, Socket::Voice)[0]["d"]["type"],
         "stream.watch.stop"
     );
+}
+
+fn watch(pid: &str, watch: bool) -> Input {
+    Input::Command(UserCommand::Watch {
+        participant_id: pid.into(),
+        watch,
+    })
 }
 
 /// A watched share shown in a tile, pulled on `m-share`.
@@ -1619,12 +1626,31 @@ fn watching_a_share() -> CallMachine {
         participant_id: "ana".into(),
         tracks: vec![share("ana", "sfu-ana-share")],
     }));
-    m.handle(Input::Command(UserCommand::SetWatched(
-        ["ana".to_owned()].into(),
-    )));
+    m.handle(watch("ana", true));
     m.handle(show(&[("screen-video-ana", 1280, 720)], None));
     m.handle(done("sfu-ana-share", "m-share"));
     m
+}
+
+#[test]
+fn a_new_share_should_not_show_because_the_last_one_was_watched() {
+    // A sharer's next share keeps the SFU track name and the session
+    // (driver.rs `ShareTracks`).
+    let mut m = watching_a_share();
+    m.handle(Input::Voice(VoiceEvent::StopTracks {
+        participant_id: "ana".into(),
+        names: vec!["screen-video-ana".into()],
+    }));
+    let fx = m.handle(Input::Voice(VoiceEvent::Video {
+        participant_id: "ana".into(),
+        tracks: vec![share("ana", "sfu-ana-share")],
+    }));
+    assert!(pulls(&fx).is_empty(), "not pulled");
+    assert!(
+        !sinks(&fx).iter().any(|(_, alias)| alias.is_some()),
+        "not shown: {:?}",
+        sinks(&fx)
+    );
 }
 
 fn suspended() -> Input {
@@ -1666,7 +1692,7 @@ fn a_host_back_from_suspension_should_pull_a_watched_share_again() {
     m.handle(Input::Timer(timer));
 
     // Back in the foreground: the share is still watched, so it is pulled
-    // again (afresh) without a new SetWatched.
+    // again (afresh) without a new Watch.
     let fx = m.handle(show(&[("screen-video-ana", 1280, 720)], None));
     assert_eq!(pulls(&fx), vec!["sfu-ana-share"]);
     let fresh: Vec<bool> = fx
@@ -1767,9 +1793,10 @@ fn a_phone_should_not_pull_a_watched_share_its_tiles_leave_out() {
             tracks: vec![share(pid, &format!("sfu-{pid}-share"))],
         }));
     }
-    let fx = m.handle(Input::Command(UserCommand::SetWatched(
-        pids.iter().map(|pid| (*pid).to_owned()).collect(),
-    )));
+    let fx: Vec<Effect> = pids
+        .iter()
+        .flat_map(|pid| m.handle(watch(pid, true)))
+        .collect();
     assert!(pulls(&fx).is_empty(), "no tile shows them yet");
     let shown: Vec<String> = pids[..4]
         .iter()
@@ -3343,4 +3370,371 @@ fn a_failure_while_the_room_socket_is_down_should_ask_for_the_beacon() {
     let fx = m.handle(Input::Media(MediaEvent::Closed));
     assert!(unheard(&fx));
     assert_eq!(ends(&fx).len(), 1);
+}
+
+// A watch and the share it was for.
+
+/// The watched set the call last reported.
+fn watched(fx: &[Effect]) -> Option<Vec<String>> {
+    fx.iter().rev().find_map(|e| match e {
+        Effect::Notify(Notice::Watched(pids)) => Some(pids.clone()),
+        _ => None,
+    })
+}
+
+/// The watch starts and stops said on the voice socket.
+fn said(fx: &[Effect]) -> Vec<String> {
+    sends(fx, Socket::Voice)
+        .iter()
+        .filter_map(|frame| frame["d"]["type"].as_str())
+        .filter(|kind| kind.starts_with("stream.watch."))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The room's watcher list: who watches ana.
+fn list(viewers: &[&str]) -> Input {
+    Input::Voice(VoiceEvent::App(json!({
+        "type": "stream.watch.snapshot",
+        "watchers_by_streamer": { "u-ana": viewers },
+    })))
+}
+
+fn video(tracks: Vec<Track>) -> Input {
+    Input::Voice(VoiceEvent::Video {
+        participant_id: "ana".into(),
+        tracks,
+    })
+}
+
+fn stopped_tracks(names: &[&str]) -> Input {
+    Input::Voice(VoiceEvent::StopTracks {
+        participant_id: "ana".into(),
+        names: names.iter().map(|n| (*n).to_owned()).collect(),
+    })
+}
+
+fn voice_down() -> Input {
+    Input::Voice(VoiceEvent::Disconnected)
+}
+
+/// Our socket is back: the room lists ana's mic, and her share if it is up.
+fn back(sharing: bool) -> Input {
+    let mut tracks = vec![track("ana", "mic-ana", "sfu-ana")];
+    if sharing {
+        tracks.push(share("ana", "sfu-ana-share"));
+    }
+    voice_ready(tracks)
+}
+
+fn hidden(fx: &[Effect]) -> bool {
+    sinks(fx).iter().any(|(_, alias)| alias.is_none())
+}
+
+#[test]
+fn the_next_share_should_be_started_only_when_it_is_chosen() {
+    let mut m = watching_a_share();
+    let fx = m.handle(stopped_tracks(&["screen-video-ana"]));
+    assert_eq!(watched(&fx), Some(vec![]));
+    assert_eq!(said(&fx), vec!["stream.watch.stop"]);
+    let fx = m.handle(video(vec![share("ana", "sfu-ana-share")]));
+    assert!(said(&fx).is_empty());
+    let fx = m.handle(watch("ana", true));
+    assert_eq!(said(&fx), vec!["stream.watch.start"]);
+}
+
+#[test]
+fn a_next_share_met_after_our_reconnect_should_wait_to_be_chosen() {
+    // Her share ended and another began while our socket was down: same
+    // names, same session. The room does not name us for it.
+    let mut m = watching_a_share();
+    m.handle(voice_down());
+    let fx = m.handle(back(true));
+    assert!(said(&fx).is_empty(), "no start of our own: {:?}", said(&fx));
+    assert!(!hidden(&fx), "up until the list");
+    let fx = m.handle(list(&[]));
+    assert_eq!(watched(&fx), Some(vec![]));
+    assert!(hidden(&fx));
+    assert!(said(&fx).is_empty());
+}
+
+#[test]
+fn a_watch_the_room_still_lists_should_hold_over_our_reconnect() {
+    let mut m = watching_a_share();
+    m.handle(voice_down());
+    let fx = m.handle(back(true));
+    assert!(said(&fx).is_empty());
+    let fx = m.handle(list(&["u-me"]));
+    assert_eq!(watched(&fx), None);
+    assert!(said(&fx).is_empty() && !hidden(&fx));
+    // Only the first list decides.
+    let fx = m.handle(list(&[]));
+    assert!(!hidden(&fx));
+    let fx = m.handle(watch("ana", false));
+    assert_eq!(said(&fx), vec!["stream.watch.stop"]);
+}
+
+#[test]
+fn a_reidentify_with_no_drop_seen_should_follow_the_list_too() {
+    let mut m = watching_a_share();
+    let fx = m.handle(back(true));
+    assert!(said(&fx).is_empty());
+    let fx = m.handle(list(&[]));
+    assert_eq!(watched(&fx), Some(vec![]));
+}
+
+#[test]
+fn a_list_that_never_comes_should_leave_the_watch_up() {
+    let mut m = watching_a_share();
+    m.handle(voice_down());
+    let fx = m.handle(back(true));
+    assert!(closes(&fx).is_empty() && !hidden(&fx) && said(&fx).is_empty());
+    // It still ends with its share.
+    let fx = m.handle(stopped_tracks(&["screen-video-ana"]));
+    assert_eq!(watched(&fx), Some(vec![]));
+}
+
+#[test]
+fn a_watch_pressed_offline_should_be_sent_once_and_beat_the_list() {
+    let mut m = joined_with_user();
+    m.handle(video(vec![share("ana", "sfu-ana-share")]));
+    m.handle(voice_down());
+    let fx = m.handle(watch("ana", true));
+    assert!(said(&fx).is_empty(), "not into a dead socket");
+    let fx = m.handle(back(true));
+    assert_eq!(said(&fx), vec!["stream.watch.start"]);
+    let fx = m.handle(list(&[]));
+    assert_eq!(watched(&fx), None);
+    assert!(said(&fx).is_empty());
+}
+
+#[test]
+fn a_stop_then_watch_offline_should_send_a_start() {
+    // A room that forgot us needs telling again.
+    let mut m = watching_a_share();
+    m.handle(voice_down());
+    m.handle(watch("ana", false));
+    m.handle(watch("ana", true));
+    let fx = m.handle(back(true));
+    assert_eq!(said(&fx), vec!["stream.watch.start"]);
+}
+
+#[test]
+fn a_stop_pressed_offline_should_be_sent_once_and_beat_the_list() {
+    let mut m = watching_a_share();
+    m.handle(voice_down());
+    let fx = m.handle(watch("ana", false));
+    assert!(said(&fx).is_empty());
+    let fx = m.handle(back(true));
+    assert_eq!(said(&fx), vec!["stream.watch.stop"]);
+    let fx = m.handle(list(&["u-me"]));
+    assert_eq!(watched(&fx), None);
+    assert!(said(&fx).is_empty() && sinks(&fx).is_empty());
+}
+
+#[test]
+fn a_watch_pressed_before_the_list_should_beat_it() {
+    let mut m = watching_a_share();
+    m.handle(voice_down());
+    m.handle(back(true));
+    m.handle(watch("ana", true));
+    let fx = m.handle(list(&[]));
+    assert_eq!(watched(&fx), None);
+    assert!(!hidden(&fx));
+}
+
+#[test]
+fn a_stop_pressed_before_the_list_should_beat_it() {
+    let mut m = watching_a_share();
+    m.handle(voice_down());
+    m.handle(back(true));
+    let fx = m.handle(watch("ana", false));
+    assert_eq!(said(&fx), vec!["stream.watch.stop"]);
+    let fx = m.handle(list(&["u-me"]));
+    assert_eq!(watched(&fx), None);
+}
+
+#[test]
+fn a_watch_pressed_offline_should_be_dropped_if_the_share_ended() {
+    let mut m = joined_with_user();
+    m.handle(video(vec![share("ana", "sfu-ana-share")]));
+    m.handle(voice_down());
+    m.handle(watch("ana", true));
+    let fx = m.handle(back(false));
+    assert_eq!(watched(&fx), Some(vec![]));
+    assert!(said(&fx).iter().all(|kind| kind != "stream.watch.start"));
+}
+
+#[test]
+fn a_watch_pressed_offline_should_be_dropped_if_the_room_says_it_ended() {
+    // Ended and begun again while our voice socket was down: only the
+    // room's voice state told us.
+    let mut m = joined_with_user();
+    m.handle(video(vec![share("ana", "sfu-ana-share")]));
+    let state = |stream: bool| {
+        let mut ana = participant("ana", Some("Ana"));
+        ana.user_id = Some("u-ana".into());
+        ana.self_stream = Some(stream);
+        Input::Room(RoomEvent::VoiceState {
+            leave: false,
+            participant: ana,
+        })
+    };
+    m.handle(state(true));
+    m.handle(voice_down());
+    m.handle(watch("ana", true));
+    let fx = m.handle(state(false));
+    assert_eq!(watched(&fx), Some(vec![]));
+    m.handle(state(true));
+    let fx = m.handle(back(true));
+    assert!(said(&fx).is_empty());
+}
+
+#[test]
+fn a_guest_should_find_itself_in_the_list_by_the_rooms_name_for_it() {
+    let mut m = CallMachine::new(CallTarget {
+        me_id: String::new(),
+        ..target()
+    });
+    m.handle(Input::Start);
+    m.handle(Input::Admitted(Ok(admission())));
+    m.handle(Input::Published(Ok(published())));
+    let mut me = participant(ME, Some("Jon"));
+    me.user_id = Some("u-guest".into());
+    let mut ana = participant("ana", Some("Ana"));
+    ana.user_id = Some("u-ana".into());
+    m.handle(Input::Room(RoomEvent::Ready(room_state(&[me, ana]))));
+    m.handle(back(true));
+    m.handle(connected());
+    m.handle(watch("ana", true));
+    m.handle(voice_down());
+    m.handle(back(true));
+    let fx = m.handle(list(&["u-guest"]));
+    assert_eq!(watched(&fx), None);
+}
+
+/// The watch is still held: only now, losing the video, does it end.
+fn assert_still_watched(m: &mut CallMachine) {
+    let fx = m.handle(stopped_tracks(&["screen-video-ana"]));
+    assert_eq!(watched(&fx), Some(vec![]), "the watch was already gone");
+}
+
+#[test]
+fn the_shares_sound_alone_should_not_end_a_watch() {
+    let mut m = watching_a_share();
+    let sound = Track {
+        kind: "audio".into(),
+        ..share("ana", "sfu-ana-share-audio")
+    };
+    let sound = Track {
+        track_name: "screen-audio-ana".into(),
+        ..sound
+    };
+    let fx = m.handle(video(vec![sound]));
+    assert_eq!(watched(&fx), None);
+    let fx = m.handle(stopped_tracks(&["screen-audio-ana"]));
+    assert_eq!(watched(&fx), None);
+    assert!(said(&fx).is_empty() && !hidden(&fx));
+    assert_still_watched(&mut m);
+}
+
+#[test]
+fn a_new_publication_without_a_stop_should_not_end_a_watch() {
+    let mut m = watching_a_share();
+    let fx = m.handle(video(vec![share("ana", "sfu-ana-share")]));
+    assert_eq!(watched(&fx), None);
+    let fx = m.handle(video(vec![share("ana", "sfu-ana-share-2")]));
+    assert_eq!(watched(&fx), None);
+    assert_eq!(pulls(&fx), vec!["sfu-ana-share-2"]);
+    assert!(said(&fx).is_empty());
+    assert_still_watched(&mut m);
+}
+
+#[test]
+fn a_sharers_short_drop_should_not_end_a_watch() {
+    let mut m = watching_a_share();
+    let mut fx = m.handle(Input::Voice(VoiceEvent::ClientDisconnect {
+        participant_id: "ana".into(),
+    }));
+    let timer = grace_timer(&fx);
+    fx.extend(m.handle(video(vec![
+        track("ana", "mic-ana", "sfu-ana"),
+        share("ana", "sfu-ana-share"),
+    ])));
+    fx.extend(m.handle(Input::Timer(timer)));
+    assert_eq!(watched(&fx), None);
+    assert!(said(&fx).is_empty() && !hidden(&fx));
+    assert_still_watched(&mut m);
+}
+
+#[test]
+fn our_rebuilt_connection_should_not_end_a_watch() {
+    let mut m = watching_a_share();
+    let (timer, _) = rebuild_timer(&m.handle(failed())).expect("armed");
+    let mut fx = m.handle(Input::Timer(timer));
+    fx.extend(m.handle(Input::Published(Ok(published()))));
+    fx.extend(m.handle(connected()));
+    assert_eq!(watched(&fx), None);
+    assert!(said(&fx).is_empty());
+    assert!(pulls(&fx).contains(&"sfu-ana-share".to_owned()));
+    assert_still_watched(&mut m);
+}
+
+#[test]
+fn a_sharer_who_leaves_or_never_comes_back_should_end_the_watch() {
+    let mut left = watching_a_share();
+    let fx = left.handle(Input::Room(RoomEvent::VoiceState {
+        leave: true,
+        participant: participant("ana", None),
+    }));
+    assert_eq!(watched(&fx), Some(vec![]));
+
+    let mut unlisted = watching_a_share();
+    let fx = unlisted.handle(Input::Room(RoomEvent::Ready(room_state(&[]))));
+    assert_eq!(watched(&fx), Some(vec![]));
+
+    let mut silent = watching_a_share();
+    let timer = grace_timer(&silent.handle(Input::Voice(VoiceEvent::ClientDisconnect {
+        participant_id: "ana".into(),
+    })));
+    let fx = silent.handle(Input::Timer(timer));
+    assert_eq!(watched(&fx), Some(vec![]));
+}
+
+#[test]
+fn the_next_shares_sound_should_stay_silent_until_it_is_chosen() {
+    // The old share was on stage (its sound audible); the stage lets go of
+    // it with its tile.
+    let sound = || Track {
+        kind: "audio".into(),
+        track_name: "screen-audio-ana".into(),
+        ..share("ana", "sfu-ana-share-audio")
+    };
+    let mut m = watching_a_share();
+    m.handle(video(vec![sound()]));
+    m.handle(done("sfu-ana-share-audio", "m-sound"));
+    m.handle(show(&[("screen-video-ana", 1280, 720)], Some("ana")));
+    m.handle(stopped_tracks(&["screen-video-ana", "screen-audio-ana"]));
+    m.handle(show(&[], None));
+    let mut fx = m.handle(video(vec![share("ana", "sfu-ana-share"), sound()]));
+    fx.extend(m.handle(done("sfu-ana-share-audio", "m-sound-2")));
+    assert!(pulls(&fx).iter().all(|sfu| sfu != "sfu-ana-share"));
+    assert!(sinks(&fx).iter().all(|(_, alias)| alias.is_none()));
+    assert!(
+        gains(&fx).contains(&("m-sound-2".to_owned(), 0.0)),
+        "silent: {:?}",
+        gains(&fx)
+    );
+}
+
+#[test]
+fn a_phones_next_share_should_wait_to_be_chosen_too() {
+    let mut m = watching_a_share();
+    m.handle(phone_show(&[("screen-video-ana", 1280, 720)]));
+    let fx = m.handle(stopped_tracks(&["screen-video-ana"]));
+    assert_eq!(watched(&fx), Some(vec![]));
+    m.handle(phone_show(&[]));
+    let fx = m.handle(video(vec![share("ana", "sfu-ana-share")]));
+    assert!(pulls(&fx).is_empty());
+    assert!(sinks(&fx).iter().all(|(_, alias)| alias.is_none()));
 }

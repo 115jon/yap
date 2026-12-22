@@ -4805,14 +4805,17 @@ impl State {
             return;
         };
         let changed = if watch {
-            call.watched.insert(participant_id)
+            call.watched.insert(participant_id.clone())
         } else {
             call.watched.remove(&participant_id)
         };
         if changed {
             fx.push(Effect::Voice {
                 call: call.id,
-                command: VoiceCommand::SetWatched(call.watched.iter().cloned().collect()),
+                command: VoiceCommand::Watch {
+                    participant_id,
+                    watch,
+                },
             });
             self.sync_roster(fx);
         }
@@ -4992,6 +4995,7 @@ impl State {
                 let join = Self::voice_join_frame(current).filter(|_| current.room.is_none());
                 self.gateway_send(fx, join);
             }
+            VoiceUpdate::Watched(watched) => current.watched = watched.into_iter().collect(),
             VoiceUpdate::VoiceReady { participant_id } => {
                 return self.on_apps_voice_ready(fx, participant_id);
             }

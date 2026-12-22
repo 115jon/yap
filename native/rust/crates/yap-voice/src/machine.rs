@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde_json::Value;
 use yap_protocol::payload::{RepublishRequest, VoiceMove};
 use yap_protocol::rest::{VoiceAdmission, VoiceAdmissionRequest};
+use yap_protocol::voice_app::AppEvent;
 use yap_protocol::{GatewayOp, VOICE_MOVED_CLOSE_REASON};
 use yap_realtime::StopReason;
 
@@ -207,6 +208,8 @@ pub struct CallTarget {
     pub server_id: String,
     /// The voice channel, or the DM channel of a call.
     pub channel_id: String,
+    /// Our user id (empty for a meeting room's guest: the room names it).
+    pub me_id: String,
     pub me_name: String,
     pub me_username: String,
     /// A DM call's room (`dm-call-<a>-<b>`, [`dm_call_slug`]); `None`: the
@@ -296,7 +299,12 @@ pub enum UserCommand {
     /// Rendered video and the stage.
     SetVideo(VideoIntent),
     /// The participants whose shares the user watches (pressed Watch).
-    SetWatched(BTreeSet<String>),
+    /// Watch a participant's share, or stop. The call owns what is
+    /// watched and answers each with [`Notice::Watched`].
+    Watch {
+        participant_id: String,
+        watch: bool,
+    },
     /// Our camera on or off. Off keeps its SFU track alive on the
     /// keepalive, so on again resumes the same track (SCREEN_SHARE.md
     /// "Keepalive park and reuse").
@@ -553,6 +561,8 @@ pub enum Notice {
     /// re-identify: app events can go out. `participant_id` is ours (the
     /// voice session id the Listen Together stream asks for).
     VoiceReady { participant_id: String },
+    /// Whose shares are watched now, by participant id.
+    Watched(Vec<String>),
     /// A voice app event (op 106) arrived.
     App(Value),
     /// A moderator moved us (op 42): the call ends; the owner joins there.
@@ -796,6 +806,14 @@ pub struct CallMachine {
     spatial_local: SpatialLocal,
     video: VideoIntent,
     watched: BTreeSet<String>,
+    /// Watches from before our voice socket dropped: the room's next list
+    /// says which of them still hold.
+    unconfirmed: BTreeSet<String>,
+    /// Watched shares whose video has been offered: losing it, or them,
+    /// ends the watch.
+    watched_shares: BTreeSet<String>,
+    /// Our user id, as the watcher lists name us.
+    my_user_id: String,
     /// Watch announcements sent (op 106), by streamer user id.
     announced_watch: BTreeSet<String>,
     /// The frame route set on each pulled video mid (absent: none).
@@ -846,6 +864,7 @@ const APP_QUEUE_MAX: usize = 32;
 
 impl CallMachine {
     pub fn new(target: CallTarget) -> Self {
+        let my_user_id = target.me_id.clone();
         Self {
             target,
             state: CallState::Idle,
@@ -881,6 +900,9 @@ impl CallMachine {
             spatial_local: SpatialLocal::default(),
             video: VideoIntent::default(),
             watched: BTreeSet::new(),
+            unconfirmed: BTreeSet::new(),
+            watched_shares: BTreeSet::new(),
+            my_user_id,
             announced_watch: BTreeSet::new(),
             routes: HashMap::new(),
             layers: HashMap::new(),
@@ -989,6 +1011,7 @@ impl CallMachine {
             (_, Input::MicLevel { rms, at_ms }) => self.on_mic_level(&mut fx, rms, at_ms),
         }
         if !self.ended && self.state != CallState::Leaving {
+            self.end_watches(&mut fx);
             self.sync_media(&mut fx);
             self.sync_watch(&mut fx);
             if self.roster.is_some() && self.roster() != self.reported {
@@ -1646,7 +1669,15 @@ impl CallMachine {
                     let closing = self.tracks.drop_participant(id, &HashSet::new());
                     close(fx, closing);
                 } else if let Some(roster) = &mut self.roster {
+                    // Without the voice socket we miss a share's withdrawal,
+                    // so a watch asked for meanwhile ends on the room's word.
+                    let sharing = |r: &Roster| r.is_sharing(id);
+                    let was = sharing(roster);
                     roster.upsert(&participant);
+                    if was && !sharing(roster) && !self.voice_ready && self.watched.remove(id) {
+                        self.unconfirmed.remove(id);
+                        fx.push(self.watched_notice());
+                    }
                 }
                 self.emit_roster(fx);
             }
@@ -1672,6 +1703,10 @@ impl CallMachine {
     /// Who left the room is decided by the room alone: a Ready or Resumed
     /// roster drops the ones it does not list, with their media.
     fn replace_roster(&mut self, d: &RoomState) {
+        let mine = d.participants.iter().flatten().find(|p| p.id == self.me);
+        if let Some(user_id) = mine.and_then(|p| p.user_id.clone()) {
+            self.my_user_id = user_id;
+        }
         let (Some(roster), Some(list)) = (&mut self.roster, &d.participants) else {
             return;
         };
@@ -1681,8 +1716,13 @@ impl CallMachine {
     fn on_voice(&mut self, fx: &mut Vec<Effect>, event: VoiceEvent) {
         match event {
             VoiceEvent::Ready { tracks, speaking } => {
+                let again = std::mem::replace(&mut self.reidentified, true);
+                // A re-identify we saw no drop before.
+                if again && self.voice_ready {
+                    self.unconfirmed.clone_from(&self.watched);
+                }
                 self.voice_ready = true;
-                if std::mem::replace(&mut self.reidentified, true) {
+                if again {
                     fx.push(Effect::Log(
                         "[voice/voice] re-identified; re-announcing".into(),
                     ));
@@ -1716,8 +1756,15 @@ impl CallMachine {
                     }
                 }
                 self.emit_roster(fx);
-                // A watch the voice room forgot with our old socket.
-                self.announced_watch.clear();
+                // The room keeps or restores what we watched, and lists it
+                // next: nothing is said for a watch from before the drop.
+                // A Watch or Stop pressed since goes out now.
+                let watched = self.users_of(&self.watched);
+                let carried = self.users_of(&self.unconfirmed);
+                self.announced_watch.retain(|user| !watched.contains(user));
+                self.announced_watch.extend(carried);
+                // A share gone meanwhile takes its watch before anything is said.
+                self.end_watches(fx);
                 self.sync_watch(fx);
                 self.restored(fx);
             }
@@ -1772,7 +1819,10 @@ impl CallMachine {
                     after: REMOTE_RECONNECT_GRACE,
                 });
             }
-            VoiceEvent::App(d) => fx.push(Effect::Notify(Notice::App(d))),
+            VoiceEvent::App(d) => {
+                self.on_watcher_list(fx, &d);
+                fx.push(Effect::Notify(Notice::App(d)));
+            }
             VoiceEvent::Republish(request) => self.on_republish_request(fx, &request),
             VoiceEvent::Rejected { message } => self.end(fx, Some(message)),
             VoiceEvent::IdentifyRejected => {
@@ -1788,7 +1838,9 @@ impl CallMachine {
             }
             VoiceEvent::Disconnected => {
                 // Not a `connection-lost`: the phase stays.
-                self.voice_ready = false;
+                if std::mem::replace(&mut self.voice_ready, false) {
+                    self.unconfirmed.clone_from(&self.watched);
+                }
                 self.refresh_status(fx);
             }
             VoiceEvent::Stopped(reason) => self.stopped(fx, reason),
@@ -1837,9 +1889,75 @@ impl CallMachine {
         }
     }
 
+    fn watched_notice(&self) -> Effect {
+        Effect::Notify(Notice::Watched(self.watched.iter().cloned().collect()))
+    }
+
+    fn users_of(&self, participants: &BTreeSet<String>) -> BTreeSet<String> {
+        let Some(roster) = &self.roster else {
+            return BTreeSet::new();
+        };
+        participants
+            .iter()
+            .filter_map(|pid| roster.user_id_of(pid))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// A watch ends with its share: its screen video withdrawn, or its
+    /// sharer gone. The next one is chosen afresh.
+    fn end_watches(&mut self, fx: &mut Vec<Effect>) {
+        let mut ended = Vec::new();
+        for pid in &self.watched {
+            let offered = self.tracks.offer_of(&screen_alias(pid)).is_some()
+                && self.roster.as_ref().is_none_or(|r| r.contains(pid));
+            if offered {
+                self.watched_shares.insert(pid.clone());
+            } else if self.watched_shares.contains(pid) {
+                ended.push(pid.clone());
+            }
+        }
+        for pid in &ended {
+            self.watched.remove(pid);
+            self.unconfirmed.remove(pid);
+        }
+        self.watched_shares.retain(|pid| self.watched.contains(pid));
+        if !ended.is_empty() {
+            fx.push(self.watched_notice());
+        }
+    }
+
+    /// The first watcher list after our voice socket came back: a watch
+    /// from before the drop holds only if it names us.
+    fn on_watcher_list(&mut self, fx: &mut Vec<Effect>, d: &Value) {
+        if !self.voice_ready || self.unconfirmed.is_empty() {
+            return;
+        }
+        let Some(AppEvent::StreamWatchSnapshot(list)) = AppEvent::decode(d) else {
+            return;
+        };
+        let mut changed = false;
+        for pid in std::mem::take(&mut self.unconfirmed) {
+            let user = self.roster.as_ref().and_then(|r| r.user_id_of(&pid));
+            let named = user
+                .and_then(|user| list.get(user))
+                .is_some_and(|viewers| viewers.contains(&self.my_user_id));
+            if !named {
+                if let Some(user) = user {
+                    self.announced_watch.remove(user);
+                }
+                changed |= self.watched.remove(&pid);
+            }
+        }
+        if changed {
+            fx.push(self.watched_notice());
+        }
+    }
+
     /// Announces watch starts and stops (op 106) by the streamer's user id.
     fn sync_watch(&mut self, fx: &mut Vec<Effect>) {
-        if !self.sockets_open {
+        // Not while the voice socket is down: its VoiceReady sends it.
+        if !self.sockets_open || !self.voice_ready {
             return;
         }
         let Some(roster) = &self.roster else {
@@ -1936,9 +2054,18 @@ impl CallMachine {
                 self.send_spatial(fx, false);
             }
             UserCommand::SetVideo(video) => self.video = video,
-            UserCommand::SetWatched(watched) => {
-                self.watched = watched;
-                self.sync_watch(fx);
+            UserCommand::Watch {
+                participant_id,
+                watch,
+            } => {
+                // The newest wish wins over the room's list.
+                self.unconfirmed.remove(&participant_id);
+                if watch {
+                    self.watched.insert(participant_id);
+                } else {
+                    self.watched.remove(&participant_id);
+                }
+                fx.push(self.watched_notice());
             }
             UserCommand::SetCamera(on) => self.set_camera(fx, on),
             UserCommand::SetCameraEncodings(encodings) => {

@@ -1710,7 +1710,10 @@ fn watching_a_share_should_reach_the_call() {
     });
     assert!(fx.contains(&Effect::Voice {
         call,
-        command: VoiceCommand::SetWatched(vec!["p_ada".into()])
+        command: VoiceCommand::Watch {
+            participant_id: "p_ada".into(),
+            watch: true,
+        }
     }));
     assert!(client
         .command(Command::WatchStream {
@@ -3931,6 +3934,69 @@ fn watching_should_mark_the_share_tile() {
         v,
         ViewUpdate::Tiles(ViewDiff::Update { row, .. }) if row.kind == "screen" && row.watching
     )));
+}
+
+/// The last thing said about `id`'s share tile: is it being watched?
+fn share_watching(fx: &[Effect]) -> Option<bool> {
+    views(fx).iter().rev().find_map(|v| match v {
+        ViewUpdate::Tiles(ViewDiff::Update { row, .. }) if row.kind == "screen" => {
+            Some(row.watching)
+        }
+        ViewUpdate::Tiles(ViewDiff::Reset(rows) | ViewDiff::Insert { rows, .. }) => {
+            rows.iter().find(|r| r.kind == "screen").map(|r| r.watching)
+        }
+        _ => None,
+    })
+}
+
+#[test]
+fn a_watch_should_end_with_its_share() {
+    let mut client = Client::online();
+    let call = voice_call(&client.command(Command::JoinVoice(VOICE.into())));
+    let ana = |stream: bool| VoiceMember {
+        user_id: "user_ana".into(),
+        stream,
+        ..member("p_ana", false)
+    };
+    let roster = |client: &mut Client, stream: bool| {
+        client.input(Input::Voice {
+            call,
+            update: VoiceUpdate::Roster(vec![member("p_me", false), ana(stream)]),
+        })
+    };
+    let fx = roster(&mut client, true);
+    assert_eq!(share_watching(&fx), Some(false), "a share is opt-in");
+    let fx = client.command(Command::WatchStream {
+        participant_id: "p_ana".into(),
+        watch: true,
+    });
+    assert_eq!(share_watching(&fx), Some(true));
+
+    // She stops sharing, then shares something else in the same call. The
+    // call ends the watch and says so.
+    roster(&mut client, false);
+    client.input(Input::Voice {
+        call,
+        update: VoiceUpdate::Watched(vec![]),
+    });
+    let fx = roster(&mut client, true);
+    assert_eq!(
+        share_watching(&fx),
+        Some(false),
+        "the next share is one we did not choose"
+    );
+    // Choosing it asks the call again.
+    let fx = client.command(Command::WatchStream {
+        participant_id: "p_ana".into(),
+        watch: true,
+    });
+    assert!(fx.contains(&Effect::Voice {
+        call,
+        command: VoiceCommand::Watch {
+            participant_id: "p_ana".into(),
+            watch: true,
+        },
+    }));
 }
 
 fn last_voice_view(fx: &[Effect]) -> VoiceView {
