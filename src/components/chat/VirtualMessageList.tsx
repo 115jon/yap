@@ -510,6 +510,9 @@ const VirtualMessageList = memo(
           safeMessages.some((message) => message.id === heldId)
         ) {
           scroller.scrollTop += header.offsetHeight;
+          // virtua keeps no spare rows below while it counts the list as moving
+          // up, and would hear of this a frame late, leaving a blank strip.
+          scroller.dispatchEvent(new Event("scroll"));
         }
         // Not while a jump loads at the start of history: that hides the intro
         // and brings the same one back.

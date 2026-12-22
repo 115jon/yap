@@ -243,6 +243,16 @@ describe("VirtualMessageList at rest", () => {
     expect(onLoadMore).toHaveBeenCalledTimes(1);
   });
 
+  it("tells virtua before paint when the history intro moves the rows", async () => {
+    const { scroller, view } = await renderList();
+    const moved = vi.fn();
+    scroller.addEventListener("scroll", moved);
+
+    view.rerender(<VirtualMessageList {...listProps({ hasMore: false })} />);
+
+    expect(moved).toHaveBeenCalledTimes(1);
+  });
+
   it("drops the wait when the channel changes", async () => {
     const { onLoadMore, scroller, view } = await renderList();
 
