@@ -149,7 +149,10 @@ Item {
         TapHandler {
             id: tap
             enabled: !root.label
-            onTapped: root.profileRequested(root.userId, face)
+            readonly property string key: "member:" + root.userId
+            onPressedChanged: pressed ? ShellState.profileToggle.pressAs(key) : ShellState.profileToggle.release()
+            onCanceled: ShellState.profileToggle.cancel()
+            onTapped: ShellState.profileToggle.clickAs(key, () => root.profileRequested(root.userId, face))
         }
         TapHandler {
             // Not under a finger: a touch carries no button, so its tap

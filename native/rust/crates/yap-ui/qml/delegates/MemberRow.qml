@@ -69,7 +69,10 @@ Item {
     TapHandler {
         enabled: root.canOpen
         acceptedButtons: Qt.LeftButton
-        onTapped: root.openProfile()
+        readonly property string key: "row:" + root.channelId + ":" + root.userId
+        onPressedChanged: pressed ? ShellState.profileToggle.pressAs(key) : ShellState.profileToggle.release()
+        onCanceled: ShellState.profileToggle.cancel()
+        onTapped: ShellState.profileToggle.clickAs(key, root.openProfile)
     }
     TapHandler {
         // Not under a finger: a touch carries no button, so its tap would

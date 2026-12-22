@@ -70,7 +70,11 @@ Popup {
     // and the status dialog's keys): from its left edge, kept 10 inside the
     // window (so at the composer it reaches over the member column), and
     // shortened to the room above it.
+    // The reaction key that opened it (its view's pickerToggle).
+    property string triggerKey
+
     function openAt(anchor) {
+        triggerKey = ""
         const win = Overlay.overlay
         const at = anchor.mapToItem(win, 0, 0)
         const h = Math.min(560, win.height - 20 - Theme.chrome, Math.max(100, at.y - 16 - Theme.chrome))
@@ -83,6 +87,7 @@ Popup {
     // with its top, on the other side when that one would leave the window,
     // and never under the title bar.
     function openBeside(anchor, toRight) {
+        triggerKey = ""
         const win = Overlay.overlay
         const at = anchor.mapToItem(win, 0, 0)
         const top = Theme.chrome + 10
@@ -99,6 +104,7 @@ Popup {
     // message menu's Add reaction), pinned 10 above the window's bottom
     // when it would run past it.
     function openBelow(anchor) {
+        triggerKey = ""
         const win = Overlay.overlay
         const at = anchor.mapToItem(win, 0, anchor.height)
         const h = Math.min(560, win.height - 20 - Theme.chrome)

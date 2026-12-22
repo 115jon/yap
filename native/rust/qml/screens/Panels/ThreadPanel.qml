@@ -149,6 +149,8 @@ SidePanelFrame {
                 Chat.toggleReaction(id, emoji)
                 Emoji.remember(emoji)
             }
+            pickerToggle: reactionToggle
+            menuToggle: rowMenuToggle
             onReactionPickerRequested: (id, anchor, toRight) => {
                 reactionPicker.messageId = id
                 reactionPicker.openBeside(anchor, toRight)
@@ -311,6 +313,8 @@ SidePanelFrame {
     // The full message menu, as the web gives thread rows (MessageMenu.qml),
     // without the thread row (the rows say so: `threadActions`). Reply goes
     // to the thread's own field.
+    PopupToggle { id: rowMenuToggle; popup: rowMenu }
+    PopupToggle { id: reactionToggle; popup: reactionPicker }
     MessageMenu {
         id: rowMenu
         host: root

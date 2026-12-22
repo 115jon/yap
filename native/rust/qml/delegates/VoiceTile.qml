@@ -417,8 +417,11 @@ Item {
         Accessible.name: qsTr("More options for %1").arg(root.name)
         // Where the pointer is on the key, for the menu to open at.
         HoverHandler { id: moreHover }
-        onClicked: ShellState.showPeerMenu(root.memberId, root.name, root,
-            moreKey.mapToItem(root, moreHover.point.position), Voice.channelId)
+        readonly property string toggleKey: "tile:" + root.tileId
+        onPressed: ShellState.peerMenuToggle.pressAs(toggleKey)
+        onCanceled: ShellState.peerMenuToggle.cancel()
+        onClicked: ShellState.peerMenuToggle.clickAs(toggleKey, () => ShellState.showPeerMenu(root.memberId,
+            root.name, root, moreKey.mapToItem(root, moreHover.point.position), Voice.channelId))
         background: Rectangle {
             radius: Theme.radius
             color: Qt.rgba(0, 0, 0, moreKey.down ? 0.75 : moreKey.hovered ? 0.7 : 0.6)
