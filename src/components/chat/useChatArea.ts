@@ -1197,23 +1197,20 @@ export function useChatArea({
   const [banTarget, setBanTarget] = useState<BanTarget | null>(null);
   const handleBan = useCallback(
     (targetUserId: string, username: string) => {
-      if (!state.activeServerId || state.activeServerId === "@me") return;
-      setBanTarget({ userId: targetUserId, username });
+      const serverId = state.activeServerId;
+      if (!serverId || serverId === "@me") return;
+      setBanTarget({ serverId, userId: targetUserId, username });
     },
     [state.activeServerId],
   );
   const closeBan = useCallback(() => setBanTarget(null), []);
-  const confirmBan = useCallback(
-    async (target: BanTarget, reason: string) => {
-      if (!state.activeServerId || state.activeServerId === "@me") return;
-      await apiPost(`/api/servers/${state.activeServerId}/bans`, {
-        user_id: target.userId,
-        reason: reason || undefined,
-      });
-      toast.success(`Banned ${target.username}`, { account: true });
-    },
-    [state.activeServerId],
-  );
+  const confirmBan = useCallback(async (target: BanTarget, reason: string) => {
+    await apiPost(`/api/servers/${target.serverId}/bans`, {
+      user_id: target.userId,
+      reason: reason || undefined,
+    });
+    toast.success(`Banned ${target.username}`, { account: true });
+  }, []);
 
   const handleThread = useCallback((messageId: string) => {
     setLocalState({ threadMessageId: messageId, showPins: false });

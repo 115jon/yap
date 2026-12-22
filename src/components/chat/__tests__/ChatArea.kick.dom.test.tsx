@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -10,19 +11,24 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { apiDelete } = vi.hoisted(() => ({ apiDelete: vi.fn() }));
+const { apiDelete, apiPost } = vi.hoisted(() => ({
+  apiDelete: vi.fn(),
+  apiPost: vi.fn(),
+}));
 vi.mock("@/lib/api-client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api-client")>()),
   apiGet: vi.fn(() => new Promise(() => {})),
-  apiPost: vi.fn(() => new Promise(() => {})),
+  apiPost,
   apiPut: vi.fn(() => new Promise(() => {})),
   apiPatch: vi.fn(() => new Promise(() => {})),
   apiDelete,
 }));
 
-// Each surface with a menu, reduced to the Kick it was handed.
+// Each surface with a menu, reduced to the Kick it was handed. The member list
+// also shows its Ban.
 type Surface = {
   onKick?: (userId: string, username: string) => void;
+  onBan?: (userId: string, username: string) => void;
   onThread?: (messageId: string) => void;
 };
 const { kickButton } = vi.hoisted(() => ({
@@ -47,7 +53,14 @@ vi.mock("../ThreadSidebar", () => ({
   default: ({ onKick }: Surface) => kickButton("thread", onKick),
 }));
 vi.mock("../MemberList", () => ({
-  default: ({ onKick }: Surface) => kickButton("members", onKick),
+  default: ({ onKick, onBan }: Surface) => (
+    <>
+      {kickButton("members", onKick)}
+      <button type="button" onClick={() => onBan?.("u-lower", "lower")}>
+        Ban from members
+      </button>
+    </>
+  ),
 }));
 vi.mock("../MessageInput", () => ({
   default: () => null,
@@ -63,6 +76,7 @@ const initialState = useChatStore.getState();
 
 beforeEach(() => {
   apiDelete.mockReset();
+  apiPost.mockReset().mockReturnValue(new Promise(() => {}));
 });
 afterEach(() => {
   cleanup();
@@ -177,4 +191,28 @@ describe("chat: Kick from a menu", () => {
       expect(screen.queryByText(`Kick from ${surface}`)).toBeNull();
     },
   );
+});
+
+describe("chat: Ban from a menu", () => {
+  it("bans from the server the menu was opened in", async () => {
+    mountChat("members");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Ban from members" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Ban member" });
+
+    act(() => useChatStore.setState({ activeServerId: "s-2" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Ban lower" }));
+
+    await waitFor(() =>
+      expect(apiPost).toHaveBeenCalledWith("/api/servers/s-1/bans", {
+        user_id: "u-lower",
+        reason: undefined,
+      }),
+    );
+    expect(apiPost).not.toHaveBeenCalledWith(
+      "/api/servers/s-2/bans",
+      expect.anything(),
+    );
+  });
 });
