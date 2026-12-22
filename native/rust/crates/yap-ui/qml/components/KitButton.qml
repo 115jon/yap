@@ -54,7 +54,8 @@ T.Button {
 
     Accessible.role: Accessible.Button
     Accessible.name: text
-    Keys.onReturnPressed: if (!loading) clicked()
+    // A held Return presses once, so it cannot run on into a dialog it opened.
+    Keys.onReturnPressed: event => { if (!event.isAutoRepeat && !loading) clicked() }
 
     contentItem: Item {
         implicitWidth: row.implicitWidth
