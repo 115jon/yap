@@ -263,7 +263,7 @@ Popup {
         leftPadding: 20
         rightPadding: 20
         font: Theme.type.control
-        Keys.onReturnPressed: key.clicked()
+        Keys.onReturnPressed: event => { if (!event.isAutoRepeat) key.clicked() }
         contentItem: Text {
             textFormat: Text.PlainText
             text: key.text

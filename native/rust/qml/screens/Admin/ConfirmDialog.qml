@@ -54,7 +54,7 @@ PlateDialog {
             id: reasonField
             maximumLength: 512
             Accessible.name: qsTr("Reason (optional)")
-            Keys.onReturnPressed: confirmKey.clicked()
+            Keys.onReturnPressed: event => { if (!event.isAutoRepeat) confirmKey.clicked() }
         }
     }
     RowError {
