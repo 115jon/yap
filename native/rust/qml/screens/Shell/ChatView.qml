@@ -147,6 +147,12 @@ Rectangle {
             root.typeToComposer(event)
             return
         }
+        // A held key acts once, so Shift+Delete cannot run down the list. Tab
+        // still repeats.
+        if (event.isAutoRepeat && event.key !== Qt.Key_Tab && event.key !== Qt.Key_Backtab) {
+            event.accepted = true
+            return
+        }
         if (row.pending || row.failed)
             return
         if (event.key === Qt.Key_C && (event.modifiers & Qt.ControlModifier)) {
