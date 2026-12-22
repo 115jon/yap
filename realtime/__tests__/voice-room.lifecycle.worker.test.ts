@@ -7081,6 +7081,39 @@ describe("VoiceRoom watches across a reconnect", () => {
     expect(sharer.lists).toEqual([watching(VIEWER)]);
   });
 
+  /** The viewer comes back while the sharer is itself away, inside its hold. */
+  async function restoredDuringSharersHold() {
+    const share = await watchedShare();
+    await dropPastHold(share.roomName, share.viewer.socket, share.viewerId);
+    share.sharer.socket.close();
+    await settle(async () => {
+      expect(await heldUntil(share.roomName, share.sharerId)).toEqual(
+        expect.any(Number),
+      );
+    });
+
+    const back = await join(share.roomName, share.viewerId);
+
+    expect(back.lists).toEqual([watching(VIEWER)]);
+    return { ...share, back };
+  }
+
+  it("restores a viewer who returns while the sharer is away inside their hold", async () => {
+    const share = await restoredDuringSharersHold();
+
+    expect(await heldUntil(share.roomName, share.sharerId)).toEqual(
+      expect.any(Number),
+    );
+  });
+
+  it("ends the restored watch when that sharer's hold runs out", async () => {
+    const share = await restoredDuringSharersHold();
+
+    await expireReconnectHolds(share.roomName);
+
+    expect(await listOf(share.back)).toEqual({});
+  });
+
   it("ends the watches of a legacy native share removed at its sharer's reconnect", async () => {
     const roomName = crypto.randomUUID();
     const sharerId = crypto.randomUUID();
