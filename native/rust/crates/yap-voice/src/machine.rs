@@ -1921,9 +1921,8 @@ impl CallMachine {
                 self.watched_live.insert(pid.clone());
             }
             let withdrawn = !offered && self.watched_shares.contains(pid);
-            let stopped = !sharing
-                && self.watched_live.contains(pid)
-                && (!offered || !self.voice_ready);
+            let stopped =
+                !sharing && self.watched_live.contains(pid) && (!offered || !self.voice_ready);
             if withdrawn || stopped {
                 ended.push(pid.clone());
             }
@@ -2074,11 +2073,10 @@ impl CallMachine {
                 self.unconfirmed.remove(&participant_id);
                 // A press that lands as the share ends would otherwise open
                 // the next one.
-                let over = self
-                    .roster
-                    .as_ref()
-                    .is_some_and(|r| r.contains(&participant_id) && !r.is_sharing(&participant_id))
-                    && self
+                let over =
+                    self.roster.as_ref().is_some_and(|r| {
+                        r.contains(&participant_id) && !r.is_sharing(&participant_id)
+                    }) && self
                         .tracks
                         .offer_of(&screen_alias(&participant_id))
                         .is_none();
