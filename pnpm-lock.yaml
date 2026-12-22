@@ -186,8 +186,8 @@ importers:
         specifier: ^0.185.1
         version: 0.185.1
       virtua:
-        specifier: ^0.48.6
-        version: 0.48.6(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
+        specifier: ^0.56.1
+        version: 0.56.1(react-dom@19.2.3(react@19.2.3))(react@19.2.3)
       zustand:
         specifier: ^5.0.11
         version: 5.0.11(@types/react@19.2.14)(immer@11.1.4)(react@19.2.3)(use-sync-external-store@1.7.0(react@19.2.3))
@@ -7749,15 +7749,24 @@ packages:
     resolution: {integrity: sha512-BNGbWLfd0eUPabhkXUVm0j8uuvREyTh5ovRa/dyow/BqAbZJyC+5fU+IzQOzmAKzYqYRAISoRhdQr3eIZ/PXqg==}
     engines: {node: '>= 0.8'}
 
-  virtua@0.48.6:
-    resolution: {integrity: sha512-Cl4uMvMV5c9RuOy9zhkFMYwx/V4YLBMYLRSWkO8J46opQZ3P7KMq0CqCVOOAKUckjl/r//D2jWTBGYWzmgtzrQ==}
+  virtua@0.56.1:
+    resolution: {integrity: sha512-pCKkmsGmflf0V9ZdTsDbSDiHAKJb7Etdcmso7guwOiOUKibqawnjURlBHFRPbW+wAA/dEgy05z+kJ7eyYzUnjg==}
     peerDependencies:
+      '@angular/common': '>=20.0.0'
+      '@angular/core': '>=20.0.0'
+      '@solidjs/web': '>=2.0'
       react: '>=16.14.0'
       react-dom: '>=16.14.0'
-      solid-js: '>=1.0'
+      solid-js: '>=2.0'
       svelte: '>=5.0'
       vue: '>=3.2'
     peerDependenciesMeta:
+      '@angular/common':
+        optional: true
+      '@angular/core':
+        optional: true
+      '@solidjs/web':
+        optional: true
       react:
         optional: true
       react-dom:
@@ -15491,7 +15500,7 @@ snapshots:
 
   vary@1.1.2: {}
 
-  virtua@0.48.6(react-dom@19.2.3(react@19.2.3))(react@19.2.3):
+  virtua@0.56.1(react-dom@19.2.3(react@19.2.3))(react@19.2.3):
     optionalDependencies:
       react: 19.2.3
       react-dom: 19.2.3(react@19.2.3)

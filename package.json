@@ -99,7 +99,7 @@
     "spotify-url-info": "^3.3.1",
     "tailwind-merge": "^3.4.0",
     "three": "^0.185.1",
-    "virtua": "^0.48.6",
+    "virtua": "^0.56.1",
     "zustand": "^5.0.11"
   },
   "devDependencies": {

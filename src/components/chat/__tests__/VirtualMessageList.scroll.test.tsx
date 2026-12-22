@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import {
   forwardRef,
   useEffect,
@@ -160,5 +160,132 @@ describe("VirtualMessageList fast scroll", () => {
     });
     expect(onScrollRangeChange).toHaveBeenCalledTimes(1);
     expect(onScrollRangeChange).toHaveBeenCalledWith(0);
+  });
+});
+
+// virtua's scroll end never comes while a wheel keeps turning at the top, so
+// the list counts itself at rest after the last real scroll event.
+describe("VirtualMessageList at rest", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    setMessageListScrolling(false);
+  });
+
+  async function renderList(
+    overrides: Partial<ComponentProps<typeof VirtualMessageList>> = {},
+  ) {
+    const onLoadMore = vi.fn();
+    const view = render(
+      <VirtualMessageList {...listProps({ onLoadMore, ...overrides })} />,
+    );
+    await flushRestore();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const scroller = screen.getByTestId("virtualizer").parentElement!;
+    return { onLoadMore, scroller, view };
+  }
+
+  const scrollTo = (offset: number) =>
+    act(() => {
+      virtuaCallbacks.onScroll?.(offset);
+    });
+  const wait = (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  const virtuaScrollEnd = () =>
+    act(async () => {
+      virtuaCallbacks.onScrollEnd?.();
+    });
+
+  it("fetches older history 150 ms after the last scroll event", async () => {
+    const onScrollRangeChange = vi.fn();
+    const { onLoadMore, scroller } = await renderList({ onScrollRangeChange });
+
+    scrollTo(300);
+    await wait(100);
+    scrollTo(0);
+    await wait(149);
+    expect(onLoadMore).not.toHaveBeenCalled();
+    expect(scroller).toHaveClass("is-scrolling");
+
+    await wait(1);
+    expect(onLoadMore).toHaveBeenCalledTimes(1);
+    expect(scroller).not.toHaveClass("is-scrolling");
+
+    // virtua's own end, once the wheel stops, adds nothing.
+    await virtuaScrollEnd();
+    expect(onLoadMore).toHaveBeenCalledTimes(1);
+    expect(onScrollRangeChange).toHaveBeenCalledTimes(1);
+  });
+
+  it("fetches newer history at rest too", async () => {
+    const onLoadAfter = vi.fn();
+    await renderList({ hasMore: false, isDetached: true, onLoadAfter });
+
+    scrollTo(3600);
+    await wait(150);
+
+    expect(onLoadAfter).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for virtua's scroll end while a finger is down", async () => {
+    const { onLoadMore, scroller } = await renderList();
+
+    fireEvent.touchStart(scroller, { touches: [{}] });
+    scrollTo(0);
+    await wait(1000);
+    expect(onLoadMore).not.toHaveBeenCalled();
+    expect(scroller).toHaveClass("is-scrolling");
+
+    fireEvent.touchEnd(scroller, { touches: [] });
+    expect(onLoadMore).not.toHaveBeenCalled();
+    await virtuaScrollEnd();
+    expect(onLoadMore).toHaveBeenCalledTimes(1);
+  });
+
+  it("tells virtua before paint when the history intro moves the rows", async () => {
+    const { scroller, view } = await renderList();
+    const moved = vi.fn();
+    scroller.addEventListener("scroll", moved);
+
+    view.rerender(<VirtualMessageList {...listProps({ hasMore: false })} />);
+
+    expect(moved).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops the wait when the channel changes", async () => {
+    const { onLoadMore, scroller, view } = await renderList();
+
+    scrollTo(0);
+    view.rerender(
+      <VirtualMessageList
+        {...listProps({
+          onLoadMore,
+          messages: [{ ...message, id: "other", channel_id: "channel-2" }],
+        })}
+      />,
+    );
+    await wait(1000);
+
+    expect(onLoadMore).not.toHaveBeenCalled();
+    expect(scroller).not.toHaveClass("is-scrolling");
+  });
+
+  it("drops the wait when the list is remounted or removed", async () => {
+    const { onLoadMore, view } = await renderList();
+
+    scrollTo(0);
+    view.rerender(
+      <VirtualMessageList
+        {...listProps({ onLoadMore, initialScrollMessageId: "message-1" })}
+      />,
+    );
+    expect(vi.getTimerCount()).toBe(0);
+
+    scrollTo(0);
+    view.unmount();
+    await wait(1000);
+
+    expect(onLoadMore).not.toHaveBeenCalled();
   });
 });

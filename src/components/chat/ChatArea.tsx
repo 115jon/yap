@@ -410,13 +410,14 @@ export default function ChatArea({
                 onScrollRangeChange={handleScrollRangeChange}
                 onMessageVisible={handleMessageVisible}
               />
+              {/* Inside the list's box, so the composer's height never
+                covers it. */}
+              <ChatJumpToPresent
+                isDetached={isDetached}
+                onJumpToPresent={handleJumpToPresent}
+              />
             </div>
           </div>
-
-          <ChatJumpToPresent
-            isDetached={isDetached}
-            onJumpToPresent={handleJumpToPresent}
-          />
 
           <div className="relative shrink-0">
             {/* The typing band: a 24px row of its own above the composer,
