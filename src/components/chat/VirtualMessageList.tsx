@@ -90,6 +90,7 @@ interface Props {
   onPin: (message: Message) => void;
   onUnpin: (messageId: string, skipConfirm?: boolean) => void;
   onJump: (messageId: string) => void;
+  onKick?: (userId: string, username: string) => void;
   onBan?: (userId: string, username: string) => void;
   onThread?: (messageId: string) => void;
   onAtBottom?: (isAtBottom: boolean) => void;
@@ -191,6 +192,7 @@ interface VirtualMessageRowProps {
   onPin: (message: Message) => void;
   onUnpin: (messageId: string, skipConfirm?: boolean) => void;
   onJump: (messageId: string) => void;
+  onKick?: (userId: string, username: string) => void;
   onBan?: (userId: string, username: string) => void;
   onThread?: (messageId: string) => void;
   onMediaPlay: (messageId: string) => void;
@@ -212,6 +214,7 @@ const VirtualMessageRow = memo(function VirtualMessageRow({
   onPin,
   onUnpin,
   onJump,
+  onKick,
   onBan,
   onThread,
   onMediaPlay,
@@ -259,6 +262,7 @@ const VirtualMessageRow = memo(function VirtualMessageRow({
           onPin={onPin}
           onUnpin={onUnpin}
           onJump={onJump}
+          onKick={onKick}
           onBan={onBan}
           onThread={onThread}
           onMediaPlay={handleMediaPlay}
@@ -299,6 +303,7 @@ const VirtualMessageList = memo(
         onPin,
         onUnpin,
         onJump,
+        onKick,
         onBan,
         onThread,
         onAtBottom,
@@ -1035,6 +1040,7 @@ const VirtualMessageList = memo(
             onPin={onPin}
             onUnpin={onUnpin}
             onJump={onJump}
+            onKick={onKick}
             onBan={onBan}
             onThread={onThread}
             onMediaPlay={handleMediaPlay}
@@ -1053,6 +1059,7 @@ const VirtualMessageList = memo(
           handleHeightChange,
           handleMediaPlay,
           handleMediaStop,
+          onKick,
           onBan,
           onJump,
           onMessageVisible,

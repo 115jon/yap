@@ -54,6 +54,7 @@ function seed({
           },
         ],
       },
+      { user: grace, roles: [] },
     ],
   } as never);
 }

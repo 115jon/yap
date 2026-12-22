@@ -43,6 +43,28 @@ const others = [
   { user: people.bare },
 ];
 
+/** Holds only one of the two rights. */
+export const kickOnlyRoles = [role(5, PERMISSIONS.KICK_MEMBERS)];
+export const banOnlyRoles = [role(5, PERMISSIONS.BAN_MEMBERS)];
+
+/** Your rights, and what a lower member's menu offers for them. */
+export const rights: Array<[string, Role[], string[]]> = [
+  ["both rights", modRoles, ["Kick", "Ban"]],
+  ["the Kick right only", kickOnlyRoles, ["Kick"]],
+  ["the Ban right only", banOnlyRoles, ["Ban"]],
+  ["neither right", [], []],
+];
+
+/** A menu's actions in order, with "-" where a divider is drawn. */
+export function menuOutline() {
+  const menu = document.querySelector('[role="menu"]')!;
+  return Array.from(
+    menu.querySelectorAll('[role="menuitem"], [role="separator"]'),
+    (el) =>
+      el.getAttribute("role") === "separator" ? "-" : el.textContent!.trim(),
+  );
+}
+
 /** Puts a server on the store with you as `myRoles`; the owner is `ownerId`. */
 export function seedServer(
   myRoles: Role[],

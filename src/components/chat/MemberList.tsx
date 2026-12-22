@@ -3,8 +3,7 @@ import { avatarShape } from "@/components/ui/avatar-shape";
 import { isMobileViewport } from "@/hooks/useMediaQuery";
 import { ButtonBase } from "@/components/ui/button-base";
 import { Button, Spinner } from "@/components/ui/button";
-import { ConfirmDialog } from "@/components/ui/confirm-dialog";
-import { copyToClipboard, toast } from "@/components/ui/toast";
+import { copyToClipboard } from "@/components/ui/toast";
 import { describeApiError } from "@/lib/api-errors";
 import { HIT, PRESS, REVEAL } from "@/components/ui/interaction";
 import { IconButton } from "@/components/ui/IconButton";
@@ -31,7 +30,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { useContextMenu } from "@/hooks/useContextMenu";
-import { apiDelete, apiGet } from "@/lib/api-client";
+import { apiGet } from "@/lib/api-client";
 import { clog } from "@/lib/console-logger";
 import { GameActivityText } from "@/components/chat/GameActivity";
 import { useGameActivity } from "@/hooks/useGameActivity";
@@ -478,8 +477,13 @@ export default function MemberList({
         callState.hasJoinedSFU;
       const hideCallOption = isRingingThisUser || isInCallWithUser;
       // Read as the menu opens, so rows never subscribe to ranks.
+      const chat = useChatStore.getState();
+      const kick =
+        onKick && canRemoveMember(chat, "kick", member.user.id)
+          ? onKick
+          : undefined;
       const ban =
-        onBan && canRemoveMember(useChatStore.getState(), "ban", member.user.id)
+        onBan && canRemoveMember(chat, "ban", member.user.id)
           ? onBan
           : undefined;
 
@@ -532,8 +536,18 @@ export default function MemberList({
           label: "Copy ID",
           icon: <Icon name="copy" size="sm" />,
           onClick: () => void copyToClipboard(member.user.id, "User ID copied"),
-          divider: !!ban,
+          divider: !!(kick || ban),
         },
+        ...(kick
+          ? [
+              {
+                label: "Kick",
+                icon: <Icon name="userRemove" size="sm" />,
+                onClick: () => kick(member.user.id, member.user.username),
+                variant: "danger" as const,
+              },
+            ]
+          : []),
         ...(ban
           ? [
               {
@@ -546,37 +560,8 @@ export default function MemberList({
           : []),
       ]);
     },
-    [openMenu, setProfileUser, openDm, dispatch, onBan],
+    [openMenu, setProfileUser, openDm, dispatch, onKick, onBan],
   );
-
-  // Kick waits on a ConfirmDialog; the request runs from its confirm button.
-  const [kickTarget, setKickTarget] = useState<{
-    userId: string;
-    username: string;
-  } | null>(null);
-
-  const handleKick = useCallback(
-    (userId: string, username: string) => {
-      if (onKick) {
-        onKick(userId, username);
-        return;
-      }
-      if (!serverId || serverId === "@me") return;
-      setKickTarget({ userId, username });
-    },
-    [onKick, serverId],
-  );
-
-  const confirmKick = useCallback(async () => {
-    if (!kickTarget || !serverId) return;
-    try {
-      await apiDelete(`/api/servers/${serverId}/members/${kickTarget.userId}`);
-    } catch (err) {
-      log.error("Failed to kick member:", err);
-      throw err;
-    }
-    toast.success(`Kicked ${kickTarget.username}`, { account: true });
-  }, [kickTarget, serverId]);
 
   // Tab content renderers
 
@@ -742,22 +727,9 @@ export default function MemberList({
               closeMobileProfile(() => dispatchOpenProfileEditorEvent())
             }
             onBan={onBan}
-            onKick={handleKick}
+            onKick={onKick}
           />
         )}
-
-        <ConfirmDialog
-          open={kickTarget !== null}
-          onOpenChange={(open) => {
-            if (!open) setKickTarget(null);
-          }}
-          title="Kick member"
-          description={`${kickTarget?.username ?? ""} will be removed from this server. They can rejoin with an invite.`}
-          confirmLabel="Kick"
-          irreversible
-          errorAction="kick this member"
-          onConfirm={confirmKick}
-        />
       </div>
     </TooltipProvider>
   );
