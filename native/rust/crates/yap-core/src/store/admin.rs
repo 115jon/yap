@@ -618,8 +618,20 @@ pub struct AdminState {
     pub created_invite: String,
     /// The role the last create made.
     pub created_role: String,
-    /// Override saves still out, and the first failure.
-    pub override_batch: Option<(usize, Option<String>)>,
+    /// Override saves still out, by save number, and the newest number.
+    pub override_batches: BTreeMap<u64, OverrideBatch>,
+    pub override_saves: u64,
+}
+
+/// One press of Save on a channel's permissions.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OverrideBatch {
+    pub channel_id: String,
+    /// PUTs out, and the first failure among the answered ones.
+    pub left: usize,
+    pub error: Option<String>,
+    /// The @everyone override, held until the others have answered.
+    pub everyone: Option<OverrideDraft>,
 }
 
 impl AdminState {
@@ -698,6 +710,7 @@ pub(super) enum AdminThen {
         channel_id: String,
     },
     OverrideSaved {
+        batch: u64,
         channel_id: String,
         draft: OverrideDraft,
     },

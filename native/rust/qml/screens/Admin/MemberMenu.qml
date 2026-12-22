@@ -4,8 +4,8 @@ import Yap.Ui
 
 // A member's right-click menu in the member panel (MemberList.tsx
 // handleMemberContext): Profile (the full profile), Message, Start a call
-// (not while that call rings or runs), Copy ID ("User ID copied"), then for
-// someone else Ban (with Ban members) behind its confirm. No Kick: the
+// (not while that call rings or runs), Copy ID ("User ID copied"), then Ban
+// (on someone the server lets me ban) behind its confirm. No Kick: the
 // web's desktop menus dropped it (only its phone profile sheet has one).
 MenuPanel {
     id: menu
@@ -22,6 +22,7 @@ MenuPanel {
     }
 
     readonly property bool other: userId !== Session.meId
+    readonly property bool bannable: Admin.canBan && !Admin.unbannable.includes(userId)
 
     implicitWidth: 220
 
@@ -56,9 +57,9 @@ MenuPanel {
             Chat.notice(qsTr("User ID copied"))
         }
     }
-    MenuRule { visible: menu.other && Admin.canBan; height: visible ? implicitHeight : 0 }
+    MenuRule { visible: menu.bannable; height: visible ? implicitHeight : 0 }
     MenuRow {
-        visible: menu.other && Admin.canBan
+        visible: menu.bannable
         height: visible ? implicitHeight : 0
         text: qsTr("Ban")
         glyph: "ban"

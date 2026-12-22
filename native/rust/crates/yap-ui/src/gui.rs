@@ -387,7 +387,7 @@ fn int(n: i64) -> i32 {
     i32::try_from(n).unwrap_or(i32::MAX)
 }
 
-fn string_list(items: &[String]) -> QStringList {
+pub(crate) fn string_list(items: &[String]) -> QStringList {
     let mut list = QList::<QString>::default();
     for item in items {
         list.append(q(item));

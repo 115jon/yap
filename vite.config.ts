@@ -7,6 +7,7 @@ import { defineConfig, type Plugin } from "vite";
 import killerInstincts from "vite-plugin-killer-instincts";
 import { unstable_readConfig } from "wrangler";
 import { busyPortHint } from "./tools/vite/busy-port-hint";
+import { LOCAL_DO_MIGRATIONS } from "./tools/vite/local-do-migrations";
 import { prefetchManifest } from "./tools/vite/prefetch-manifest";
 import {
   describeDevAuth,
@@ -187,20 +188,7 @@ export default defineConfig(({ command, isPreview }) => {
                 ...(kovaKey
                   ? { vars: { VITE_KOVA_AUTH_PUBLISHABLE_KEY: kovaKey } }
                   : {}),
-                migrations: [
-                  {
-                    tag: "v1-local",
-                    new_sqlite_classes: [
-                      "RootMeetingRoom",
-                      "RootVoiceRoom",
-                      "RootRateLimiterDO",
-                    ],
-                  },
-                  {
-                    tag: "v2-local",
-                    new_sqlite_classes: ["RootRevocationRegistry"],
-                  },
-                ],
+                migrations: LOCAL_DO_MIGRATIONS,
               }
             : undefined,
         viteEnvironment: { name: "ssr" },

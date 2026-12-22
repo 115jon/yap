@@ -110,7 +110,8 @@ QtObject {
             return settled && (m.mine === true || Chat.canManageMessages)
         // Not in a DM.
         case "ban":
-            return m.mine !== true && Admin.canBan && Nav.dmUsername.length === 0
+            return m.mine !== true && Admin.canBan && !Admin.unbannable.includes(m.authorId)
+                && Nav.dmUsername.length === 0
         case "removeEmbeds":
             return settled && m.mine === true && m.hasEmbeds === true
         case "select":

@@ -1041,6 +1041,7 @@ pub struct AdminServerView {
     pub show_source_in_shares: bool,
     pub allow_share_indexing: bool,
     pub access: crate::admin::ServerAccess,
+    pub removals: crate::admin::Removals,
     /// The pages this user sees, in order.
     pub pages: Vec<&'static str>,
 }
@@ -1074,6 +1075,8 @@ pub struct NamedOption {
 pub struct AdminView {
     /// What the user may do in the shown server.
     pub access: crate::admin::ServerAccess,
+    /// Kick and Ban in the shown server.
+    pub removals: crate::admin::Removals,
     pub server: Option<AdminServerView>,
     pub roles: Load<Vec<RoleRow>>,
     pub invites: Load<Vec<InviteRow>>,
