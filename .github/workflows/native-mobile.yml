@@ -237,6 +237,12 @@ jobs:
             test/dev/yap/qtproto/push/VoiceJoinPushTest.java
           java -cp "$out" dev.yap.qtproto.push.VoiceJoinPushTest
 
+      # build.sh and bundle.sh try Gradle again for a refused download, and
+      # for nothing else. Fake Gradle and CMake: a few seconds.
+      - name: Gradle retry tests
+        if: ${{ matrix.abi == 'x86_64' }}
+        run: bash native/mobile/test/gradle-retry.test.sh
+
       # No Firebase configuration (YAP_GOOGLE_SERVICES_JSON unset): the
       # Firebase project knows dev.yap.app only, and a CI build is not a
       # tester's app. Pushes are tested with local and release builds.
