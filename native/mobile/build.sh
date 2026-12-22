@@ -155,5 +155,9 @@ cmake -G Ninja -S "$here" -B "$build" \
   -DANDROID_SDK_ROOT="$sdk" \
   -DANDROID_NDK_ROOT="$ndk" \
   "$@"
-cmake --build "$build" --target apk --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-6}"
+# The library first, so that only packaging is left: androiddeployqt and its
+# Gradle build, tried again for a refused download (gradle-retry.sh).
+. "$here/gradle-retry.sh"
+cmake --build "$build" --target yapqt --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-6}"
+gradle_retry cmake --build "$build" --target apk --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-6}"
 find "$build/android-build" -name '*.apk' -newer "$build/build.ninja" -print
