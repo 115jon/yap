@@ -8,7 +8,7 @@ import Yap.Ui
 // the frame around one, or your name on the nameplate. At rest it is a
 // still; hovered or focused, the decoration's APNG and the nameplate's
 // webm play. Under it the name, then "Equipped" (accent), the kind or
-// "Free", the source price struck through, and up to four colour dots
+// "Free", and up to four colour dots
 // with the variant count. Equipped also rings the tile and puts a check
 // disc on the stage.
 FocusScope {
@@ -21,7 +21,7 @@ FocusScope {
     readonly property bool lit: hover.hovered || activeFocus
     readonly property real stageHeight: Math.round(width * 3 / 4)
 
-    implicitHeight: stageHeight + 56
+    implicitHeight: stageHeight + 2 * Theme.type.rowLine + Theme.type.captionLine + 20
     activeFocusOnTab: true
     Keys.onReturnPressed: opened(card.id)
     Keys.onSpacePressed: opened(card.id)
@@ -47,6 +47,7 @@ FocusScope {
             y: 1
             width: parent.width - 2
             height: root.stageHeight
+            subtle: true
             gradientInfo: root.card.bg
 
             CollectibleThumb {
@@ -86,6 +87,9 @@ FocusScope {
             Text {
                 width: parent.width
                 textFormat: Text.PlainText
+                height: 2 * Theme.type.rowLine
+                maximumLineCount: 2
+                wrapMode: Text.Wrap
                 text: root.card.name
                 elide: Text.ElideRight
                 color: Theme.ink1
@@ -93,28 +97,20 @@ FocusScope {
             }
             Item {
                 width: parent.width
-                height: 18
-                Row {
+                height: Theme.type.captionLine + 2
+                Text {
+                    anchors.left: parent.left
+                    anchors.right: swatches.visible ? swatches.left : parent.right
+                    anchors.rightMargin: swatches.visible ? 8 : 0
                     anchors.verticalCenter: parent.verticalCenter
-                    spacing: 8
-                    Text {
-                        textFormat: Text.PlainText
-                        text: root.card.equipped ? qsTr("Equipped") : root.card.showKind ? root.card.kindLabel : qsTr("Free")
-                        color: root.card.equipped ? Theme.accentInk : root.card.showKind ? Theme.ink3 : Theme.ink2
-                        font: root.card.equipped || !root.card.showKind ? Theme.type.captionStrong : Theme.type.caption
-                    }
-                    Text {
-                        visible: root.card.price.length > 0
-                        textFormat: Text.PlainText
-                        text: root.card.price
-                        color: Theme.ink3
-                        font.family: Theme.type.num.family
-                        font.pixelSize: Theme.type.num.pixelSize
-                        font.strikeout: true
-                        Accessible.name: qsTr("Source price %1").arg(text)
-                    }
+                    textFormat: Text.PlainText
+                    text: root.card.equipped ? qsTr("Equipped") : root.card.showKind ? root.card.kindLabel : qsTr("Free")
+                    color: root.card.equipped ? Theme.accentInk : Theme.ink2
+                    font: root.card.equipped || !root.card.showKind ? Theme.type.captionStrong : Theme.type.caption
+                    elide: Text.ElideRight
                 }
                 Row {
+                    id: swatches
                     visible: root.card.dots.length > 1
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter

@@ -66,8 +66,8 @@ ListView {
         Component {
             id: hero
             Item {
-                // The body's gap-10 under the hero.
-                implicitHeight: heroCard.implicitHeight + 40
+                // The body's gap-8 under the hero.
+                implicitHeight: heroCard.implicitHeight + 32
                 CollectionHero {
                     id: heroCard
                     width: parent.width
@@ -79,7 +79,7 @@ ListView {
         Component {
             id: heading
             // SectionHeading: 16/24 semibold and its count, mb-3. The rails
-            // and the hero carry the gap-10 above it; after a grid it is
+            // and the hero carry the gap-8 above it; after a grid it is
             // added here.
             Item {
                 readonly property string before: slot.index > 0 ? (root.model[slot.index - 1]?.type ?? "") : ""
@@ -146,7 +146,7 @@ ListView {
         Component {
             id: rail
             ListView {
-                implicitHeight: Math.round(196 * 3 / 4) + 56 + 8 + 40
+                implicitHeight: Math.round(196 * 3 / 4) + 2 * Theme.type.rowLine + Theme.type.captionLine + 20 + 8 + 32
                 orientation: ListView.Horizontal
                 spacing: 12
                 clip: true
@@ -168,8 +168,8 @@ ListView {
         Component {
             id: collections
             ListView {
-                // The card, the scroller's pb-2, then gap-10.
-                implicitHeight: Math.round(260 * 463 / 1037) + 28 + 8 + 40
+                // The card, the scroller's pb-2, then gap-8.
+                implicitHeight: Math.round(260 * 463 / 1037) + 8 + 2 * Theme.type.rowLine + 8 + 32
                 orientation: ListView.Horizontal
                 spacing: 12
                 clip: true
@@ -245,7 +245,7 @@ ListView {
                     model: 8
                     Rectangle {
                         width: root.cellWidth
-                        height: Math.round(root.cellWidth * 3 / 4) + 56
+                        height: Math.round(root.cellWidth * 3 / 4) + 2 * Theme.type.rowLine + Theme.type.captionLine + 20
                         radius: Theme.radiusSheet * 2
                         color: Theme.ply2
                         border.width: 1

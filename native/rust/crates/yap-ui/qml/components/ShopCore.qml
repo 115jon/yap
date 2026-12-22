@@ -9,7 +9,7 @@ import Yap.Ui
 // the rows, the variants and the equipped marks are the core's (store/
 // shop.rs, through Shop); this holds what QML did around them:
 // - the page: its state parsed (`page`), the open collection, the type
-//   tabs with their counts (`tabs`) and the freshness line;
+//   tabs with their counts (`tabs`);
 // - the detail: `detail` (null when none is open) and its keys, Equip or
 //   Remove for the shown variant (`equipDetail`, `removeDetail`);
 // - the picker (with `picks`): its model (`picker`, a stand-in while none
@@ -28,7 +28,7 @@ QtObject {
     property bool picks: false
 
     // ---------- The page.
-    // `{loaded, loading, error, freshness, counts, tab, query, collection,
+    // `{loaded, loading, error, counts, tab, query, collection,
     // busy, actionError, picker, pickerTitle, pickerQuery}`.
     readonly property var page: JSON.parse(Shop.state)
     readonly property var collection: page.collection ?? null
@@ -37,9 +37,6 @@ QtObject {
     readonly property string query: page.query ?? ""
     // A picker is open (its detail answers, not the shop page's).
     readonly property bool pickerOpen: (page.picker ?? "").length > 0
-    readonly property string freshnessLine: (page.freshness ?? "").length > 0
-        ? qsTr("Every collectible is free to equip · %1").arg(page.freshness)
-        : qsTr("Every collectible is free to equip")
     // The type tabs (ShopView.tsx TABS); Featured has no count.
     readonly property var tabs: [
         { value: "featured", label: qsTr("Featured"), count: -1 },

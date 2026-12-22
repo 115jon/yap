@@ -5,8 +5,7 @@ import com.yap.native
 import Yap.Ui
 
 // The collectibles shop (ShopView.tsx), in place of Home's Friends: the
-// 48 px bar (the title, "Every collectible is free to equip" with the
-// catalog's freshness, the search field), the type tabs with their counts
+// 48 px bar (title and search field), the type tabs with their counts
 // (Featured, Decorations, Effects, Nameplates, Frames), then the store's
 // rows: Featured opens on the newest collection's hero, the collections
 // rail and a rail per collection; a type tab is a grid per collection; a
@@ -38,34 +37,18 @@ Rectangle {
             tip: qsTr("Back to the shop")
             onClicked: root.core.openCollection("")
         }
-        Row {
+        Text {
             anchors.left: backKey.visible ? backKey.right : parent.left
             anchors.leftMargin: backKey.visible ? 4 : 24
             anchors.right: search.left
             anchors.rightMargin: 16
             anchors.verticalCenter: parent.verticalCenter
-            // ShopView.tsx: the title (ui-xl 600) then the freshness, gap-2.
-            spacing: 8
-            Text {
-                id: titleText
-                anchors.verticalCenter: parent.verticalCenter
-                textFormat: Text.PlainText
-                text: root.collection !== null ? root.collection.name : qsTr("Shop")
-                elide: Text.ElideRight
-                color: Theme.ink1
-                font: Theme.type.pageTitle
-                Accessible.role: Accessible.Heading
-            }
-            Text {
-                visible: root.collection === null && root.width > 900
-                anchors.verticalCenter: parent.verticalCenter
-                width: parent.width - titleText.width - 40
-                textFormat: Text.PlainText
-                text: root.core.freshnessLine
-                elide: Text.ElideRight
-                color: Theme.ink3
-                font: Theme.type.caption
-            }
+            textFormat: Text.PlainText
+            text: root.collection !== null ? root.collection.name : qsTr("Shop")
+            elide: Text.ElideRight
+            color: Theme.ink1
+            font: Theme.type.pageTitle
+            Accessible.role: Accessible.Heading
         }
 
         KitField {

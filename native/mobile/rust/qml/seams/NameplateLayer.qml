@@ -10,6 +10,7 @@ Item {
 
     property string plate: ""
     property bool playing: false
+    property bool fit: false
     property bool identityFade: false
     property color ground: Theme.ply1
 
@@ -22,7 +23,7 @@ Item {
         anchors.fill: parent
         visible: root.info !== null && root.info.still.length > 0
         source: visible ? root.info.still : ""
-        fillMode: Image.PreserveAspectCrop
+        fillMode: root.fit ? Image.PreserveAspectFit : Image.PreserveAspectCrop
         horizontalAlignment: Image.AlignRight
         asynchronous: true
         sourceSize.height: Math.ceil(root.height * 2)

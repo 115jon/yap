@@ -5,8 +5,7 @@ import com.yap.mobile
 import Yap.Ui
 
 // The collectibles shop (the desktop's ShopView, phone layout), a page over
-// the pager on Yap.Ui's ShopCore: the header with the search key, "Every
-// collectible is free to equip" with the catalog's freshness, the type tabs
+// the pager on Yap.Ui's ShopCore: the header with the search key, the type tabs
 // with their counts on a strip that scrolls sideways (Featured, Decorations,
 // Effects, Nameplates, Frames), then the store's rows: Featured opens on
 // the newest collection's hero, the collections rail and a rail per
@@ -234,9 +233,6 @@ Rectangle {
                     CollectionHero {
                         id: heroCard
                         width: parent.width
-                        height: 248
-                        inset: 20
-                        copyWidth: width - 40
                         hero: slot.modelData
                         onBrowse: id => {
                             root.core.openCollection(id)
@@ -314,7 +310,7 @@ Rectangle {
             Component {
                 id: rail
                 ListView {
-                    implicitHeight: Math.round(196 * 3 / 4) + 56 + 32
+                    implicitHeight: Math.round(196 * 3 / 4) + 2 * Theme.type.rowLine + Theme.type.captionLine + 20 + 32
                     orientation: ListView.Horizontal
                     spacing: 8
                     clip: false
@@ -333,7 +329,7 @@ Rectangle {
             Component {
                 id: collections
                 ListView {
-                    implicitHeight: Math.round(240 * 463 / 1037) + 28 + 32
+                    implicitHeight: Math.round(240 * 463 / 1037) + 8 + 2 * Theme.type.rowLine + 32
                     orientation: ListView.Horizontal
                     spacing: 8
                     clip: false
@@ -373,7 +369,7 @@ Rectangle {
                         model: 6
                         Rectangle {
                             width: list.cellWidth
-                            height: Math.round(list.cellWidth * 3 / 4) + 56
+                            height: Math.round(list.cellWidth * 3 / 4) + 2 * Theme.type.rowLine + Theme.type.captionLine + 20
                             radius: Theme.radiusSheet * 2
                             color: Theme.ply2
                             border.width: 1
@@ -416,18 +412,6 @@ Rectangle {
                     }
                 }
             }
-        }
-
-        header: Text {
-            width: list.innerWidth
-            bottomPadding: 16
-            visible: root.collection === null && !root.searching
-            height: visible ? implicitHeight : 0
-            textFormat: Text.PlainText
-            text: root.core.freshnessLine
-            wrapMode: Text.Wrap
-            color: Theme.ink3
-            font: Theme.type.caption
         }
 
         // The plans under Featured: equipping is free on every one; the

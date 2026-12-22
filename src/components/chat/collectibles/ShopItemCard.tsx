@@ -2,7 +2,6 @@ import { Icon } from "@/components/ui/icon";
 import { Num } from "@/components/ui/num";
 import {
   baseItemName,
-  formatSourcePrice,
   KIND_COPY,
   type VariantFamily,
 } from "@/lib/collectible-catalog-view";
@@ -104,7 +103,6 @@ export const ShopItemCard = memo(function ShopItemCard({
 }) {
   const item = family.base;
   const name = baseItemName(item);
-  const price = formatSourcePrice(item);
   const [ref, inView] = useInView<HTMLButtonElement>();
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
@@ -136,12 +134,14 @@ export const ShopItemCard = memo(function ShopItemCard({
         className,
       )}
     >
-      <span
-        className="relative flex aspect-[4/3] w-full items-center justify-center overflow-hidden bg-tint-1"
-        style={
-          category?.background ? { background: category.background } : undefined
-        }
-      >
+      <span className="relative isolate flex aspect-[4/3] w-full items-center justify-center overflow-hidden bg-tint-1">
+        {category?.background ? (
+          <span
+            aria-hidden="true"
+            className="absolute inset-0 -z-10 opacity-20"
+            style={{ background: category.background }}
+          />
+        ) : null}
         <ItemStage
           family={family}
           identity={identity}
@@ -156,11 +156,11 @@ export const ShopItemCard = memo(function ShopItemCard({
           </span>
         ) : null}
       </span>
-      <span className="flex min-w-0 flex-col gap-0.5 px-3 pt-2 pb-2.5">
-        <span className="truncate text-ui-row font-medium text-ink-1">
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5 px-3 pt-2 pb-2.5">
+        <span className="line-clamp-2 text-ui-row font-medium text-ink-1">
           {name}
         </span>
-        <span className="flex min-w-0 items-center gap-2 text-ui-xs text-ink-3">
+        <span className="mt-auto flex min-w-0 items-center gap-2 text-ui-xs text-ink-2">
           {equipped ? (
             <span className="shrink-0 font-medium text-accent-ink">
               Equipped
@@ -170,12 +170,6 @@ export const ShopItemCard = memo(function ShopItemCard({
           ) : (
             <span className="shrink-0 font-medium text-ink-2">Free</span>
           )}
-          {price ? (
-            <s className="truncate">
-              <span className="sr-only">Source price </span>
-              <Num>{price}</Num>
-            </s>
-          ) : null}
           <span className="ms-auto">
             <VariantDots family={family} />
           </span>

@@ -197,7 +197,7 @@ export function EffectThumb({
           loading="lazy"
           decoding="async"
           draggable={false}
-          className="pointer-events-none absolute inset-0 h-full w-full object-cover"
+          className="pointer-events-none absolute inset-0 h-full w-full object-contain"
         />
       ) : null}
     </span>
@@ -368,7 +368,7 @@ export function NameplateRow({
           loading="lazy"
           decoding="async"
           draggable={false}
-          className="pointer-events-none absolute inset-0 h-full w-full object-cover object-right"
+          className="pointer-events-none absolute inset-0 h-full w-full object-contain object-right"
         />
       ) : null}
       {playing ? (
@@ -380,9 +380,13 @@ export function NameplateRow({
           muted
           playsInline
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 h-full w-full object-cover object-right"
+          className="pointer-events-none absolute inset-0 h-full w-full object-contain object-right"
         />
       ) : null}
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 bg-linear-to-r from-ply-2 via-ply-2/90 via-45% to-transparent"
+      />
       <span className="relative size-8 shrink-0 [container-type:inline-size]">
         <AvatarFace
           avatarSrc={identity.avatarSrc}
@@ -393,7 +397,7 @@ export function NameplateRow({
       <span
         // Plate art fades out toward the leading edge where the name sits,
         // so the row's own text colour stays readable in both themes.
-        className="relative min-w-0 truncate text-ui-sm font-semibold text-ink-1"
+        className="relative min-w-0 max-w-[48%] truncate text-ui-sm font-semibold text-ink-1"
       >
         {identity.displayName}
       </span>

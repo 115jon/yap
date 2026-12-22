@@ -29,6 +29,7 @@ fn main() {
         QmlFile::from("qml/components/ChannelDraft.qml"),
         QmlFile::from("qml/components/ChatScroll.qml"),
         QmlFile::from("qml/components/CollapseTracker.qml"),
+        QmlFile::from("qml/components/CollectibleNameplate.qml"),
         QmlFile::from("qml/components/CollectibleStage.qml"),
         QmlFile::from("qml/components/CollectibleThumb.qml"),
         QmlFile::from("qml/components/CollectionCard.qml"),

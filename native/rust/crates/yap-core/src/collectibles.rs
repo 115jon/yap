@@ -561,6 +561,7 @@ pub fn resized_shop_image_url(url: &str, width: f64, height: f64) -> String {
         &[
             ("width", (width.round() as i64).to_string()),
             ("height", (height.round() as i64).to_string()),
+            ("fit", "contain".into()),
         ],
     )
 }
@@ -1191,7 +1192,7 @@ mod tests {
     fn shop_images_should_resize_through_the_media_proxy() {
         assert_eq!(
             resized_shop_image_url("https://cdn.discordapp.com/media/v1/collectibles-shop/1/2/static", 225.0, 440.0),
-            "https://media.discordapp.net/media/v1/collectibles-shop/1/2/static?width=225&height=440"
+            "https://media.discordapp.net/media/v1/collectibles-shop/1/2/static?width=225&height=440&fit=contain"
         );
     }
 

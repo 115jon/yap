@@ -56,6 +56,7 @@ Popup {
             y: 1
             width: parent.width - side.width - 2
             height: parent.height - 2
+            subtle: true
             gradientInfo: root.shown ? root.detail.bg : null
             Loader {
                 anchors.fill: parent

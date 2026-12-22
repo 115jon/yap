@@ -19,6 +19,7 @@ Item {
 
     property string plate: ""
     property bool playing: false
+    property bool fit: false
     // The account row's identity fade (the web's nameplateIdentity mask): a
     // bare, non-collectible plate fades in from the left, so the name reads.
     // The fade is the row's own colour drawn over it.
@@ -36,7 +37,7 @@ Item {
         anchors.fill: parent
         visible: root.info !== null && root.info.still.length > 0
         source: visible ? root.info.still : ""
-        fillMode: Image.PreserveAspectCrop
+        fillMode: root.fit ? Image.PreserveAspectFit : Image.PreserveAspectCrop
         horizontalAlignment: Image.AlignRight
         asynchronous: true
         sourceSize.height: Math.ceil(root.height * 2)
@@ -84,7 +85,8 @@ Item {
                 id: webmOutput
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                width: Math.max(parent.width, parent.height * parent.aspect)
+                width: root.fit ? Math.min(parent.width, parent.height * parent.aspect)
+                    : Math.max(parent.width, parent.height * parent.aspect)
                 height: width / parent.aspect
                 fillMode: VideoOutput.Stretch
                 // Qt 6.6 blends video only below full opacity: the plate's
@@ -109,7 +111,7 @@ Item {
             VideoOutput {
                 id: output
                 anchors.fill: parent
-                fillMode: VideoOutput.PreserveAspectCrop
+                fillMode: root.fit ? VideoOutput.PreserveAspectFit : VideoOutput.PreserveAspectCrop
             }
             MediaPlayer {
                 source: root.info.motion

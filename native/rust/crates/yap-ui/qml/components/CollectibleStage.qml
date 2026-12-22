@@ -81,38 +81,11 @@ Item {
                 width: parent.width - 16
                 spacing: 4
                 DimRow { barWidth: 80 }
-                Rectangle {
+                CollectibleNameplate {
                     width: parent.width
-                    height: 48
-                    radius: Theme.radiusSheet * 2
-                    color: Theme.ply2
-                    clip: true
-                    NameplateLayer {
-                        anchors.fill: parent
-                        plate: root.detail.plate ? JSON.stringify(root.detail.plate) : ""
-                        playing: true
-                    }
-                    Avatar {
-                        id: face
-                        x: 12
-                        anchors.verticalCenter: parent.verticalCenter
-                        size: 32
-                        initials: Session.meName.length > 0 ? Session.meName : "?"
-                        source: Session.meAvatar
-                        deco: Session.meDeco
-                    }
-                    Text {
-                        anchors.left: face.right
-                        anchors.leftMargin: 12
-                        anchors.right: parent.right
-                        anchors.rightMargin: 12
-                        anchors.verticalCenter: parent.verticalCenter
-                        textFormat: Text.PlainText
-                        text: Session.meName
-                        elide: Text.ElideRight
-                        color: Theme.ink1
-                        font: Theme.type.panelTitle
-                    }
+                    plate: root.detail.plate ? JSON.stringify(root.detail.plate) : ""
+                    playing: true
+                    decoration: Session.meDeco
                 }
                 DimRow { barWidth: 112 }
             }

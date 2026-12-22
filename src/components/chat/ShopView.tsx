@@ -1,6 +1,6 @@
 /**
  * Collectibles shop. Every item is free to equip; the source shop's price is
- * shown struck through for context. Featured opens on the newest collection,
+ * shown struck through in the detail view. Featured opens on the newest collection,
  * then a rail of collections and a row per collection; each type tab is a
  * grid grouped by collection; a collection opens its own page. Item detail
  * previews the item on the user's own avatar, card or name before equipping.
@@ -40,12 +40,10 @@ import type {
   CollectibleCatalogCategory,
   CollectibleCatalogItem,
   CollectibleKind,
-  CollectiblesCatalog,
 } from "@/lib/collectibles-catalog";
 import { getDisplayName } from "@/lib/display-name";
 import { useIsMobile } from "@/hooks/useMediaQuery";
 import { getAuthAssetUrl } from "@/lib/platform";
-import { cn } from "@/lib/utils";
 import { useChatActions, useChatStore } from "@/stores/chat-store";
 import {
   startTransition,
@@ -67,29 +65,7 @@ const FEATURED_ROWS = 6;
 const RAIL_ITEMS = 12;
 /** Whole-cell tiles, packed tight: the tile edge is the only divider. */
 const GRID_CLASS =
-  "grid grid-cols-2 gap-2 md:grid-cols-[repeat(auto-fill,minmax(176px,1fr))]";
-
-function relativeAge(iso: string | undefined) {
-  if (!iso) return null;
-  const at = Date.parse(iso);
-  if (Number.isNaN(at)) return null;
-  const minutes = Math.max(0, Math.round((Date.now() - at) / 60_000));
-  const format = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
-  if (minutes < 60) return format.format(-minutes, "minute");
-  const hours = Math.round(minutes / 60);
-  if (hours < 48) return format.format(-hours, "hour");
-  return format.format(-Math.round(hours / 24), "day");
-}
-
-function freshnessLabel(catalog: CollectiblesCatalog) {
-  const age = relativeAge(catalog.syncedAt);
-  if (catalog.stale) {
-    return age
-      ? `Catalog may be out of date · synced ${age}`
-      : "Catalog may be out of date";
-  }
-  return age ? `Synced ${age}` : null;
-}
+  "grid grid-cols-2 gap-3 md:grid-cols-[repeat(auto-fill,minmax(176px,1fr))]";
 
 function StatusChip({ category }: { category: CollectibleCatalogCategory }) {
   const status = collectionStatus(category);
@@ -103,73 +79,88 @@ function StatusChip({ category }: { category: CollectibleCatalogCategory }) {
   );
 }
 
+// The media proxy can reject a resize when the source is smaller than
+// requested. Retry the original once and keep the text usable if both fail.
+function CollectionImage({
+  src,
+  original,
+  ...props
+}: {
+  src: string;
+  original?: string;
+  className: string;
+  loading?: "lazy";
+  style?: React.CSSProperties;
+}) {
+  const [failed, setFailed] = useState<string>();
+  const url = failed === src ? original : src;
+  if (!url || (failed && failed === original)) return null;
+  return (
+    <img
+      {...props}
+      alt=""
+      decoding="async"
+      src={url}
+      onError={() => setFailed(url)}
+    />
+  );
+}
+
 function CollectionHero({
   category,
   itemCount,
   onBrowse,
-  headingLevel = "h2",
 }: {
   category: CollectibleCatalogCategory;
   itemCount: number;
   onBrowse?: () => void;
-  headingLevel?: "h1" | "h2";
 }) {
   const art = collectionHeroArt(category, 1600);
-  const logo =
-    resizedShopImageUrl(category.logoUrl, 542, 136) ?? category.logoUrl;
-  const Heading = headingLevel;
+  const logo = category.heroLogoUrl ?? category.logoUrl;
+  const description = category.marketingTitle || category.summary;
   return (
     <section
       aria-label={category.name}
-      className="relative isolate overflow-hidden rounded-lg border border-line bg-ply-2"
-      style={
-        category.background ? { background: category.background } : undefined
-      }
+      className="@container overflow-hidden rounded-lg border border-line bg-ply-2"
     >
       {art ? (
-        <img
-          src={art.src}
-          alt=""
-          aria-hidden="true"
-          decoding="async"
-          className="absolute inset-0 -z-10 h-full w-full object-cover"
-        />
-      ) : null}
-      <div
-        aria-hidden="true"
-        className="absolute inset-0 -z-10 bg-linear-to-t from-black/80 via-black/20 via-55% to-transparent md:bg-linear-to-r md:via-black/25"
-      />
-      <div className="flex min-h-64 flex-col justify-end gap-3 p-5 md:min-h-[300px] md:max-w-[52%] md:justify-center md:p-8">
-        <div className="flex flex-wrap items-center gap-2">
-          <StatusChip category={category} />
-          <span className="text-ui-xs font-medium text-white/80">
-            <Num>{itemCount}</Num> {itemCount === 1 ? "item" : "items"}
-          </span>
-        </div>
-        {logo ? (
-          <img
-            src={logo}
-            alt=""
-            aria-hidden="true"
-            decoding="async"
-            className="h-12 w-auto max-w-[70%] self-start object-contain object-left md:h-16"
+        <div className="relative" style={{ background: category.background }}>
+          <CollectionImage
+            key={art.src}
+            src={art.src}
+            original={category.heroBannerUrl || category.bannerUrl}
+            className="block h-auto w-full"
+            style={{ aspectRatio: `auto ${art.aspect}` }}
           />
-        ) : null}
-        <Heading
-          className={cn(
-            "text-ui-xl font-semibold text-balance text-white",
-            logo && "sr-only",
-          )}
-        >
-          {category.name}
-        </Heading>
-        {category.marketingTitle || category.summary ? (
-          <p className="max-w-prose text-ui-sm text-pretty text-white/85">
-            {category.marketingTitle ?? category.summary}
-          </p>
-        ) : null}
+          {category.heroBannerUrl && logo ? (
+            <CollectionImage
+              key={logo}
+              src={resizedShopImageUrl(logo, 640, 448) ?? logo}
+              original={logo}
+              className="absolute top-1/2 left-[4%] only:hidden max-h-[70%] w-[32%] max-w-80 -translate-y-1/2 object-contain"
+            />
+          ) : null}
+        </div>
+      ) : null}
+      <div className="flex flex-col gap-3 p-4 @lg:flex-row @lg:items-center @lg:justify-between @lg:gap-6 @lg:px-5">
+        <div className="flex min-w-0 flex-col gap-1">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <h2 className="text-ui-lg font-semibold text-balance text-ink-1 [overflow-wrap:anywhere]">
+              {category.name}
+            </h2>
+            <span className="shrink-0 text-ui-sm text-ink-2">
+              <Num>{itemCount}</Num> {itemCount === 1 ? "item" : "items"}
+            </span>
+            <StatusChip category={category} />
+          </div>
+          {description && description !== category.name ? (
+            <p className="max-w-prose text-ui-sm text-pretty text-ink-2">
+              {description}
+            </p>
+          ) : null}
+        </div>
         {onBrowse ? (
-          <Button type="button" onClick={onBrowse} className="mt-1 self-start">
+          <Button type="button" onClick={onBrowse} className="shrink-0">
             Browse collection
             <Icon name="arrowRight" size="sm" />
           </Button>
@@ -186,10 +177,11 @@ function CollectionCard({
   category: CollectibleCatalogCategory;
   onOpen: () => void;
 }) {
+  // Some featured blocks are only 519px wide.
   const block = category.featuredBlockUrl
-    ? resizedShopImageUrl(category.featuredBlockUrl, 520, 232)
+    ? resizedShopImageUrl(category.featuredBlockUrl, 512, 229)
     : null;
-  const strip = block ? null : collectionStripArt(category, 520);
+  const src = block ?? collectionStripArt(category, 520)?.src;
   return (
     <button
       type="button"
@@ -202,21 +194,24 @@ function CollectionCard({
           category.background ? { background: category.background } : undefined
         }
       >
-        {block || strip ? (
-          <img
-            src={block ?? strip!.src}
-            alt=""
-            aria-hidden="true"
+        {src ? (
+          <CollectionImage
+            key={src}
+            src={src}
+            original={
+              category.featuredBlockUrl ||
+              category.bannerUrl ||
+              category.heroBannerUrl
+            }
             loading="lazy"
-            decoding="async"
-            className="absolute inset-0 h-full w-full object-cover"
+            className="absolute inset-0 h-full w-full object-contain"
           />
         ) : null}
         <span className="absolute start-2 top-2">
           <StatusChip category={category} />
         </span>
       </span>
-      <span className="truncate px-0.5 text-ui-row font-medium text-ink-1 underline-offset-[3px] pointer-fine:group-hover/collection:underline">
+      <span className="line-clamp-2 px-0.5 text-ui-row font-medium text-ink-1 underline-offset-[3px] pointer-fine:group-hover/collection:underline">
         {category.name}
       </span>
     </button>
@@ -417,7 +412,7 @@ export default function ShopView({ onMenuClick }: ShopViewProps) {
   );
 
   const renderRail = (items: CollectibleCatalogItem[]) => (
-    <div className="-mx-4 flex snap-x scroll-px-4 gap-3 overflow-x-auto px-4 pb-1 md:scroll-px-6 [scrollbar-width:thin] [touch-action:pan-x_pan-y] md:-mx-6 md:px-6">
+    <div className="-mx-4 flex snap-x scroll-px-4 gap-3 overflow-x-auto px-4 pb-1 md:scroll-px-6 [touch-action:pan-x_pan-y] md:-mx-6 md:px-6">
       {groupVariantFamilies(items)
         .slice(0, RAIL_ITEMS)
         .map((family) => (
@@ -480,7 +475,6 @@ export default function ShopView({ onMenuClick }: ShopViewProps) {
         <CollectionHero
           category={collection}
           itemCount={collectionSection.items.length}
-          headingLevel="h2"
         />
         {COLLECTIBLE_KINDS.map((kind) => {
           const items = collectionSection.items.filter(
@@ -514,7 +508,7 @@ export default function ShopView({ onMenuClick }: ShopViewProps) {
     );
   } else if (tab === "featured") {
     body = (
-      <div className="flex flex-col gap-10">
+      <div className="flex flex-col gap-8">
         {heroSection ? (
           <CollectionHero
             category={heroSection.category}
@@ -528,7 +522,7 @@ export default function ShopView({ onMenuClick }: ShopViewProps) {
             title="Collections"
             count={allSections.length}
           />
-          <div className="-mx-4 flex snap-x scroll-px-4 gap-3 overflow-x-auto px-4 pb-1 md:scroll-px-6 [scrollbar-width:thin] md:-mx-6 md:px-6">
+          <div className="-mx-4 flex snap-x scroll-px-4 gap-3 overflow-x-auto px-4 pb-1 md:scroll-px-6 md:-mx-6 md:px-6">
             {allSections.map((section) => (
               <CollectionCard
                 key={section.category.id}
@@ -565,7 +559,7 @@ export default function ShopView({ onMenuClick }: ShopViewProps) {
     );
   } else {
     body = (
-      <div className="flex flex-col gap-10">
+      <div className="flex flex-col gap-8">
         {renderSectionGrids(sections, false)}
       </div>
     );
@@ -581,7 +575,7 @@ export default function ShopView({ onMenuClick }: ShopViewProps) {
       ) : undefined,
     })),
   ];
-  const freshness = catalog ? freshnessLabel(catalog) : null;
+
   // One field: in the header bar on desktop, its own row under it on phones.
   const searchField = (
     <>
@@ -637,13 +631,6 @@ export default function ShopView({ onMenuClick }: ShopViewProps) {
           <h1 className="min-w-0 shrink truncate text-ui-xl font-semibold text-ink-1 max-md:text-ui-md">
             {collection ? collection.name : "Shop"}
           </h1>
-          {collection ? null : (
-            <p className="min-w-0 truncate text-ui-xs text-ink-3 max-lg:hidden">
-              {freshness
-                ? `Every collectible is free to equip · ${freshness}`
-                : "Every collectible is free to equip"}
-            </p>
-          )}
           {isMobile ? null : (
             <div className="relative ms-auto w-64 shrink-0">{searchField}</div>
           )}

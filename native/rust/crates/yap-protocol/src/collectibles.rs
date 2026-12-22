@@ -56,6 +56,8 @@ pub struct Category {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hero_banner_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hero_logo_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub featured_block_url: Option<String>,
     /// A CSS background, usually `linear-gradient(180deg, #a 0%, #b 100%)`.
     #[serde(default, skip_serializing_if = "Option::is_none")]

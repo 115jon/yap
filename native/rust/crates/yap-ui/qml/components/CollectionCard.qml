@@ -11,7 +11,7 @@ FocusScope {
 
     signal opened(string id)
 
-    implicitHeight: Math.round(width * 463 / 1037) + 8 + 20
+    implicitHeight: Math.round(width * 463 / 1037) + 8 + 2 * Theme.type.rowLine
     activeFocusOnTab: true
     Keys.onReturnPressed: opened(collection.id)
     Keys.onSpacePressed: opened(collection.id)
@@ -38,7 +38,7 @@ FocusScope {
             anchors.fill: parent
             anchors.margins: 1
             source: root.collection.art
-            fillMode: Image.PreserveAspectCrop
+            fillMode: Image.PreserveAspectFit
             asynchronous: true
             sourceSize.width: 520
         }
@@ -56,6 +56,8 @@ FocusScope {
         x: 2
         width: parent.width - 4
         textFormat: Text.PlainText
+        maximumLineCount: 2
+        wrapMode: Text.Wrap
         text: root.collection.name
         elide: Text.ElideRight
         color: Theme.ink1

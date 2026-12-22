@@ -46,6 +46,7 @@ export type Category = {
   bannerUrl?: string | null;
   logoUrl?: string | null;
   heroBannerUrl?: string | null;
+  heroLogoUrl?: string | null;
   featuredBlockUrl?: string | null;
   /**
    * A CSS background, usually `linear-gradient(180deg, #a 0%, #b 100%)`.

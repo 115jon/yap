@@ -17,7 +17,6 @@ use yap_protocol::collectibles::{
 };
 use yap_protocol::rest::User;
 
-use super::time::parse_rfc3339;
 use super::{Method, RequestId};
 use crate::api::ApiError;
 use crate::collectibles::{self as c, Family, Kind, KINDS};
@@ -46,7 +45,7 @@ impl Tab {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShopCommand {
     /// The shop page or a picker opened: load the catalog (again after 30
-    /// minutes). `now_ms` is the UI's clock (collection status, freshness).
+    /// minutes). `now_ms` is the UI's clock (collection status).
     Open {
         now_ms: i64,
     },
@@ -185,48 +184,6 @@ impl ShopView {
 const FEATURED_ROWS: usize = 6;
 const RAIL_ITEMS: usize = 12;
 
-/// `relativeAge` with `Intl.RelativeTimeFormat("en", { numeric: "auto" })`.
-fn relative_age(iso: Option<&str>, now_ms: i64) -> Option<String> {
-    let at = parse_rfc3339(iso?)?;
-    let minutes = ((now_ms - at).max(0) as f64 / 60_000.0).round() as i64;
-    let plural = |n: i64, unit: &str| {
-        if n == 1 {
-            format!("1 {unit} ago")
-        } else {
-            format!("{n} {unit}s ago")
-        }
-    };
-    Some(if minutes < 60 {
-        if minutes == 0 {
-            "now".to_owned()
-        } else {
-            plural(minutes, "minute")
-        }
-    } else {
-        let hours = (minutes as f64 / 60.0).round() as i64;
-        if hours < 48 {
-            plural(hours, "hour")
-        } else {
-            let days = (hours as f64 / 24.0).round() as i64;
-            if days == 1 {
-                "yesterday".to_owned()
-            } else {
-                plural(days, "day")
-            }
-        }
-    })
-}
-
-fn freshness(catalog: &Catalog, now_ms: i64) -> String {
-    let age = relative_age(catalog.synced_at.as_deref(), now_ms);
-    match (catalog.stale, age) {
-        (true, Some(age)) => format!("Catalog may be out of date · synced {age}"),
-        (true, None) => "Catalog may be out of date".into(),
-        (false, Some(age)) => format!("Synced {age}"),
-        (false, None) => String::new(),
-    }
-}
-
 /// The ids of the items the user wears, by kind.
 fn equipped(me: Option<&User>) -> Vec<String> {
     let display = me.and_then(|m| m.avatar_display.as_ref());
@@ -258,7 +215,6 @@ fn card(family: &Family<'_>, catalog: &Catalog, worn: &[String], show_kind: bool
         "name": c::base_name(item),
         "kindLabel": kind.one(),
         "showKind": show_kind,
-        "price": c::format_price(item).unwrap_or_default(),
         "equipped": is_worn,
         "dots": if family.variants.len() > 1 { dots } else { Vec::new() },
         "variants": family.variants.len(),
@@ -299,9 +255,16 @@ fn frame_of(item: &Item) -> Value {
 fn hero(category: &Category, count: usize, browse: bool, now_ms: i64) -> Value {
     let art = c::collection_art(category, 1600.0, true);
     let logo = category
-        .logo_url
+        .hero_banner_url
         .as_deref()
-        .map(|l| c::resized_shop_image_url(l, 542.0, 136.0))
+        .filter(|url| !url.is_empty())
+        .and(
+            category
+                .hero_logo_url
+                .as_deref()
+                .or(category.logo_url.as_deref()),
+        )
+        .map(|l| c::resized_shop_image_url(l, 640.0, 448.0))
         .unwrap_or_default();
     let status = c::collection_status(category, now_ms);
     json!({
@@ -310,6 +273,7 @@ fn hero(category: &Category, count: usize, browse: bool, now_ms: i64) -> Value {
         "name": category.name,
         "count": count,
         "art": art.as_ref().map(|a| a.0.clone()).unwrap_or_default(),
+        "aspect": art.as_ref().map(|a| a.1),
         "logo": logo,
         "bg": c::gradient(category.background.as_deref()),
         "text": category.marketing_title.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| category.summary.clone()),
@@ -451,7 +415,8 @@ fn page_rows(state: &ShopState, me: Option<&User>) -> Vec<Value> {
                         .category
                         .featured_block_url
                         .as_deref()
-                        .map(|b| c::resized_shop_image_url(b, 520.0, 232.0))
+                        // Some blocks are 519px wide. The proxy rejects upscaling.
+                        .map(|b| c::resized_shop_image_url(b, 512.0, 229.0))
                         .or_else(|| c::collection_art(s.category, 520.0, false).map(|a| a.0))
                         .unwrap_or_default();
                     let status = c::collection_status(s.category, state.now_ms);
@@ -784,7 +749,6 @@ pub(super) fn shop_view(state: &ShopState, me: Option<&User>) -> ShopView {
         "loaded": catalog.is_some(),
         "loading": state.loading.is_some(),
         "error": state.error,
-        "freshness": catalog.map(|c| freshness(c, state.now_ms)).unwrap_or_default(),
         "counts": counts(catalog),
         "tab": state.tab.as_str(),
         "query": state.query,
@@ -976,16 +940,38 @@ mod tests {
     }
 
     #[test]
-    fn freshness_should_flag_a_stale_catalog() {
-        let catalog = Catalog {
-            stale: true,
-            synced_at: Some("2026-10-24T00:00:00Z".into()),
-            ..Catalog::default()
+    fn shop_header_omits_sync_information_even_for_a_stale_catalog() {
+        let state = ShopState {
+            catalog: Some(Box::new(Catalog {
+                stale: true,
+                synced_at: Some("2026-10-24T00:00:00Z".into()),
+                ..catalog()
+            })),
+            ..ShopState::default()
         };
-        let now = parse_rfc3339("2026-11-05T00:00:00Z").unwrap_or_default();
+        let header = shop_view(&state, None).state;
+        assert!(!header.contains("freshness"));
+        assert!(!header.contains("2026-10-24"));
+    }
+
+    #[test]
+    fn only_the_full_banner_gets_a_logo_overlay() {
+        let mut category = Category {
+            banner_url: Some("https://example.com/strip.png".into()),
+            logo_url: Some("https://example.com/logo.png".into()),
+            ..Category::default()
+        };
+        let strip = hero(&category, 1, true, 0);
+        assert_eq!(strip["aspect"], 2120.0 / 360.0);
+        assert_eq!(strip["logo"], "");
+        category.hero_banner_url = Some("https://example.com/hero.png".into());
+        let full = hero(&category, 1, true, 0);
+        assert_eq!(full["aspect"], 3330.0 / 1050.0);
+        assert_eq!(full["logo"], "https://example.com/logo.png");
+        category.hero_logo_url = Some("https://example.com/hero-logo.png".into());
         assert_eq!(
-            freshness(&catalog, now),
-            "Catalog may be out of date · synced 12 days ago"
+            hero(&category, 1, true, 0)["logo"],
+            "https://example.com/hero-logo.png"
         );
     }
 }

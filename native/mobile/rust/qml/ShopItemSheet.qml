@@ -29,6 +29,7 @@ Column {
         width: parent.width - 32
         height: Math.round(Math.min(320, width * 0.86))
         radius: Theme.radiusSheet * 2
+        subtle: true
         gradientInfo: root.has ? root.detail.bg : null
         clip: true
         Loader {

@@ -70,6 +70,8 @@ export function resizedShopImageUrl(
     parsed.hostname = MEDIA_PROXY_HOST;
     parsed.searchParams.set("width", String(Math.round(width)));
     parsed.searchParams.set("height", String(Math.round(height)));
+    // The proxy otherwise crops to the requested box before CSS sees it.
+    parsed.searchParams.set("fit", "contain");
     return parsed.toString();
   } catch {
     return url;

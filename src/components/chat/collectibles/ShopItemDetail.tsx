@@ -84,14 +84,14 @@ export function ShopItemDetail({
         drawerClassName="px-0 pb-[calc(var(--safe-area-bottom,0px)+1rem)]"
       >
         {/* The art plays here, inside the open detail, and nowhere at rest. */}
-        <div
-          className="relative flex min-h-56 items-center justify-center overflow-hidden border-line bg-ply-2 px-4 py-6 md:min-h-[480px] md:border-e md:py-10"
-          style={
-            category?.background
-              ? { background: category.background }
-              : undefined
-          }
-        >
+        <div className="relative isolate flex min-h-56 items-center justify-center overflow-hidden border-line bg-ply-2 px-4 py-6 md:min-h-[480px] md:border-e md:py-10">
+          {category?.background ? (
+            <span
+              aria-hidden="true"
+              className="absolute inset-0 -z-10 opacity-20"
+              style={{ background: category.background }}
+            />
+          ) : null}
           <CollectibleStage
             kind={item.kind}
             identity={identity}

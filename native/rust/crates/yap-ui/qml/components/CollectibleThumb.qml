@@ -77,7 +77,7 @@ Item {
                 Image {
                     anchors.fill: parent
                     source: root.still
-                    fillMode: Image.PreserveAspectCrop
+                    fillMode: Image.PreserveAspectFit
                     asynchronous: true
                     sourceSize.width: 150
                 }
@@ -120,38 +120,11 @@ Item {
     Component {
         id: nameplate
         Item {
-            Rectangle {
+            CollectibleNameplate {
                 anchors.centerIn: parent
                 width: parent.width * 0.88
-                height: 48
-                radius: Theme.radiusSheet * 2
-                color: Theme.ply2
-                clip: true
-                NameplateLayer {
-                    anchors.fill: parent
-                    plate: JSON.stringify({ still: root.still, motion: root.motion, border: "" })
-                    playing: root.animate
-                }
-                Avatar {
-                    id: plateFace
-                    x: 12
-                    anchors.verticalCenter: parent.verticalCenter
-                    size: 32
-                    initials: Session.meName.length > 0 ? Session.meName : "?"
-                    source: Session.meAvatar
-                }
-                Text {
-                    anchors.left: plateFace.right
-                    anchors.leftMargin: 12
-                    anchors.right: parent.right
-                    anchors.rightMargin: 12
-                    anchors.verticalCenter: parent.verticalCenter
-                    textFormat: Text.PlainText
-                    text: Session.meName
-                    elide: Text.ElideRight
-                    color: Theme.ink1
-                    font: Theme.type.panelTitle
-                }
+                plate: JSON.stringify({ still: root.still, motion: root.motion, border: "" })
+                playing: root.animate
             }
         }
     }
