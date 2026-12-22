@@ -12,6 +12,8 @@ QtObject {
     // The focus was last in a control inside `held`.
     property Item held: null
     property bool inside: false
+    // Where `held` is, kept for after it has gone.
+    property int heldIndex: -1
 
     // The row around `item`: a delegate has an `index`, the list's header none.
     function rowOf(item) {
@@ -25,6 +27,11 @@ QtObject {
         const row = rowOf(item)
         return row !== null && row !== item
     }
+    // An editable text field inside a row has the focus.
+    function typing() {
+        const item = view.Window.activeFocusItem
+        return inRow(item) && item.cursorPosition !== undefined && !item.readOnly
+    }
     // The row for a key that reached the list, or null.
     function target() {
         const item = view.Window.activeFocusItem
@@ -37,9 +44,14 @@ QtObject {
         return inside ? held === row : current
     }
     // Where the arrow and page keys move from: the message with the focus.
-    function at() {
-        const row = inside ? held : null
-        return row && row.index >= 0 ? row.index : view.currentIndex
+    // Once that one has gone, up reaches the message above where it was and
+    // down the one that took its place.
+    function at(down) {
+        if (!inside)
+            return view.currentIndex
+        if (held && held.index >= 0)
+            return held.index
+        return down ? heldIndex - 1 : heldIndex
     }
     // A key has moved the current row: the user chose it, and the focus
     // leaves whatever control still has it.
@@ -52,6 +64,7 @@ QtObject {
     function follow(item) {
         if (inRow(item)) {
             held = rowOf(item)
+            heldIndex = held.index
             inside = true
             return
         }
@@ -63,6 +76,14 @@ QtObject {
             inside = false
     }
 
+    property Connections moves: Connections {
+        target: root.held
+        ignoreUnknownSignals: true
+        function onIndexChanged() {
+            if (root.held.index >= 0)
+                root.heldIndex = root.held.index
+        }
+    }
     property Connections window: Connections {
         target: root.view.Window.window
         function onActiveFocusItemChanged() { root.follow(root.view.Window.activeFocusItem) }

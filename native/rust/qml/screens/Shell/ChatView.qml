@@ -125,8 +125,12 @@ Rectangle {
     // P pin or unpin, T thread, + react, Ctrl+C copy the text, Enter or the
     // menu key the message menu. Other typing goes to the composer.
     function rowKey(event) {
+        // A message's edit field has the focus: what it lets through is
+        // not a row key.
+        if (rows.typing())
+            return
         const n = view.count
-        const at = rows.at()
+        const at = rows.at(event.key === Qt.Key_Down || event.key === Qt.Key_PageDown)
         const page = Math.max(1, Math.floor(view.height / 60))
         const plain = !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
         switch (event.key) {
