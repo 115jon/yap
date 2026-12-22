@@ -695,6 +695,26 @@ const VirtualMessageList = memo(
         }
       }, [scrollToBottomIndex]);
 
+      // A shorter list (window, keyboard, a growing composer) fires no scroll
+      // event, so a reader at the bottom is put back there. Others stay put.
+      const hasRows = safeMessages.length > 0;
+      useEffect(() => {
+        const scroller = scrollContainerRef.current;
+        if (!hasRows || !scroller || typeof ResizeObserver === "undefined") {
+          return;
+        }
+        let height = scroller.clientHeight;
+        const observer = new ResizeObserver(() => {
+          const shorter = scroller.clientHeight < height;
+          height = scroller.clientHeight;
+          if (shorter && shouldStickToBottom.current) {
+            scroller.scrollTop = scroller.scrollHeight;
+          }
+        });
+        observer.observe(scroller);
+        return () => observer.disconnect();
+      }, [hasRows, mountKey]);
+
       // ── Stick-to-bottom: auto-scroll when items change ─────────────────────
       // ListHeader is Virtualizer child index 0, so the last message is at
       // index `messages.length` (not messages.length - 1).

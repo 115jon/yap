@@ -247,11 +247,16 @@ export function useMessageInput({
   const syncHeight = useCallback(() => {
     const ta = textareaRef.current;
     if (ta) {
+      // Hold the box while measuring: collapsing it would lengthen the message
+      // list for one layout, which scrolls the list and loses its bottom.
+      const box = ta.parentElement;
+      if (box) box.style.height = `${box.offsetHeight}px`;
       ta.style.height = `${COMPOSER_MIN_HEIGHT_PX}px`;
       const newHeight = ta.value
         ? Math.min(ta.scrollHeight, 200)
         : COMPOSER_MIN_HEIGHT_PX;
       ta.style.height = newHeight + "px";
+      if (box) box.style.height = "";
       if (twinRef.current) {
         twinRef.current.style.height = newHeight + "px";
       }
