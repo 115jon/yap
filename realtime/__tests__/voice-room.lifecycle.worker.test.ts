@@ -6736,16 +6736,41 @@ describe("VoiceRoom published track names", () => {
     };
   }
 
-  it.each<[string, (own: string, other: string) => string[]]>([
-    ["another participant's id", (_own, other) => [`cam-audio-${other}`]],
-    ["no id", () => ["cam-audio"]],
-    ["a longer id ending in the own id", (own) => [`cam-audio-x${own}`]],
+  /** The console calls that carry the refusal line, style arguments included. */
+  function recordRefusalLines() {
+    const warn = vi.spyOn(console, "warn");
+    onTestFinished(() => warn.mockRestore());
+    return () =>
+      warn.mock.calls.filter((args) =>
+        String(args[0]).includes("Published track name refused"),
+      );
+  }
+
+  it.each<[string, (own: string, other: string) => string[], string]>([
+    [
+      "another participant's id",
+      (_own, other) => [`cam-audio-${other}`],
+      "tracks=1 first=cam-audio",
+    ],
+    ["no id", () => ["cam-video"], "tracks=1 first=cam-video"],
+    [
+      "a longer id ending in the own id",
+      (own) => [`screen-audio-x${own}`],
+      "tracks=1 first=screen-audio",
+    ],
     [
       "one good and one wrong name",
-      (own, other) => [`cam-audio-${own}`, `cam-video-${other}`],
+      (own, other) => [`screen-video-${own}`, `cam-video-${other}`],
+      "tracks=2 first=screen-video",
     ],
-  ])("refuses a name with %s", async (_label, names) => {
+    [
+      "an unknown prefix",
+      (_own, other) => [`custom-${other}`],
+      "tracks=1 first=other",
+    ],
+  ])("refuses a name with %s", async (_label, names, logged) => {
     const room = await setUp();
+    const refusalLines = recordRefusalLines();
     const heard = recordEvents(room.listener, GatewayOp.Video);
     const refusal = recordEvents(room.publisher, GatewayOp.Error);
 
@@ -6756,6 +6781,15 @@ describe("VoiceRoom published track names", () => {
     ]);
     expect(await heard.settled()).toEqual([]);
     expect(await trackNames(room.roomName)).toEqual([]);
+    const lines = refusalLines();
+    expect(lines).toHaveLength(1);
+    expect(String(lines[0]?.[0])).toMatch(
+      new RegExp(`%c Published track name refused: ${logged}$`, "u"),
+    );
+    const written = lines[0]?.join(" ");
+    for (const id of [room.publisherId, room.listenerId, room.roomName]) {
+      expect(written).not.toContain(id);
+    }
     room.close();
   });
 
@@ -6771,6 +6805,7 @@ describe("VoiceRoom published track names", () => {
       "screen-audio",
     ].map((prefix) => `${prefix}-${room.publisherId}`);
     const announced = nextMessageWithOpcode(room.listener, GatewayOp.Video);
+    const refusalLines = recordRefusalLines();
 
     room.publish(names);
 
@@ -6778,6 +6813,7 @@ describe("VoiceRoom published track names", () => {
       d: { participant_id: room.publisherId },
     });
     expect((await trackNames(room.roomName)).sort()).toEqual(names.sort());
+    expect(refusalLines()).toEqual([]);
     room.close();
   });
 });

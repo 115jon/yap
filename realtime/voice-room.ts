@@ -179,6 +179,21 @@ function isOwnTrackName(trackName: string, participantId: string): boolean {
   return trackName.endsWith(`-${participantId}`);
 }
 
+const TRACK_NAME_PREFIXES = [
+  "cam-audio",
+  "cam-video",
+  "screen-video",
+  "screen-audio",
+] as const;
+
+/** For logs: one of the fixed words above or "other", never client text. */
+function trackNamePrefix(trackName: string) {
+  return (
+    TRACK_NAME_PREFIXES.find((prefix) => trackName.startsWith(prefix)) ??
+    "other"
+  );
+}
+
 interface NativeScreenTrackRow {
   mid: string;
   track_name: string;
@@ -2933,6 +2948,9 @@ export class VoiceRoom extends DurableObject<Env, unknown> {
     if (
       !tracks.every((track) => isOwnTrackName(track.track_name, participantId))
     ) {
+      roomLog.warn(
+        `Published track name refused: tracks=${tracks.length} first=${trackNamePrefix(tracks[0].track_name)}`,
+      );
       this.sendTo(ws, {
         op: Op.Error,
         d: {
