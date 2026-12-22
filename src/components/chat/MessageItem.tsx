@@ -88,6 +88,7 @@ interface Props {
   onPin?: (message: Message) => void;
   onUnpin?: (messageId: string, skipConfirm?: boolean) => void;
   onJump?: (messageId: string) => void;
+  onKick?: (userId: string, username: string) => void;
   onBan?: (userId: string, username: string) => void;
   onThread?: (messageId: string) => void;
   currentUserId?: string;
@@ -403,6 +404,7 @@ const MessageItem = memo(
     onPin,
     onUnpin,
     onJump,
+    onKick,
     onBan,
     onThread,
     currentUserId,
@@ -923,10 +925,17 @@ const MessageItem = memo(
       );
 
       // The author's rank is read as the menu opens, not by every row.
+      const chat = useChatStore.getState();
+      const kickAuthor =
+        onKick &&
+        !isOwnMessage &&
+        canRemoveMember(chat, "kick", message.author_id)
+          ? onKick
+          : undefined;
       const banAuthor =
         onBan &&
         !isOwnMessage &&
-        canRemoveMember(useChatStore.getState(), "ban", message.author_id)
+        canRemoveMember(chat, "ban", message.author_id)
           ? onBan
           : undefined;
 
@@ -1049,7 +1058,9 @@ const MessageItem = memo(
                 onClick: () =>
                   void copyToClipboard(message.id, "Message ID copied"),
                 divider:
-                  isOwnMessage || canDeleteMessages || Boolean(banAuthor),
+                  isOwnMessage ||
+                  canDeleteMessages ||
+                  Boolean(kickAuthor || banAuthor),
               },
             ]
           : []),
@@ -1060,6 +1071,15 @@ const MessageItem = memo(
           label: "Delete message",
           icon: <Icon name="trash" size="sm" />,
           onClick: () => handleDelete(isShiftHeld()),
+          variant: "danger",
+        });
+      }
+
+      if (kickAuthor) {
+        items.push({
+          label: "Kick user",
+          icon: <Icon name="userRemove" size="sm" />,
+          onClick: () => kickAuthor(message.author_id, authorInfo.username),
           variant: "danger",
         });
       }

@@ -143,6 +143,11 @@ Item {
     // Copy this message's link (the Shift bar's link key).
     signal linkRequested(string id)
 
+    // The view's one reaction picker and one message menu, for the keys that
+    // open them: a second click closes (null where neither is a popup).
+    property PopupToggle pickerToggle: null
+    property PopupToggle menuToggle: null
+
     readonly property var mediaItems: attachments.length > 0 ? JSON.parse(attachments) : []
     readonly property var reactionChips: reactions.length > 0 ? JSON.parse(reactions) : []
     readonly property var embedItems: embeds.length > 0 && !editing ? JSON.parse(embeds) : []
@@ -581,7 +586,10 @@ Item {
                 anchors.fill: parent
                 enabled: !root.pending && !root.failed
                 cursorShape: Qt.PointingHandCursor
-                onClicked: root.profileRequested(root.authorId, authorAvatar)
+                onPressed: ShellState.profileToggle.pressAs("message:" + root.messageId)
+                onCanceled: ShellState.profileToggle.cancel()
+                onClicked: ShellState.profileToggle.clickAs("message:" + root.messageId,
+                    () => root.profileRequested(root.authorId, authorAvatar))
             }
             // Resting on it loads the profile, so the popout opens with its
             // banner playing (the web's hover prefetch).
@@ -636,7 +644,10 @@ Item {
                 MouseArea {
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: root.profileRequested(root.authorId, authorAvatar)
+                    onPressed: ShellState.profileToggle.pressAs("message:" + root.messageId)
+                    onCanceled: ShellState.profileToggle.cancel()
+                    onClicked: ShellState.profileToggle.clickAs("message:" + root.messageId,
+                        () => root.profileRequested(root.authorId, authorAvatar))
                 }
                 HoverHandler {
                     enabled: Theme.hoverUi
@@ -674,6 +685,16 @@ Item {
 
         TextEdit {
             id: bodyText
+            // A mention opens the profile card on the click that ends this press.
+            PointHandler {
+                onActiveChanged: {
+                    const link = active ? bodyText.linkAt(point.position.x, point.position.y) : ""
+                    if (link.startsWith("user:"))
+                        ShellState.profileToggle.pressAs("mention:" + root.messageId + ":" + link.slice(5))
+                    else if (!active)
+                        ShellState.profileToggle.release()
+                }
+            }
             visible: !root.editing && root.hasText && !root.isCall
             enabled: !root.held
             height: root.hasText ? implicitHeight : 0
@@ -712,7 +733,8 @@ Item {
                 else if (link.startsWith("edited:"))
                     return
                 else if (link.startsWith("user:"))
-                    root.profileRequested(link.slice(5), bodyText)
+                    ShellState.profileToggle.clickAs("mention:" + root.messageId + ":" + link.slice(5),
+                        () => root.profileRequested(link.slice(5), bodyText))
                 else if (Invites.openLink(link))
                     return
                 else if (/^(https?:|mailto:)/i.test(link))
@@ -875,6 +897,8 @@ Item {
                     chips: root.reactionChips
                     rowHovered: root.hot && !root.pending && !root.failed
                     onToggled: emoji => root.reactionToggled(root.messageId, emoji)
+                    pickerToggle: root.pickerToggle
+                    pickerKey: "add:" + root.messageId
                     onAddRequested: anchor => root.reactionPickerRequested(root.messageId, anchor, true)
                     onDetailsRequested: emoji => root.reactionDetailsRequested(root.messageId, emoji)
                 }
@@ -1127,7 +1151,14 @@ Item {
                                     iconName: key.modelData.glyph
                                     tip: key.modelData.text
                                     tone: key.modelData.danger ? "destructive" : key.modelData.on ? "toggled" : "ghost"
-                                    onClicked: keyActions.run(key.modelData.id, key, false)
+                                    // React and More open a popup.
+                                    readonly property PopupToggle toggle: key.modelData.id === "react" ? root.pickerToggle
+                                        : key.modelData.id === "more" ? root.menuToggle : null
+                                    readonly property string toggleKey: key.modelData.id + ":" + root.messageId
+                                    function act() { keyActions.run(key.modelData.id, key, false) }
+                                    onPressed: key.toggle?.pressAs(key.toggleKey)
+                                    onCanceled: key.toggle?.cancel()
+                                    onClicked: key.toggle ? key.toggle.clickAs(key.toggleKey, key.act) : key.act()
                                 }
                             }
                         }

@@ -8,8 +8,10 @@ import MemberList from "../MemberList";
 import {
   cases,
   me,
+  menuOutline,
   modRoles,
   people,
+  rights,
   seedServer,
 } from "./member-removal-fixture";
 
@@ -20,8 +22,12 @@ afterEach(() => {
   useChatStore.setState(initialState, true);
 });
 
-/** Right-clicks `name`'s row in a list where Ban is wired up. */
-function openMenuFor(members: ReturnType<typeof seedServer>, name: string) {
+/** Right-clicks `name`'s row in a list where Kick and Ban are wired up. */
+function openMenuFor(
+  members: ReturnType<typeof seedServer>,
+  name: string,
+  onKick = vi.fn(),
+) {
   render(
     <MemberList
       members={members}
@@ -29,6 +35,7 @@ function openMenuFor(members: ReturnType<typeof seedServer>, name: string) {
       currentUserId={me.id}
       serverId="s-1"
       onBan={vi.fn()}
+      onKick={onKick}
     />,
   );
   fireEvent.contextMenu(
@@ -37,24 +44,42 @@ function openMenuFor(members: ReturnType<typeof seedServer>, name: string) {
   expect(screen.getByRole("menuitem", { name: "Copy ID" })).toBeTruthy();
 }
 
-describe("member list menu: Ban", () => {
-  it.each(cases)("against %s", (_, myRoles, ownerId, target, offered) => {
+const offered = () =>
+  ["Kick", "Ban"].filter((name) => screen.queryByRole("menuitem", { name }));
+
+describe("member list menu: Kick and Ban", () => {
+  it.each(cases)("against %s", (_, myRoles, ownerId, target, allowed) => {
     openMenuFor(seedServer(myRoles, { ownerId }), people[target].username);
-    expect(screen.queryByRole("menuitem", { name: "Ban" }) !== null).toBe(
-      offered,
+    expect(offered()).toEqual(allowed ? ["Kick", "Ban"] : []);
+  });
+
+  it.each(rights)("with %s", (_, myRoles, expected) => {
+    openMenuFor(seedServer(myRoles), people.lower.username);
+    expect(offered()).toEqual(expected);
+    // One divider above the actions, none left over without them.
+    const outline = menuOutline();
+    expect(outline.slice(outline.indexOf("Copy ID") + 1)).toEqual(
+      expected.length ? ["-", ...expected] : [],
     );
   });
 
-  it("is absent on your own row, even as the owner", () => {
+  it("offers neither on your own row, even as the owner", () => {
     openMenuFor(seedServer(modRoles, { ownerId: me.id }), me.username);
-    expect(screen.queryByRole("menuitem", { name: "Ban" })).toBeNull();
+    expect(offered()).toEqual([]);
   });
 
-  it("is absent outside a server", () => {
+  it("offers neither outside a server", () => {
     openMenuFor(
       seedServer(modRoles, { activeServerId: "@me" }),
       people.lower.username,
     );
-    expect(screen.queryByRole("menuitem", { name: "Ban" })).toBeNull();
+    expect(offered()).toEqual([]);
+  });
+
+  it("hands Kick to the chat's dialog", () => {
+    const onKick = vi.fn();
+    openMenuFor(seedServer(modRoles), people.lower.username, onKick);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Kick" }));
+    expect(onKick).toHaveBeenCalledWith(people.lower.id, "lower");
   });
 });

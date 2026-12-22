@@ -658,6 +658,16 @@ RowLayout {
         }
     }
 
+    Binding {
+        target: ShellState.profileToggle
+        property: "popup"
+        value: profile.item
+    }
+    Binding {
+        target: ShellState.peerMenuToggle
+        property: "popup"
+        value: peerMenu.item
+    }
     // The Listen Together panel as the card's Queue key sees it.
     Binding {
         target: ShellState.listenPanelToggle

@@ -19,6 +19,7 @@ interface Props {
   onPin: (message: Message) => void;
   onUnpin: (messageId: string, skipConfirm?: boolean) => void;
   onJump: (messageId: string) => void;
+  onKick?: (userId: string, username: string) => void;
   onBan?: (userId: string, username: string) => void;
   onClose: () => void;
   /** False while the panel animates out (the host keeps it mounted). */
@@ -37,6 +38,7 @@ export default function ThreadSidebar({
   onPin,
   onUnpin,
   onJump,
+  onKick,
   onBan,
   onClose,
   open = true,
@@ -217,6 +219,7 @@ export default function ThreadSidebar({
                   onPin={onPin}
                   onUnpin={onUnpin}
                   onJump={onJump}
+                  onKick={onKick}
                   onBan={onBan}
                 />
               </div>
@@ -262,6 +265,7 @@ export default function ThreadSidebar({
                     onPin={onPin}
                     onUnpin={onUnpin}
                     onJump={onJump}
+                    onKick={onKick}
                     onBan={onBan}
                   />
                 </div>

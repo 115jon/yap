@@ -14,6 +14,9 @@ Flow {
 
     signal toggled(string emoji)
     signal addRequested(Item anchor)
+    // The view's reaction picker, and this strip's name to it.
+    property PopupToggle pickerToggle: null
+    property string pickerKey
     // A right click on a chip: who reacted with it.
     signal detailsRequested(string emoji)
 
@@ -170,6 +173,13 @@ Flow {
         iconName: "react"
         tip: qsTr("Add reaction")
         Accessible.name: qsTr("Add another reaction")
-        onClicked: root.addRequested(addKey)
+        onPressed: root.pickerToggle?.pressAs(root.pickerKey)
+        onCanceled: root.pickerToggle?.cancel()
+        onClicked: {
+            if (root.pickerToggle)
+                root.pickerToggle.clickAs(root.pickerKey, () => root.addRequested(addKey))
+            else
+                root.addRequested(addKey)
+        }
     }
 }
