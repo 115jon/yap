@@ -6684,3 +6684,136 @@ describe("VoiceRoom schema start-up", () => {
     });
   });
 });
+
+describe("VoiceRoom published track names", () => {
+  async function setUp(roomName: string = crypto.randomUUID()) {
+    const publisherId = crypto.randomUUID();
+    const listenerId = crypto.randomUUID();
+    await mockCallsApi(roomName, async () => Response.json({}));
+    const open = (subject: string) =>
+      openVoiceSocket(
+        roomName,
+        subject,
+        "authenticated",
+        roomName.startsWith("dm-call-") ? "" : "server-1",
+      );
+    const publisher = await open(TEST_SUBJECT);
+    await identifyVoiceSocket(publisher, publisherId, roomName);
+    const listener = await open("listener-user");
+    await identifyVoiceSocket(listener, listenerId, roomName, "listener-user");
+    const sessionId = await issuePartyTracksSessionCapability(
+      publisherId,
+      roomName,
+      "publisher-session",
+    );
+    const publish = (names: string[]) =>
+      publisher.send(
+        JSON.stringify({
+          op: GatewayOp.Video,
+          d: {
+            tracks: names.map((name, index) => ({
+              participant_id: publisherId,
+              track_name: name,
+              sfu_track_name: `sfu-${index}`,
+              session_id: sessionId,
+              kind: name.includes("audio") ? "audio" : "video",
+            })),
+          },
+        }),
+      );
+    const close = () => {
+      publisher.close();
+      listener.close();
+    };
+    return {
+      roomName,
+      publisherId,
+      listenerId,
+      publisher,
+      listener,
+      publish,
+      close,
+    };
+  }
+
+  /** The console calls that carry the refusal line, style arguments included. */
+  function recordRefusalLines() {
+    const warn = vi.spyOn(console, "warn");
+    onTestFinished(() => warn.mockRestore());
+    return () =>
+      warn.mock.calls.filter((args) =>
+        String(args[0]).includes("Published track name refused"),
+      );
+  }
+
+  it.each<[string, (own: string, other: string) => string[], string]>([
+    [
+      "another participant's id",
+      (_own, other) => [`cam-audio-${other}`],
+      "tracks=1 first=cam-audio",
+    ],
+    ["no id", () => ["cam-video"], "tracks=1 first=cam-video"],
+    [
+      "a longer id ending in the own id",
+      (own) => [`screen-audio-x${own}`],
+      "tracks=1 first=screen-audio",
+    ],
+    [
+      "one good and one wrong name",
+      (own, other) => [`screen-video-${own}`, `cam-video-${other}`],
+      "tracks=2 first=screen-video",
+    ],
+    [
+      "an unknown prefix",
+      (_own, other) => [`custom-${other}`],
+      "tracks=1 first=other",
+    ],
+  ])("refuses a name with %s", async (_label, names, logged) => {
+    const room = await setUp();
+    const refusalLines = recordRefusalLines();
+    const heard = recordEvents(room.listener, GatewayOp.Video);
+    const refusal = recordEvents(room.publisher, GatewayOp.Error);
+
+    room.publish(names(room.publisherId, room.listenerId));
+
+    expect(await refusal.settled()).toMatchObject([
+      { d: { message: "Track name does not match the participant" } },
+    ]);
+    expect(await heard.settled()).toEqual([]);
+    expect(await trackNames(room.roomName)).toEqual([]);
+    const lines = refusalLines();
+    expect(lines).toHaveLength(1);
+    expect(String(lines[0]?.[0])).toMatch(
+      new RegExp(`%c Published track name refused: ${logged}$`, "u"),
+    );
+    const written = lines[0]?.join(" ");
+    for (const id of [room.publisherId, room.listenerId, room.roomName]) {
+      expect(written).not.toContain(id);
+    }
+    room.close();
+  });
+
+  it.each([
+    ["a server channel", () => crypto.randomUUID()],
+    ["a DM call", () => `dm-call-${TEST_SUBJECT}-${crypto.randomUUID()}`],
+  ])("accepts every client name format in %s", async (_label, roomName) => {
+    const room = await setUp(roomName());
+    const names = [
+      "cam-audio",
+      "cam-video",
+      "screen-video",
+      "screen-audio",
+    ].map((prefix) => `${prefix}-${room.publisherId}`);
+    const announced = nextMessageWithOpcode(room.listener, GatewayOp.Video);
+    const refusalLines = recordRefusalLines();
+
+    room.publish(names);
+
+    await expect(announced).resolves.toMatchObject({
+      d: { participant_id: room.publisherId },
+    });
+    expect((await trackNames(room.roomName)).sort()).toEqual(names.sort());
+    expect(refusalLines()).toEqual([]);
+    room.close();
+  });
+});
