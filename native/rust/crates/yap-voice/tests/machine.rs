@@ -3864,3 +3864,54 @@ fn always_hearing_someone_should_still_play_their_unwatched_share() {
     })));
     assert!(gains(&fx).contains(&("m-sound".to_owned(), 1.0)));
 }
+
+// A stage choice and the share it was for.
+
+fn ended(fx: &[Effect]) -> bool {
+    fx.contains(&Effect::Notify(Notice::PeerShareEnded("ana".into())))
+}
+
+#[test]
+fn a_stage_choice_should_be_spent_when_its_share_ends() {
+    let mut m = camera_and_share_with_sound();
+    let staged = || show(&[("screen-video-ana", 1280, 720)], Some("ana"));
+    let fx = m.handle(staged());
+    assert_eq!(pulls(&fx), vec!["sfu-ana-share"]);
+    m.handle(done("sfu-ana-share", "m-share"));
+    let fx = m.handle(stopped_tracks(&["screen-video-ana", "screen-audio-ana"]));
+    assert!(ended(&fx), "the view is told");
+    // The view has not let go yet: its sink still asks for the old share.
+    let mut fx = m.handle(video(vec![share("ana", "sfu-ana-share-2"), share_sound()]));
+    fx.extend(m.handle(done("sfu-ana-share-audio", "m-sound-2")));
+    assert!(pulls(&fx).iter().all(|sfu| sfu != "sfu-ana-share-2"));
+    assert!(sinks(&fx).iter().all(|(_, alias)| alias.is_none()));
+    assert!(
+        gains(&fx).contains(&("m-sound-2".to_owned(), 0.0)),
+        "{:?}",
+        gains(&fx)
+    );
+    // It lets go, and putting the new share on stage is a new choice.
+    m.handle(show(&[], None));
+    let fx = m.handle(staged());
+    assert_eq!(pulls(&fx), vec!["sfu-ana-share-2"]);
+    assert!(gains(&fx).contains(&("m-sound-2".to_owned(), 1.0)));
+}
+
+#[test]
+fn watch_should_take_a_share_whose_stage_choice_was_spent() {
+    let mut m = camera_and_share_with_sound();
+    m.handle(show(&[("screen-video-ana", 1280, 720)], Some("ana")));
+    m.handle(stopped_tracks(&["screen-video-ana"]));
+    m.handle(video(vec![share("ana", "sfu-ana-share-2")]));
+    let fx = m.handle(watch("ana", true));
+    assert_eq!(pulls(&fx), vec!["sfu-ana-share-2"]);
+    let fx = m.handle(done("sfu-ana-share-2", "m-share-2"));
+    assert!(sinks(&fx).contains(&("m-share-2".to_owned(), Some("screen-video-ana".to_owned()))));
+}
+
+#[test]
+fn a_new_publication_should_not_say_the_share_ended() {
+    let mut m = watching_a_share();
+    let fx = m.handle(video(vec![share("ana", "sfu-ana-share-2")]));
+    assert!(!ended(&fx));
+}

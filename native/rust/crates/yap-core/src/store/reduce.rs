@@ -862,6 +862,39 @@ impl State {
         self.view.tiles = tiles;
     }
 
+    /// Their share's tile goes and, if the room still says they share,
+    /// comes back: a view lets go of what it had on stage with the tile.
+    fn share_ended(&mut self, fx: &mut Effects, call: CallId, participant_id: &str) {
+        let Some(current) = self.voice.as_ref().filter(|v| v.id == call) else {
+            return;
+        };
+        let Some(user) = current
+            .roster
+            .iter()
+            .find(|m| m.id == participant_id)
+            .map(|m| m.user_id.clone())
+        else {
+            return;
+        };
+        if self.awaited_share.as_ref().is_some_and(|(_, u)| *u == user) {
+            self.awaited_share = None;
+            self.emit_voice(fx);
+        }
+        let id = format!("screen:{user}");
+        let without: Vec<_> = self
+            .view
+            .tiles
+            .iter()
+            .filter(|t| t.id != id)
+            .cloned()
+            .collect();
+        for diff in view::ordered_diff(&self.view.tiles, &without) {
+            fx.view(ViewUpdate::Tiles(diff));
+        }
+        self.view.tiles = without;
+        self.sync_roster(fx);
+    }
+
     /// The people watching a share (stream-watchers.ts
     /// `buildStreamWatcherIdentities`): the call's names, "You" for us.
     fn watchers_json(&self, streamer: &str) -> String {
@@ -934,6 +967,7 @@ impl State {
                 deafened: call.deafened,
                 speaking: call.roster.iter().any(|m| m.me && m.speaking),
                 error: String::new(),
+                awaited_share: self.awaited_user(),
                 camera_wanted: call.camera_wanted,
                 camera: call.camera,
                 camera_error: call.camera_error.clone(),
@@ -948,6 +982,7 @@ impl State {
                 muted: prefs.muted,
                 deafened: prefs.deafened,
                 error: self.voice_error.clone(),
+                awaited_share: self.awaited_user(),
                 ..VoiceView::default()
             },
         };
@@ -1163,6 +1198,9 @@ impl State {
     fn expect_voice_rosters(&mut self, fx: &mut Effects) {
         self.voice_roster_check += 1;
         self.voice_confirmed.clear();
+        if self.awaited_share.take().is_some() {
+            self.emit_voice(fx);
+        }
         if self.voice_channels.is_empty() {
             return;
         }
@@ -1260,7 +1298,33 @@ impl State {
     }
 
     /// The voice channels changed: the tree, the roster and the open view.
+    /// A click is for the share that is up when it is made.
+    fn await_share(&mut self, fx: &mut Effects, channel_id: String, user_id: String) {
+        let up = self.shares_in(&channel_id, &user_id);
+        self.awaited_share = up.then_some((channel_id, user_id));
+        self.emit_voice(fx);
+    }
+
+    fn shares_in(&self, channel_id: &str, user_id: &str) -> bool {
+        self.voice_channels
+            .get(channel_id)
+            .is_some_and(|list| list.iter().any(|o| o.user_id == user_id && o.stream))
+    }
+
+    fn awaited_user(&self) -> String {
+        self.awaited_share
+            .as_ref()
+            .map(|(_, user)| user.clone())
+            .unwrap_or_default()
+    }
+
     fn sync_voice_channels(&mut self, fx: &mut Effects) {
+        if let Some((channel_id, user_id)) = &self.awaited_share {
+            if !self.shares_in(channel_id, user_id) {
+                self.awaited_share = None;
+                self.emit_voice(fx);
+            }
+        }
         if self.voice_view.is_some() {
             self.emit_voice_panel(fx);
         }
@@ -1896,6 +1960,10 @@ impl State {
                 participant_id,
                 watch,
             } => self.watch_stream(fx, participant_id, watch),
+            Command::AwaitShare {
+                channel_id,
+                user_id,
+            } => self.await_share(fx, channel_id, user_id),
             Command::LeaveVoice => self.leave_voice(fx),
             Command::StartVoiceShare(share) => {
                 self.voice_share(fx, |call| {
@@ -4996,6 +5064,9 @@ impl State {
                 self.gateway_send(fx, join);
             }
             VoiceUpdate::Watched(watched) => current.watched = watched.into_iter().collect(),
+            VoiceUpdate::PeerShareEnded(participant_id) => {
+                return self.share_ended(fx, call, &participant_id);
+            }
             VoiceUpdate::VoiceReady { participant_id } => {
                 return self.on_apps_voice_ready(fx, participant_id);
             }

@@ -67,9 +67,6 @@ Item {
     function openMenuAt() { if (root.canOpen) root.openMenu(Qt.point(0, root.height / 2)) }
     Accessible.onPressAction: if (root.canOpen) root.openProfile()
 
-    // Their share ended: a Watch stream still waiting for its tile is over.
-    onLiveChanged: if (!live && ShellState.pendingStreamTile === "screen:" + userId)
-        ShellState.pendingStreamTile = ""
     TapHandler {
         enabled: root.canOpen
         acceptedButtons: Qt.LeftButton

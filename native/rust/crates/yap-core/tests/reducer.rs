@@ -4969,3 +4969,87 @@ fn a_null_picture_should_be_filled_when_the_member_list_lands() {
         "/api/avatars/user_ada"
     );
 }
+
+/// The voice view's awaited share after `fx`, if a view was sent.
+fn awaited(fx: &[Effect]) -> String {
+    last_voice_view(fx).awaited_share
+}
+
+#[test]
+fn a_watch_stream_click_should_be_spent_when_that_share_ends() {
+    // In a channel of a server that is not the one in view.
+    let mut client = Client::online();
+    let ana = |stream: bool| {
+        let mut ana = occupant("user_ana", "Ana");
+        ana["self_stream"] = json!(stream);
+        ana
+    };
+    let state = |client: &mut Client, members: Value| {
+        client.gateway(GatewayEvent::Dispatch(voice_state(
+            "chan_elsewhere",
+            members,
+        )))
+    };
+    let click = |client: &mut Client| {
+        client.command(Command::AwaitShare {
+            channel_id: "chan_elsewhere".into(),
+            user_id: "user_ana".into(),
+        })
+    };
+
+    state(&mut client, json!([ana(true)]));
+    assert_eq!(awaited(&click(&mut client)), "user_ana");
+    let fx = state(&mut client, json!([ana(false)]));
+    assert_eq!(awaited(&fx), "", "that share is over");
+
+    // Leaving the channel ends the share too.
+    state(&mut client, json!([ana(true)]));
+    click(&mut client);
+    let fx = state(&mut client, json!([]));
+    assert_eq!(awaited(&fx), "");
+
+    // Nothing to wait for, and nothing left over for a later share.
+    state(&mut client, json!([ana(false)]));
+    assert_eq!(awaited(&click(&mut client)), "");
+
+    // Taken or given up.
+    state(&mut client, json!([ana(true)]));
+    click(&mut client);
+    let fx = client.command(Command::AwaitShare {
+        channel_id: String::new(),
+        user_id: String::new(),
+    });
+    assert_eq!(awaited(&fx), "");
+}
+
+#[test]
+fn a_share_that_ended_should_get_a_new_tile() {
+    // The room may still say they share: the view lets go of what was on
+    // stage only if that tile goes.
+    let mut client = Client::online();
+    let call = voice_call(&client.command(Command::JoinVoice(VOICE.into())));
+    let ana = VoiceMember {
+        user_id: "user_ana".into(),
+        stream: true,
+        ..member("p_ana", false)
+    };
+    client.input(Input::Voice {
+        call,
+        update: VoiceUpdate::Roster(vec![member("p_me", false), ana]),
+    });
+    let fx = client.input(Input::Voice {
+        call,
+        update: VoiceUpdate::PeerShareEnded("p_ana".into()),
+    });
+    let diffs: Vec<String> = views(&fx)
+        .iter()
+        .filter_map(|v| match v {
+            ViewUpdate::Tiles(ViewDiff::Remove { .. }) => Some("removed".to_owned()),
+            ViewUpdate::Tiles(ViewDiff::Insert { rows, .. }) => {
+                Some(format!("inserted {}", rows[0].id))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(diffs, ["removed", "inserted screen:user_ana"]);
+}

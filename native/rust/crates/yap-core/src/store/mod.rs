@@ -246,6 +246,8 @@ pub enum VoiceUpdate {
     /// Whose shares the call watches now, by participant id. The call ends
     /// a watch by itself (with its share, or by the room's list).
     Watched(Vec<String>),
+    /// A participant's share is over.
+    PeerShareEnded(String),
     /// The voice socket is ready (first time or after a re-identify);
     /// `participant_id` is ours.
     VoiceReady {

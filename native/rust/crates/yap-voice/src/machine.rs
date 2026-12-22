@@ -563,6 +563,9 @@ pub enum Notice {
     VoiceReady { participant_id: String },
     /// Whose shares are watched now, by participant id.
     Watched(Vec<String>),
+    /// A participant's share is over (its screen video went, or they did):
+    /// a view that still has it on stage lets go.
+    PeerShareEnded(String),
     /// A voice app event (op 106) arrived.
     App(Value),
     /// A moderator moved us (op 42): the call ends; the owner joins there.
@@ -815,6 +818,11 @@ pub struct CallMachine {
     /// Watched shares whose sharer's voice state said they share: it saying
     /// they stopped ends the watch.
     watched_live: BTreeSet<String>,
+    /// Shares whose video is offered.
+    offered_shares: BTreeSet<String>,
+    /// Shares that took over a stage choice made for the one before: the
+    /// stage does not count for them until the view asks afresh.
+    spent_stage: BTreeSet<String>,
     /// Our user id, as the watcher lists name us.
     my_user_id: String,
     /// Watch announcements sent (op 106), by streamer user id.
@@ -906,6 +914,8 @@ impl CallMachine {
             unconfirmed: BTreeSet::new(),
             watched_shares: BTreeSet::new(),
             watched_live: BTreeSet::new(),
+            offered_shares: BTreeSet::new(),
+            spent_stage: BTreeSet::new(),
             my_user_id,
             announced_watch: BTreeSet::new(),
             routes: HashMap::new(),
@@ -1015,6 +1025,7 @@ impl CallMachine {
             (_, Input::MicLevel { rms, at_ms }) => self.on_mic_level(&mut fx, rms, at_ms),
         }
         if !self.ended && self.state != CallState::Leaving {
+            self.end_shares(&mut fx);
             self.end_watches(&mut fx);
             self.sync_media(&mut fx);
             self.sync_watch(&mut fx);
@@ -1041,6 +1052,7 @@ impl CallMachine {
             self.pull_retries
                 .retain(|alias, _| tracks.offer_of(alias).is_some());
             let (video, watched, retries) = (&self.video, &self.watched, &self.pull_retries);
+            let spent = &self.spent_stage;
             let mut pulls = self.tracks.take_pulls(|offer| {
                 if retries
                     .get(&offer.track_name)
@@ -1048,7 +1060,7 @@ impl CallMachine {
                 {
                     return None;
                 }
-                wanted(offer, video, watched)
+                wanted(offer, video, watched, spent)
             });
             for remote in &mut pulls {
                 remote.fresh = self.closed_video.contains(&remote.track_name)
@@ -1098,7 +1110,7 @@ impl CallMachine {
             // On stage, a share is heard once chosen: watched, or its video
             // shown there. Their camera on stage is not that.
             let chosen = self.watched.contains(owner)
-                || self.video.demand.contains_key(&screen_alias(owner));
+                || (staged(&self.video, owner) && !self.spent_stage.contains(owner));
             let audible = !share
                 || (self.video.stage.as_deref() == Some(owner) && chosen)
                 || playback.always_hears(user_id);
@@ -1225,7 +1237,8 @@ impl CallMachine {
             let owner = pull.participant_id.as_str();
             let allowed = is_camera(alias)
                 || self.watched.contains(owner)
-                || self.video.stage.as_deref() == Some(owner);
+                || (self.video.stage.as_deref() == Some(owner)
+                    && !self.spent_stage.contains(owner));
             let shown = !pull.parked && allowed && self.video.demand.contains_key(alias);
             let current = self.routes.get(mid).map(String::as_str);
             let wanted = shown.then_some(alias);
@@ -1764,6 +1777,7 @@ impl CallMachine {
                 self.announced_watch.retain(|user| !watched.contains(user));
                 self.announced_watch.extend(carried);
                 // A share gone meanwhile takes its watch before anything is said.
+                self.end_shares(fx);
                 self.end_watches(fx);
                 self.sync_watch(fx);
                 self.restored(fx);
@@ -1902,6 +1916,25 @@ impl CallMachine {
             .filter_map(|pid| roster.user_id_of(pid))
             .map(str::to_owned)
             .collect()
+    }
+
+    /// Tells of shares whose video went, and spends the stage on them.
+    fn end_shares(&mut self, fx: &mut Vec<Effect>) {
+        let offered: BTreeSet<String> = self
+            .roster
+            .iter()
+            .flat_map(Roster::snapshot)
+            .map(|member| member.id)
+            .filter(|pid| self.tracks.offer_of(&screen_alias(pid)).is_some())
+            .collect();
+        for pid in std::mem::replace(&mut self.offered_shares, offered) {
+            if !self.offered_shares.contains(&pid) {
+                if staged(&self.video, &pid) {
+                    self.spent_stage.insert(pid.clone());
+                }
+                fx.push(Effect::Notify(Notice::PeerShareEnded(pid)));
+            }
+        }
     }
 
     /// A watch ends with its share: its screen video withdrawn, or its
@@ -2064,7 +2097,10 @@ impl CallMachine {
                 self.spatial_room = state;
                 self.send_spatial(fx, false);
             }
-            UserCommand::SetVideo(video) => self.video = video,
+            UserCommand::SetVideo(video) => {
+                self.spent_stage.retain(|pid| staged(&video, pid));
+                self.video = video;
+            }
             UserCommand::Watch {
                 participant_id,
                 watch,
@@ -2080,6 +2116,9 @@ impl CallMachine {
                         .tracks
                         .offer_of(&screen_alias(&participant_id))
                         .is_none();
+                if watch {
+                    self.spent_stage.remove(&participant_id);
+                }
                 if watch && !over {
                     self.watched.insert(participant_id);
                 } else if watch {
@@ -2562,7 +2601,7 @@ impl CallMachine {
             let Some(offer) = self.tracks.offer_of(alias) else {
                 continue;
             };
-            if wanted(offer, video, watched).is_none() {
+            if wanted(offer, video, watched, &self.spent_stage).is_none() {
                 unwanted.insert(alias.to_owned());
             }
         }
@@ -2636,6 +2675,7 @@ fn wanted(
     offer: &Offer,
     video: &VideoIntent,
     watched: &BTreeSet<String>,
+    spent: &BTreeSet<String>,
 ) -> Option<Option<String>> {
     match offer.kind {
         Kind::Audio => Some(None),
@@ -2651,11 +2691,16 @@ fn wanted(
             let pid = offer.participant_id.as_str();
             // Watched, or its own tile shows it (on stage). Their camera on
             // stage pulls it only as watched (SCREEN_SHARE.md "Watching").
-            let shown = video.demand.contains_key(&offer.track_name);
+            let shown = video.demand.contains_key(&offer.track_name) && !spent.contains(pid);
             let watched = watched.contains(pid) && !video.watch_needs_tile;
             (watched || shown).then(|| select_rid(Quality::High, &offer.simulcast_rids))
         }
     }
+}
+
+/// The stage holds `pid` and a surface asks for their share.
+fn staged(video: &VideoIntent, pid: &str) -> bool {
+    video.stage.as_deref() == Some(pid) && video.demand.contains_key(&screen_alias(pid))
 }
 
 fn close(fx: &mut Vec<Effect>, mids: Vec<String>) {

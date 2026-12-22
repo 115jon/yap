@@ -473,11 +473,11 @@ Rectangle {
         onTriggered: {
             if (root.tileRows.some(r => r.tileId === ShellState.pendingStreamTile)) {
                 ShellState.focusedTile = ShellState.pendingStreamTile
-                ShellState.pendingStreamTile = ""
+                ShellState.endPendingStream()
                 return
             }
             if (++tries >= 50)
-                ShellState.pendingStreamTile = ""
+                ShellState.endPendingStream()
         }
     }
 

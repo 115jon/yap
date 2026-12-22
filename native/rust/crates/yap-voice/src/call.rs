@@ -715,6 +715,9 @@ pub async fn run<H: Host>(
             events.send(VoiceUpdate::VoiceReady { participant_id });
         }
         Notice::Watched(watched) => events.send(VoiceUpdate::Watched(watched)),
+        Notice::PeerShareEnded(participant_id) => {
+            events.send(VoiceUpdate::PeerShareEnded(participant_id));
+        }
         Notice::Moved(to) => events.send(VoiceUpdate::Moved(VoiceMoved {
             server_id: to.server_id,
             channel_id: to.channel_id,
