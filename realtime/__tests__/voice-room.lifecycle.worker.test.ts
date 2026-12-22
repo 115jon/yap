@@ -6684,3 +6684,100 @@ describe("VoiceRoom schema start-up", () => {
     });
   });
 });
+
+describe("VoiceRoom published track names", () => {
+  async function setUp(roomName: string = crypto.randomUUID()) {
+    const publisherId = crypto.randomUUID();
+    const listenerId = crypto.randomUUID();
+    await mockCallsApi(roomName, async () => Response.json({}));
+    const open = (subject: string) =>
+      openVoiceSocket(
+        roomName,
+        subject,
+        "authenticated",
+        roomName.startsWith("dm-call-") ? "" : "server-1",
+      );
+    const publisher = await open(TEST_SUBJECT);
+    await identifyVoiceSocket(publisher, publisherId, roomName);
+    const listener = await open("listener-user");
+    await identifyVoiceSocket(listener, listenerId, roomName, "listener-user");
+    const sessionId = await issuePartyTracksSessionCapability(
+      publisherId,
+      roomName,
+      "publisher-session",
+    );
+    const publish = (names: string[]) =>
+      publisher.send(
+        JSON.stringify({
+          op: GatewayOp.Video,
+          d: {
+            tracks: names.map((name, index) => ({
+              participant_id: publisherId,
+              track_name: name,
+              sfu_track_name: `sfu-${index}`,
+              session_id: sessionId,
+              kind: name.includes("audio") ? "audio" : "video",
+            })),
+          },
+        }),
+      );
+    const close = () => {
+      publisher.close();
+      listener.close();
+    };
+    return {
+      roomName,
+      publisherId,
+      listenerId,
+      publisher,
+      listener,
+      publish,
+      close,
+    };
+  }
+
+  it.each<[string, (own: string, other: string) => string[]]>([
+    ["another participant's id", (_own, other) => [`cam-audio-${other}`]],
+    ["no id", () => ["cam-audio"]],
+    ["a longer id ending in the own id", (own) => [`cam-audio-x${own}`]],
+    [
+      "one good and one wrong name",
+      (own, other) => [`cam-audio-${own}`, `cam-video-${other}`],
+    ],
+  ])("refuses a name with %s", async (_label, names) => {
+    const room = await setUp();
+    const heard = recordEvents(room.listener, GatewayOp.Video);
+    const refusal = recordEvents(room.publisher, GatewayOp.Error);
+
+    room.publish(names(room.publisherId, room.listenerId));
+
+    expect(await refusal.settled()).toMatchObject([
+      { d: { message: "Track name does not match the participant" } },
+    ]);
+    expect(await heard.settled()).toEqual([]);
+    expect(await trackNames(room.roomName)).toEqual([]);
+    room.close();
+  });
+
+  it.each([
+    ["a server channel", () => crypto.randomUUID()],
+    ["a DM call", () => `dm-call-${TEST_SUBJECT}-${crypto.randomUUID()}`],
+  ])("accepts every client name format in %s", async (_label, roomName) => {
+    const room = await setUp(roomName());
+    const names = [
+      "cam-audio",
+      "cam-video",
+      "screen-video",
+      "screen-audio",
+    ].map((prefix) => `${prefix}-${room.publisherId}`);
+    const announced = nextMessageWithOpcode(room.listener, GatewayOp.Video);
+
+    room.publish(names);
+
+    await expect(announced).resolves.toMatchObject({
+      d: { participant_id: room.publisherId },
+    });
+    expect((await trackNames(room.roomName)).sort()).toEqual(names.sort());
+    room.close();
+  });
+});
