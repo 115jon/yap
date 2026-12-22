@@ -3,8 +3,8 @@
 /**
  * Menu on Base UI (design-system 12.7): portalled `MENU_PANEL` at z-50 with
  * `MENU_ITEM` rows, roving focus, typeahead and submenus that flip to the
- * other side when there is no room. A menu shows every row whenever the window
- * can hold it, and fades the edge that has more when it cannot. Joins the
+ * other side when there is no room. A menu opened at an `anchor` shows every
+ * row whenever the window can hold it; any menu fades the edge that has more. Joins the
  * dialog stack like ui/popover.tsx (Escape/back close the topmost surface,
  * focus returns to the trigger, a Radix dialog underneath is left alone).
  *
@@ -227,8 +227,8 @@ const SUBMENU_PRESENCE_VARS = {
 
 /**
  * Flipping picks the roomier side, and at a point in the middle of the window
- * neither side may hold a long menu. A clipped menu moves over its anchor
- * instead, so that it gets the whole window height, until it closes.
+ * neither side may hold a long menu. A clipped menu opened at an `anchor` moves
+ * over it instead, so that it gets the whole window height, until it closes.
  */
 function useCoverAnchorWhenClipped(popup: HTMLElement | null) {
   const [cover, setCover] = React.useState(false);
@@ -265,8 +265,12 @@ function MenuPanel({
 }: PanelProps & { isSubmenu?: boolean }) {
   const context = React.useContext(DropdownMenuContext);
   const { setElement, element, above, below } = useScrollMore();
-  // A submenu sits beside its parent and already slides to fit.
-  const cover = useCoverAnchorWhenClipped(isSubmenu ? null : element);
+  // A submenu sits beside its parent and already slides to fit. A menu with a
+  // trigger never covers it: letting go of a slow press on the trigger would
+  // press the row that had moved under the pointer.
+  const cover = useCoverAnchorWhenClipped(
+    isSubmenu || !anchor ? null : element,
+  );
   const setAnchor = isSubmenu ? undefined : context?.setAnchor;
   React.useLayoutEffect(() => {
     if (!setAnchor) return;

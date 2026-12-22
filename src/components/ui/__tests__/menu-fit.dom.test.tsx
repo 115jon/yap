@@ -13,6 +13,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuTrigger,
 } from "../dropdown-menu";
 
 const avoidance = vi.hoisted(() => ({ seen: [] as unknown[] }));
@@ -28,14 +29,14 @@ vi.mock("@base-ui/react/menu", async (importOriginal) => {
   return { ...real, Menu: { ...real.Menu, Positioner } };
 });
 
-const resizes = new Set<() => void>();
+const resizes = new Set<(entries: unknown[]) => void>();
 
 beforeEach(() => {
   avoidance.seen.length = 0;
   vi.stubGlobal(
     "ResizeObserver",
     class {
-      constructor(private readonly run: () => void) {}
+      constructor(private readonly run: (entries: unknown[]) => void) {}
       observe() {
         resizes.add(this.run);
       }
@@ -60,7 +61,7 @@ function lay(element: HTMLElement, content: number, visible: number) {
     offsetHeight: { configurable: true, get: () => visible },
   });
   act(() => {
-    for (const run of resizes) run();
+    for (const run of resizes) run([]);
   });
 }
 
@@ -75,7 +76,7 @@ const fade = (edge: "above" | "below") =>
 function openMenu() {
   render(
     <DropdownMenu open modal={false}>
-      <DropdownMenuContent>
+      <DropdownMenuContent anchor={document.body}>
         <DropdownMenuItem>Copy text</DropdownMenuItem>
         <DropdownMenuItem>Delete message</DropdownMenuItem>
       </DropdownMenuContent>
@@ -98,6 +99,23 @@ describe("menu position", () => {
   it("does the same in a window too short for it, to scroll as little as it can", () => {
     lay(openMenu(), window.innerHeight + 100, 260);
     expect(avoidance.seen.at(-1)).toEqual({ side: "shift", align: "shift" });
+  });
+});
+
+describe("a menu with a trigger", () => {
+  // Base UI presses the row a held trigger press is released over.
+  it("never moves over its trigger", () => {
+    render(
+      <DropdownMenu open modal={false}>
+        <DropdownMenuTrigger>More</DropdownMenuTrigger>
+        <DropdownMenuContent>
+          <DropdownMenuItem>Remove friend</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>,
+    );
+    lay(screen.getByRole("menu"), 600, 260);
+    expect(avoidance.seen.at(-1)).toBeUndefined();
+    expect(fade("below")).not.toBeNull();
   });
 });
 
