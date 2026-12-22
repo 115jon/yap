@@ -827,6 +827,9 @@ pub struct CallMachine {
     my_user_id: String,
     /// Watch announcements sent (op 106), by streamer user id.
     announced_watch: BTreeSet<String>,
+    /// Stops no watcher list has confirmed: streamer user id to the share's
+    /// participant id.
+    unconfirmed_stops: BTreeMap<String, String>,
     /// The frame route set on each pulled video mid (absent: none).
     routes: HashMap<String, String>,
     layers: HashMap<String, Layer>,
@@ -918,6 +921,7 @@ impl CallMachine {
             spent_stage: BTreeSet::new(),
             my_user_id,
             announced_watch: BTreeSet::new(),
+            unconfirmed_stops: BTreeMap::new(),
             routes: HashMap::new(),
             layers: HashMap::new(),
             camera: Camera::default(),
@@ -1779,6 +1783,7 @@ impl CallMachine {
                 // A share gone meanwhile takes its watch before anything is said.
                 self.end_shares(fx);
                 self.end_watches(fx);
+                self.resend_stops(fx);
                 self.sync_watch(fx);
                 self.restored(fx);
             }
@@ -1932,6 +1937,8 @@ impl CallMachine {
                 if staged(&self.video, &pid) {
                     self.spent_stage.insert(pid.clone());
                 }
+                // The room clears its watchers itself.
+                self.unconfirmed_stops.retain(|_, share| *share != pid);
                 fx.push(Effect::Notify(Notice::PeerShareEnded(pid)));
             }
         }
@@ -1974,12 +1981,15 @@ impl CallMachine {
     /// The first watcher list after our voice socket came back: a watch
     /// from before the drop holds only if it names us.
     fn on_watcher_list(&mut self, fx: &mut Vec<Effect>, d: &Value) {
-        if !self.voice_ready || self.unconfirmed.is_empty() {
+        if !self.voice_ready {
             return;
         }
         let Some(AppEvent::StreamWatchSnapshot(list)) = AppEvent::decode(d) else {
             return;
         };
+        let me = &self.my_user_id;
+        self.unconfirmed_stops
+            .retain(|user, _| list.get(user).is_some_and(|viewers| viewers.contains(me)));
         let mut changed = false;
         for pid in std::mem::take(&mut self.unconfirmed) {
             let user = self.roster.as_ref().and_then(|r| r.user_id_of(&pid));
@@ -1996,6 +2006,20 @@ impl CallMachine {
         if changed {
             fx.push(self.watched_notice());
         }
+    }
+
+    /// A Stop no list confirmed may have gone into a dying socket: said once
+    /// more after its VoiceReady. One held for that VoiceReady is left to
+    /// `sync_watch`, and stays unconfirmed.
+    fn resend_stops(&mut self, fx: &mut Vec<Effect>) {
+        let held = &self.announced_watch;
+        self.unconfirmed_stops.retain(|user, _| {
+            let held = held.contains(user);
+            if !held {
+                fx.push(Effect::Send(Socket::Voice, wire::watch_event(user, false)));
+            }
+            held
+        });
     }
 
     /// Announces watch starts and stops (op 106) by the streamer's user id.
@@ -2107,6 +2131,16 @@ impl CallMachine {
             } => {
                 // The newest wish wins over the room's list.
                 self.unconfirmed.remove(&participant_id);
+                let user = self
+                    .roster
+                    .as_ref()
+                    .and_then(|r| r.user_id_of(&participant_id))
+                    .map(str::to_owned);
+                if watch {
+                    if let Some(user) = &user {
+                        self.unconfirmed_stops.remove(user);
+                    }
+                }
                 // A press that lands as the share ends would otherwise open
                 // the next one.
                 let over =
@@ -2124,7 +2158,9 @@ impl CallMachine {
                 } else if watch {
                     // Refused; the notice below says so.
                 } else {
-                    self.watched.remove(&participant_id);
+                    if let Some(user) = user.filter(|_| self.watched.remove(&participant_id)) {
+                        self.unconfirmed_stops.insert(user, participant_id);
+                    }
                 }
                 fx.push(self.watched_notice());
             }

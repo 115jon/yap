@@ -3614,6 +3614,93 @@ fn a_guest_should_find_itself_in_the_list_by_the_rooms_name_for_it() {
 }
 
 /// The watch is still held: only now, losing the video, does it end.
+/// Our socket drops and comes back with ana still sharing.
+fn reconnect(m: &mut CallMachine) -> Vec<String> {
+    m.handle(voice_down());
+    said(&m.handle(back(true)))
+}
+
+#[test]
+fn a_stop_no_list_confirmed_should_be_sent_once_more_after_ready() {
+    // The socket was already dying when the Stop went into it.
+    let mut m = watching_a_share();
+    let fx = m.handle(watch("ana", false));
+    assert_eq!(said(&fx), vec!["stream.watch.stop"]);
+    assert_eq!(reconnect(&mut m), vec!["stream.watch.stop"]);
+    assert!(reconnect(&mut m).is_empty(), "once more, not for ever");
+}
+
+#[test]
+fn a_list_that_still_names_us_should_not_confirm_a_stop() {
+    let mut m = watching_a_share();
+    m.handle(watch("ana", false));
+    m.handle(list(&["u-me"]));
+    assert_eq!(reconnect(&mut m), vec!["stream.watch.stop"]);
+}
+
+#[test]
+fn a_confirmed_stop_should_not_be_sent_again() {
+    let mut m = watching_a_share();
+    m.handle(watch("ana", false));
+    m.handle(list(&[]));
+    assert!(reconnect(&mut m).is_empty());
+}
+
+#[test]
+fn a_stop_taken_back_by_watch_should_not_be_sent_again() {
+    let mut m = watching_a_share();
+    m.handle(watch("ana", false));
+    m.handle(watch("ana", true));
+    assert!(reconnect(&mut m).is_empty());
+    // Nor after a Watch pressed while the socket is down.
+    m.handle(watch("ana", false));
+    m.handle(voice_down());
+    m.handle(watch("ana", true));
+    let said = said(&m.handle(back(true)));
+    assert!(
+        said.iter().all(|kind| kind != "stream.watch.stop"),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn a_stop_held_for_ready_should_not_be_sent_twice_in_that_round() {
+    let mut m = watching_a_share();
+    m.handle(voice_down());
+    m.handle(watch("ana", false));
+    assert_eq!(said(&m.handle(back(true))), vec!["stream.watch.stop"]);
+    // That socket may have been dying too.
+    assert_eq!(reconnect(&mut m), vec!["stream.watch.stop"]);
+    assert!(reconnect(&mut m).is_empty());
+}
+
+#[test]
+fn a_stop_for_a_share_that_ended_should_not_be_sent_again() {
+    let mut m = watching_a_share();
+    m.handle(watch("ana", false));
+    m.handle(stopped_tracks(&["screen-video-ana"]));
+    m.handle(voice_down());
+    assert!(said(&m.handle(back(false))).is_empty());
+    // Nor the one a share's end said by itself.
+    let mut m = watching_a_share();
+    m.handle(stopped_tracks(&["screen-video-ana"]));
+    assert!(reconnect(&mut m).is_empty());
+    // Nor one that ended while our socket was down.
+    let mut m = watching_a_share();
+    m.handle(watch("ana", false));
+    m.handle(voice_down());
+    assert!(said(&m.handle(back(false))).is_empty());
+}
+
+#[test]
+fn leaving_should_forget_an_unconfirmed_stop() {
+    let mut m = watching_a_share();
+    m.handle(watch("ana", false));
+    m.handle(Input::Command(UserCommand::Leave));
+    m.handle(voice_down());
+    assert!(said(&m.handle(back(true))).is_empty());
+}
+
 fn assert_still_watched(m: &mut CallMachine) {
     let fx = m.handle(stopped_tracks(&["screen-video-ana"]));
     assert_eq!(watched(&fx), Some(vec![]), "the watch was already gone");
