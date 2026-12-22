@@ -77,7 +77,7 @@ function useReflowTransition(items: GridItem[], enabled: boolean): GridItem[] {
     if (!pending) return;
     const commit = () => setShown({ key, items });
     const doc = document as Document & {
-      startViewTransition?: (cb: () => void) => unknown;
+      startViewTransition?: (cb: () => void) => { ready: Promise<void> };
     };
     if (
       !enabled ||
@@ -89,7 +89,12 @@ function useReflowTransition(items: GridItem[], enabled: boolean): GridItem[] {
       commit();
       return;
     }
-    doc.startViewTransition(() => flushSync(commit));
+    const transition = doc.startViewTransition(() => flushSync(commit));
+    // A newer reflow skips this one, which still commits. Only `ready` rejects
+    // for that; a failing update also rejects `finished`, left to surface.
+    transition.ready.catch((error: unknown) => {
+      if ((error as Error | null)?.name !== "AbortError") throw error;
+    });
   }, [pending, key, items, enabled]);
 
   return pending ? shown.items : items;
