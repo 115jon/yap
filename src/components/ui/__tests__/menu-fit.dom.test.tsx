@@ -76,7 +76,7 @@ const fade = (edge: "above" | "below") =>
 function openMenu() {
   render(
     <DropdownMenu open modal={false}>
-      <DropdownMenuContent anchor={document.body}>
+      <DropdownMenuContent atPoint anchor={document.body}>
         <DropdownMenuItem>Copy text</DropdownMenuItem>
         <DropdownMenuItem>Delete message</DropdownMenuItem>
       </DropdownMenuContent>
@@ -110,6 +110,22 @@ describe("a menu with a trigger", () => {
         <DropdownMenuTrigger>More</DropdownMenuTrigger>
         <DropdownMenuContent>
           <DropdownMenuItem>Remove friend</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>,
+    );
+    lay(screen.getByRole("menu"), 600, 260);
+    expect(avoidance.seen.at(-1)).toBeUndefined();
+    expect(fade("below")).not.toBeNull();
+  });
+});
+
+describe("a menu anchored to an element", () => {
+  // The audio device menu: a second click on its caret has to close it.
+  it("stays off its anchor unless it opened at a point", () => {
+    render(
+      <DropdownMenu open modal={false}>
+        <DropdownMenuContent anchor={document.body}>
+          <DropdownMenuItem>Speakers</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>,
     );

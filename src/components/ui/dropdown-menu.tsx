@@ -3,10 +3,11 @@
 /**
  * Menu on Base UI (design-system 12.7): portalled `MENU_PANEL` at z-50 with
  * `MENU_ITEM` rows, roving focus, typeahead and submenus that flip to the
- * other side when there is no room. A menu opened at an `anchor` shows every
- * row whenever the window can hold it; any menu fades the edge that has more. Joins the
- * dialog stack like ui/popover.tsx (Escape/back close the topmost surface,
- * focus returns to the trigger, a Radix dialog underneath is left alone).
+ * other side when there is no room. A menu opened `atPoint` shows every row
+ * whenever the window can hold it; any menu fades the edge that has more, and
+ * ignores the rest of a double click that opened it. Joins the dialog stack
+ * like ui/popover.tsx (Escape/back close the topmost surface, focus returns to
+ * the trigger, a Radix dialog underneath is left alone).
  *
  *   <DropdownMenu>
  *     <DropdownMenuTrigger render={<IconButton icon="more" aria-label="More" />} />
@@ -191,6 +192,11 @@ type PanelProps = Omit<
   sideOffset?: number;
   alignOffset?: number;
   anchor?: Anchor;
+  /**
+   * `anchor` is where the pointer was, as for a context menu: a clipped menu
+   * may move over it. Never for a button or caret, which has to stay clickable.
+   */
+  atPoint?: boolean;
   /** Opened from a dialog: the stacked layer (z-60). */
   stacked?: boolean;
   finalFocus?: MenuPrimitive.Popup.Props["finalFocus"];
@@ -227,8 +233,8 @@ const SUBMENU_PRESENCE_VARS = {
 
 /**
  * Flipping picks the roomier side, and at a point in the middle of the window
- * neither side may hold a long menu. A clipped menu opened at an `anchor` moves
- * over it instead, so that it gets the whole window height, until it closes.
+ * neither side may hold a long menu. A clipped menu opened `atPoint` moves over
+ * the point instead, so that it gets the whole window height, until it closes.
  */
 function useCoverAnchorWhenClipped(popup: HTMLElement | null) {
   const [cover, setCover] = React.useState(false);
@@ -248,6 +254,31 @@ function useCoverAnchorWhenClipped(popup: HTMLElement | null) {
   return cover;
 }
 
+/**
+ * A menu can open under the pointer, so the second press of a double click that
+ * opened it lands on a row. Such presses have `detail` 2 or more and do nothing
+ * until a fresh one (1) arrives. The keyboard (0) is left alone, and a right
+ * click does not count towards a left one. Watches from when the panel mounts,
+ * which for a point menu is every opening.
+ */
+function useIgnoreRepeatPresses() {
+  const watching = React.useRef(true);
+  const guard = (event: React.MouseEvent) => {
+    if (!watching.current || event.detail === 0) return;
+    if (event.detail === 1) {
+      if (event.type === "mousedown") watching.current = false;
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  return {
+    onMouseDownCapture: guard,
+    onMouseUpCapture: guard,
+    onClickCapture: guard,
+  };
+}
+
 function MenuPanel({
   className,
   style,
@@ -256,6 +287,7 @@ function MenuPanel({
   sideOffset,
   alignOffset,
   anchor,
+  atPoint = false,
   stacked = false,
   finalFocus,
   initialFocus,
@@ -265,12 +297,13 @@ function MenuPanel({
 }: PanelProps & { isSubmenu?: boolean }) {
   const context = React.useContext(DropdownMenuContext);
   const { setElement, element, above, below } = useScrollMore();
-  // A submenu sits beside its parent and already slides to fit. A menu with a
-  // trigger never covers it: letting go of a slow press on the trigger would
-  // press the row that had moved under the pointer.
+  // Only a menu opened at a point may cover its anchor. Over a button it would
+  // take the click meant to close it, and letting go of a slow press on a
+  // trigger would press the row that had moved there.
   const cover = useCoverAnchorWhenClipped(
-    isSubmenu || !anchor ? null : element,
+    isSubmenu || !atPoint ? null : element,
   );
+  const repeatPresses = useIgnoreRepeatPresses();
   const setAnchor = isSubmenu ? undefined : context?.setAnchor;
   React.useLayoutEffect(() => {
     if (!setAnchor) return;
@@ -323,6 +356,7 @@ function MenuPanel({
               ...style,
             }}
             {...props}
+            {...repeatPresses}
           >
             {above ? <ScrollMoreFade edge="above" className="-top-1" /> : null}
             {/*

@@ -37,6 +37,8 @@ export interface StreamContextMenuProps {
   userId: string;
   x: number;
   y: number;
+  /** False when `x`/`y` come from a button's box rather than the pointer. */
+  atPoint?: boolean;
   onClose: () => void;
   isStreaming?: boolean;
   onToggleScreenShare?: (options?: ScreenShareOptions) => void;
@@ -76,6 +78,7 @@ export const StreamContextMenu: React.FC<StreamContextMenuProps> = ({
   userId,
   x,
   y,
+  atPoint = true,
   onClose,
   isStreaming,
   onToggleScreenShare,
@@ -282,6 +285,7 @@ export const StreamContextMenu: React.FC<StreamContextMenuProps> = ({
       ) : (
         <DropdownMenu open onOpenChange={(open) => !open && onClose()}>
           <DropdownMenuContent
+            atPoint={atPoint}
             anchor={anchor}
             side="bottom"
             align="start"
