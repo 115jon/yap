@@ -25,6 +25,8 @@ T.Popup {
     property string side: "right"
     // Who this card was opened for: closing it closes only them.
     property string shownId
+    // The trigger that opened it (ShellState.profileToggle).
+    property string triggerKey
 
     // The server's roles and this member's, for the role menu.
     readonly property var admin: Admin.canManageRoles && visible ? JSON.parse(Admin.state) : null
@@ -36,6 +38,7 @@ T.Popup {
         anchorItem = anchor
         side = where
         shownId = userId
+        triggerKey = ""
         Profile.show(userId)
         // UserProfilePopover.tsx loads the relationships for someone else.
         if (userId !== Session.meId)

@@ -79,7 +79,8 @@ Item {
     Accessible.name: label ? qsTr("%1, %2").arg(name).arg(count)
         : qsTr("%1 (%2)").arg(name).arg(online ? qsTr("Online") : qsTr("Offline"))
           + (typing ? qsTr(", typing") : "")
-    Accessible.onPressAction: if (!label) root.profileRequested(root.userId, face)
+    Accessible.onPressAction: if (!label) ShellState.profileToggle.clickAs(tap.key,
+        () => root.profileRequested(root.userId, face))
 
     // Label
     Item {
@@ -149,7 +150,10 @@ Item {
         TapHandler {
             id: tap
             enabled: !root.label
-            onTapped: root.profileRequested(root.userId, face)
+            readonly property string key: "member:" + root.userId
+            onPressedChanged: pressed ? ShellState.profileToggle.pressAs(key) : ShellState.profileToggle.release()
+            onCanceled: ShellState.profileToggle.cancel()
+            onTapped: ShellState.profileToggle.clickAs(key, () => root.profileRequested(root.userId, face))
         }
         TapHandler {
             // Not under a finger: a touch carries no button, so its tap

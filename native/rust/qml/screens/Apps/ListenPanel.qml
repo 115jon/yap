@@ -154,7 +154,11 @@ AppPopup {
                         iconName: "more"
                         tone: "muted"
                         tip: qsTr("More actions for %1").arg(result.modelData.title)
-                        onClicked: resultMenu.openFor(false, result.modelData, trackMore, 0, trackMore.height)
+                        readonly property string toggleKey: "track:" + result.modelData.index
+                        onPressed: resultToggle.pressAs(toggleKey)
+                        onCanceled: resultToggle.cancel()
+                        onClicked: resultToggle.clickAs(toggleKey,
+                            () => resultMenu.openFor(false, result.modelData, trackMore, 0, trackMore.height))
                     }
                     TapHandler {
                         acceptedButtons: Qt.RightButton
@@ -185,7 +189,11 @@ AppPopup {
                         iconName: "more"
                         tone: "muted"
                         tip: qsTr("More actions for %1").arg(collection.modelData.title)
-                        onClicked: resultMenu.openFor(true, collection.modelData, collectionMore, 0, collectionMore.height)
+                        readonly property string toggleKey: "collection:" + collection.modelData.index
+                        onPressed: resultToggle.pressAs(toggleKey)
+                        onCanceled: resultToggle.cancel()
+                        onClicked: resultToggle.clickAs(toggleKey,
+                            () => resultMenu.openFor(true, collection.modelData, collectionMore, 0, collectionMore.height))
                     }
                     TapHandler {
                         acceptedButtons: Qt.RightButton
@@ -325,11 +333,15 @@ AppPopup {
     // A result's actions (ListenTogetherResultActions.tsx, the desktop
     // context menu): a track plays now, next or last, a collection queues
     // whole; both open their source page or copy its URL.
+    PopupToggle { id: resultToggle; popup: resultMenu }
     MenuPanel {
         id: resultMenu
+        // The More key that opened it (resultToggle).
+        property string triggerKey
         property bool collection: false
         property var item: null
         function openFor(isCollection, item, anchor, x, y) {
+            resultMenu.triggerKey = ""
             resultMenu.collection = isCollection
             resultMenu.item = item
             const at = anchor.mapToItem(root.contentItem, x, y)

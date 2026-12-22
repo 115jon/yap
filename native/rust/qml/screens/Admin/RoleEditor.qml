@@ -178,7 +178,10 @@ Column {
                         color: picker.valid ? root.draft.color : "#99aab5"
                     }
                 }
-                onClicked: popover.request(root.draft.color)
+                onPressed: pickerToggle.press()
+                onCanceled: pickerToggle.cancel()
+                onClicked: pickerToggle.click(() => popover.request(root.draft.color))
+                PopupToggle { id: pickerToggle; popup: popover }
 
                 ColorPopover {
                     id: popover

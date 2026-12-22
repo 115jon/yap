@@ -525,6 +525,7 @@ Rectangle {
 
         BoardRack {
             id: rackView
+            optionsToggle: cardOptionsToggle
             visible: panel.tab === "board" && !(panel.st.loading ?? true) && (!(panel.st.empty ?? false) || panel.editing)
             width: parent.width
             rackJson: panel.rack
@@ -660,11 +661,14 @@ Rectangle {
             onPicked: kind => Board.add(kind, -1)
         }
     }
+    PopupToggle { id: cardOptionsToggle; popup: optionsPopup.item }
     LazyPopup {
         id: optionsPopup
         host: panel
         sourceComponent: BoardOptions {
             property string cellId: ""
+            // The sliders key that opened it (cardOptionsToggle).
+            property string triggerKey
             cell: (panel.rack.cells ?? []).find(c => c.id === cellId) ?? null
             boardState: panel.st
             onCellChanged: if (cell === null && visible) close()

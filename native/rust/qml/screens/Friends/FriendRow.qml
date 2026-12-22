@@ -60,7 +60,10 @@ Rectangle {
             anchors.fill: parent
             anchors.margins: -2
             cursorShape: Qt.PointingHandCursor
-            onClicked: row.profileRequested(face)
+            readonly property string key: "friend:" + row.person.userId
+            onPressed: ShellState.profileToggle.pressAs(key)
+            onCanceled: ShellState.profileToggle.cancel()
+            onClicked: ShellState.profileToggle.clickAs(key, () => row.profileRequested(face))
         }
         Accessible.role: Accessible.Button
         Accessible.name: qsTr("View %1's profile").arg(row.person.name)
