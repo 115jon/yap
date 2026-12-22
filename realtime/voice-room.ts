@@ -2077,19 +2077,41 @@ export class VoiceRoom extends DurableObject<Env, unknown> {
 
   /**
    * A share is over once its screen video is withdrawn, whatever its sound
-   * does: its watches go, those waiting for a viewer too. Returns whether the
-   * list changed.
+   * does, or once its sound is and no video is left: a Watch pressed on the
+   * sound alone must not wait for the next share. Its watches go, those
+   * waiting for a viewer too. Returns whether the list changed.
    */
   private endShareWatches(
+    participantId: string,
     streamerUserId: string,
     withdrawn: TrackInfo[],
-    endedBy = "screen-video-",
   ) {
-    if (!withdrawn.some((track) => track.track_name.startsWith(endedBy))) {
+    const withdrew = (prefix: string) =>
+      withdrawn.some((track) => track.track_name.startsWith(prefix));
+    if (
+      !withdrew("screen-video-") &&
+      (!withdrew("screen-") || this.hasScreenVideo(participantId))
+    ) {
       return false;
     }
+    return this.forgetShareWatches(streamerUserId);
+  }
+
+  private forgetShareWatches(streamerUserId: string) {
     this.streamWatcherStore.forgetSetAsideByStreamer(streamerUserId);
     return this.streamWatcherStore.clearByStreamer(streamerUserId);
+  }
+
+  private hasScreenVideo(participantId: string) {
+    return (
+      [
+        ...this.sql.exec(
+          "SELECT 1 FROM tracks WHERE participant_id = ? " +
+            "AND track_name LIKE 'screen-video-%' AND native_screen_pending = 0 LIMIT 1",
+          participantId,
+        ),
+      ].length > 0
+    );
   }
 
   // ── Op 100: VoiceIdentify ──────────────────────────────────────────────
@@ -3336,7 +3358,7 @@ export class VoiceRoom extends DurableObject<Env, unknown> {
     // A purged participant has no row any more: purgeParticipantState ends
     // its share's watches itself.
     const userId = this.getUserIdForParticipant(participantId);
-    if (userId && this.endShareWatches(userId, tracks)) {
+    if (userId && this.endShareWatches(participantId, userId, tracks)) {
       this.broadcastStreamWatcherSnapshot();
     }
   }
@@ -3516,8 +3538,7 @@ export class VoiceRoom extends DurableObject<Env, unknown> {
 
     if (type === "stream.watch.clear") {
       if (!callerUserId) return;
-      this.streamWatcherStore.forgetSetAsideByStreamer(callerUserId);
-      if (this.streamWatcherStore.clearByStreamer(callerUserId)) {
+      if (this.forgetShareWatches(callerUserId)) {
         this.broadcastStreamWatcherSnapshot();
       }
       return;
@@ -4466,7 +4487,10 @@ export class VoiceRoom extends DurableObject<Env, unknown> {
         didChangeStreamWatchers = true;
       }
       // Gone altogether, it takes whatever it still shared, sound alone too.
-      if (this.endShareWatches(userId, tracks, "screen-")) {
+      if (
+        tracks.some((track) => track.track_name.startsWith("screen-")) &&
+        this.forgetShareWatches(userId)
+      ) {
         didChangeStreamWatchers = true;
       }
     }

@@ -7314,6 +7314,44 @@ describe("VoiceRoom watches across a reconnect", () => {
     });
   });
 
+  /** Watch pressed on the sound the share left behind, then that goes too. */
+  async function watchedSoundThatEnded() {
+    const share = await watchedShare();
+    await withdraw(share.sharer.socket, share.sharerId, ["video"]);
+    await press(share.viewer.socket, "start");
+    expect(await listOf(share.viewer)).toEqual(watching(VIEWER));
+    await withdraw(share.sharer.socket, share.sharerId, ["audio"]);
+    return share;
+  }
+
+  it("ends a watch pressed on the sound alone once the sound is withdrawn", async () => {
+    const share = await watchedSoundThatEnded();
+    expect(await listOf(share.viewer)).toEqual({});
+
+    // The next share, under the same names and session.
+    await announce(
+      share.sharer.socket,
+      share.sharerId,
+      share.sessionId,
+      share.kinds,
+    );
+    const late = await join(share.roomName, crypto.randomUUID(), OTHER);
+    expect(late.lists).toEqual([{}]);
+  });
+
+  it("leaves no watch behind when the sharer leaves after the sound is withdrawn", async () => {
+    const share = await watchedSoundThatEnded();
+    share.sharer.socket.send(
+      JSON.stringify({ op: GatewayOp.ClientDisconnect, d: {} }),
+    );
+    await settle(async () => {
+      expect(await heldUntil(share.roomName, share.sharerId)).toBeUndefined();
+    });
+
+    const late = await join(share.roomName, crypto.randomUUID(), OTHER);
+    expect(late.lists).toEqual([{}]);
+  });
+
   it("restores nothing to a socket the room has not let back in", async () => {
     const share = await watchedShare();
     await dropPastHold(share.roomName, share.viewer.socket, share.viewerId);
