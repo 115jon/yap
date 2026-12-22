@@ -1,4 +1,4 @@
-import { apiPost } from "@/lib/api-client";
+import { apiDelete, apiPost } from "@/lib/api-client";
 import { toast } from "@/components/ui/toast";
 import { debugChatScroll } from "@/lib/chat-scroll-debug";
 import { getDisplayName } from "@/lib/display-name";
@@ -30,6 +30,7 @@ import {
 } from "react";
 import { useShallow } from "zustand/shallow";
 import type { BanTarget } from "./BanMemberDialog";
+import type { KickTarget } from "./KickMemberDialog";
 import { canRemoveMember } from "./removable-member";
 import type { VirtualMessageListHandle } from "./VirtualMessageList";
 
@@ -1172,30 +1173,44 @@ export function useChatArea({
     hasPermission(userPermissions, PERMISSIONS.MANAGE_CHANNELS) ||
     hasPermission(userPermissions, PERMISSIONS.ADMINISTRATOR);
 
-  // Whether to wire Ban up at all; each menu then checks its own target.
+  // Whether to wire Kick and Ban up at all; each menu then checks its target.
+  const canKick = useChatStore((s) => canRemoveMember(s, "kick"));
   const canBan = useChatStore((s) => canRemoveMember(s, "ban"));
+
+  // Kick opens KickMemberDialog; the request runs from its confirm button.
+  const [kickTarget, setKickTarget] = useState<KickTarget | null>(null);
+  const handleKick = useCallback(
+    (userId: string, username: string) => {
+      const serverId = state.activeServerId;
+      if (!serverId || serverId === "@me") return;
+      setKickTarget({ serverId, userId, username });
+    },
+    [state.activeServerId],
+  );
+  const closeKick = useCallback(() => setKickTarget(null), []);
+  const confirmKick = useCallback(async (target: KickTarget) => {
+    await apiDelete(`/api/servers/${target.serverId}/members/${target.userId}`);
+    toast.success(`Kicked ${target.username}`, { account: true });
+  }, []);
 
   // Ban opens BanMemberDialog (reason + confirm); the request runs from it.
   const [banTarget, setBanTarget] = useState<BanTarget | null>(null);
   const handleBan = useCallback(
     (targetUserId: string, username: string) => {
-      if (!state.activeServerId || state.activeServerId === "@me") return;
-      setBanTarget({ userId: targetUserId, username });
+      const serverId = state.activeServerId;
+      if (!serverId || serverId === "@me") return;
+      setBanTarget({ serverId, userId: targetUserId, username });
     },
     [state.activeServerId],
   );
   const closeBan = useCallback(() => setBanTarget(null), []);
-  const confirmBan = useCallback(
-    async (target: BanTarget, reason: string) => {
-      if (!state.activeServerId || state.activeServerId === "@me") return;
-      await apiPost(`/api/servers/${state.activeServerId}/bans`, {
-        user_id: target.userId,
-        reason: reason || undefined,
-      });
-      toast.success(`Banned ${target.username}`, { account: true });
-    },
-    [state.activeServerId],
-  );
+  const confirmBan = useCallback(async (target: BanTarget, reason: string) => {
+    await apiPost(`/api/servers/${target.serverId}/bans`, {
+      user_id: target.userId,
+      reason: reason || undefined,
+    });
+    toast.success(`Banned ${target.username}`, { account: true });
+  }, []);
 
   const handleThread = useCallback((messageId: string) => {
     setLocalState({ threadMessageId: messageId, showPins: false });
@@ -1290,6 +1305,11 @@ export function useChatArea({
     handlePin,
     confirmPinAction,
     handleJumpToMessage,
+    canKick,
+    handleKick,
+    kickTarget,
+    closeKick,
+    confirmKick,
     handleBan,
     banTarget,
     closeBan,

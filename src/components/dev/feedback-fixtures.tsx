@@ -114,7 +114,7 @@ export function FeedbackFixture({
       return (
         <Over shell={shell}>
           <BanMemberDialog
-            target={{ userId: "u-grace", username: "grace" }}
+            target={{ serverId: "s-1", userId: "u-grace", username: "grace" }}
             onClose={noop}
             onBan={() => new Promise(noop)}
           />

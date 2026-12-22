@@ -48,6 +48,7 @@ import { ChatWelcomeContent } from "./ChatWelcomeContent";
 import { DmBlockedComposer } from "./DmBlockedComposer";
 import { useDmComposerBlock } from "./useDmComposerBlock";
 import { BanMemberDialog } from "./BanMemberDialog";
+import { KickMemberDialog } from "./KickMemberDialog";
 import { DragDropOverlay } from "./DragDropOverlay";
 import { EmptyChatArea } from "./EmptyChatArea";
 
@@ -124,6 +125,11 @@ export default function ChatArea({
     handlePin,
     confirmPinAction,
     handleJumpToMessage,
+    canKick,
+    handleKick,
+    kickTarget,
+    closeKick,
+    confirmKick,
     handleBan,
     banTarget,
     closeBan,
@@ -324,6 +330,12 @@ export default function ChatArea({
           pushes the messages down instead of covering the first line. */}
       <ColumnConnectionSlot />
 
+      <KickMemberDialog
+        target={kickTarget}
+        onClose={closeKick}
+        onKick={confirmKick}
+      />
+
       <BanMemberDialog
         target={banTarget}
         onClose={closeBan}
@@ -390,6 +402,7 @@ export default function ChatArea({
                 onPin={handlePin}
                 onUnpin={handleUnpin}
                 onJump={handleJumpToMessage}
+                onKick={canKick ? handleKick : undefined}
                 onBan={canBan ? handleBan : undefined}
                 onThread={handleThread}
                 welcomeContent={welcomeContent}
@@ -467,6 +480,7 @@ export default function ChatArea({
             onPin={handlePin}
             onUnpin={handleUnpin}
             onJump={handleJumpToMessage}
+            onKick={canKick ? handleKick : undefined}
             onBan={canBan ? handleBan : undefined}
             onClose={() => setLocalState({ threadMessageId: null })}
           />
@@ -507,6 +521,7 @@ export default function ChatArea({
                 : undefined
             }
             currentUserId={state.user?.id}
+            onKick={canKick ? handleKick : undefined}
             onBan={canBan ? handleBan : undefined}
             onClose={() => {
               if (showChannelDetails) {

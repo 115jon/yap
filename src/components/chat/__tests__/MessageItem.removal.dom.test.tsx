@@ -25,8 +25,10 @@ import ThreadSidebar from "../ThreadSidebar";
 import {
   cases,
   me,
+  menuOutline,
   modRoles,
   people,
+  rights,
   seedServer,
 } from "./member-removal-fixture";
 
@@ -66,6 +68,7 @@ function openMenuFor(author: User) {
       onUnpin={noop}
       onJump={noop}
       onBan={noop}
+      onKick={noop}
     />,
   );
   fireEvent.contextMenu(screen.getByText(`Hello from ${author.username}`));
@@ -74,29 +77,46 @@ function openMenuFor(author: User) {
 
 const banUser = () => screen.queryByRole("menuitem", { name: "Ban user" });
 
-describe("message menu: Ban user", () => {
-  it.each(cases)("against %s", (_, myRoles, ownerId, target, offered) => {
+const kickUser = () => screen.queryByRole("menuitem", { name: "Kick user" });
+const offered = () => [
+  ...(kickUser() ? ["Kick"] : []),
+  ...(banUser() ? ["Ban"] : []),
+];
+
+describe("message menu: Kick user and Ban user", () => {
+  it.each(cases)("against %s", (_, myRoles, ownerId, target, allowed) => {
     seedServer(myRoles, { ownerId });
     openMenuFor(people[target]);
-    expect(banUser() !== null).toBe(offered);
+    expect(offered()).toEqual(allowed ? ["Kick", "Ban"] : []);
   });
 
-  it("is offered for an author who is no longer a member", () => {
+  it.each(rights)("with %s", (_, myRoles, expected) => {
+    seedServer(myRoles);
+    openMenuFor(people.lower);
+    expect(offered()).toEqual(expected);
+    const outline = menuOutline();
+    // One divider above the actions, none left over without them.
+    expect(outline.slice(outline.indexOf("Copy ID") + 1)).toEqual(
+      expected.length ? ["-", ...expected.map((name) => `${name} user`)] : [],
+    );
+  });
+
+  it("offers only Ban for an author who is no longer a member", () => {
     seedServer(modRoles);
     openMenuFor({ id: "u-gone", username: "gone" } as User);
-    expect(banUser()).not.toBeNull();
+    expect(offered()).toEqual(["Ban"]);
   });
 
-  it("is absent on your own message, even as the owner", () => {
+  it("offers neither on your own message, even as the owner", () => {
     seedServer(modRoles, { ownerId: me.id });
     openMenuFor(me);
-    expect(banUser()).toBeNull();
+    expect(offered()).toEqual([]);
   });
 
-  it("is absent outside a server", () => {
+  it("offers neither outside a server", () => {
     seedServer(modRoles, { activeServerId: "@me" });
     openMenuFor(people.lower);
-    expect(banUser()).toBeNull();
+    expect(offered()).toEqual([]);
   });
 
   it("follows the same rule in the thread panel", async () => {
@@ -118,6 +138,7 @@ describe("message menu: Ban user", () => {
         onUnpin={noop}
         onJump={noop}
         onBan={noop}
+        onKick={noop}
         onClose={noop}
       />,
     );
@@ -125,7 +146,7 @@ describe("message menu: Ban user", () => {
     await waitFor(() => screen.getByText("Hello from higher"));
     fireEvent.contextMenu(screen.getByText("Hello from higher"));
     expect(screen.getByRole("menuitem", { name: "Copy text" })).toBeTruthy();
-    expect(banUser()).toBeNull();
+    expect(offered()).toEqual([]);
 
     cleanup();
     render(
@@ -139,11 +160,12 @@ describe("message menu: Ban user", () => {
         onUnpin={noop}
         onJump={noop}
         onBan={noop}
+        onKick={noop}
         onClose={noop}
       />,
     );
     await waitFor(() => screen.getByText("Hello from lower"));
     fireEvent.contextMenu(screen.getByText("Hello from lower"));
-    expect(banUser()).not.toBeNull();
+    expect(offered()).toEqual(["Kick", "Ban"]);
   });
 });
