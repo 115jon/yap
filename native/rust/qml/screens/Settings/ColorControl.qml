@@ -48,7 +48,10 @@ Flow {
             fill: root.custom ? root.value : Theme.tint1
             on: root.custom
             Accessible.name: qsTr("Custom %1").arg(root.name)
-            onClicked: popover.request(root.value)
+            onPressed: plusToggle.press()
+            onCanceled: plusToggle.cancel()
+            onClicked: plusToggle.click(() => popover.request(root.value))
+            PopupToggle { id: plusToggle; popup: popover }
             Icon {
                 anchors.centerIn: parent
                 visible: !root.custom

@@ -254,7 +254,10 @@ Item {
                         tone: "onMedia"
                         iconName: "sliders"
                         tip: qsTr("Stream settings")
-                        onClicked: root.openMenu(Qt.point(root.width - 8, root.height - 8))
+                        onPressed: ShellState.peerMenuToggle.pressAs(root.stackId)
+                        onCanceled: ShellState.peerMenuToggle.cancel()
+                        onClicked: ShellState.peerMenuToggle.clickAs(root.stackId,
+                            () => root.openMenu(Qt.point(root.width - 8, root.height - 8)))
                     }
                     IconKey {
                         size: 28

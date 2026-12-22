@@ -611,6 +611,8 @@ Rectangle {
                 Emoji.remember(emoji)
             }
             onReactionDetailsRequested: (id, emoji) => ShellState.reactionsRequested(id, emoji)
+            pickerToggle: reactionToggle
+            menuToggle: messageMenuToggle
             onReactionPickerRequested: (id, anchor, toRight) => {
                 const picker = reactionPicker.load()
                 if (!picker)
@@ -1060,6 +1062,8 @@ Rectangle {
     }
 
     // The message menu (MessageMenu.qml), one for the list.
+    PopupToggle { id: messageMenuToggle; popup: messageMenuHost.item }
+    PopupToggle { id: reactionToggle; popup: reactionPicker.item }
     LazyPopup {
         id: messageMenuHost
         sourceComponent: Component {

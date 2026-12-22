@@ -1079,6 +1079,8 @@ export function useVoiceChannel({
   const lastSentStreamPreviewUrlRef = useRef<string | null>(null);
   const watchedStreamsRef = useRef<Record<string, boolean>>({});
   const pendingWatchIntentsRef = useRef<PendingStreamWatchIntents>({});
+  // Shares whose Stop may still be sent once more, after a reconnect.
+  const resendableWatchStopsRef = useRef(new Set<string>());
   const streamWatcherIdsRef = useRef<StreamWatcherIdsByStreamer>({});
   const hasReceivedInitialStreamWatcherSnapshotRef = useRef(false);
   const focusedIdRef = useRef<string | null>(null);
@@ -1319,6 +1321,7 @@ export function useVoiceChannel({
       streamWatcherIdsRef.current = {};
       watchedStreamsRef.current = {};
       pendingWatchIntentsRef.current = {};
+      resendableWatchStopsRef.current.clear();
     }
   }, [joined]);
 
@@ -2505,6 +2508,16 @@ export function useVoiceChannel({
 
     onSfu("voice-ready", ({ speaking }) => {
       voiceSession.connectionRestored();
+      // A Stop sent into a dying socket is lost, and the room keeps counting
+      // the viewer. An intent no list has confirmed yet is sent once more.
+      for (const streamerUserId of resendableWatchStopsRef.current) {
+        if (pendingWatchIntentsRef.current[streamerUserId] !== false) continue;
+        sfuRef.current?.voiceGW.sendAppEvent({
+          type: "stream.watch.stop",
+          streamer_user_id: streamerUserId,
+        });
+      }
+      resendableWatchStopsRef.current.clear();
       const nextSpeakingUsers: Record<string, boolean> = {};
       const speakingParticipantIds = new Set(Object.keys(speaking ?? {}));
       for (const [participantId] of uuidToUserIdRef.current.entries()) {
@@ -4340,6 +4353,8 @@ export function useVoiceChannel({
       ...pendingWatchIntentsRef.current,
       [streamerUserId]: nextWatching,
     };
+    if (nextWatching) resendableWatchStopsRef.current.delete(streamerUserId);
+    else resendableWatchStopsRef.current.add(streamerUserId);
     voiceDispatch({
       type: "SET_WATCHED",
       payload: nextWatchedStreams,

@@ -49,6 +49,8 @@ Item {
     Component.onCompleted: syncIds()
 
     signal optionsRequested(string id, Item anchor)
+    // The host's one options popup, for the keys that open it (null: none).
+    property PopupToggle optionsToggle: null
     // A photo widget's picture was tapped: every picture of the widget
     // ({ url, name, mime, gif, kind }) and the tapped one's index. Only a
     // host that opens its image viewer sets `photosOpen` (a picture is then
@@ -303,7 +305,15 @@ Item {
                         iconName: "sliders"
                         tip: qsTr("More options")
                         Accessible.name: qsTr("More options for %1").arg(slot.cell?.name ?? "")
-                        onClicked: rack.optionsRequested(slot.cellId, moreKey)
+                        onPressed: rack.optionsToggle?.pressAs(slot.cellId)
+                        onCanceled: rack.optionsToggle?.cancel()
+                        onClicked: {
+                            const open = () => rack.optionsRequested(slot.cellId, moreKey)
+                            if (rack.optionsToggle)
+                                rack.optionsToggle.clickAs(slot.cellId, open)
+                            else
+                                open()
+                        }
                     }
                     IconKey {
                         size: 24

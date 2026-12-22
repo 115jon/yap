@@ -315,7 +315,7 @@ function ChatSessionView({ userId }: { userId: string }) {
         </section>
       ) : null}
       {blocked ? null : (
-        <div ref={chatRef}>
+        <div ref={chatRef} className="h-full">
           {/* An account waiting for deletion gets the restore screen instead. */}
           <PendingDeletionGate>
             <ChatGateway authenticatedUserId={userId} />

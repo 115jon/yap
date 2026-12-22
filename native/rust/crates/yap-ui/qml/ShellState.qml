@@ -76,6 +76,10 @@ QtObject {
     // The Queue key is in the card and the panel in the shell: the key tells
     // this about its presses, the shell which popup it is.
     readonly property PopupToggle listenPanelToggle: PopupToggle {}
+    // One profile card and one person's menu, opened by many faces and keys:
+    // each trigger names itself to these, the shell says which popups.
+    readonly property PopupToggle profileToggle: PopupToggle {}
+    readonly property PopupToggle peerMenuToggle: PopupToggle {}
 
     // A category label was clicked: the tree's rows ease their fold for
     // the next 300 ms (dur-3 and a frame or two), and take any other

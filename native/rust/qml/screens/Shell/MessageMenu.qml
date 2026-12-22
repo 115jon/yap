@@ -18,6 +18,8 @@ MenuPanel {
     // profile opens beside.
     property Item row: null
     property Item anchorItem: null
+    // The More key that opened it (its view's menuToggle).
+    property string triggerKey
     // The item it opens in (kept inside it).
     property Item host: null
     readonly property string messageId: actions.message.id ?? ""
@@ -38,6 +40,7 @@ MenuPanel {
 
     // Opens on a MessageDelegate `row` at (x, y) of `anchor`.
     function openOn(row, anchor, x, y) {
+        triggerKey = ""
         const under = row.contextAt(anchor, x, y)
         actions.link = under.link
         actions.media = under.media

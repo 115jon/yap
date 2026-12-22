@@ -11,7 +11,10 @@ QtObject {
     // The popup; null while it is not made.
     property QtObject popup: null
     // Whether what the popup shows is this trigger's (one popup, several).
-    property bool mine: true
+    // With many triggers, each names itself to pressAs() and clickAs(), and
+    // the popup has a `triggerKey` that every other way of opening clears.
+    property bool mine: !key || popup?.triggerKey === key
+    property string key
 
     // Open or opening: false from the moment it starts to close (`visible`
     // lasts through the exit transition, `opened` waits for the enter one).
@@ -41,6 +44,19 @@ QtObject {
             open()
             reopen = !up && popup?.visible ? open : null
         }
+    }
+
+    function pressAs(name) {
+        key = name
+        press()
+    }
+    function clickAs(name, open) {
+        key = name
+        click(() => {
+            open()
+            if (popup)
+                popup.triggerKey = name
+        })
     }
 
     function forget() { closing = false }
