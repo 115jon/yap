@@ -19,7 +19,8 @@ function standing(members: ChatMember[], userId: string) {
 /**
  * Whether to offer you Kick or Ban on `targetId` in the active server, by the
  * server's own rule. Without a target: whether you could remove anyone at all.
- * Someone not in the loaded list counts as unranked; the server still decides.
+ * Someone not in the loaded list has nothing to be kicked from, and counts as
+ * unranked for a ban; the server still decides.
  */
 export function canRemoveMember(
   state: Pick<ChatState, "activeServerId" | "servers" | "members" | "user">,
@@ -28,6 +29,9 @@ export function canRemoveMember(
 ): boolean {
   const { activeServerId, members, user } = state;
   if (!user || !activeServerId || activeServerId === "@me") return false;
+  if (action === "kick" && targetId) {
+    if (!members.some((m) => m.user.id === targetId)) return false;
+  }
   const actor = standing(members, user.id);
   return (
     memberRemovalRefusal(action, {

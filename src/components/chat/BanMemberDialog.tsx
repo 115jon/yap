@@ -6,7 +6,12 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
-export type BanTarget = { userId: string; username: string };
+/** `serverId` is the server the menu was opened in. */
+export type BanTarget = {
+  serverId: string;
+  userId: string;
+  username: string;
+};
 
 /**
  * Ban with an optional reason (replaces `window.prompt`). A failure stays in
