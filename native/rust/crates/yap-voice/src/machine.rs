@@ -70,6 +70,9 @@ pub fn dm_call_slug(me: &str, peer: &str) -> String {
 /// grace"): VoiceRoom sends one whenever their voice socket reconnects,
 /// before their tracks are offered again.
 pub const REMOTE_RECONNECT_GRACE: Duration = Duration::from_millis(3000);
+/// How long a watch waits for a share a VoiceReady left out, while no watcher
+/// list has come to say whether it still holds.
+const SHARE_WAIT: Duration = Duration::from_secs(10);
 
 /// How long a joined leave keeps the sockets open before it disconnects
 /// (`LEAVE_SEND_WINDOW_MS`, STATE_MACHINE.md "Teardown").
@@ -442,6 +445,8 @@ pub enum MediaEvent {
 pub enum Timer {
     /// `participant`'s reconnect grace ran out.
     Grace { participant: String, token: u64 },
+    /// No watcher list answered for `participant`'s missing share.
+    ShareWait { participant: String, token: u64 },
     /// A joined leave's send window is over.
     Linger,
     /// A camera's rendered size held long enough: switch its layer.
@@ -820,6 +825,10 @@ pub struct CallMachine {
     watched_live: BTreeSet<String>,
     /// Shares whose video is offered.
     offered_shares: BTreeSet<String>,
+    /// Watched shares a VoiceReady left out: their sharer may not be back
+    /// yet, so the room's list and its voice state decide, not the missing
+    /// video. The value is the token of the latest `Timer::ShareWait`.
+    awaited: BTreeMap<String, u64>,
     /// Shares that took over a stage choice made for the one before: the
     /// stage does not count for them until the view asks afresh.
     spent_stage: BTreeSet<String>,
@@ -918,6 +927,7 @@ impl CallMachine {
             watched_shares: BTreeSet::new(),
             watched_live: BTreeSet::new(),
             offered_shares: BTreeSet::new(),
+            awaited: BTreeMap::new(),
             spent_stage: BTreeSet::new(),
             my_user_id,
             announced_watch: BTreeSet::new(),
@@ -1739,6 +1749,16 @@ impl CallMachine {
                     self.unconfirmed.clone_from(&self.watched);
                 }
                 self.voice_ready = true;
+                // Watches from before the drop whose video was up then.
+                let up: Vec<String> = self
+                    .unconfirmed
+                    .iter()
+                    .filter(|pid| {
+                        self.awaited.contains_key(*pid)
+                            || self.tracks.offer_of(&screen_alias(pid)).is_some()
+                    })
+                    .cloned()
+                    .collect();
                 if again {
                     fx.push(Effect::Log(
                         "[voice/voice] re-identified; re-announcing".into(),
@@ -1780,8 +1800,16 @@ impl CallMachine {
                 let carried = self.users_of(&self.unconfirmed);
                 self.announced_watch.retain(|user| !watched.contains(user));
                 self.announced_watch.extend(carried);
-                // A share gone meanwhile takes its watch before anything is said.
+                self.await_shares(fx, up);
+                // A share gone meanwhile takes its watch before anything is
+                // said. A video merely left out is not the share ending: its
+                // Stops stay.
+                let stops = self.unconfirmed_stops.clone();
                 self.end_shares(fx);
+                if let Some(roster) = &self.roster {
+                    let up = stops.into_iter().filter(|(_, pid)| roster.is_sharing(pid));
+                    self.unconfirmed_stops.extend(up);
+                }
                 self.end_watches(fx);
                 self.resend_stops(fx);
                 self.sync_watch(fx);
@@ -1813,6 +1841,9 @@ impl CallMachine {
                 participant_id,
                 names,
             } => {
+                if names.is_empty() || names.contains(&screen_alias(&participant_id)) {
+                    self.awaited.remove(&participant_id);
+                }
                 let closing = self.tracks.withdraw(&participant_id, &names);
                 close(fx, closing);
             }
@@ -1923,22 +1954,56 @@ impl CallMachine {
             .collect()
     }
 
+    /// Keeps the watches of `up` whose video this VoiceReady left out.
+    fn await_shares(&mut self, fx: &mut Vec<Effect>, up: Vec<String>) {
+        for participant in up {
+            if self.tracks.offer_of(&screen_alias(&participant)).is_some() {
+                continue;
+            }
+            self.next_token += 1;
+            let token = self.next_token;
+            self.awaited.insert(participant.clone(), token);
+            fx.push(Effect::ArmTimer {
+                timer: Timer::ShareWait { participant, token },
+                after: SHARE_WAIT,
+            });
+        }
+    }
+
     /// Tells of shares whose video went, and spends the stage on them.
     fn end_shares(&mut self, fx: &mut Vec<Effect>) {
+        // A wait is over once the video is back, the watch is gone, or the
+        // room says the sharer or their share is.
+        let mut let_go = Vec::new();
+        self.awaited.retain(|pid, _| {
+            let up = self.roster.as_ref().is_some_and(|r| {
+                r.contains(pid) && (r.is_sharing(pid) || !self.watched_live.contains(pid))
+            });
+            let watched = self.watched.contains(pid);
+            if up && !watched {
+                let_go.push(pid.clone());
+            }
+            up && watched && self.tracks.offer_of(&screen_alias(pid)).is_none()
+        });
         let offered: BTreeSet<String> = self
             .roster
             .iter()
             .flat_map(Roster::snapshot)
             .map(|member| member.id)
-            .filter(|pid| self.tracks.offer_of(&screen_alias(pid)).is_some())
+            .filter(|pid| {
+                self.awaited.contains_key(pid) || self.tracks.offer_of(&screen_alias(pid)).is_some()
+            })
             .collect();
         for pid in std::mem::replace(&mut self.offered_shares, offered) {
             if !self.offered_shares.contains(&pid) {
                 if staged(&self.video, &pid) {
                     self.spent_stage.insert(pid.clone());
                 }
-                // The room clears its watchers itself.
-                self.unconfirmed_stops.retain(|_, share| *share != pid);
+                // The room clears its watchers itself, unless it was only
+                // our own Stop that ended a wait.
+                if !let_go.contains(&pid) {
+                    self.unconfirmed_stops.retain(|_, share| *share != pid);
+                }
                 fx.push(Effect::Notify(Notice::PeerShareEnded(pid)));
             }
         }
@@ -1960,7 +2025,8 @@ impl CallMachine {
             if sharing {
                 self.watched_live.insert(pid.clone());
             }
-            let withdrawn = !offered && self.watched_shares.contains(pid);
+            let withdrawn =
+                !offered && self.watched_shares.contains(pid) && !self.awaited.contains_key(pid);
             let stopped =
                 !sharing && self.watched_live.contains(pid) && (!offered || !self.voice_ready);
             if withdrawn || stopped {
@@ -1979,7 +2045,8 @@ impl CallMachine {
     }
 
     /// The first watcher list after our voice socket came back: a watch
-    /// from before the drop holds only if it names us.
+    /// from before the drop holds only if it names us. While its video is
+    /// still awaited, so does every later list.
     fn on_watcher_list(&mut self, fx: &mut Vec<Effect>, d: &Value) {
         if !self.voice_ready {
             return;
@@ -1991,7 +2058,9 @@ impl CallMachine {
         self.unconfirmed_stops
             .retain(|user, _| list.get(user).is_some_and(|viewers| viewers.contains(me)));
         let mut changed = false;
-        for pid in std::mem::take(&mut self.unconfirmed) {
+        let mut asked = std::mem::take(&mut self.unconfirmed);
+        asked.extend(self.awaited.keys().cloned());
+        for pid in asked {
             let user = self.roster.as_ref().and_then(|r| r.user_id_of(&pid));
             let named = user
                 .and_then(|user| list.get(user))
@@ -2000,6 +2069,7 @@ impl CallMachine {
                 if let Some(user) = user {
                     self.announced_watch.remove(user);
                 }
+                self.awaited.remove(&pid);
                 changed |= self.watched.remove(&pid);
             }
         }
@@ -2345,6 +2415,14 @@ impl CallMachine {
                 // did not offer again goes.
                 let closing = self.tracks.drop_participant(&participant, &reoffered);
                 close(fx, closing);
+            }
+            Timer::ShareWait { participant, token } => {
+                // A list that named us leaves the room to end it.
+                if self.awaited.get(&participant) == Some(&token)
+                    && self.unconfirmed.contains(&participant)
+                {
+                    self.awaited.remove(&participant);
+                }
             }
             Timer::Linger => {}
             Timer::Layer { track, token } => {

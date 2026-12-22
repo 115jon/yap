@@ -3700,6 +3700,160 @@ fn leaving_should_forget_an_unconfirmed_stop() {
     assert!(said(&m.handle(back(true))).is_empty());
 }
 
+// A room restart: our socket is back before the sharer's.
+
+/// Ana's share with sound, watched; on stage too if `stage`.
+fn watching_with_sound(stage: bool) -> CallMachine {
+    let mut m = camera_and_share_with_sound();
+    m.handle(watch("ana", true));
+    let stage = stage.then_some("ana");
+    m.handle(show(&[("screen-video-ana", 1280, 720)], stage));
+    m.handle(done("sfu-ana-share", "m-share"));
+    m
+}
+
+/// Our socket drops, and the next VoiceReady leaves her share out.
+fn back_before_her(m: &mut CallMachine) -> Vec<Effect> {
+    m.handle(voice_down());
+    m.handle(back(false))
+}
+
+/// The same publication arrives again and its pulls land.
+fn her_share_back(m: &mut CallMachine) -> Vec<Effect> {
+    let mut fx = m.handle(video(vec![share("ana", "sfu-ana-share"), share_sound()]));
+    fx.extend(m.handle(done("sfu-ana-share", "m-share-2")));
+    fx.extend(m.handle(done("sfu-ana-share-audio", "m-sound-2")));
+    fx
+}
+
+fn picture(fx: &[Effect]) -> bool {
+    sinks(fx).iter().any(|(_, alias)| alias.is_some())
+}
+
+fn silenced(fx: &[Effect]) -> bool {
+    gains(fx).contains(&("m-sound-2".to_owned(), 0.0))
+}
+
+fn armed(fx: &[Effect]) -> Vec<Timer> {
+    fx.iter()
+        .filter_map(|e| match e {
+            Effect::ArmTimer { timer, .. } => Some(timer.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_room_restart_should_keep_a_watch_the_list_names() {
+    for stage in [false, true] {
+        let mut m = watching_with_sound(stage);
+        let fx = back_before_her(&mut m);
+        assert!(said(&fx).is_empty(), "{stage}: {:?}", said(&fx));
+        assert_eq!(watched(&fx), None, "{stage}");
+        assert!(!ended(&fx), "{stage}");
+        let timers = armed(&fx);
+        let fx = m.handle(list(&["u-me"]));
+        assert!(said(&fx).is_empty() && !ended(&fx), "{stage}");
+        assert_eq!(watched(&fx), None, "{stage}");
+        // The room has us: no wait of our own runs out.
+        for timer in timers {
+            let fx = m.handle(Input::Timer(timer));
+            assert_eq!(watched(&fx), None, "{stage}");
+        }
+        let fx = her_share_back(&mut m);
+        assert!(said(&fx).is_empty(), "{stage}");
+        assert!(pulls(&fx).contains(&"sfu-ana-share".to_owned()), "{stage}");
+        assert!(picture(&fx), "{stage}");
+        // A share is heard on stage, as before.
+        assert_eq!(silenced(&fx), !stage, "{stage}: {:?}", gains(&fx));
+    }
+}
+
+#[test]
+fn a_later_list_without_us_should_end_a_waiting_watch() {
+    for stage in [false, true] {
+        let mut m = watching_with_sound(stage);
+        back_before_her(&mut m);
+        m.handle(list(&["u-me"]));
+        let fx = m.handle(list(&[]));
+        assert_eq!(watched(&fx), Some(vec![]), "{stage}");
+        assert!(said(&fx).is_empty(), "{stage}");
+        assert!(ended(&fx), "{stage}");
+        let fx = her_share_back(&mut m);
+        assert!(!picture(&fx) && said(&fx).is_empty(), "{stage}");
+        assert!(silenced(&fx), "{stage}: {:?}", gains(&fx));
+    }
+}
+
+#[test]
+fn a_first_list_without_us_should_end_a_waiting_watch() {
+    let mut m = watching_with_sound(true);
+    back_before_her(&mut m);
+    let fx = m.handle(list(&[]));
+    assert_eq!(watched(&fx), Some(vec![]));
+    assert!(ended(&fx) && said(&fx).is_empty());
+    let fx = her_share_back(&mut m);
+    assert!(!picture(&fx) && silenced(&fx));
+}
+
+#[test]
+fn a_waiting_watch_should_end_with_the_sharer_or_the_share() {
+    let leaves = || {
+        Input::Room(RoomEvent::VoiceState {
+            leave: true,
+            participant: participant("ana", None),
+        })
+    };
+    let withdraws = || stopped_tracks(&["screen-video-ana"]);
+    for stage in [false, true] {
+        for over in [leaves(), ana_state(false), withdraws()] {
+            let mut m = watching_with_sound(stage);
+            back_before_her(&mut m);
+            m.handle(list(&["u-me"]));
+            let fx = m.handle(over);
+            assert_eq!(watched(&fx), Some(vec![]), "{stage}");
+            assert!(ended(&fx), "{stage}");
+        }
+    }
+}
+
+#[test]
+fn a_wait_no_list_ever_answers_should_run_out() {
+    for stage in [false, true] {
+        let mut m = watching_with_sound(stage);
+        let fx = back_before_her(&mut m);
+        let mut fx: Vec<Effect> = armed(&fx)
+            .into_iter()
+            .flat_map(|timer| m.handle(Input::Timer(timer)))
+            .collect();
+        assert_eq!(watched(&fx), Some(vec![]), "{stage}");
+        assert!(ended(&fx), "{stage}");
+        fx = her_share_back(&mut m);
+        assert!(!picture(&fx) && silenced(&fx), "{stage}");
+    }
+}
+
+#[test]
+fn a_room_restart_should_spend_an_unwatched_stage_choice() {
+    let mut m = camera_and_share_with_sound();
+    m.handle(show(&[("screen-video-ana", 1280, 720)], Some("ana")));
+    m.handle(done("sfu-ana-share", "m-share"));
+    let fx = back_before_her(&mut m);
+    assert!(ended(&fx));
+    let fx = her_share_back(&mut m);
+    assert!(!picture(&fx) && said(&fx).is_empty());
+    assert!(silenced(&fx), "{:?}", gains(&fx));
+}
+
+#[test]
+fn a_stop_from_before_a_room_restart_should_still_be_sent_again() {
+    let mut m = watching_a_share();
+    m.handle(ana_state(true));
+    m.handle(watch("ana", false));
+    let fx = back_before_her(&mut m);
+    assert_eq!(said(&fx), vec!["stream.watch.stop"]);
+}
+
 /// The watch is still held: only now, losing the video, does it end.
 fn assert_still_watched(m: &mut CallMachine) {
     let fx = m.handle(stopped_tracks(&["screen-video-ana"]));
