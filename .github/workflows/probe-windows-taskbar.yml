@@ -30,6 +30,14 @@ jobs:
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
           Add-Type -Namespace P -Name W -MemberDefinition '[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();'
           if ([P.W]::FindWindow('Shell_TrayWnd', $null) -eq [IntPtr]::Zero) { Start-Process explorer.exe; Start-Sleep 15 }
+          # A first-run setup page covers the Windows 11 desktop: close it.
+          $oobe = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE'
+          New-Item $oobe -Force | Out-Null
+          Set-ItemProperty $oobe DisablePrivacyExperience 1 -Type DWord
+          "setup processes: $((Get-Process | Where-Object Name -Match 'WWAHost|OOBE|CloudExperience|FirstLogon' | ForEach-Object Name) -join ', ')"
+          Get-Process | Where-Object Name -Match 'WWAHost|OOBE|CloudExperience|FirstLogon' | Stop-Process -Force -ErrorAction SilentlyContinue
+          Stop-Process -Name explorer -Force; Start-Sleep 6
+          if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe; Start-Sleep 6 }
           $app = Start-Process notepad.exe -PassThru
           Start-Sleep 8
           $tray = [P.W]::FindWindow('Shell_TrayWnd', $null)
