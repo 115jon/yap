@@ -482,6 +482,18 @@ export class VoiceRoom extends DurableObject<Env, unknown> {
     `);
 
     this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS stream_watchers_aside (
+        streamer_user_id TEXT NOT NULL,
+        viewer_user_id TEXT NOT NULL,
+        streamer_participant_id TEXT NOT NULL,
+        viewer_participant_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        set_aside_at INTEGER NOT NULL,
+        PRIMARY KEY (streamer_user_id, viewer_participant_id)
+      );
+    `);
+
+    this.sql.exec(`
       CREATE TABLE IF NOT EXISTS listen_together_state (
         id INTEGER PRIMARY KEY CHECK(id = 1),
         room_slug TEXT NOT NULL,
@@ -629,6 +641,10 @@ export class VoiceRoom extends DurableObject<Env, unknown> {
       if (applied) {
         this.voiceJoinGrantWaiters.notify(update.participantId);
         if (!update.granted) {
+          // Also for a participant already purged, whose watches wait for it.
+          this.streamWatcherStore.forgetSetAsideByParticipant(
+            update.participantId,
+          );
           await this.disconnectParticipantImmediately(
             update.participantId,
             update.replaced === true,
@@ -689,6 +705,7 @@ export class VoiceRoom extends DurableObject<Env, unknown> {
 
         // Only the participant's own user may end it from here.
         this.closeStandbySocket(participantId, userId);
+        this.streamWatcherStore.forgetSetAsideViewer(participantId, userId);
         const disconnected =
           this.isParticipantOwnedBy(participantId, userId) &&
           (await this.disconnectParticipantImmediately(participantId));
@@ -836,6 +853,7 @@ export class VoiceRoom extends DurableObject<Env, unknown> {
       const zombies: string[] = [];
 
       this.demoChatStore.pruneExpired(now);
+      this.streamWatcherStore.pruneSetAside(now);
       this.voiceJoinGrants.prune(
         now,
         new Set(
@@ -920,6 +938,8 @@ export class VoiceRoom extends DurableObject<Env, unknown> {
     if (listenTogetherDeadline) {
       deadlines.push(listenTogetherDeadline);
     }
+    const setAsideExpiry = this.streamWatcherStore.nextSetAsideExpiry();
+    if (setAsideExpiry !== null) deadlines.push(setAsideExpiry);
 
     return getNextVoicePresenceAlarmTime(
       now,
@@ -945,7 +965,8 @@ export class VoiceRoom extends DurableObject<Env, unknown> {
         participantCount > 0 ||
         this.unidentifiedSockets().length > 0 ||
         demoChatCount > 0 ||
-        typeof listenTogetherDeadline === "number";
+        typeof listenTogetherDeadline === "number" ||
+        this.streamWatcherStore.nextSetAsideExpiry() !== null;
 
       if (!hasWork) {
         if (currentAlarm !== null) {
@@ -2054,20 +2075,43 @@ export class VoiceRoom extends DurableObject<Env, unknown> {
     return this.streamWatcherStore.remove(streamerUserId, viewerUserId);
   }
 
-  private clearStreamWatchersByViewerUserId(viewerUserId: string) {
-    return this.streamWatcherStore.clearByViewer(viewerUserId);
+  /**
+   * A share is over once its screen video is withdrawn, whatever its sound
+   * does, or once its sound is and no video is left: a Watch pressed on the
+   * sound alone must not wait for the next share. Its watches go, those
+   * waiting for a viewer too. Returns whether the list changed.
+   */
+  private endShareWatches(
+    participantId: string,
+    streamerUserId: string,
+    withdrawn: TrackInfo[],
+  ) {
+    const withdrew = (prefix: string) =>
+      withdrawn.some((track) => track.track_name.startsWith(prefix));
+    if (
+      !withdrew("screen-video-") &&
+      (!withdrew("screen-") || this.hasScreenVideo(participantId))
+    ) {
+      return false;
+    }
+    return this.forgetShareWatches(streamerUserId);
   }
 
-  private clearStreamWatchersByStreamerUserId(streamerUserId: string) {
+  private forgetShareWatches(streamerUserId: string) {
+    this.streamWatcherStore.forgetSetAsideByStreamer(streamerUserId);
     return this.streamWatcherStore.clearByStreamer(streamerUserId);
   }
 
-  private clearStreamWatchersByParticipantId(participantId: string) {
-    const userId = this.getUserIdForParticipant(participantId);
-    if (!userId) return false;
-    const clearedAsViewer = this.clearStreamWatchersByViewerUserId(userId);
-    const clearedAsStreamer = this.clearStreamWatchersByStreamerUserId(userId);
-    return clearedAsViewer || clearedAsStreamer;
+  private hasScreenVideo(participantId: string) {
+    return (
+      [
+        ...this.sql.exec(
+          "SELECT 1 FROM tracks WHERE participant_id = ? " +
+            "AND track_name LIKE 'screen-video-%' AND native_screen_pending = 0 LIMIT 1",
+          participantId,
+        ),
+      ].length > 0
+    );
   }
 
   // ── Op 100: VoiceIdentify ──────────────────────────────────────────────
@@ -2510,6 +2554,21 @@ export class VoiceRoom extends DurableObject<Env, unknown> {
       return;
     }
 
+    // Back after its hold: it watches again what it watched, if that share is
+    // one this VoiceReady lists. Before any list goes out, so no client sees
+    // one without this viewer first.
+    const restored = this.streamWatcherStore.restore(
+      d.participant_id,
+      userId ?? d.participant_id,
+      Date.now(),
+      (streamerParticipantId) =>
+        existingTracks.some(
+          (track) =>
+            track.participant_id === streamerParticipantId &&
+            track.track_name.startsWith("screen-video-"),
+        ),
+    );
+
     this.sendTo(ws, {
       op: Op.VoiceReady,
       d: {
@@ -2519,7 +2578,8 @@ export class VoiceRoom extends DurableObject<Env, unknown> {
         join_wait_ms: joinWaitMs,
       },
     });
-    this.sendStreamWatcherSnapshot(ws);
+    if (restored) this.broadcastStreamWatcherSnapshot();
+    else this.sendStreamWatcherSnapshot(ws);
     this.sendDemoChatHistory(ws);
 
     this.scheduleAlarm();
@@ -3295,10 +3355,10 @@ export class VoiceRoom extends DurableObject<Env, unknown> {
       },
       excludeWs,
     );
-    if (
-      tracks.some((track) => track.track_name.startsWith("screen-")) &&
-      this.clearStreamWatchersByParticipantId(participantId)
-    ) {
+    // A purged participant has no row any more: purgeParticipantState ends
+    // its share's watches itself.
+    const userId = this.getUserIdForParticipant(participantId);
+    if (userId && this.endShareWatches(participantId, userId, tracks)) {
       this.broadcastStreamWatcherSnapshot();
     }
   }
@@ -3449,6 +3509,7 @@ export class VoiceRoom extends DurableObject<Env, unknown> {
       if (!streamerUserId || streamerUserId === callerUserId) return;
 
       if (type === "stream.watch.stop") {
+        this.streamWatcherStore.forgetSetAside(streamerUserId, callerUserId);
         if (this.deleteStreamWatcher(streamerUserId, callerUserId)) {
           this.broadcastStreamWatcherSnapshot();
         }
@@ -3477,7 +3538,7 @@ export class VoiceRoom extends DurableObject<Env, unknown> {
 
     if (type === "stream.watch.clear") {
       if (!callerUserId) return;
-      if (this.clearStreamWatchersByStreamerUserId(callerUserId)) {
+      if (this.forgetShareWatches(callerUserId)) {
         this.broadcastStreamWatcherSnapshot();
       }
       return;
@@ -3907,7 +3968,9 @@ export class VoiceRoom extends DurableObject<Env, unknown> {
         roomLog.info(
           "Participant " + participantId + " did not reconnect; purging",
         );
-        await this.disconnectParticipant(participantId);
+        await this.purgeParticipantState(participantId, undefined, {
+          setWatchesAside: true,
+        });
         continue;
       }
       const stale = [
@@ -4357,6 +4420,8 @@ export class VoiceRoom extends DurableObject<Env, unknown> {
   private async purgeParticipantState(
     participantId: string,
     excludeWs?: WebSocket,
+    // A viewer that only lost its connection may be back: its watches wait.
+    { setWatchesAside = false } = {},
   ): Promise<void> {
     this.invalidateNativeScreenOperation(participantId);
     const participant = [
@@ -4406,8 +4471,29 @@ export class VoiceRoom extends DurableObject<Env, unknown> {
         ].length > 0
       : false;
 
-    const didChangeStreamWatchers =
-      this.clearStreamWatchersByParticipantId(participantId);
+    let didChangeStreamWatchers = false;
+    const userId = this.getUserIdForParticipant(participantId);
+    if (!setWatchesAside) {
+      this.streamWatcherStore.forgetSetAsideByParticipant(participantId);
+    } else if (userId) {
+      didChangeStreamWatchers = this.streamWatcherStore.setAside(
+        participantId,
+        Date.now(),
+      );
+    }
+    if (userId) {
+      // What the user watches from another device goes too, as before.
+      if (this.streamWatcherStore.clearByViewer(userId)) {
+        didChangeStreamWatchers = true;
+      }
+      // Gone altogether, it takes whatever it still shared, sound alone too.
+      if (
+        tracks.some((track) => track.track_name.startsWith("screen-")) &&
+        this.forgetShareWatches(userId)
+      ) {
+        didChangeStreamWatchers = true;
+      }
+    }
     this.sql.exec("DELETE FROM tracks WHERE participant_id = ?", participantId);
     this.sql.exec("DELETE FROM participants WHERE id = ?", participantId);
     if (typeof participant?.user_id === "string") {

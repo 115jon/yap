@@ -334,16 +334,6 @@ vi.mock("@/lib/reconnect-sound-guard", () => ({
 vi.mock("@/lib/voice-disconnect-beacon", () => ({
   sendVoiceDisconnectBeacon: vi.fn(),
 }));
-vi.mock("@/lib/stream-watchers", () => ({
-  applyStreamWatcherSnapshot: vi.fn((previous) => previous),
-  buildStreamWatcherIdentities: vi.fn(),
-  getStreamWatcherActivitySound: vi.fn(),
-  isStreamWatcherSnapshotPayload: vi.fn(() => false),
-  resolveWatchedStreamsWithPendingIntents: vi.fn((watchedStreams) => ({
-    watchedStreams,
-    pendingIntents: {},
-  })),
-}));
 /** The record's state as the hook reads it, when a test sets one. */
 const authRecord = vi.hoisted(() => ({
   state: undefined as "signing-out" | "signed-out" | undefined,
@@ -4002,5 +3992,131 @@ describe("useVoiceChannel SFU lifecycle", () => {
     expect(sfu.unpublishTrack).not.toHaveBeenCalled();
     expect(acquireLocalStream).toHaveBeenCalledOnce();
     hook.unmount();
+  });
+
+  describe("a Stop the server never got", () => {
+    async function watchingViewer() {
+      authUser.current = { id: "user-1" };
+      vi.mocked(acquireLocalStream).mockResolvedValue(
+        createStream([createTrack("audio", "viewer-mic").track]),
+      );
+      const hook = renderHook(() =>
+        useVoiceChannel({ channelId: "channel", serverId: "server" }),
+      );
+      const join = async () => {
+        await act(async () => {
+          await hook.result.current.handleJoin();
+        });
+        const sfu = sfuInstances.at(-1);
+        if (!sfu) throw new Error("SFU was not created");
+        await act(async () => {
+          sfu.emit("joined", {
+            participantId: "self",
+            participants: [
+              { id: "sharer", user_id: "user-2", name: "Sharer", tracks: [] },
+            ],
+          });
+        });
+        await waitFor(() => expect(hook.result.current.joined).toBe(true));
+        return sfu;
+      };
+      let sfu = await join();
+      const emit = (event: string, data: unknown) =>
+        act(async () => {
+          sfu.emit(event, data);
+        });
+      const viewer = {
+        /** The server's list of who watches the share. */
+        listed: (watching: boolean) =>
+          emit("app-event", {
+            type: "stream.watch.snapshot",
+            watchers_by_streamer: watching ? { "user-2": ["user-1"] } : {},
+          }),
+        press: () =>
+          act(async () => {
+            hook.result.current.onToggleWatch("user-2");
+          }),
+        /** The voice socket identified again after a drop. */
+        reconnected: () => emit("voice-ready", { speaking: {} }),
+        async rejoin() {
+          await act(async () => {
+            hook.result.current.handleLeave();
+          });
+          sfu = await join();
+        },
+        forget: () => sfu.voiceGW.sendAppEvent.mockClear(),
+        sent: () =>
+          (sfu.voiceGW.sendAppEvent.mock.calls as unknown[][]).map(
+            (call) => (call[0] as { type: string }).type,
+          ),
+        watched: () => !!hook.result.current.watchedStreams["user-2"],
+      };
+      await viewer.listed(false);
+      await viewer.press();
+      await viewer.listed(true);
+      expect(viewer.watched()).toBe(true);
+      viewer.forget();
+      return viewer;
+    }
+
+    it("is sent again after a reconnect, once", async () => {
+      const viewer = await watchingViewer();
+      await viewer.press();
+      viewer.forget();
+
+      await viewer.reconnected();
+      expect(viewer.sent()).toEqual(["stream.watch.stop"]);
+      // The room's list still has the viewer until it has read the Stop.
+      await viewer.listed(true);
+      expect(viewer.watched()).toBe(false);
+
+      await viewer.reconnected();
+      expect(viewer.sent()).toEqual(["stream.watch.stop"]);
+    });
+
+    it("is not sent again once a list without the viewer arrived", async () => {
+      const viewer = await watchingViewer();
+      await viewer.press();
+      viewer.forget();
+      // A list sent before the room read the Stop, then one after.
+      await viewer.listed(true);
+      await viewer.listed(false);
+
+      await viewer.reconnected();
+      expect(viewer.sent()).toEqual([]);
+    });
+
+    it("is not sent again once the viewer pressed Watch again", async () => {
+      const viewer = await watchingViewer();
+      await viewer.press();
+      await viewer.press();
+      viewer.forget();
+
+      await viewer.reconnected();
+      expect(viewer.sent()).toEqual([]);
+      expect(viewer.watched()).toBe(true);
+    });
+
+    it("never sends a Watch again", async () => {
+      const viewer = await watchingViewer();
+      await viewer.press();
+      await viewer.listed(false);
+      // Pressed, and no list has confirmed it.
+      await viewer.press();
+      viewer.forget();
+
+      await viewer.reconnected();
+      expect(viewer.sent()).toEqual([]);
+    });
+
+    it("is forgotten when the viewer leaves the call", async () => {
+      const viewer = await watchingViewer();
+      await viewer.press();
+      await viewer.rejoin();
+      viewer.forget();
+
+      await viewer.reconnected();
+      expect(viewer.sent()).toEqual([]);
+    });
   });
 });

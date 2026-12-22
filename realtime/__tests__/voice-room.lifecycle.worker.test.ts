@@ -1,5 +1,9 @@
 import { env } from "cloudflare:workers";
-import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import {
+  abortAllDurableObjects,
+  runDurableObjectAlarm,
+  runInDurableObject,
+} from "cloudflare:test";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   issueSocketTicket,
@@ -6815,5 +6819,602 @@ describe("VoiceRoom published track names", () => {
     expect((await trackNames(room.roomName)).sort()).toEqual(names.sort());
     expect(refusalLines()).toEqual([]);
     room.close();
+  });
+});
+
+describe("VoiceRoom watches across a reconnect", () => {
+  const SHARER = TEST_SUBJECT;
+  const VIEWER = "viewer-user";
+  const OTHER = "other-user";
+  // As a client announces them: its own names for the two tracks, and the
+  // SFU's, which stay the same from one share to the next.
+  const SFU_VIDEO = "6b1f0b0e-2f4e-4a53-9d0e-7a1c3c2f9a11";
+  const SFU_AUDIO = "0d9e7a52-8a44-4f0e-b6a3-5f4b1c9d2e22";
+
+  type WatchList = Record<string, string[]>;
+  const watching = (...viewers: string[]) => ({ [SHARER]: viewers });
+
+  const roomOf = (roomName: string) =>
+    env.VOICE_ROOM.get(env.VOICE_ROOM.idFromName(roomName));
+
+  async function join(
+    roomName: string,
+    participantId: string,
+    subject: string = VIEWER,
+  ) {
+    const socket = await openVoiceSocket(roomName, subject);
+    /** Every watch list this socket was sent, in order. */
+    const lists: WatchList[] = [];
+    socket.addEventListener("message", (event: MessageEvent<string>) => {
+      const message = JSON.parse(event.data) as {
+        d?: { type?: string; watchers_by_streamer?: WatchList };
+      };
+      if (message.d?.type === "stream.watch.snapshot") {
+        lists.push(message.d.watchers_by_streamer ?? {});
+      }
+    });
+    await identifyVoiceSocket(socket, participantId, roomName, subject);
+    await heartbeatBarrier(socket);
+    return { socket, lists };
+  }
+
+  async function send(socket: WebSocket, op: number, d: unknown) {
+    socket.send(JSON.stringify({ op, d }));
+    await heartbeatBarrier(socket);
+  }
+
+  const press = (
+    socket: WebSocket,
+    action: "start" | "stop",
+    streamer: string = SHARER,
+  ) =>
+    send(socket, GatewayOp.VoiceAppEvent, {
+      type: `stream.watch.${action}`,
+      streamer_user_id: streamer,
+    });
+
+  const screenTracks = (participantId: string) => ({
+    video: `screen-video-${participantId}`,
+    audio: `screen-audio-${participantId}`,
+  });
+
+  async function shareSession(roomName: string, participantId: string) {
+    return issuePartyTracksSessionCapability(
+      participantId,
+      roomName,
+      "share-session",
+    );
+  }
+
+  async function announce(
+    socket: WebSocket,
+    participantId: string,
+    sessionId: string,
+    kinds: Array<"video" | "audio">,
+  ) {
+    const names = screenTracks(participantId);
+    await send(socket, GatewayOp.Video, {
+      tracks: kinds.map((kind) => ({
+        participant_id: participantId,
+        track_name: names[kind],
+        sfu_track_name: kind === "video" ? SFU_VIDEO : SFU_AUDIO,
+        session_id: sessionId,
+        kind,
+      })),
+    });
+  }
+
+  const withdraw = (
+    socket: WebSocket,
+    participantId: string,
+    kinds: Array<"video" | "audio">,
+  ) =>
+    send(socket, GatewayOp.StopTracks, {
+      track_names: kinds.map((kind) => screenTracks(participantId)[kind]),
+    });
+
+  /** A sharer on screen and a viewer who pressed Watch. */
+  async function watchedShare({ sound = true } = {}) {
+    const roomName = crypto.randomUUID();
+    const sharerId = crypto.randomUUID();
+    const viewerId = crypto.randomUUID();
+    await mockCallsApi(roomName, async () => Response.json({}));
+    const sharer = await join(roomName, sharerId, SHARER);
+    const viewer = await join(roomName, viewerId);
+    const sessionId = await shareSession(roomName, sharerId);
+    const kinds: Array<"video" | "audio"> = sound
+      ? ["video", "audio"]
+      : ["video"];
+    await announce(sharer.socket, sharerId, sessionId, kinds);
+    await press(viewer.socket, "start");
+    await heartbeatBarrier(sharer.socket);
+    expect(sharer.lists.at(-1)).toEqual(watching(VIEWER));
+    return { roomName, sharerId, viewerId, sharer, viewer, sessionId, kinds };
+  }
+
+  /** The socket dies and the hold runs out before it is back. */
+  async function dropPastHold(
+    roomName: string,
+    socket: WebSocket,
+    participantId: string,
+  ) {
+    socket.close();
+    await settle(async () => {
+      expect(await heldUntil(roomName, participantId)).toEqual(
+        expect.any(Number),
+      );
+    });
+    await expireReconnectHolds(roomName);
+    expect(await heldUntil(roomName, participantId)).toBeUndefined();
+  }
+
+  /** The list the room holds, as the sharer was last sent it. */
+  async function listOf(client: { socket: WebSocket; lists: WatchList[] }) {
+    await heartbeatBarrier(client.socket);
+    return client.lists.at(-1);
+  }
+
+  /** As if the set-aside entries had waited `ms` already. */
+  const ageSetAside = (roomName: string, ms: number) =>
+    runInDurableObject(roomOf(roomName), (_instance, state) => {
+      state.storage.sql.exec(
+        "UPDATE stream_watchers_aside SET set_aside_at = set_aside_at - ?",
+        ms,
+      );
+    });
+
+  const setAsideCount = (roomName: string) =>
+    runInDurableObject(
+      roomOf(roomName),
+      (_instance, state) =>
+        [...state.storage.sql.exec("SELECT 1 FROM stream_watchers_aside")]
+          .length,
+    );
+
+  it.each([{ sound: true }, { sound: false }])(
+    "gives the viewer the same share again, before any list without them (sound: $sound)",
+    async ({ sound }) => {
+      const share = await watchedShare({ sound });
+      await dropPastHold(share.roomName, share.viewer.socket, share.viewerId);
+      expect(await listOf(share.sharer)).toEqual({});
+      // Set aside is not watching: whoever asks now is not told of them.
+      const passerBy = await join(share.roomName, crypto.randomUUID(), OTHER);
+      expect(passerBy.lists).toEqual([{}]);
+      const heard = share.sharer.lists.length;
+
+      const back = await join(share.roomName, share.viewerId);
+
+      expect(back.lists).toEqual([watching(VIEWER)]);
+      await heartbeatBarrier(share.sharer.socket);
+      expect(share.sharer.lists.slice(heard)).toEqual([watching(VIEWER)]);
+      await heartbeatBarrier(passerBy.socket);
+      expect(passerBy.lists).toEqual([{}, watching(VIEWER)]);
+      expect(await setAsideCount(share.roomName)).toBe(0);
+    },
+  );
+
+  it.each([{ sound: true }, { sound: false }])(
+    "does not give them a new share under the same names and session (sound: $sound)",
+    async ({ sound }) => {
+      const share = await watchedShare({ sound });
+      await dropPastHold(share.roomName, share.viewer.socket, share.viewerId);
+      await withdraw(share.sharer.socket, share.sharerId, share.kinds);
+      await announce(
+        share.sharer.socket,
+        share.sharerId,
+        share.sessionId,
+        share.kinds,
+      );
+
+      const back = await join(share.roomName, share.viewerId);
+
+      expect(back.lists).toEqual([{}]);
+      expect(await listOf(share.sharer)).toEqual({});
+    },
+  );
+
+  it("ends the share when its video is withdrawn, though its sound stays", async () => {
+    const share = await watchedShare();
+    await dropPastHold(share.roomName, share.viewer.socket, share.viewerId);
+    await withdraw(share.sharer.socket, share.sharerId, ["video"]);
+    await announce(share.sharer.socket, share.sharerId, share.sessionId, [
+      "video",
+    ]);
+
+    expect((await join(share.roomName, share.viewerId)).lists).toEqual([{}]);
+  });
+
+  it("keeps the watches when the sound goes and comes back inside one share", async () => {
+    const share = await watchedShare();
+    const stayingId = crypto.randomUUID();
+    const staying = await join(share.roomName, stayingId, OTHER);
+    await press(staying.socket, "start");
+    await dropPastHold(share.roomName, share.viewer.socket, share.viewerId);
+
+    await withdraw(share.sharer.socket, share.sharerId, ["audio"]);
+    expect(await listOf(share.sharer)).toEqual(watching(OTHER));
+    await announce(share.sharer.socket, share.sharerId, share.sessionId, [
+      "audio",
+    ]);
+
+    expect((await join(share.roomName, share.viewerId)).lists).toEqual([
+      watching(VIEWER, OTHER),
+    ]);
+  });
+
+  it("does not restore a share whose sharer's hold ran out meanwhile", async () => {
+    const share = await watchedShare();
+    await dropPastHold(share.roomName, share.viewer.socket, share.viewerId);
+    await dropPastHold(share.roomName, share.sharer.socket, share.sharerId);
+
+    expect((await join(share.roomName, share.viewerId)).lists).toEqual([{}]);
+  });
+
+  // The test runtime cannot evict this room to hibernate it, so this is the
+  // harsher case: the instance and its sockets are gone, only storage is left.
+  it("remembers after everything held in memory is gone", async () => {
+    const share = await watchedShare();
+    await dropPastHold(share.roomName, share.viewer.socket, share.viewerId);
+    await abortAllDurableObjects();
+    await mockCallsApi(share.roomName, async () => Response.json({}));
+    const sharer = await join(share.roomName, share.sharerId, SHARER);
+    await announce(sharer.socket, share.sharerId, share.sessionId, share.kinds);
+
+    expect((await join(share.roomName, share.viewerId)).lists).toEqual([
+      watching(VIEWER),
+    ]);
+  });
+
+  it("keeps the viewers of a sharer who reconnects within their hold", async () => {
+    const share = await watchedShare();
+    share.sharer.socket.close();
+    await settle(async () => {
+      expect(await heldUntil(share.roomName, share.sharerId)).toEqual(
+        expect.any(Number),
+      );
+    });
+    const sharer = await join(share.roomName, share.sharerId, SHARER);
+    await announce(sharer.socket, share.sharerId, share.sessionId, share.kinds);
+    await expireReconnectHolds(share.roomName);
+
+    expect(await listOf(share.viewer)).toEqual(watching(VIEWER));
+    expect(sharer.lists).toEqual([watching(VIEWER)]);
+  });
+
+  /** The viewer comes back while the sharer is itself away, inside its hold. */
+  async function restoredDuringSharersHold() {
+    const share = await watchedShare();
+    await dropPastHold(share.roomName, share.viewer.socket, share.viewerId);
+    share.sharer.socket.close();
+    await settle(async () => {
+      expect(await heldUntil(share.roomName, share.sharerId)).toEqual(
+        expect.any(Number),
+      );
+    });
+
+    const back = await join(share.roomName, share.viewerId);
+
+    expect(back.lists).toEqual([watching(VIEWER)]);
+    return { ...share, back };
+  }
+
+  it("restores a viewer who returns while the sharer is away inside their hold", async () => {
+    const share = await restoredDuringSharersHold();
+
+    expect(await heldUntil(share.roomName, share.sharerId)).toEqual(
+      expect.any(Number),
+    );
+  });
+
+  it("ends the restored watch when that sharer's hold runs out", async () => {
+    const share = await restoredDuringSharersHold();
+
+    await expireReconnectHolds(share.roomName);
+
+    expect(await listOf(share.back)).toEqual({});
+  });
+
+  it("ends the watches of a legacy native share removed at its sharer's reconnect", async () => {
+    const roomName = crypto.randomUUID();
+    const sharerId = crypto.randomUUID();
+    await mockCallsApi(roomName, async () => Response.json({}));
+    await join(roomName, sharerId, SHARER);
+    await runInDurableObject(roomOf(roomName), (_instance, state) => {
+      state.storage.sql.exec(
+        "UPDATE participants SET native_screen_session_id = 'native-session' WHERE id = ?",
+        sharerId,
+      );
+      state.storage.sql.exec(
+        "INSERT INTO tracks (track_name, participant_id, session_id, mid, kind) " +
+          "VALUES (?, ?, 'native-session', '0', 'video')",
+        screenTracks(sharerId).video,
+        sharerId,
+      );
+    });
+    const viewer = await join(roomName, crypto.randomUUID());
+    await press(viewer.socket, "start");
+    expect(await listOf(viewer)).toEqual(watching(VIEWER));
+
+    await join(roomName, sharerId, SHARER);
+
+    expect(await listOf(viewer)).toEqual({});
+  });
+
+  it("restores only to the same participant and the same user", async () => {
+    const share = await watchedShare();
+    await dropPastHold(share.roomName, share.viewer.socket, share.viewerId);
+
+    const sameUser = await join(share.roomName, crypto.randomUUID());
+    expect(sameUser.lists).toEqual([{}]);
+    const sameId = await join(share.roomName, share.viewerId, OTHER);
+    expect(sameId.lists).toEqual([{}]);
+  });
+
+  it("does not restore a watch set aside 30 s ago or longer, alarm or not", async () => {
+    const share = await watchedShare();
+    await dropPastHold(share.roomName, share.viewer.socket, share.viewerId);
+    await ageSetAside(share.roomName, 30_000);
+
+    expect((await join(share.roomName, share.viewerId)).lists).toEqual([{}]);
+    expect(await setAsideCount(share.roomName)).toBe(0);
+  });
+
+  it("restores a watch set aside a little under 30 s ago", async () => {
+    const share = await watchedShare();
+    await dropPastHold(share.roomName, share.viewer.socket, share.viewerId);
+    await ageSetAside(share.roomName, 28_000);
+
+    expect((await join(share.roomName, share.viewerId)).lists).toEqual([
+      watching(VIEWER),
+    ]);
+  });
+
+  it("cleans an expired entry up at the alarm", async () => {
+    const share = await watchedShare();
+    await dropPastHold(share.roomName, share.viewer.socket, share.viewerId);
+    expect(await setAsideCount(share.roomName)).toBe(1);
+    await ageSetAside(share.roomName, 30_000);
+
+    expect(await runDurableObjectAlarm(roomOf(share.roomName))).toBe(true);
+    expect(await setAsideCount(share.roomName)).toBe(0);
+  });
+
+  it("does not restore when the share's video is no longer listed", async () => {
+    const share = await watchedShare();
+    await dropPastHold(share.roomName, share.viewer.socket, share.viewerId);
+    // Gone without the room having withdrawn it.
+    await runInDurableObject(roomOf(share.roomName), (_instance, state) => {
+      state.storage.sql.exec(
+        "DELETE FROM tracks WHERE track_name = ?",
+        screenTracks(share.sharerId).video,
+      );
+    });
+
+    expect((await join(share.roomName, share.viewerId)).lists).toEqual([{}]);
+  });
+
+  it("neither replaces nor doubles a live watch on the user's second device", async () => {
+    const share = await watchedShare();
+    await dropPastHold(share.roomName, share.viewer.socket, share.viewerId);
+    const secondId = crypto.randomUUID();
+    const second = await join(share.roomName, secondId);
+    await press(second.socket, "start");
+    const heard = (await listOf(share.sharer)) && share.sharer.lists.length;
+
+    const back = await join(share.roomName, share.viewerId);
+
+    expect(back.lists).toEqual([watching(VIEWER)]);
+    await heartbeatBarrier(share.sharer.socket);
+    expect(share.sharer.lists.length).toBe(heard);
+    const owners = await runInDurableObject(
+      roomOf(share.roomName),
+      (_instance, state) =>
+        [
+          ...state.storage.sql.exec(
+            "SELECT viewer_participant_id FROM stream_watchers",
+          ),
+        ].map((row) => row.viewer_participant_id),
+    );
+    expect(owners).toEqual([secondId]);
+  });
+
+  it.each([{ watchedThere: true }, { watchedThere: false }])(
+    "keeps a Stop from the second device stopped (watched there first: $watchedThere)",
+    async ({ watchedThere }) => {
+      const share = await watchedShare();
+      await dropPastHold(share.roomName, share.viewer.socket, share.viewerId);
+      const second = await join(share.roomName, crypto.randomUUID());
+      if (watchedThere) await press(second.socket, "start");
+      await press(second.socket, "stop");
+
+      const back = await join(share.roomName, share.viewerId);
+
+      expect(back.lists).toEqual([{}]);
+      expect(await listOf(share.sharer)).toEqual({});
+    },
+  );
+
+  it.each([
+    { how: "kick, ban, move or call end", replaced: false },
+    { how: "the call moving to another device", replaced: true },
+  ])(
+    "forgets an offline viewer's watches on revocation: $how",
+    async ({ replaced }) => {
+      const share = await watchedShare();
+      await dropPastHold(share.roomName, share.viewer.socket, share.viewerId);
+      await grantVoiceJoin(
+        share.roomName,
+        share.viewerId,
+        VIEWER,
+        false,
+        replaced,
+      );
+      expect(await setAsideCount(share.roomName)).toBe(0);
+
+      // Let back in later (join grants again for the same id).
+      expect((await join(share.roomName, share.viewerId)).lists).toEqual([{}]);
+    },
+  );
+
+  it("forgets an offline viewer's watches when their leave arrives over HTTP", async () => {
+    const share = await watchedShare();
+    await dropPastHold(share.roomName, share.viewer.socket, share.viewerId);
+    const disconnect = (userId: string) =>
+      roomOf(share.roomName).fetch("https://internal/disconnect-participant", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          participant_id: share.viewerId,
+          user_id: userId,
+        }),
+      });
+
+    // Another user's request forgets nothing.
+    await (await disconnect(OTHER)).body?.cancel();
+    expect(await setAsideCount(share.roomName)).toBe(1);
+    await (await disconnect(VIEWER)).body?.cancel();
+
+    expect((await join(share.roomName, share.viewerId)).lists).toEqual([{}]);
+  });
+
+  it("forgets the watches of a sharer who is revoked while the viewer is away", async () => {
+    const share = await watchedShare();
+    await dropPastHold(share.roomName, share.viewer.socket, share.viewerId);
+    await grantVoiceJoin(share.roomName, share.sharerId, SHARER, false);
+
+    expect(await setAsideCount(share.roomName)).toBe(0);
+    expect((await join(share.roomName, share.viewerId)).lists).toEqual([{}]);
+  });
+
+  it("forgets the watches of a sharer who leaves while the viewer is away", async () => {
+    const share = await watchedShare();
+    await dropPastHold(share.roomName, share.viewer.socket, share.viewerId);
+    share.sharer.socket.send(
+      JSON.stringify({ op: GatewayOp.ClientDisconnect, d: {} }),
+    );
+    await settle(async () => {
+      expect(await heldUntil(share.roomName, share.sharerId)).toBeUndefined();
+    });
+
+    expect((await join(share.roomName, share.viewerId)).lists).toEqual([{}]);
+  });
+
+  it("ends the watches of a sharer who leaves with only the share's sound listed", async () => {
+    const share = await watchedShare();
+    await withdraw(share.sharer.socket, share.sharerId, ["video"]);
+    await press(share.viewer.socket, "start");
+    expect(await listOf(share.viewer)).toEqual(watching(VIEWER));
+
+    share.sharer.socket.send(
+      JSON.stringify({ op: GatewayOp.ClientDisconnect, d: {} }),
+    );
+
+    await settle(async () => {
+      expect(await listOf(share.viewer)).toEqual({});
+    });
+  });
+
+  /** Watch pressed on the sound the share left behind, then that goes too. */
+  async function watchedSoundThatEnded() {
+    const share = await watchedShare();
+    await withdraw(share.sharer.socket, share.sharerId, ["video"]);
+    await press(share.viewer.socket, "start");
+    expect(await listOf(share.viewer)).toEqual(watching(VIEWER));
+    await withdraw(share.sharer.socket, share.sharerId, ["audio"]);
+    return share;
+  }
+
+  it("ends a watch pressed on the sound alone once the sound is withdrawn", async () => {
+    const share = await watchedSoundThatEnded();
+    expect(await listOf(share.viewer)).toEqual({});
+
+    // The next share, under the same names and session.
+    await announce(
+      share.sharer.socket,
+      share.sharerId,
+      share.sessionId,
+      share.kinds,
+    );
+    const late = await join(share.roomName, crypto.randomUUID(), OTHER);
+    expect(late.lists).toEqual([{}]);
+  });
+
+  it("leaves no watch behind when the sharer leaves after the sound is withdrawn", async () => {
+    const share = await watchedSoundThatEnded();
+    share.sharer.socket.send(
+      JSON.stringify({ op: GatewayOp.ClientDisconnect, d: {} }),
+    );
+    await settle(async () => {
+      expect(await heldUntil(share.roomName, share.sharerId)).toBeUndefined();
+    });
+
+    const late = await join(share.roomName, crypto.randomUUID(), OTHER);
+    expect(late.lists).toEqual([{}]);
+  });
+
+  it("restores nothing to a socket the room has not let back in", async () => {
+    const share = await watchedShare();
+    await dropPastHold(share.roomName, share.viewer.socket, share.viewerId);
+    const heard = share.sharer.lists.length;
+
+    const refused = await openVoiceSocket(share.roomName, VIEWER);
+    await grantVoiceJoin(share.roomName, share.viewerId, VIEWER);
+    const answer = nextJsonMessage(refused);
+    refused.send(
+      JSON.stringify({
+        op: 100,
+        d: { participant_id: share.viewerId, voice_token: "not-a-token" },
+      }),
+    );
+    await expect(answer).resolves.toMatchObject({ op: GatewayOp.Error });
+    await heartbeatBarrier(share.sharer.socket);
+
+    expect(share.sharer.lists.length).toBe(heard);
+    expect(await setAsideCount(share.roomName)).toBe(1);
+  });
+
+  it("keeps what the sharer watches when the sharer's own share ends", async () => {
+    const share = await watchedShare();
+    // The viewer shares too, and the sharer watches that.
+    const viewerSession = await shareSession(share.roomName, share.viewerId);
+    await announce(share.viewer.socket, share.viewerId, viewerSession, [
+      "video",
+    ]);
+    await press(share.sharer.socket, "start", VIEWER);
+
+    await withdraw(share.sharer.socket, share.sharerId, share.kinds);
+
+    expect(await listOf(share.viewer)).toEqual({ [VIEWER]: [SHARER] });
+  });
+
+  it("adds the set-aside table to an existing room without losing its watches", async () => {
+    const roomName = crypto.randomUUID();
+    const roomEnv = env as unknown as ConstructorParameters<
+      typeof VoiceRoom
+    >[1];
+    await runInDurableObject(roomOf(roomName), (_instance, state) => {
+      const sql = state.storage.sql;
+      sql.exec("DROP TABLE IF EXISTS stream_watchers_aside");
+      sql.exec("DROP TABLE stream_watchers");
+      // The previous version's table, as it creates it.
+      sql.exec(`
+        CREATE TABLE stream_watchers (
+          streamer_user_id TEXT NOT NULL,
+          viewer_user_id TEXT NOT NULL,
+          streamer_participant_id TEXT NOT NULL,
+          viewer_participant_id TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          PRIMARY KEY (streamer_user_id, viewer_user_id)
+        );
+      `);
+      sql.exec(
+        "INSERT INTO stream_watchers VALUES ('a', 'b', 'a-pid', 'b-pid', 1)",
+      );
+
+      new VoiceRoom(state, roomEnv);
+
+      expect([...sql.exec("SELECT * FROM stream_watchers")]).toHaveLength(1);
+      expect([...sql.exec("SELECT * FROM stream_watchers_aside")]).toEqual([]);
+    });
   });
 });
