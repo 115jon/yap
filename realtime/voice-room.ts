@@ -174,6 +174,26 @@ function withSimulcastRids(value: unknown): { simulcast_rids?: string[] } {
   return rids.length > 1 ? { simulcast_rids: rids } : {};
 }
 
+/** A participant publishes only names ending in `-<its own id>`. */
+function isOwnTrackName(trackName: string, participantId: string): boolean {
+  return trackName.endsWith(`-${participantId}`);
+}
+
+const TRACK_NAME_PREFIXES = [
+  "cam-audio",
+  "cam-video",
+  "screen-video",
+  "screen-audio",
+] as const;
+
+/** For logs: one of the fixed words above or "other", never client text. */
+function trackNamePrefix(trackName: string) {
+  return (
+    TRACK_NAME_PREFIXES.find((prefix) => trackName.startsWith(prefix)) ??
+    "other"
+  );
+}
+
 interface NativeScreenTrackRow {
   mid: string;
   track_name: string;
@@ -1478,7 +1498,7 @@ export class VoiceRoom extends DurableObject<Env, unknown> {
       payload.sdp.trim().length > 0 &&
       trackNames.every(
         (name) =>
-          name.startsWith("screen-") && name.endsWith(`-${participantId}`),
+          name.startsWith("screen-") && isOwnTrackName(name, participantId),
       ) &&
       new Set(trackNames).size === trackNames.length
     );
@@ -2925,6 +2945,21 @@ export class VoiceRoom extends DurableObject<Env, unknown> {
     participantId: string,
     tracks: TrackInfo[],
   ): Promise<void> {
+    if (
+      !tracks.every((track) => isOwnTrackName(track.track_name, participantId))
+    ) {
+      roomLog.warn(
+        `Published track name refused: tracks=${tracks.length} first=${trackNamePrefix(tracks[0].track_name)}`,
+      );
+      this.sendTo(ws, {
+        op: Op.Error,
+        d: {
+          code: CloseCode.InvalidPayload,
+          message: "Track name does not match the participant",
+        },
+      });
+      return;
+    }
     const connectionId = this.getVoiceAttachment(ws)?.connection_id;
     const rejectOwnedTrackName = () => {
       if (
