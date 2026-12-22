@@ -2,8 +2,8 @@ name: Desktop Update Check
 
 # Run by hand after a desktop release. `published` installs the release `from`
 # and updates it to `to` from the default update feed; `fresh` installs the
-# Setup of `to` on a clean machine. Signed out; nothing is built, released or
-# signed.
+# Setup of `to` on a clean machine. Signed out, so it does not check that a
+# session survives the update. Nothing is built, released or signed.
 on:
   workflow_dispatch:
     inputs:

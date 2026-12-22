@@ -153,6 +153,7 @@ function Test-Install([string] $version) {
 }
 # Collects the logs, stops what was started and ends the script.
 function Complete-Run {
+  $script:completing = $true
   $log = Get-ChildItem "$env:LOCALAPPDATA\velopack" -Filter '*.log' -ErrorAction SilentlyContinue
   if ($log) { Copy-Item $log.FullName $Out }
   if (Test-Path "$data\logs") { Copy-Item "$data\logs" "$Out\app-logs" -Recurse -Force }
@@ -167,6 +168,26 @@ function Complete-Run {
     exit 1
   }
   exit 0
+}
+# Any error once $Out exists ends the run as a failed check.
+trap {
+  if ($null -eq $failed) { break }
+  $problem = "line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)" -replace '\s+', ' '
+  if ($env:GH_TOKEN) { $problem = $problem.Replace($env:GH_TOKEN, '***') }
+  $check = "${label}unexpected-error"
+  $failed.Add($check)
+  try {
+    Report "FAIL  $check  $problem"
+    Add-Summary "- **FAIL** ``$check``: $problem"
+    # Not again when the error came from there.
+    if (-not $completing) { Complete-Run }
+  } catch { Write-Host "Could not finish the run: $($_.Exception.Message)" }
+  # Reached only when Complete-Run did not finish: stop Yap and give the verdict.
+  try { Stop-Started } catch { Write-Host "Could not stop Yap: $($_.Exception.Message)" }
+  $verdict = "FAILED: $($failed -join ', ')$(if ($notShown.Count) { ", NOT SHOWN: $($notShown -join ', ')" })"
+  Add-Summary "**$verdict**"
+  Write-Host $verdict
+  exit 1
 }
 # The old version, with its window at a size that is not the default.
 function Start-Old([hashtable] $vars, [string] $log) {
