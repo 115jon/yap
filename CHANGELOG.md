@@ -1,5 +1,24 @@
 # Changelog
 
+## [4.13.0](https://github.com/115jon/yap/compare/v4.12.1...v4.13.0) (2026-12-22)
+
+
+### Features
+
+* **web:** offer Kick beside Ban in the member and message menus ([ce58d18](https://github.com/115jon/yap/commit/ce58d1849dfa39876b976a498092f91f90112705))
+
+
+### Bug Fixes
+
+* **native:** a second click on a popup's button closes it ([#524](https://github.com/115jon/yap/issues/524)) ([5c0cb5f](https://github.com/115jon/yap/commit/5c0cb5fcbd07fc4e82c4c18cc80fcae93343e445))
+* **native:** holding Enter or Shift+Delete acts only once ([#523](https://github.com/115jon/yap/issues/523)) ([65e44b5](https://github.com/115jon/yap/commit/65e44b583612f50cd9c2f552f804831ab69d1b44))
+* **native:** keyboard shortcuts act on the message whose button has the focus ([#521](https://github.com/115jon/yap/issues/521)) ([b050266](https://github.com/115jon/yap/commit/b05026601a1f7b246a5f0e701fe20c34af678c5f))
+* **native:** watching a share ends when that share ends ([#529](https://github.com/115jon/yap/issues/529)) ([1f845a3](https://github.com/115jon/yap/commit/1f845a3c3dd885ce0977d209249c8f4b28db0beb))
+* **voice:** 🐛 published tracks must carry the publisher's own id ([#520](https://github.com/115jon/yap/issues/520)) ([e9938d3](https://github.com/115jon/yap/commit/e9938d36ba6520a4df2ef512d32b1ff2c83dd53f))
+* **voice:** a watched stream stays watched after a dropped connection ([#527](https://github.com/115jon/yap/issues/527)) ([3cd2f87](https://github.com/115jon/yap/commit/3cd2f87d65fc6e90d5efedb6bb39827640bc0e07))
+* **web:** a ban goes to the server its menu was opened in, also after switching servers ([ce58d18](https://github.com/115jon/yap/commit/ce58d1849dfa39876b976a498092f91f90112705))
+* **web:** the app fills the window again instead of growing with its content ([#526](https://github.com/115jon/yap/issues/526)) ([74dd201](https://github.com/115jon/yap/commit/74dd201d739a0d2ab13cc3a207cb0ff5d7ba432f))
+
 ## [4.12.1](https://github.com/115jon/yap/compare/v4.12.0...v4.12.1) (2026-12-22)
 
 

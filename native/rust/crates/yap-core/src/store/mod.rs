@@ -111,8 +111,12 @@ pub struct VoiceTarget {
 pub enum VoiceCommand {
     SetMuted(bool),
     SetDeafened(bool),
-    /// The participants whose shares the user watches.
-    SetWatched(Vec<String>),
+    /// Watch a participant's share, or stop. The call owns what is watched
+    /// and answers with [`VoiceUpdate::Watched`].
+    Watch {
+        participant_id: String,
+        watch: bool,
+    },
     /// Our camera on or off.
     SetCamera(bool),
     /// Share a source (always a new capture; the latest request wins).
@@ -239,6 +243,11 @@ pub enum VoiceUpdate {
         stop_sound: bool,
         error: Option<String>,
     },
+    /// Whose shares the call watches now, by participant id. The call ends
+    /// a watch by itself (with its share, or by the room's list).
+    Watched(Vec<String>),
+    /// A participant's share is over.
+    PeerShareEnded(String),
     /// The voice socket is ready (first time or after a re-identify);
     /// `participant_id` is ours.
     VoiceReady {
