@@ -3,9 +3,10 @@
 /**
  * Menu on Base UI (design-system 12.7): portalled `MENU_PANEL` at z-50 with
  * `MENU_ITEM` rows, roving focus, typeahead and submenus that flip to the
- * other side when there is no room. Joins the dialog stack like
- * ui/popover.tsx (Escape/back close the topmost surface, focus returns to the
- * trigger, a Radix dialog underneath is left alone).
+ * other side when there is no room. A menu shows every row whenever the window
+ * can hold it, and fades the edge that has more when it cannot. Joins the
+ * dialog stack like ui/popover.tsx (Escape/back close the topmost surface,
+ * focus returns to the trigger, a Radix dialog underneath is left alone).
  *
  *   <DropdownMenu>
  *     <DropdownMenuTrigger render={<IconButton icon="more" aria-label="More" />} />
@@ -40,6 +41,7 @@ import {
   MENU_SEPARATOR,
 } from "@/components/ui/menu";
 import { FLOATING_LAYER_ATTR } from "@/components/ui/popover";
+import { ScrollMoreFade, useScrollMore } from "@/components/ui/scroll-more";
 import { useDialogBackButton } from "@/hooks/useBackButton";
 import { collisionPaddingBelowChrome } from "@/lib/app-chrome";
 import { cn } from "@/lib/utils";
@@ -223,6 +225,29 @@ const SUBMENU_PRESENCE_VARS = {
   "--dur-3-exit": "80ms",
 } as React.CSSProperties;
 
+/**
+ * Flipping picks the roomier side, and at a point in the middle of the window
+ * neither side may hold a long menu. A clipped menu moves over its anchor
+ * instead, so that it gets the whole window height, until it closes.
+ */
+function useCoverAnchorWhenClipped(popup: HTMLElement | null) {
+  const [cover, setCover] = React.useState(false);
+  React.useEffect(() => {
+    if (!popup || typeof ResizeObserver === "undefined") return;
+    const check = () => {
+      if (popup.scrollHeight - popup.clientHeight > 1) setCover(true);
+    };
+    const observer = new ResizeObserver(check);
+    observer.observe(popup);
+    check();
+    return () => {
+      observer.disconnect();
+      setCover(false);
+    };
+  }, [popup]);
+  return cover;
+}
+
 function MenuPanel({
   className,
   style,
@@ -239,6 +264,9 @@ function MenuPanel({
   ...props
 }: PanelProps & { isSubmenu?: boolean }) {
   const context = React.useContext(DropdownMenuContext);
+  const { setElement, element, above, below } = useScrollMore();
+  // A submenu sits beside its parent and already slides to fit.
+  const cover = useCoverAnchorWhenClipped(isSubmenu ? null : element);
   const setAnchor = isSubmenu ? undefined : context?.setAnchor;
   React.useLayoutEffect(() => {
     if (!setAnchor) return;
@@ -259,6 +287,9 @@ function MenuPanel({
           sideOffset={sideOffset ?? (isSubmenu ? 2 : 6)}
           alignOffset={alignOffset ?? (isSubmenu ? -5 : 0)}
           collisionPadding={collisionPaddingBelowChrome()}
+          collisionAvoidance={
+            cover ? { side: "shift", align: "shift" } : undefined
+          }
           anchor={anchor}
           className={cn(
             context?.overModal ? "z-70" : stacked ? "z-60" : "z-50",
@@ -266,6 +297,7 @@ function MenuPanel({
           )}
         >
           <MenuPrimitive.Popup
+            ref={setElement}
             data-slot="dropdown-menu-content"
             data-dialog-root-id={isSubmenu ? undefined : context?.id}
             data-dialog-back-enabled={isSubmenu ? undefined : "true"}
@@ -276,7 +308,7 @@ function MenuPanel({
               : ({ initialFocus } as object))}
             className={cn(
               MENU_PANEL,
-              "flex max-h-(--available-height) w-max max-w-[min(280px,var(--available-width))] min-w-[200px] flex-col overflow-y-auto text-ink-1 outline-none",
+              "flex max-h-(--available-height) w-max max-w-[min(280px,var(--available-width))] min-w-[200px] flex-col scroll-py-6 overflow-y-auto text-ink-1 outline-none",
               PANEL_MOTION,
               className,
             )}
@@ -288,6 +320,7 @@ function MenuPanel({
             }}
             {...props}
           >
+            {above ? <ScrollMoreFade edge="above" className="-top-1" /> : null}
             {/*
              * Pauses the focus trap of a Radix dialog under this menu (Radix
              * keeps one scope stack). The top-level panel leaves open/close
@@ -303,6 +336,9 @@ function MenuPanel({
             >
               <div className="contents">{children}</div>
             </FocusScope>
+            {below ? (
+              <ScrollMoreFade edge="below" className="-bottom-1" />
+            ) : null}
           </MenuPrimitive.Popup>
         </MenuPrimitive.Positioner>
       </OverModalScroll>
