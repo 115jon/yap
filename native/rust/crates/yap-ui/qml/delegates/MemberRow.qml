@@ -63,16 +63,16 @@ Item {
         ShellState.showPeerMenu(root.userId, root.name, root, at, root.channelId)
     }
     // The keyboard's click and right click (the tree's roving focus).
-    function activate() { if (root.canOpen) root.openProfile() }
+    readonly property string toggleKey: "row:" + root.channelId + ":" + root.userId
+    function activate() { if (root.canOpen) ShellState.profileToggle.clickAs(root.toggleKey, root.openProfile) }
     function openMenuAt() { if (root.canOpen) root.openMenu(Qt.point(0, root.height / 2)) }
-    Accessible.onPressAction: if (root.canOpen) root.openProfile()
+    Accessible.onPressAction: root.activate()
     TapHandler {
         enabled: root.canOpen
         acceptedButtons: Qt.LeftButton
-        readonly property string key: "row:" + root.channelId + ":" + root.userId
-        onPressedChanged: pressed ? ShellState.profileToggle.pressAs(key) : ShellState.profileToggle.release()
+        onPressedChanged: pressed ? ShellState.profileToggle.pressAs(root.toggleKey) : ShellState.profileToggle.release()
         onCanceled: ShellState.profileToggle.cancel()
-        onTapped: ShellState.profileToggle.clickAs(key, root.openProfile)
+        onTapped: ShellState.profileToggle.clickAs(root.toggleKey, root.openProfile)
     }
     TapHandler {
         // Not under a finger: a touch carries no button, so its tap would

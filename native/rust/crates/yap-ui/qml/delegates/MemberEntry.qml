@@ -79,7 +79,8 @@ Item {
     Accessible.name: label ? qsTr("%1, %2").arg(name).arg(count)
         : qsTr("%1 (%2)").arg(name).arg(online ? qsTr("Online") : qsTr("Offline"))
           + (typing ? qsTr(", typing") : "")
-    Accessible.onPressAction: if (!label) root.profileRequested(root.userId, face)
+    Accessible.onPressAction: if (!label) ShellState.profileToggle.clickAs(tap.key,
+        () => root.profileRequested(root.userId, face))
 
     // Label
     Item {
