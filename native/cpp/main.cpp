@@ -99,7 +99,10 @@ public:
   bool nativeEventFilter(const QByteArray&, void* message, qintptr*) override
   {
     auto* msg = static_cast<MSG*>(message);
-    if (!m_window || msg->hwnd != reinterpret_cast<HWND>(m_window->winId()))
+    // Without a platform window there is nothing to match, and winId() would
+    // create one: as the quit destroys it, that recursed and never ended.
+    if (!m_window || !m_window->handle() ||
+        msg->hwnd != reinterpret_cast<HWND>(m_window->winId()))
       return false;
     if (m_keyMessage != 0 && msg->message == m_keyMessage) {
       // wParam 0xFFFF: type the code point in lParam (an emoji, which a
@@ -1140,7 +1143,8 @@ int main(int argc, char* argv[])
 #ifdef Q_OS_WIN
   // Install on quit (rust/src/updater.rs): a downloaded update goes to
   // Velopack's Update.exe, which waits for this process to exit.
-  yap_updater_quit(GetSystemMetrics(SM_SHUTTINGDOWN) != 0);
+  yap_updater_quit(shell->sessionEnding() ||
+                   GetSystemMetrics(SM_SHUTTINGDOWN) != 0);
   logfile::finish(500);
   TerminateProcess(GetCurrentProcess(), UINT(code));
 #endif
