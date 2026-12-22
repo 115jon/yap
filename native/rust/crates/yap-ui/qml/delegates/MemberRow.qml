@@ -66,7 +66,6 @@ Item {
     function activate() { if (root.canOpen) root.openProfile() }
     function openMenuAt() { if (root.canOpen) root.openMenu(Qt.point(0, root.height / 2)) }
     Accessible.onPressAction: if (root.canOpen) root.openProfile()
-
     TapHandler {
         enabled: root.canOpen
         acceptedButtons: Qt.LeftButton
