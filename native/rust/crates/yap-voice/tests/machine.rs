@@ -3613,7 +3613,6 @@ fn a_guest_should_find_itself_in_the_list_by_the_rooms_name_for_it() {
     assert_eq!(watched(&fx), None);
 }
 
-/// The watch is still held: only now, losing the video, does it end.
 /// Our socket drops and comes back with ana still sharing.
 fn reconnect(m: &mut CallMachine) -> Vec<String> {
     m.handle(voice_down());
@@ -3701,6 +3700,7 @@ fn leaving_should_forget_an_unconfirmed_stop() {
     assert!(said(&m.handle(back(true))).is_empty());
 }
 
+/// The watch is still held: only now, losing the video, does it end.
 fn assert_still_watched(m: &mut CallMachine) {
     let fx = m.handle(stopped_tracks(&["screen-video-ana"]));
     assert_eq!(watched(&fx), Some(vec![]), "the watch was already gone");

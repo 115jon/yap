@@ -1297,7 +1297,6 @@ impl State {
             .collect()
     }
 
-    /// The voice channels changed: the tree, the roster and the open view.
     /// A click is for the share that is up when it is made.
     fn await_share(&mut self, fx: &mut Effects, channel_id: String, user_id: String) {
         let up = self.shares_in(&channel_id, &user_id);
@@ -1318,6 +1317,7 @@ impl State {
             .unwrap_or_default()
     }
 
+    /// The voice channels changed: the tree, the roster and the open view.
     fn sync_voice_channels(&mut self, fx: &mut Effects) {
         if let Some((channel_id, user_id)) = &self.awaited_share {
             if !self.shares_in(channel_id, user_id) {
