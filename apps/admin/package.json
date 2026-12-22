@@ -9,5 +9,8 @@
     "build": "pnpm --dir ../.. run admin:build",
     "typecheck": "pnpm --dir ../.. exec tsc -p apps/admin/tsconfig.json --noEmit",
     "deploy": "pnpm --dir ../.. run admin:deploy"
+  },
+  "dependencies": {
+    "@cloudflare/puppeteer": "3.0.0"
   }
 }

@@ -24,6 +24,9 @@ import {
   type AdminEnv,
 } from "../src/server/worker";
 
+const launch = vi.hoisted(() => vi.fn());
+vi.mock("@cloudflare/puppeteer", () => ({ launch }));
+
 // The admin Worker (yap-admin) end to end against miniflare's D1 and the
 // main Worker's Durable Object classes (bound by wrangler.test.toml, as the
 // cross-script bindings are in production). Kova is faked at its
@@ -679,11 +682,43 @@ describe("the shop catalog card", () => {
   const ETAG = 'W/"catalog-1"';
   const as = (method: string, path: string) =>
     call(method, path, { cookie: "admin-token" });
-  const blockPage = () =>
-    new Response(
-      "<!DOCTYPE html><html><head><title>Attention Required! | Cloudflare</title></head></html>",
-      { status: 403, statusText: "Forbidden" },
+  function shop(response: Response, onOpen?: () => Promise<void>) {
+    const url = "https://api.yapper.dev/v4/categories/catalog";
+    const resource = (path: string, method: string) => ({
+      url: () => path,
+      request: () => ({ method: () => method }),
+    });
+    const close = vi.fn();
+    const goto = vi.fn(async () => {
+      await onOpen?.();
+      return { ok: () => true };
+    });
+    const content = vi.fn(
+      async () => new Uint8Array(await response.arrayBuffer()),
     );
+    const page = {
+      goto,
+      url: () => "https://yapper.shop/?page=catalog",
+      waitForResponse: async (
+        matches: (r: ReturnType<typeof resource>) => boolean,
+      ) => {
+        expect(goto).not.toHaveBeenCalled();
+        expect(matches(resource(url, "OPTIONS"))).toBe(false);
+        expect(
+          matches(resource("https://api.yapper.dev/v4/categories/home", "GET")),
+        ).toBe(false);
+        expect(matches(resource(url, "GET"))).toBe(true);
+        return {
+          status: () => response.status,
+          statusText: () => response.statusText,
+          headers: () => Object.fromEntries(response.headers),
+          content,
+        };
+      },
+    };
+    launch.mockResolvedValueOnce({ newPage: async () => page, close });
+    return { goto, close, content };
+  }
 
   async function storedCatalog() {
     return db
@@ -695,6 +730,8 @@ describe("the shop catalog card", () => {
 
   beforeEach(async () => {
     resetCollectiblesCatalogMemory();
+    launch.mockReset();
+    await adminEnv.CACHE.delete("admin:catalog:retry-until");
     await as("GET", "/api/live"); // creates the catalog tables
     await run(`DELETE FROM admin_audit_log`);
     await run(`DELETE FROM collectible_catalog_sync_status`);
@@ -730,30 +767,19 @@ describe("the shop catalog card", () => {
   });
 
   it("Refresh now runs the sync here and logs who asked", async () => {
-    const upstream = vi.fn<typeof fetch>(async (_input, init) =>
-      new Headers(init?.headers).get("if-none-match") === ETAG
-        ? new Response(null, { status: 304, headers: { etag: ETAG } })
-        : new Response("unexpected", { status: 500 }),
-    );
-    vi.stubGlobal("fetch", upstream);
+    const browser = shop(Response.json(fixture, { headers: { etag: ETAG } }));
 
     const response = await as("POST", "/api/catalog/refresh");
     expect(response.status).toBe(200);
     const body = (await response.json()) as {
       catalog: Record<string, unknown>;
     };
-    expect(upstream).toHaveBeenCalledTimes(1);
-    expect(String(upstream.mock.calls[0]![0])).toBe(
-      "https://api.yapper.dev/v4/categories/catalog",
+    expect(browser.goto).toHaveBeenCalledWith(
+      "https://yapper.shop/?page=catalog",
+      expect.anything(),
     );
-    // Identifies itself; nothing borrowed from a browser or the shop's site.
-    const sent = new Headers(upstream.mock.calls[0]![1]?.headers);
-    expect(sent.get("user-agent")).toBe(
-      "YapCatalogSync/1 (+https://yap.115jon.com)",
-    );
-    expect(sent.get("accept")).toBe("application/json");
-    expect(sent.get("origin")).toBeNull();
-    expect(sent.get("referer")).toBeNull();
+    expect(browser.content).not.toHaveBeenCalled();
+    expect(browser.close).toHaveBeenCalledTimes(1);
     expect(body.catalog).toMatchObject({
       stale: false,
       last_outcome: "not_modified",
@@ -786,7 +812,7 @@ describe("the shop catalog card", () => {
     expect(await again.json()).toMatchObject({
       code: "CATALOG_REFRESH_COOLDOWN",
     });
-    expect(upstream).toHaveBeenCalledTimes(1);
+    expect(launch).toHaveBeenCalledTimes(1);
     expect(await auditRows("catalog.refresh")).toHaveLength(1);
   });
 
@@ -850,27 +876,75 @@ describe("the shop catalog card", () => {
       retry_after_ms: 0,
       last_trigger: "ingest",
     });
-    vi.stubGlobal(
-      "fetch",
-      vi.fn<typeof fetch>(
-        async () =>
-          new Response(null, { status: 304, headers: { etag: ETAG } }),
-      ),
-    );
+    shop(Response.json(fixture, { headers: { etag: ETAG } }));
     expect((await as("POST", "/api/catalog/refresh")).status).toBe(200);
   });
 
+  it("stores a changed browser catalog and skips an immediate duplicate", async () => {
+    const browser = shop(
+      Response.json(fixture, { headers: { etag: '"new"' } }),
+    );
+    expect((await as("POST", "/api/catalog/refresh")).status).toBe(200);
+    expect(browser.close).toHaveBeenCalledTimes(1);
+    expect(await storedCatalog()).toMatchObject({
+      etag: '"new"',
+      item_count: 122,
+    });
+    expect((await as("POST", "/api/catalog/refresh")).status).toBe(429);
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects a home feed and leaves the previous catalog in place", async () => {
+    const before = await storedCatalog();
+    const browser = shop(Response.json({ categories: fixture.slice(0, 1) }));
+    expect((await as("POST", "/api/catalog/refresh")).status).toBe(502);
+    expect(browser.close).toHaveBeenCalledTimes(1);
+    expect(await storedCatalog()).toEqual(before);
+  });
+
+  it.each([ETAG, '"different"'])(
+    "keeps a concurrent push during a browser refresh with %s",
+    async (etag) => {
+      const pushedAt = "2026-12-21T14:00:00.000Z";
+      shop(Response.json(fixture, { headers: { etag } }), async () => {
+        await run(
+          "UPDATE collectible_catalog_cache SET etag = ?, synced_at = ?",
+          '"pushed"',
+          pushedAt,
+        );
+      });
+      expect((await as("POST", "/api/catalog/refresh")).status).toBe(200);
+      expect(await storedCatalog()).toMatchObject({
+        etag: '"pushed"',
+        synced_at: pushedAt,
+      });
+    },
+  );
+
+  it("honors Retry-After even when the ordinary cooldown has cleared", async () => {
+    const browser = shop(
+      new Response(null, {
+        status: 429,
+        headers: { "retry-after": "86400" },
+      }),
+    );
+    expect((await as("POST", "/api/catalog/refresh")).status).toBe(502);
+    expect(browser.close).toHaveBeenCalledTimes(1);
+    await run("DELETE FROM collectible_catalog_sync_status");
+    expect((await as("POST", "/api/catalog/refresh")).status).toBe(429);
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+
   it("a failed refresh keeps the catalog and records the reason", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn<typeof fetch>(async () => blockPage()),
+    const browser = shop(
+      new Response(null, { status: 403, statusText: "Forbidden" }),
     );
     const before = await storedCatalog();
 
     const response = await as("POST", "/api/catalog/refresh");
     expect(response.status).toBe(502);
-    const reason =
-      'Yapper catalog fetch failed with 403 Forbidden: an HTML page titled "Attention Required! | Cloudflare"';
+    expect(browser.close).toHaveBeenCalledTimes(1);
+    const reason = "Yapper catalog fetch failed with 403 Forbidden";
     expect(await response.json()).toEqual({
       code: "CATALOG_REFRESH_FAILED",
       error: `The refresh failed; the last good catalog stays. ${reason}`,

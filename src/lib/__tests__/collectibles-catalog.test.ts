@@ -106,7 +106,7 @@ function createDatabase(
                   ),
                 );
               }
-              return {};
+              return { meta: { changes: 1 } };
             },
           };
         },
@@ -858,7 +858,7 @@ describe("a manual refresh against a blocked upstream", () => {
     });
   });
 
-  it("sends an honest identity and nothing borrowed from the shop", async () => {
+  it("identifies direct fetches on initial and conditional requests", async () => {
     const { db } = createDatabase();
     const fetchMock = vi
       .fn<typeof fetch>()
@@ -867,17 +867,15 @@ describe("a manual refresh against a blocked upstream", () => {
     await syncCollectiblesCatalog(db, MANUAL);
     await syncCollectiblesCatalog(db, MANUAL);
 
-    const headers = requestHeaders(fetchMock, 1);
-    expect(headers["User-Agent"]).toBe(
-      "YapCatalogSync/1 (+https://yap.115jon.com)",
-    );
-    expect(headers.Accept).toBe("application/json");
-    expect(headers["If-None-Match"]).toBe("etag-1");
-    const names = Object.keys(headers).map((name) => name.toLowerCase());
-    expect(names).not.toContain("origin");
-    expect(names).not.toContain("referer");
-    expect(names).not.toContain("app-properties");
-    expect(headers["User-Agent"]).not.toMatch(/mozilla|chrome/i);
+    const headers = {
+      Accept: "application/json",
+      "User-Agent": "YapCatalogSync/1 (+https://yap.115jon.com)",
+    };
+    expect(requestHeaders(fetchMock, 0)).toEqual(headers);
+    expect(requestHeaders(fetchMock, 1)).toEqual({
+      ...headers,
+      "If-None-Match": "etag-1",
+    });
   });
 });
 

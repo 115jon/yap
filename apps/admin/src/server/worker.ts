@@ -29,6 +29,7 @@
  */
 
 import { DEFAULT_KOVA_AUTH_URL } from "@/lib/site-defaults";
+import { browserCatalog, retryDelay, type CatalogEnv } from "./catalog-browser";
 import { createAdminGateway } from "./admin-gateway.service";
 import { createAdminHandlers, type AdminHandlers } from "./admin.service";
 import {
@@ -42,7 +43,7 @@ import {
   type GateEnv,
 } from "./gate";
 
-export interface AdminEnv extends GateEnv {
+export interface AdminEnv extends GateEnv, CatalogEnv {
   BUCKET?: R2Bucket;
   MEETING_ROOM: DurableObjectNamespace;
   VOICE_ROOM: DurableObjectNamespace;
@@ -297,6 +298,8 @@ export async function handleAdminRequest(
         voiceRooms: env.VOICE_ROOM,
       }),
       deploy: () => mainWorkerBuild(env),
+      fetchCatalog: (etag) => browserCatalog(env, etag),
+      catalogRetryDelay: () => retryDelay(env.CACHE),
     });
     const response = await handlers[route.action](request, adminId, {
       userId: route.userId,

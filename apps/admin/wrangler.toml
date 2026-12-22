@@ -12,6 +12,7 @@ tsconfig = "./tsconfig.json"
 workers_dev = false
 preview_urls = false
 upload_source_maps = false
+browser = { binding = "CATALOG_BROWSER" }
 
 # The client build (vite build --config apps/admin/vite.config.ts). Every
 # request, assets included, runs the Worker first: its gate decides.

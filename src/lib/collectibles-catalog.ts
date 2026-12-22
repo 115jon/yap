@@ -190,6 +190,8 @@ export type CatalogValidationOptions = {
 export type SyncCollectiblesOptions = {
   trigger?: CollectiblesSyncTrigger;
   validation?: CatalogValidationOptions;
+  /** The admin Worker observes the shop's own GET in a fresh browser. */
+  fetchCatalog?: (knownEtag: string | null) => Promise<Response>;
 };
 
 /**
@@ -237,7 +239,8 @@ const MEMORY_RECHECK_MS = 1000 * 60 * 5;
 const MAX_ERROR_LENGTH = 500;
 const UPSTREAM_TIMEOUT_MS = 25_000;
 const DISCORD_CDN = "https://cdn.discordapp.com";
-const YAPPER_CATALOG_URL = "https://api.yapper.dev/v4/categories/catalog";
+export const YAPPER_CATALOG_URL =
+  "https://api.yapper.dev/v4/categories/catalog";
 
 let memoryCatalogEntry: MemoryCatalogEntry | null = null;
 let memorySyncStatus: CollectiblesSyncStatus | null = null;
@@ -907,7 +910,8 @@ async function readCatalogCache(
 async function writeCatalogCache(
   db: D1Database,
   catalog: CollectiblesCatalog,
-  etag?: string | null,
+  etag: string | null,
+  previous: CatalogCacheRow | null,
 ) {
   const { sync: _sync, ...storable } = catalog;
   const payload = await encodeCatalogPayload({ ...storable, stale: false });
@@ -916,7 +920,7 @@ async function writeCatalogCache(
       `Encoded catalog is ${payload.length} bytes, over the ${MAX_ENCODED_PAYLOAD_BYTES}-byte D1 safety cap`,
     );
   }
-  await db
+  const result = await db
     .prepare(
       `INSERT INTO collectible_catalog_cache (source, payload, etag, category_count, item_count, synced_at)
      VALUES (?, ?, ?, ?, ?, ?)
@@ -925,7 +929,8 @@ async function writeCatalogCache(
        etag = excluded.etag,
        category_count = excluded.category_count,
        item_count = excluded.item_count,
-       synced_at = excluded.synced_at`,
+       synced_at = excluded.synced_at
+     WHERE collectible_catalog_cache.synced_at IS ? AND collectible_catalog_cache.etag IS ?`,
     )
     .bind(
       CACHE_SOURCE,
@@ -934,24 +939,29 @@ async function writeCatalogCache(
       catalog.categories.length,
       catalog.items.length,
       catalog.syncedAt,
+      previous?.synced_at ?? null,
+      previous?.etag ?? null,
     )
     .run();
+  return result.meta.changes > 0;
 }
 
 async function touchCatalogCache(
   db: D1Database,
   etag: string | null,
   syncedAt: string,
+  previous: CatalogCacheRow,
 ) {
-  await db
+  const result = await db
     .prepare(
       `UPDATE collectible_catalog_cache
      SET etag = COALESCE(?, etag),
          synced_at = ?
-     WHERE source = ?`,
+     WHERE source = ? AND synced_at = ? AND etag IS ?`,
     )
-    .bind(etag, syncedAt, CACHE_SOURCE)
+    .bind(etag, syncedAt, CACHE_SOURCE, previous.synced_at, previous.etag)
     .run();
+  return result.meta.changes > 0;
 }
 
 async function parseCachedCatalog(
@@ -1172,16 +1182,21 @@ type UpstreamResult =
 
 type UpstreamSource = (knownEtag: string | null) => Promise<UpstreamResult>;
 
-async function fetchYapperCatalog(
-  cachedEtag: string | null,
-): Promise<UpstreamResult> {
-  const response = await fetch(YAPPER_CATALOG_URL, {
+function directCatalogRequest(cachedEtag: string | null) {
+  return fetch(YAPPER_CATALOG_URL, {
     headers: {
       ...YAPPER_HEADERS,
       ...(cachedEtag ? { "If-None-Match": cachedEtag } : {}),
     },
     signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
   });
+}
+
+async function fetchYapperCatalog(
+  cachedEtag: string | null,
+  request = directCatalogRequest,
+): Promise<UpstreamResult> {
+  const response = await request(cachedEtag);
   if (response.status === 304) {
     return {
       notModified: true,
@@ -1212,7 +1227,8 @@ async function fetchYapperCatalog(
 async function syncCollectiblesCatalogOnce(
   db: D1Database,
   options: SyncCollectiblesOptions,
-  upstream: UpstreamSource = fetchYapperCatalog,
+  upstream: UpstreamSource = (etag) =>
+    fetchYapperCatalog(etag, options.fetchCatalog),
 ): Promise<CollectiblesCatalog> {
   const trigger = options.trigger ?? "manual";
   const startedAtMs = Date.now();
@@ -1244,17 +1260,25 @@ async function syncCollectiblesCatalogOnce(
       const syncedAt = new Date().toISOString();
       catalog = { ...known, syncedAt, stale: false };
       etag = etag ?? knownEtag;
-      if (row) {
-        await touchCatalogCache(db, etag, syncedAt);
-      } else {
-        await writeCatalogCache(db, catalog, etag);
-      }
       outcome = "not_modified";
     } else {
       catalog = normalizeYapperCatalog(result.raw);
       validateNormalizedCatalog(catalog, known, options.validation);
-      await writeCatalogCache(db, catalog, etag);
       outcome = "updated";
+    }
+
+    // A devbox ingest and a manual browser refresh can run in separate Workers.
+    // Never tag or overwrite a newer payload with an older response.
+    const written =
+      result.notModified && row
+        ? await touchCatalogCache(db, etag, catalog.syncedAt, row)
+        : await writeCatalogCache(db, catalog, etag, row);
+    if (!written) {
+      const latest = await readCatalogCache(db);
+      const current = latest && (await parseCachedCatalog(latest));
+      if (!current || !latest)
+        throw new CatalogStorageError("Catalog changed during refresh");
+      return primeMemoryCatalog(current, latest.etag, latest.synced_at).catalog;
     }
 
     const status = await recordSyncAttempt(db, statusRow, {

@@ -26,6 +26,7 @@ import {
   isCollectiblesSyncInFlight,
   manualSyncRetryAfterMs,
   syncCollectiblesCatalog,
+  type SyncCollectiblesOptions,
 } from "@/lib/collectibles-catalog";
 import { isTier, parseEntitlement, type Entitlement } from "@/lib/entitlements";
 import { genId } from "@/lib/id";
@@ -105,6 +106,8 @@ export interface AdminGateway {
 export interface AdminDeps {
   db: D1Database;
   gateway: AdminGateway;
+  fetchCatalog?: SyncCollectiblesOptions["fetchCatalog"];
+  catalogRetryDelay?: () => Promise<number>;
   /** After a plan, badge or suspension change: drop caches. */
   afterUserChange?: (userId: string) => Promise<void>;
   /** What the main Worker runs (its /api/healthz); null when unknown. */
@@ -897,6 +900,7 @@ async function disconnectUser(
 export async function catalogStatus(
   db: D1Database,
   now: number,
+  retryDelay?: () => Promise<number>,
 ): Promise<AdminCatalogStatus> {
   const health = await getCollectiblesCatalogHealth(db, now);
   const { sync, ingest } = health;
@@ -919,8 +923,10 @@ export async function catalogStatus(
     },
     // The cooldown spares upstream. A fetcher push never calls upstream
     // from here, so it does not start one.
-    retry_after_ms:
+    retry_after_ms: Math.max(
       sync.lastTrigger === "ingest" ? 0 : manualSyncRetryAfterMs(sync, now),
+      (await retryDelay?.()) ?? 0,
+    ),
   };
 }
 
@@ -947,7 +953,7 @@ async function refreshCatalog(
   now: number,
 ): Promise<Response> {
   const { db } = deps;
-  const before = await catalogStatus(db, now);
+  const before = await catalogStatus(db, now, deps.catalogRetryDelay);
   if (isCollectiblesSyncInFlight()) {
     return fail(
       "A refresh is already running. Try again in a moment.",
@@ -959,7 +965,7 @@ async function refreshCatalog(
   if (before.retry_after_ms > 0) {
     const seconds = Math.ceil(before.retry_after_ms / 1000);
     return fail(
-      `The catalog was tried moments ago. Try again in ${seconds} s.`,
+      `Try refreshing the catalog again in ${seconds} s.`,
       429,
       "CATALOG_REFRESH_COOLDOWN",
       seconds,
@@ -979,11 +985,18 @@ async function refreshCatalog(
   }).run();
   let error: string | null = null;
   try {
-    await syncCollectiblesCatalog(db, { trigger: "manual" });
+    await syncCollectiblesCatalog(db, {
+      trigger: "manual",
+      fetchCatalog: deps.fetchCatalog,
+    });
   } catch (cause) {
     error = describeError(cause);
   }
-  const after = await catalogStatus(db, deps.now?.() ?? Date.now());
+  const after = await catalogStatus(
+    db,
+    deps.now?.() ?? Date.now(),
+    deps.catalogRetryDelay,
+  );
   const outcome: CatalogRefreshAudit = {
     outcome: after.last_outcome,
     synced_at: after.synced_at,
@@ -1541,7 +1554,7 @@ async function liveSnapshot(
       ),
       jobBacklog(db),
       deps.deploy?.().catch(() => null) ?? Promise.resolve(null),
-      catalogStatus(db, now).catch(() => null),
+      catalogStatus(db, now, deps.catalogRetryDelay).catch(() => null),
     ]);
   let online: AdminOnlineUser[] | null = null;
   let voiceRooms: AdminVoiceRoom[] | null = null;

@@ -698,10 +698,7 @@ function ShopCatalogCard({
               className="flex items-center gap-1.5 text-ui-xs text-ink-3"
             >
               <Icon name="clock" size="xs" className="shrink-0" />
-              Tried moments ago, ready in <Num>
-                {Math.ceil(waitMs / 1000)}
-              </Num>{" "}
-              s
+              Ready in <Num>{Math.ceil(waitMs / 1000)}</Num> s
             </span>
           ) : null}
         </div>
@@ -724,8 +721,8 @@ function ShopCatalogCard({
       ) : null}
       {failing && catalog.last_error?.includes(" 403 ") ? (
         <p className="mt-3 text-ui-xs text-pretty text-ink-3">
-          Upstream refuses automated requests from our servers; the catalog
-          updates only when the fetcher pushes.
+          The shop refused the last request. The saved catalog stays in place
+          until a refresh succeeds.
         </p>
       ) : null}
     </RuleCard>
