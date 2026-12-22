@@ -337,6 +337,8 @@ const VirtualMessageList = memo(
       const [startMargin, setStartMargin] = useState(0);
       const headerRef = useRef<HTMLDivElement>(null);
       const showLeadingHeader = !hasMore && !loading;
+      /** First row of the last commit that had no header above it. */
+      const headerlessFirstIdRef = useRef<string | null>(null);
 
       useLayoutEffect(() => {
         const el = headerRef.current;
@@ -491,6 +493,20 @@ const VirtualMessageList = memo(
       }, [enteringId]);
 
       useLayoutEffect(() => {
+        // History ran out under rows already on screen: the intro appears above
+        // them, and with scroll anchoring off nothing else holds them still.
+        const heldId = headerlessFirstIdRef.current;
+        const header = headerRef.current;
+        const scroller = scrollContainerRef.current;
+        if (
+          heldId &&
+          header &&
+          scroller &&
+          safeMessages.some((message) => message.id === heldId)
+        ) {
+          scroller.scrollTop += header.offsetHeight;
+        }
+        headerlessFirstIdRef.current = showLeadingHeader ? null : firstMsgId;
         prevFirstMsgIdRef.current = firstMsgId;
         prevLastMsgIdRef.current = lastMsgId;
         prevMessageCountRef.current = safeMessages.length;
