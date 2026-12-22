@@ -75,7 +75,11 @@ MenuPanel {
         }
     }
 
+    // The trigger that opened it (ShellState.peerMenuToggle).
+    property string triggerKey
+
     function openFor(userId, name, anchor, x, y, channelId) {
+        root.triggerKey = ""
         root.userId = userId
         root.name = name
         root.channelId = channelId ?? ""

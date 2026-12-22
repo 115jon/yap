@@ -19,7 +19,7 @@ describe("BanMemberDialog (replaces window.prompt)", () => {
     render(
       <BanMemberDialog
         forceMode="dialog"
-        target={{ userId: "u-grace", username: "grace" }}
+        target={{ serverId: "s-1", userId: "u-grace", username: "grace" }}
         onClose={onClose}
         onBan={onBan}
       />,
@@ -36,7 +36,7 @@ describe("BanMemberDialog (replaces window.prompt)", () => {
 
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(onBan).toHaveBeenCalledWith(
-      { userId: "u-grace", username: "grace" },
+      { serverId: "s-1", userId: "u-grace", username: "grace" },
       "spam",
     );
     expect(promptSpy).not.toHaveBeenCalled();
@@ -52,7 +52,7 @@ describe("BanMemberDialog (replaces window.prompt)", () => {
     render(
       <BanMemberDialog
         forceMode="dialog"
-        target={{ userId: "u-grace", username: "grace" }}
+        target={{ serverId: "s-1", userId: "u-grace", username: "grace" }}
         onClose={vi.fn()}
         onBan={onBan}
       />,

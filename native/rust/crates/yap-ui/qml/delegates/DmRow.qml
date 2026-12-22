@@ -107,7 +107,9 @@ Rectangle {
             anchors.fill: parent
             anchors.margins: -row.faceSlop
             cursorShape: Qt.PointingHandCursor
-            onClicked: row.profileRequested(face)
+            onPressed: ShellState.profileToggle.pressAs("dm:" + row.channelId)
+            onCanceled: ShellState.profileToggle.cancel()
+            onClicked: ShellState.profileToggle.clickAs("dm:" + row.channelId, () => row.profileRequested(face))
         }
         Accessible.role: Accessible.Button
         Accessible.name: qsTr("View %1's profile").arg(row.name)
