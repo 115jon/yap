@@ -47,11 +47,11 @@ if [[ "$1" != --build ]]; then
   : >"$2/build.ninja"
   exit 0
 fi
-case " $* " in
-  *" --target yapqt "*) exit "${FAKE_LIB_STATUS:-0}" ;;
-  *" --target apk "*) fake-try 14 ;;
-  *) echo "fake cmake: unexpected $*" >&2; exit 99 ;;
-esac
+# One build step per try: the compilers' output, then androiddeployqt's.
+[[ " $* " == *" --target apk "* ]] ||
+  { echo "fake cmake: unexpected $*" >&2; exit 99; }
+[[ ! -e "$FAKE_DIR/compiler" ]] || cat "$FAKE_DIR/compiler"
+fake-try 14
 SH
 script "$tmp/bin/pwsh" <<<'exit 0'
 script "$tmp/bin/python3" <<<'cat >/dev/null'
@@ -228,9 +228,33 @@ case_setup compile then-ok
 app
 check "app: compile error in packaging, one try" 14 1 0
 
+# The same step compiles the app, so a try's output holds the compilers' too.
+compiler_noise() {
+  cat <<'EOF'
+   Compiling yap-ui v1.0.0 (/src/yap-ui)
+warning: unused variable: `lib`
+  --> src/bridge.rs:3:9
+main.cpp:7:3: warning: 'x' is deprecated [-Wdeprecated-declarations]
+===
+EOF
+}
+
 case_setup 429 then-ok
-FAKE_LIB_STATUS=2 app
-check "app: the library fails to build, no packaging" 2 0 0
+compiler_noise >"$FAKE_DIR/compiler"
+app
+check "app: 429 after compiler warnings, then OK" 0 2 1
+
+# A fault before Gradle runs leaves no report: nothing to try again, not even
+# for cargo's own refused download.
+for fault in "main.cpp:7:3: error: use of undeclared identifier 'x'" \
+  'error[E0425]: cannot find value `x` in this scope' \
+  "error: failed to download from $url: got 429"; do
+  case_setup 429
+  compiler_noise >"$FAKE_DIR/compiler"
+  echo "$fault" >"$FAKE_DIR/output"
+  app
+  check "app: ${fault%%:*} before Gradle, one try" 14 1 0
+done
 
 if ((failed)); then
   echo "--- the last case's log"
