@@ -36,8 +36,10 @@ import {
   DividerLabel,
   NewMessageSeparator,
 } from "./NewMessageSeparator";
+import { HoldPlace } from "./hold-place";
 import { setMessageListScrolling } from "./message-list-scroll";
 import { estimateListItemSize } from "./message-row-height";
+import { tellVirtua } from "./tell-virtua";
 import { CallRecordRow } from "./CallRecordRow";
 import { useMessageTimeFormat } from "./message-time";
 import { buildMessageRows, type MessageRow } from "./message-rows";
@@ -241,6 +243,7 @@ const VirtualMessageRow = memo(function VirtualMessageRow({
   // row is exactly as tall as what it renders (no gap under short embeds).
   return (
     <div
+      data-row-id={message.id}
       style={{ contain: "layout" }}
       className={entering ? "rm-list-enter" : undefined}
     >
@@ -497,13 +500,22 @@ const VirtualMessageList = memo(
         return () => clearTimeout(timer);
       }, [enteringId]);
 
+      /** Set by HoldPlace in a commit where it holds the reader itself. */
+      const heldPlaceRef = useRef(false);
+
       useLayoutEffect(() => {
         // History ran out under rows already on screen: the intro appears above
         // them, and with scroll anchoring off nothing else holds them still.
         const heldId = historyFirstIdRef.current;
         const header = headerRef.current;
         const scroller = scrollContainerRef.current;
+        // Not while a jump loads at the start of history: that hides the intro
+        // and brings the same one back.
+        if (hasMore) historyFirstIdRef.current = firstMsgId;
+        else if (showLeadingHeader) historyFirstIdRef.current = null;
+        // Rows removed in the same commit: HoldPlace has counted the intro.
         if (
+          !heldPlaceRef.current &&
           heldId &&
           header &&
           scroller &&
@@ -511,13 +523,10 @@ const VirtualMessageList = memo(
         ) {
           scroller.scrollTop += header.offsetHeight;
           // virtua keeps no spare rows below while it counts the list as moving
-          // up, and would hear of this a frame late, leaving a blank strip.
-          scroller.dispatchEvent(new Event("scroll"));
+          // up, so the move must not reach it a frame late.
+          tellVirtua(scroller);
         }
-        // Not while a jump loads at the start of history: that hides the intro
-        // and brings the same one back.
-        if (hasMore) historyFirstIdRef.current = firstMsgId;
-        else if (showLeadingHeader) historyFirstIdRef.current = null;
+        heldPlaceRef.current = false;
         prevFirstMsgIdRef.current = firstMsgId;
         prevLastMsgIdRef.current = lastMsgId;
         prevMessageCountRef.current = safeMessages.length;
@@ -1215,6 +1224,15 @@ const VirtualMessageList = memo(
             >
               {renderVirtualItem}
             </Virtualizer>
+            <HoldPlace
+              rows={messageIndexMap}
+              list={`${mountKey}:${listChannelId}`}
+              scrollerRef={scrollContainerRef}
+              virtualizerRef={virtualizerRef}
+              atBottomRef={shouldStickToBottom}
+              readyRef={canLoadMoreRef}
+              heldRef={heldPlaceRef}
+            />
           </div>
           {stickyLabel && (
             <div
