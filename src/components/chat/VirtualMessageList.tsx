@@ -49,6 +49,8 @@ type ScrollBehavior = "auto" | "smooth";
 
 const BOTTOM_LOCK_THRESHOLD_PX = 12;
 const HISTORY_FETCH_PX = 800;
+// The list is at rest this long after its last scroll event.
+const REST_MS = 150;
 /** A tail append keeps its list-enter class this long, then never again. */
 const ENTERING_MS = 600;
 /** Jump highlight: hold the tint, then let it fade (the row transitions it). */
@@ -371,6 +373,9 @@ const VirtualMessageList = memo(
       const isUserScrollingRef = useRef(false);
       const pendingStartReachedRef = useRef(false);
       const pendingEndReachedRef = useRef(false);
+      const restTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
+      const touchingRef = useRef(false);
+      const handleRestRef = useRef<() => void>(() => {});
 
       const indexMapRef = useRef<Map<string, number>>(messageIndexMap);
       indexMapRef.current = messageIndexMap;
@@ -968,6 +973,12 @@ const VirtualMessageList = memo(
 
           updateStickyDay(offset);
 
+          clearTimeout(restTimerRef.current);
+          restTimerRef.current = setTimeout(() => {
+            // Under a finger, virtua's scroll end says when it has lifted.
+            if (!touchingRef.current) handleRestRef.current();
+          }, REST_MS);
+
           const actualDistanceFromBottom = scrollContainerRef.current
             ? scrollContainerRef.current.scrollHeight -
               scrollContainerRef.current.scrollTop -
@@ -1031,7 +1042,12 @@ const VirtualMessageList = memo(
         ],
       );
 
-      const handleScrollEnd = useCallback(() => {
+      // virtua's own scroll end also waits for a turning wheel, which at the top
+      // moves nothing and so would hold history back for as long as it turns.
+      // Both it and the timer end here; whichever is second does nothing.
+      const handleRest = useCallback(() => {
+        clearTimeout(restTimerRef.current);
+        if (!isUserScrollingRef.current) return;
         setScrollingVisualState(false);
 
         if (pendingStartReachedRef.current) {
@@ -1058,6 +1074,30 @@ const VirtualMessageList = memo(
         restoreInProgress,
         setScrollingVisualState,
       ]);
+      useLayoutEffect(() => {
+        handleRestRef.current = handleRest;
+      }, [handleRest]);
+
+      // A wait started by one list never loads for the next: cancel it on a
+      // remount, on another channel and on the way out.
+      const listChannelId = safeMessages[0]?.channel_id;
+      useLayoutEffect(
+        () => () => {
+          clearTimeout(restTimerRef.current);
+          touchingRef.current = false;
+          pendingStartReachedRef.current = false;
+          pendingEndReachedRef.current = false;
+          setScrollingVisualState(false);
+        },
+        [mountKey, listChannelId, setScrollingVisualState],
+      );
+
+      const handleTouchStart = useCallback(() => {
+        touchingRef.current = true;
+      }, []);
+      const handleTouchEnd = useCallback(() => {
+        touchingRef.current = false;
+      }, []);
 
       const renderVirtualItem = useCallback(
         (row: MessageRow) => (
@@ -1133,6 +1173,9 @@ const VirtualMessageList = memo(
             ref={scrollContainerRef}
             data-message-scroller
             data-animate-enter={animateEnter || undefined}
+            onTouchStart={handleTouchStart}
+            onTouchEnd={handleTouchEnd}
+            onTouchCancel={handleTouchEnd}
             className={cn(
               "flex-1 overscroll-contain custom-scrollbar pb-2",
               "[&.is-scrolling>*]:pointer-events-none",
@@ -1162,7 +1205,7 @@ const VirtualMessageList = memo(
               scrollRef={scrollContainerRef}
               shift={wasPrepend}
               onScroll={handleScroll}
-              onScrollEnd={handleScrollEnd}
+              onScrollEnd={handleRest}
               bufferSize={VIRTUALIZER_BUFFER_PX}
               itemSize={itemSize}
               keepMounted={keepMounted}
