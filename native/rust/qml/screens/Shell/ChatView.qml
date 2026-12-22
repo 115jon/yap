@@ -126,7 +126,7 @@ Rectangle {
     // menu key the message menu. Other typing goes to the composer.
     function rowKey(event) {
         const n = view.count
-        const at = view.currentIndex
+        const at = rows.at()
         const page = Math.max(1, Math.floor(view.height / 60))
         const plain = !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
         switch (event.key) {
@@ -138,8 +138,12 @@ Rectangle {
         case Qt.Key_End: view.focusRow(n - 1); event.accepted = true; return
         case Qt.Key_Escape: composer.focusInput(); event.accepted = true; return
         }
-        const row = view.currentItem
-        if (!row || row.pending || row.failed)
+        const row = rows.target()
+        if (!row) {
+            root.typeToComposer(event)
+            return
+        }
+        if (row.pending || row.failed)
             return
         if (event.key === Qt.Key_C && (event.modifiers & Qt.ControlModifier)) {
             clipboard.copyText(row.body)
@@ -197,7 +201,11 @@ Rectangle {
             return
         }
         }
-        // Anything else typed goes to the composer, as it starts there.
+        root.typeToComposer(event)
+    }
+
+    // Anything else typed goes to the composer, as it starts there.
+    function typeToComposer(event) {
         if (event.text.length > 0 && event.text.charCodeAt(0) >= 32 && event.text.charCodeAt(0) !== 127) {
             composer.focusInput()
             composer.insertText(event.text)
@@ -206,6 +214,7 @@ Rectangle {
     }
 
     MessageActionModel { id: rowActions }
+    RowFocus { id: rows; view: view }
 
     // `row`: the message's delegate, for the dialog's preview card
     // (avatar, time, attachments, edited).
@@ -471,7 +480,9 @@ Rectangle {
         Accessible.role: Accessible.List
         Accessible.name: qsTr("Messages")
         onActiveFocusChanged: {
-            if (!activeFocus || count === 0)
+            // A click on a button in a message leaves the list where it is:
+            // moving the current row would take the focus from the button.
+            if (!activeFocus || count === 0 || rows.inRow(view.Window.activeFocusItem))
                 return
             // The newest message on screen.
             const bottom = view.indexAt(view.width / 2, view.contentY + view.height - view.bottomMargin - 2)
@@ -485,6 +496,7 @@ Rectangle {
                 return
             currentIndex = Math.max(0, Math.min(count - 1, index))
             positionViewAtIndex(currentIndex, ListView.Contain)
+            rows.release()
         }
         Keys.onPressed: event => root.rowKey(event)
         topMargin: 0
@@ -553,7 +565,7 @@ Rectangle {
                 }
             }
             today: Chat.today
-            keyFocused: view.activeFocus && ListView.isCurrentItem
+            keyFocused: view.activeFocus && rows.marks(row, ListView.isCurrentItem)
             editingId: root.editingId
             // The bar stays while its emoji picker is open (`keepBar`).
             keepBar: (reactionPicker.item?.visible ?? false) && reactionPicker.item.messageId === messageId
