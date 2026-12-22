@@ -279,7 +279,13 @@ fn user_command(command: VoiceCommand) -> Option<UserCommand> {
     Some(match command {
         VoiceCommand::SetMuted(muted) => UserCommand::SetMuted(muted),
         VoiceCommand::SetDeafened(deafened) => UserCommand::SetDeafened(deafened),
-        VoiceCommand::SetWatched(watched) => UserCommand::SetWatched(watched.into_iter().collect()),
+        VoiceCommand::Watch {
+            participant_id,
+            watch,
+        } => UserCommand::Watch {
+            participant_id,
+            watch,
+        },
         VoiceCommand::SetCamera(on) => UserCommand::SetCamera(on),
         VoiceCommand::StartShare(share) => UserCommand::StartShare(ShareRequest {
             source_id: share.source_id,
@@ -661,6 +667,7 @@ pub async fn run<H: Host>(
         room_slug: target.room_slug,
         move_grant: target.move_grant,
         standby: target.standby,
+        me_id: target.me_id,
     };
     let notify = |notice: Notice| match notice {
         Notice::State(state) => eprintln!("[voice] {state}"),
@@ -706,6 +713,10 @@ pub async fn run<H: Host>(
                 });
             }
             events.send(VoiceUpdate::VoiceReady { participant_id });
+        }
+        Notice::Watched(watched) => events.send(VoiceUpdate::Watched(watched)),
+        Notice::PeerShareEnded(participant_id) => {
+            events.send(VoiceUpdate::PeerShareEnded(participant_id));
         }
         Notice::Moved(to) => events.send(VoiceUpdate::Moved(VoiceMoved {
             server_id: to.server_id,

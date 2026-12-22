@@ -628,6 +628,8 @@ pub mod qobject {
         #[qproperty(bool, speaking)]
         /// Why the last call failed; empty once a join starts.
         #[qproperty(QString, error)]
+        /// Whose share a Watch stream click still waits for (a user id).
+        #[qproperty(QString, awaited_share, cxx_name = "awaitedShare")]
         /// The camera is wanted (the capture runs) and on (published).
         #[qproperty(bool, camera_wanted, cxx_name = "cameraWanted")]
         #[qproperty(bool, camera_on, cxx_name = "cameraOn")]
@@ -1012,6 +1014,7 @@ pub struct VoiceRust {
     deafened: bool,
     speaking: bool,
     error: QString,
+    awaited_share: QString,
     camera_wanted: bool,
     camera_on: bool,
     camera_error: QString,
@@ -1661,6 +1664,13 @@ impl qobject::Voice {
 
     pub fn set_deafened_from_ui(&self, deafened: bool) {
         client::command(Command::SetVoiceDeafened(deafened));
+    }
+
+    pub fn await_share(&self, channel_id: &QString, user_id: &QString) {
+        client::command(Command::AwaitShare {
+            channel_id: channel_id.to_string(),
+            user_id: user_id.to_string(),
+        });
     }
 
     pub fn watch(&self, participant_id: &QString, watch: bool) {

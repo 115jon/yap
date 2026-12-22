@@ -1710,7 +1710,10 @@ fn watching_a_share_should_reach_the_call() {
     });
     assert!(fx.contains(&Effect::Voice {
         call,
-        command: VoiceCommand::SetWatched(vec!["p_ada".into()])
+        command: VoiceCommand::Watch {
+            participant_id: "p_ada".into(),
+            watch: true,
+        }
     }));
     assert!(client
         .command(Command::WatchStream {
@@ -3933,6 +3936,69 @@ fn watching_should_mark_the_share_tile() {
     )));
 }
 
+/// The last thing said about `id`'s share tile: is it being watched?
+fn share_watching(fx: &[Effect]) -> Option<bool> {
+    views(fx).iter().rev().find_map(|v| match v {
+        ViewUpdate::Tiles(ViewDiff::Update { row, .. }) if row.kind == "screen" => {
+            Some(row.watching)
+        }
+        ViewUpdate::Tiles(ViewDiff::Reset(rows) | ViewDiff::Insert { rows, .. }) => {
+            rows.iter().find(|r| r.kind == "screen").map(|r| r.watching)
+        }
+        _ => None,
+    })
+}
+
+#[test]
+fn a_watch_should_end_with_its_share() {
+    let mut client = Client::online();
+    let call = voice_call(&client.command(Command::JoinVoice(VOICE.into())));
+    let ana = |stream: bool| VoiceMember {
+        user_id: "user_ana".into(),
+        stream,
+        ..member("p_ana", false)
+    };
+    let roster = |client: &mut Client, stream: bool| {
+        client.input(Input::Voice {
+            call,
+            update: VoiceUpdate::Roster(vec![member("p_me", false), ana(stream)]),
+        })
+    };
+    let fx = roster(&mut client, true);
+    assert_eq!(share_watching(&fx), Some(false), "a share is opt-in");
+    let fx = client.command(Command::WatchStream {
+        participant_id: "p_ana".into(),
+        watch: true,
+    });
+    assert_eq!(share_watching(&fx), Some(true));
+
+    // She stops sharing, then shares something else in the same call. The
+    // call ends the watch and says so.
+    roster(&mut client, false);
+    client.input(Input::Voice {
+        call,
+        update: VoiceUpdate::Watched(vec![]),
+    });
+    let fx = roster(&mut client, true);
+    assert_eq!(
+        share_watching(&fx),
+        Some(false),
+        "the next share is one we did not choose"
+    );
+    // Choosing it asks the call again.
+    let fx = client.command(Command::WatchStream {
+        participant_id: "p_ana".into(),
+        watch: true,
+    });
+    assert!(fx.contains(&Effect::Voice {
+        call,
+        command: VoiceCommand::Watch {
+            participant_id: "p_ana".into(),
+            watch: true,
+        },
+    }));
+}
+
 fn last_voice_view(fx: &[Effect]) -> VoiceView {
     fx.iter()
         .rev()
@@ -4902,4 +4968,88 @@ fn a_null_picture_should_be_filled_when_the_member_list_lands() {
         client.state.occupants(VOICE)[0].avatar_url,
         "/api/avatars/user_ada"
     );
+}
+
+/// The voice view's awaited share after `fx`, if a view was sent.
+fn awaited(fx: &[Effect]) -> String {
+    last_voice_view(fx).awaited_share
+}
+
+#[test]
+fn a_watch_stream_click_should_be_spent_when_that_share_ends() {
+    // In a channel of a server that is not the one in view.
+    let mut client = Client::online();
+    let ana = |stream: bool| {
+        let mut ana = occupant("user_ana", "Ana");
+        ana["self_stream"] = json!(stream);
+        ana
+    };
+    let state = |client: &mut Client, members: Value| {
+        client.gateway(GatewayEvent::Dispatch(voice_state(
+            "chan_elsewhere",
+            members,
+        )))
+    };
+    let click = |client: &mut Client| {
+        client.command(Command::AwaitShare {
+            channel_id: "chan_elsewhere".into(),
+            user_id: "user_ana".into(),
+        })
+    };
+
+    state(&mut client, json!([ana(true)]));
+    assert_eq!(awaited(&click(&mut client)), "user_ana");
+    let fx = state(&mut client, json!([ana(false)]));
+    assert_eq!(awaited(&fx), "", "that share is over");
+
+    // Leaving the channel ends the share too.
+    state(&mut client, json!([ana(true)]));
+    click(&mut client);
+    let fx = state(&mut client, json!([]));
+    assert_eq!(awaited(&fx), "");
+
+    // Nothing to wait for, and nothing left over for a later share.
+    state(&mut client, json!([ana(false)]));
+    assert_eq!(awaited(&click(&mut client)), "");
+
+    // Taken or given up.
+    state(&mut client, json!([ana(true)]));
+    click(&mut client);
+    let fx = client.command(Command::AwaitShare {
+        channel_id: String::new(),
+        user_id: String::new(),
+    });
+    assert_eq!(awaited(&fx), "");
+}
+
+#[test]
+fn a_share_that_ended_should_get_a_new_tile() {
+    // The room may still say they share: the view lets go of what was on
+    // stage only if that tile goes.
+    let mut client = Client::online();
+    let call = voice_call(&client.command(Command::JoinVoice(VOICE.into())));
+    let ana = VoiceMember {
+        user_id: "user_ana".into(),
+        stream: true,
+        ..member("p_ana", false)
+    };
+    client.input(Input::Voice {
+        call,
+        update: VoiceUpdate::Roster(vec![member("p_me", false), ana]),
+    });
+    let fx = client.input(Input::Voice {
+        call,
+        update: VoiceUpdate::PeerShareEnded("p_ana".into()),
+    });
+    let diffs: Vec<String> = views(&fx)
+        .iter()
+        .filter_map(|v| match v {
+            ViewUpdate::Tiles(ViewDiff::Remove { .. }) => Some("removed".to_owned()),
+            ViewUpdate::Tiles(ViewDiff::Insert { rows, .. }) => {
+                Some(format!("inserted {}", rows[0].id))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(diffs, ["removed", "inserted screen:user_ana"]);
 }

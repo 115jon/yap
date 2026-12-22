@@ -1345,6 +1345,8 @@ pub struct State {
     pub(super) voice_error: String,
     /// Who is in each voice channel, by channel id (from the gateway).
     pub(super) voice_channels: HashMap<String, Vec<Occupant>>,
+    /// The share a Watch stream click waits for: its channel and sharer.
+    pub(super) awaited_share: Option<(String, String)>,
     /// When each occupied voice channel's call started (ms): the earliest
     /// of what the server said, what we had and the first join.
     pub(super) voice_started_at: HashMap<String, i64>,
@@ -1515,6 +1517,7 @@ impl State {
             voice_prefs: VoicePrefs::default(),
             voice_error: String::new(),
             voice_channels: HashMap::new(),
+            awaited_share: None,
             voice_started_at: HashMap::new(),
             voice_view: None,
             voice_chat: false,

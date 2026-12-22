@@ -275,6 +275,13 @@ pub enum Command {
         participant_id: String,
         watch: bool,
     },
+    /// Watch stream was clicked for someone sharing in `channel_id`: their
+    /// share goes on stage once its tile exists ([`VoiceView::awaited_share`]).
+    /// An empty `user_id` gives the click up, or says it was taken.
+    AwaitShare {
+        channel_id: String,
+        user_id: String,
+    },
     /// Our camera on or off in the call (useVoiceChannel.ts `toggleCamera`).
     SetVoiceCamera(bool),
     /// The camera capture failed before it could go out: off, with the
