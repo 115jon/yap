@@ -11,6 +11,7 @@ import * as React from "react";
 
 import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer";
 import { Icon } from "@/components/ui/icon";
+import { ScrollMoreFade, useScrollMore } from "@/components/ui/scroll-more";
 import { cn } from "@/lib/utils";
 
 export interface ActionSheetItem {
@@ -83,6 +84,7 @@ export function ActionSheet({
 }: ActionSheetProps) {
   const [expanded, setExpanded] = React.useState<string | null>(null);
   const groups = groupActionSheetItems(items);
+  const { setElement, above, below } = useScrollMore();
 
   return (
     <Drawer
@@ -102,7 +104,11 @@ export function ActionSheet({
         >
           {title}
         </DrawerTitle>
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-1">
+        <div
+          ref={setElement}
+          className="min-h-0 flex-1 scroll-py-6 overflow-y-auto overscroll-contain pb-1"
+        >
+          {above ? <ScrollMoreFade edge="above" /> : null}
           {header ? <div className="px-3 pt-1 pb-3">{header}</div> : null}
           {groups.map((group, groupIndex) => (
             <ul
@@ -192,6 +198,7 @@ export function ActionSheet({
               })}
             </ul>
           ))}
+          {below ? <ScrollMoreFade edge="below" className="-bottom-1" /> : null}
         </div>
       </DrawerContent>
     </Drawer>

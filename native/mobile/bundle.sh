@@ -27,6 +27,7 @@
 # it), JDK 17+, python3. Like build.sh: YAP_GOOGLE_SERVICES_JSON for push
 # notifications (android/build.gradle), GRADLE_USER_HOME under $YAPM.
 set -euo pipefail
+. "$(dirname "$0")/gradle-retry.sh"
 
 usage() {
   echo "usage: bundle.sh stage <build tree> <stage dir> | merge <unsigned.aab> <stage dir>..." >&2
@@ -191,7 +192,7 @@ PY
 
     yapm="${YAPM:-F:/ct/yapm}"
     export GRADLE_USER_HOME="${GRADLE_USER_HOME:-$yapm/gradle}"
-    (cd "$work" && chmod +x gradlew && ./gradlew --no-daemon --console=plain bundleRelease)
+    (cd "$work" && chmod +x gradlew && gradle_retry ./gradlew --no-daemon --console=plain bundleRelease)
     aab="$(find "$work/build/outputs/bundle/release" -name '*.aab' | head -n 1)"
     [[ -n "$aab" ]] || { echo "Gradle made no AAB" >&2; exit 1; }
     mkdir -p "$(dirname "$out")"

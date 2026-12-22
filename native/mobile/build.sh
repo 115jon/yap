@@ -155,5 +155,8 @@ cmake -G Ninja -S "$here" -B "$build" \
   -DANDROID_SDK_ROOT="$sdk" \
   -DANDROID_NDK_ROOT="$ndk" \
   "$@"
-cmake --build "$build" --target apk --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-6}"
+# One build step, which ends in androiddeployqt's Gradle build. A refused
+# download runs it again (gradle-retry.sh); any other fault fails it once.
+. "$here/gradle-retry.sh"
+gradle_retry cmake --build "$build" --target apk --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-6}"
 find "$build/android-build" -name '*.apk' -newer "$build/build.ninja" -print

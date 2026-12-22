@@ -312,6 +312,7 @@ function PointContextMenu({
       }}
     >
       <DropdownMenuContent
+        atPoint
         anchor={anchor}
         side="bottom"
         align="start"

@@ -72,6 +72,67 @@ describe("useLongPressMenu", () => {
     expect(onClick).toHaveBeenCalledOnce();
   });
 
+  it("keeps the release from pressing what the long press opened", () => {
+    const onMenuRow = vi.fn();
+    render(
+      <>
+        <Row onContextMenu={vi.fn()} />
+        <button type="button" onClick={onMenuRow}>
+          Delete message
+        </button>
+      </>,
+    );
+    const body = screen.getByText("Message body");
+    const menuRow = screen.getByText("Delete message");
+
+    fireEvent.pointerDown(body, { ...touch, clientX: 40, clientY: 60 });
+    act(() => vi.advanceTimersByTime(450));
+    // The menu now lies under the finger, so the tap lands on its row.
+    fireEvent.pointerUp(menuRow, touch);
+    fireEvent.click(menuRow, { detail: 1 });
+    expect(onMenuRow).not.toHaveBeenCalled();
+
+    // A tap of its own presses the row.
+    fireEvent.pointerDown(menuRow, touch);
+    fireEvent.click(menuRow, { detail: 1 });
+    expect(onMenuRow).toHaveBeenCalledOnce();
+  });
+
+  it("lets the keyboard press a row straight after a long press", () => {
+    const onMenuRow = vi.fn();
+    render(
+      <>
+        <Row onContextMenu={vi.fn()} />
+        <button type="button" onClick={onMenuRow}>
+          Delete message
+        </button>
+      </>,
+    );
+    fireEvent.pointerDown(screen.getByText("Message body"), {
+      ...touch,
+      clientX: 40,
+      clientY: 60,
+    });
+    act(() => vi.advanceTimersByTime(450));
+    fireEvent.click(screen.getByText("Delete message"), { detail: 0 });
+    expect(onMenuRow).toHaveBeenCalledOnce();
+  });
+
+  it("presses no menu row when the right button is released over it", () => {
+    const onClick = vi.fn();
+    render(
+      <ContextMenu
+        x={10}
+        y={10}
+        items={[{ label: "Delete message", onClick }]}
+        onClose={() => {}}
+      />,
+    );
+    const row = screen.getByRole("menuitem", { name: "Delete message" });
+    fireEvent.mouseUp(row, { button: 2 });
+    expect(onClick).not.toHaveBeenCalled();
+  });
+
   it("cancels when the finger moves (a scroll) or the browser takes over", () => {
     const onContextMenu = vi.fn();
     render(<Row onContextMenu={onContextMenu} />);

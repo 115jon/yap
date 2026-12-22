@@ -1,0 +1,58 @@
+name: Desktop Update Check
+
+# Run by hand after a desktop release. `published` installs the release `from`
+# and updates it to `to` from the default update feed; `fresh` installs the
+# Setup of `to` on a clean machine. Signed out, so it does not check that a
+# session survives the update. Nothing is built, released or signed.
+on:
+  workflow_dispatch:
+    inputs:
+      from:
+        description: Published version to update from (X.Y.Z)
+        required: true
+        type: string
+      to:
+        description: Version to check, the latest published release (X.Y.Z)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-update-check
+  cancel-in-progress: false
+
+jobs:
+  update:
+    name: Desktop release (${{ matrix.case }})
+    runs-on: windows-2025
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [published, fresh]
+    steps:
+      - name: Checkout
+        timeout-minutes: 5
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install and check
+        timeout-minutes: 15
+        shell: pwsh
+        env:
+          FROM: ${{ inputs.from }}
+          TO: ${{ inputs.to }}
+          GH_TOKEN: ${{ github.token }}
+        run: ./.github/update-check/run.ps1 -Case ${{ matrix.case }} -From $env:FROM -To $env:TO -Out "$env:RUNNER_TEMP\out"
+
+      - name: Screenshots and logs
+        if: always()
+        timeout-minutes: 5
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: update-check-${{ matrix.case }}
+          path: ${{ runner.temp }}/out
+          retention-days: 3
