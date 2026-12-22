@@ -186,12 +186,13 @@ impl Roster {
             })
     }
 
-    pub fn remove(&mut self, id: &str) {
-        self.rows.remove(id);
-    }
-
+    /// A row exists for `id`.
     pub fn contains(&self, id: &str) -> bool {
         self.rows.contains_key(id)
+    }
+
+    pub fn remove(&mut self, id: &str) {
+        self.rows.remove(id);
     }
 
     /// Their voice state says they share their screen.

@@ -254,7 +254,8 @@ pub struct VideoIntent {
     /// frames are dropped.
     pub demand: BTreeMap<String, RenderSize>,
     /// The participant whose camera or share is focused on stage; their
-    /// share audio is audible (SCREEN_SHARE.md "Watching").
+    /// share audio is audible there while their share is watched or its
+    /// video shown (SCREEN_SHARE.md "Watching").
     pub stage: Option<String>,
     /// The host shows no video at all (a phone in the background or with
     /// its screen off): every video pull is released after its delay,
@@ -298,7 +299,6 @@ pub enum UserCommand {
     SetSpatialRoom(SpatialState),
     /// Rendered video and the stage.
     SetVideo(VideoIntent),
-    /// The participants whose shares the user watches (pressed Watch).
     /// Watch a participant's share, or stop. The call owns what is
     /// watched and answers each with [`Notice::Watched`].
     Watch {
@@ -812,6 +812,9 @@ pub struct CallMachine {
     /// Watched shares whose video has been offered: losing it, or them,
     /// ends the watch.
     watched_shares: BTreeSet<String>,
+    /// Watched shares whose sharer's voice state said they share: it saying
+    /// they stopped ends the watch.
+    watched_live: BTreeSet<String>,
     /// Our user id, as the watcher lists name us.
     my_user_id: String,
     /// Watch announcements sent (op 106), by streamer user id.
@@ -902,6 +905,7 @@ impl CallMachine {
             watched: BTreeSet::new(),
             unconfirmed: BTreeSet::new(),
             watched_shares: BTreeSet::new(),
+            watched_live: BTreeSet::new(),
             my_user_id,
             announced_watch: BTreeSet::new(),
             routes: HashMap::new(),
@@ -1091,8 +1095,12 @@ impl CallMachine {
                 .and_then(|r| r.user_id_of(owner))
                 .unwrap_or("");
             let share = is_share(alias);
+            // On stage, a share is heard once chosen: watched, or its video
+            // shown there. Their camera on stage is not that.
+            let chosen = self.watched.contains(owner)
+                || self.video.demand.contains_key(&screen_alias(owner));
             let audible = !share
-                || self.video.stage.as_deref() == Some(owner)
+                || (self.video.stage.as_deref() == Some(owner) && chosen)
                 || playback.always_hears(user_id);
             let place = if share {
                 spatial::FLAT
@@ -1669,15 +1677,7 @@ impl CallMachine {
                     let closing = self.tracks.drop_participant(id, &HashSet::new());
                     close(fx, closing);
                 } else if let Some(roster) = &mut self.roster {
-                    // Without the voice socket we miss a share's withdrawal,
-                    // so a watch asked for meanwhile ends on the room's word.
-                    let sharing = |r: &Roster| r.is_sharing(id);
-                    let was = sharing(roster);
                     roster.upsert(&participant);
-                    if was && !sharing(roster) && !self.voice_ready && self.watched.remove(id) {
-                        self.unconfirmed.remove(id);
-                        fx.push(self.watched_notice());
-                    }
                 }
                 self.emit_roster(fx);
             }
@@ -1905,15 +1905,26 @@ impl CallMachine {
     }
 
     /// A watch ends with its share: its screen video withdrawn, or its
-    /// sharer gone. The next one is chosen afresh.
+    /// sharer gone. The next one is chosen afresh. The room saying the share
+    /// stopped counts too while no video is offered, or while our voice
+    /// socket, which would withdraw it, is down.
     fn end_watches(&mut self, fx: &mut Vec<Effect>) {
         let mut ended = Vec::new();
         for pid in &self.watched {
             let offered = self.tracks.offer_of(&screen_alias(pid)).is_some()
                 && self.roster.as_ref().is_none_or(|r| r.contains(pid));
+            let sharing = self.roster.as_ref().is_some_and(|r| r.is_sharing(pid));
             if offered {
                 self.watched_shares.insert(pid.clone());
-            } else if self.watched_shares.contains(pid) {
+            }
+            if sharing {
+                self.watched_live.insert(pid.clone());
+            }
+            let withdrawn = !offered && self.watched_shares.contains(pid);
+            let stopped = !sharing
+                && self.watched_live.contains(pid)
+                && (!offered || !self.voice_ready);
+            if withdrawn || stopped {
                 ended.push(pid.clone());
             }
         }
@@ -1922,6 +1933,7 @@ impl CallMachine {
             self.unconfirmed.remove(pid);
         }
         self.watched_shares.retain(|pid| self.watched.contains(pid));
+        self.watched_live.retain(|pid| self.watched.contains(pid));
         if !ended.is_empty() {
             fx.push(self.watched_notice());
         }
@@ -2060,8 +2072,20 @@ impl CallMachine {
             } => {
                 // The newest wish wins over the room's list.
                 self.unconfirmed.remove(&participant_id);
-                if watch {
+                // A press that lands as the share ends would otherwise open
+                // the next one.
+                let over = self
+                    .roster
+                    .as_ref()
+                    .is_some_and(|r| r.contains(&participant_id) && !r.is_sharing(&participant_id))
+                    && self
+                        .tracks
+                        .offer_of(&screen_alias(&participant_id))
+                        .is_none();
+                if watch && !over {
                     self.watched.insert(participant_id);
+                } else if watch {
+                    // Refused; the notice below says so.
                 } else {
                     self.watched.remove(&participant_id);
                 }

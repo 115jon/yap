@@ -139,6 +139,12 @@ QtObject {
     // A share to put on stage once its tile exists (ChatPageClient.tsx
     // `pendingStreamFocusRef`): `screen:<user>`.
     property string pendingStreamTile: ""
+    // Given up when the share ends (its member row says so) or too long
+    // passes: it must not take a later share.
+    readonly property Timer pendingStreamExpiry: Timer {
+        interval: 30000
+        onTriggered: state.pendingStreamTile = ""
+    }
 
     // Watch stream (the sidebar's hover card, `handleWatchLiveStream`):
     // open that voice channel, joining it if we are not there (asking
@@ -149,6 +155,7 @@ QtObject {
 
     function watchStream(channelId, userId) {
         pendingStreamTile = "screen:" + userId
+        pendingStreamExpiry.restart()
         if (Voice.channelId === channelId) {
             Nav.selectChannel(channelId)
             return

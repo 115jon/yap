@@ -111,7 +111,8 @@ pub struct VoiceTarget {
 pub enum VoiceCommand {
     SetMuted(bool),
     SetDeafened(bool),
-    /// The participants whose shares the user watches.
+    /// Watch a participant's share, or stop. The call owns what is watched
+    /// and answers with [`VoiceUpdate::Watched`].
     Watch {
         participant_id: String,
         watch: bool,
