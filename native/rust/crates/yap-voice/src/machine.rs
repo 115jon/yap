@@ -2101,11 +2101,17 @@ impl CallMachine {
         let Some(roster) = &self.roster else {
             return;
         };
+        // A start waits for the share's video: before it, the room has no
+        // share to count us for and drops the start.
         let now: BTreeSet<String> = self
             .watched
             .iter()
-            .filter_map(|pid| roster.user_id_of(pid))
-            .map(str::to_owned)
+            .filter_map(|pid| Some((pid, roster.user_id_of(pid)?)))
+            .filter(|(pid, user)| {
+                self.announced_watch.contains(*user)
+                    || self.tracks.offer_of(&screen_alias(pid)).is_some()
+            })
+            .map(|(_, user)| user.to_owned())
             .collect();
         for user in now.difference(&self.announced_watch) {
             fx.push(Effect::Send(Socket::Voice, wire::watch_event(user, true)));

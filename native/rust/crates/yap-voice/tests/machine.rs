@@ -3854,6 +3854,24 @@ fn a_stop_from_before_a_room_restart_should_still_be_sent_again() {
     assert_eq!(said(&fx), vec!["stream.watch.stop"]);
 }
 
+#[test]
+fn a_watch_pressed_before_the_share_is_back_should_be_said_with_its_video() {
+    // Stop and Watch again while the sharer is not back: the room has no
+    // share to count us for yet.
+    let mut m = watching_with_sound(false);
+    m.handle(ana_state(true));
+    back_before_her(&mut m);
+    m.handle(list(&["u-me"]));
+    let fx = m.handle(watch("ana", false));
+    assert_eq!(said(&fx), vec!["stream.watch.stop"]);
+    let fx = m.handle(watch("ana", true));
+    assert!(said(&fx).is_empty(), "{:?}", said(&fx));
+    assert_eq!(watched(&fx), Some(vec!["ana".to_owned()]));
+    let fx = her_share_back(&mut m);
+    assert_eq!(said(&fx), vec!["stream.watch.start"]);
+    assert!(picture(&fx));
+}
+
 /// The watch is still held: only now, losing the video, does it end.
 fn assert_still_watched(m: &mut CallMachine) {
     let fx = m.handle(stopped_tracks(&["screen-video-ana"]));
@@ -4032,9 +4050,11 @@ fn a_watch_pressed_before_the_video_is_offered_should_work() {
     m.handle(ana_state(true));
     let fx = m.handle(watch("ana", true));
     assert_eq!(watched(&fx), Some(vec!["ana".to_owned()]));
-    assert_eq!(said(&fx), vec!["stream.watch.start"]);
+    // The room would drop a start for a share it has no video of.
+    assert!(said(&fx).is_empty(), "{:?}", said(&fx));
     let fx = m.handle(video(vec![share("ana", "sfu-ana-share")]));
     assert_eq!(pulls(&fx), vec!["sfu-ana-share"]);
+    assert_eq!(said(&fx), vec!["stream.watch.start"]);
 }
 
 #[test]
