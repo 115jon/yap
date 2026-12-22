@@ -9,6 +9,56 @@ import { describe, expect, it, vi } from "vitest";
 
 import ContextMenu from "../ContextMenu";
 
+function openRow(onClose = vi.fn()) {
+  const onClick = vi.fn();
+  render(
+    <ContextMenu
+      x={10}
+      y={10}
+      onClose={onClose}
+      items={[{ label: "Mute", checked: false, closeOnClick: false, onClick }]}
+    />,
+  );
+  return { onClick, row: screen.getByRole("menuitemcheckbox") };
+}
+
+function press(row: HTMLElement, detail: number) {
+  const took = fireEvent.mouseDown(row, { detail });
+  fireEvent.mouseUp(row, { detail });
+  fireEvent.click(row, { detail });
+  return took;
+}
+
+// Opened by a left click, the menu can lie under the pointer, so the second
+// click of a double click arrives on a row.
+describe("ContextMenu and a double click", () => {
+  it("presses nothing with the presses that follow the opening one", () => {
+    const onClose = vi.fn();
+    const { onClick, row } = openRow(onClose);
+
+    expect(press(row, 2)).toBe(false);
+    expect(press(row, 3)).toBe(false);
+    expect(onClick).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+
+    press(row, 1);
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes the keyboard at once", () => {
+    const { onClick, row } = openRow();
+    fireEvent.click(row, { detail: 0 });
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves a double click on an open menu alone", () => {
+    const { onClick, row } = openRow();
+    press(row, 1);
+    press(row, 2);
+    expect(onClick).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("ContextMenu", () => {
   it("renders no portal markup or layout-effect warning during SSR", () => {
     const consoleError = vi

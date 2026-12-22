@@ -23,7 +23,10 @@ interface FloatingStreamPreviewProps {
   primaryActionAriaLabel: string;
   onPrimaryAction: () => void;
   onNavigateToVoiceChannel: () => void;
-  menuProps: Omit<StreamContextMenuProps, "x" | "y" | "onClose" | "userId">;
+  menuProps: Omit<
+    StreamContextMenuProps,
+    "x" | "y" | "atPoint" | "onClose" | "userId"
+  >;
 }
 
 /** The video (or the paused card) at 16:9, filling its box. */
@@ -91,6 +94,8 @@ export default function FloatingStreamPreview({
   const [menuPosition, setMenuPosition] = useState<{
     x: number;
     y: number;
+    /** A right click; the buttons place the menu from their own box. */
+    atPoint?: boolean;
   } | null>(null);
 
   const media = (dense = false) => (
@@ -124,7 +129,11 @@ export default function FloatingStreamPreview({
         onContextMenu={(event) => {
           event.preventDefault();
           event.stopPropagation();
-          setMenuPosition({ x: event.clientX, y: event.clientY });
+          setMenuPosition({
+            x: event.clientX,
+            y: event.clientY,
+            atPoint: true,
+          });
         }}
         headerActions={
           <IconButton
@@ -191,6 +200,7 @@ export default function FloatingStreamPreview({
               {...menuProps}
               x={menuPosition.x}
               y={menuPosition.y}
+              atPoint={menuPosition.atPoint ?? false}
               userId={userId}
               onClose={() => setMenuPosition(null)}
             />

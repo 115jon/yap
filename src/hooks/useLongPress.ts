@@ -9,7 +9,7 @@ import { useCallback, useEffect, useRef } from "react";
  * pointers, keep the element and coordinates from the press start (React
  * clears `currentTarget` before a delayed callback runs), and swallow the
  * click that follows the release so a long press on a row doesn't also open
- * the row.
+ * the row, or press whatever opened under the finger.
  */
 
 export interface LongPressInfo {
@@ -33,6 +33,27 @@ export interface LongPressOptions {
  */
 export const LONG_PRESS_TARGET =
   "pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none]";
+
+/**
+ * A release can turn into a tap on the menu that has just opened under the
+ * finger. That click never went down on what it lands on, so it is dropped.
+ * Clicks on the pressed element are left to `onClickCapture`, and a new press
+ * or a keyboard activation (`detail` 0) ends the watch.
+ */
+function dropStrayTap(pressed: HTMLElement) {
+  const stop = () => {
+    window.removeEventListener("click", drop, true);
+    window.removeEventListener("pointerdown", stop, true);
+  };
+  const drop = (event: MouseEvent) => {
+    stop();
+    if (event.detail === 0 || pressed.contains(event.target as Node)) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  window.addEventListener("click", drop, true);
+  window.addEventListener("pointerdown", stop, true);
+}
 
 /**
  * Returns `bind(context)`, which gives the pointer handlers for one element.
@@ -84,6 +105,7 @@ export function useLongPress<C = undefined>(
         timer.current = null;
         start.current = null;
         fired.current = true;
+        dropStrayTap(info.currentTarget);
         navigator.vibrate?.(10);
         callback.current?.(info, context);
       }, delay);
