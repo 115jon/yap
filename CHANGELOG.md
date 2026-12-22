@@ -1,5 +1,23 @@
 # Changelog
 
+## [4.12.1](https://github.com/115jon/yap/compare/v4.12.0...v4.12.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **chat:** 🐛 allow only the author to edit a message ([#505](https://github.com/115jon/yap/issues/505)) ([2fb56e3](https://github.com/115jon/yap/commit/2fb56e34351f0fae10a4fb7b34fdfef2bc3e896d))
+* **native:** clean up when Windows signs out or shuts down ([#518](https://github.com/115jon/yap/issues/518)) ([395c6d4](https://github.com/115jon/yap/commit/395c6d4a9f25b61757a96845ba92edf05f2e412f))
+* **native:** connection timeouts, stale toasts, beta packages and calls in lost servers ([#514](https://github.com/115jon/yap/issues/514)) ([a6adbeb](https://github.com/115jon/yap/commit/a6adbeb0b71118f63f831f10102b630acb5ca20b))
+* **native:** kick, ban and channel permission edits follow the server's rules ([#516](https://github.com/115jon/yap/issues/516)) ([03bcd23](https://github.com/115jon/yap/commit/03bcd23963e613a28780d4f19313b321df035eac))
+* **native:** stop popup triggers reopening on release ([#511](https://github.com/115jon/yap/issues/511)) ([5718e0f](https://github.com/115jon/yap/commit/5718e0f8e71c63a6820b7cc597f76b1c315985d3))
+* **server:** apply channel access to channel events and uploads ([#510](https://github.com/115jon/yap/issues/510)) ([417ff91](https://github.com/115jon/yap/commit/417ff91c86f975c23780cc4107384498e01deaa9))
+* **server:** enforce role order for roles, kicks and bans ([#508](https://github.com/115jon/yap/issues/508)) ([316e215](https://github.com/115jon/yap/commit/316e215c20522abddc756780d3aab670bf09d93d))
+* **server:** limit what a channel permission override may change ([#512](https://github.com/115jon/yap/issues/512)) ([1c0041d](https://github.com/115jon/yap/commit/1c0041dbd598f3b9ccaba98984c84c19a2e98da2))
+* **voice:** losing a server ends your call there ([#515](https://github.com/115jon/yap/issues/515)) ([76e5d33](https://github.com/115jon/yap/commit/76e5d331cd594799c0ef0ff806a1ff27eafd57ae))
+* **web:** 🐛 keep a call elsewhere when you lose a server ([#506](https://github.com/115jon/yap/issues/506)) ([97a56e4](https://github.com/115jon/yap/commit/97a56e476e9d05effb481b2fd6f5f9e8f174184a))
+* **web:** clean up the same way however you lose a server ([#509](https://github.com/115jon/yap/issues/509)) ([8be7173](https://github.com/115jon/yap/commit/8be717353bd3653cd12fa1c88ef3143b9f03f6b4))
+* **web:** offer kick and ban only where the server allows them ([#513](https://github.com/115jon/yap/issues/513)) ([691968a](https://github.com/115jon/yap/commit/691968aa12e620e1dc5055a80073d4611d1fd977))
+
 ## [4.12.0](https://github.com/115jon/yap/compare/v4.11.0...v4.12.0) (2026-12-21)
 
 
