@@ -195,6 +195,11 @@ impl Roster {
         self.rows.remove(id);
     }
 
+    /// Their voice state says they share their screen.
+    pub fn is_sharing(&self, id: &str) -> bool {
+        self.rows.get(id).is_some_and(|row| row.stream)
+    }
+
     /// A participant's Yap user id, once a full state named it.
     pub fn user_id_of(&self, id: &str) -> Option<&str> {
         self.rows

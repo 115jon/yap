@@ -829,6 +829,9 @@ pub struct VoiceView {
     pub camera: bool,
     /// Why the camera could not go on; empty otherwise.
     pub camera_error: String,
+    /// Whose share a Watch stream click still waits for (a user id); empty
+    /// once taken, given up, or over because that share ended.
+    pub awaited_share: String,
     /// A share was asked for and is not live yet (its capture runs).
     pub share_pending: bool,
     /// Sharing (`self_stream`), and the live share (default when not).
