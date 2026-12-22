@@ -69,7 +69,7 @@ PlateDialog {
                 trailingInset: 32
                 maximumLength: core.maxLength
                 placeholderText: qsTr("Status for %1").arg(dialog.channelName)
-                Keys.onReturnPressed: saveKey.clicked()
+                Keys.onReturnPressed: event => { if (!event.isAutoRepeat) saveKey.clicked() }
                 IconKey {
                     id: emojiKey
                     anchors.right: parent.right
@@ -223,8 +223,8 @@ PlateDialog {
                     focusPolicy: Qt.StrongFocus
                     Accessible.role: Accessible.Button
                     Accessible.name: modelData.title.length > 0 ? modelData.title : qsTr("Recent voice channel status media")
-                    Keys.onReturnPressed: clicked()
-                    Keys.onEnterPressed: clicked()
+                    Keys.onReturnPressed: event => { if (!event.isAutoRepeat) clicked() }
+                    Keys.onEnterPressed: event => { if (!event.isAutoRepeat) clicked() }
                     onClicked: core.useRecent(modelData.id)
                     HoverHandler { cursorShape: Qt.PointingHandCursor }
 
@@ -345,8 +345,8 @@ PlateDialog {
         Accessible.role: Accessible.Button
         Accessible.name: label
         Accessible.description: hint
-        Keys.onReturnPressed: clicked()
-        Keys.onEnterPressed: clicked()
+        Keys.onReturnPressed: event => { if (!event.isAutoRepeat) clicked() }
+        Keys.onEnterPressed: event => { if (!event.isAutoRepeat) clicked() }
         HoverHandler { cursorShape: Qt.PointingHandCursor }
 
         background: Rectangle {

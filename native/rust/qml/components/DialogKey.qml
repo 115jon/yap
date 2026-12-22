@@ -13,7 +13,7 @@ Button {
     leftPadding: 16
     rightPadding: 16
     font: Theme.type.controlSm
-    Keys.onReturnPressed: key.clicked()
+    Keys.onReturnPressed: event => { if (!event.isAutoRepeat) key.clicked() }
 
     contentItem: Text {
         textFormat: Text.PlainText
