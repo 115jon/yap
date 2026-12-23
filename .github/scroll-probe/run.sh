@@ -112,6 +112,23 @@ halt() {
     *) halts "$1" 36 v1:B:HALT=v1 now:B:HALT=now v2:B:HALT=v2 v1:B:HALT=v1 now:B:HALT=now v2:B:HALT=v2 ;;
   esac
 }
+# c | f1 to f8 | fx: a delete while a jump runs, nothing slowed; c in three calls of the change only
+full() {
+  local n=$1 ok=1 x k=0 d=20,60,220 runs=15 order="released change" low
+  rm -f "$OUT"/r-*; free > "$OUT/mem"
+  (while sleep 3; do free >> "$OUT/mem"; done) & SAMPLER=$!
+  case $n in
+    c) for x in 20:20,60 20:20,60 12:120,220,400; do k=$((k + 1)); round "$OUT/r-change-$k.txt" change chromium B ${x%:*} 900x700 ${x#*:}; done ;;
+    *) case $n in f[2468]) order="change released" ;; fx) d=120,400; runs=8 ;; esac
+       for x in $order; do round "$OUT/r-$x.txt" $x firefox B $runs 900x700 $d; done ;;
+  esac
+  kill $SAMPLER 2>/dev/null; SAMPLER=""
+  low=$(sort -n "$OUT/mem" | head -1); awk -v l="$low" 'BEGIN { exit !(l >= 8) }' || ok=0
+  cat "$OUT"/r-*.txt | grep '^  done BAD' | cut -c1-200
+  echo "RESULT $n: released $(cat "$OUT"/r-released*.txt 2>/dev/null | grep -c '^  done BAD')/$(cat "$OUT"/r-released*.txt 2>/dev/null | grep -c '^  run ') bad, change $(cat "$OUT"/r-change*.txt | grep -c '^  done BAD')/$(cat "$OUT"/r-change*.txt | grep -c '^  run ') bad, lowest free $low GiB, $([ $ok = 1 ] && echo valid || echo "NOT VALID")"
+  ! cat "$OUT"/r-change*.txt | grep -q '^  done BAD' || return 6
+  [ $ok = 1 ]
+}
 for n in "$@"; do
   echo "GROUP $n $(date -u +%T)"
   [[ $n == diag-* ]] && { diag "$n"; continue; }
@@ -120,8 +137,9 @@ for n in "$@"; do
     [[ $n =~ ^halt-(real|mid-[0-9]) ]] && cat "$OUT"/r-change-*.txt | grep -q '^  done BAD' && { echo "STOP: a wrong run of the change in $n"; exit 6; }
     continue
   fi
-  group "$n"; rc=$?
-  [ $rc = 1 ] && { echo "again: $n"; group "$n"; rc=$?; }
+  run=group; [[ $n =~ ^(c|fx|f[1-8])$ ]] && run=full
+  $run "$n"; rc=$?
+  [ $rc = 1 ] && { echo "again: $n"; $run "$n"; rc=$?; }
   [ $rc = 6 ] && { echo "STOP: a wrong run of the change in $n"; exit 6; }
 done
 echo "DONE $(date -u +%T)"
