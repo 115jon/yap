@@ -20,7 +20,7 @@ const runs = process.argv.slice(2).flatMap((file) =>
 const good = runs.filter(
   (run) =>
     !run.bad &&
-    run.head.includes("after 400") &&
+    /after (120|400)/.test(run.head) &&
     run.lines.some((line) => line.includes("HOLD")),
 );
 for (const run of [...runs.filter((one) => one.bad), ...good.slice(0, 2)]) {

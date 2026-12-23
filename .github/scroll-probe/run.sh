@@ -84,13 +84,14 @@ diag() {
 }
 # halts <group> <runs a halt line is needed from> <round>...; a round: <kind>:<case>[:SET=value...]
 halts() {
-  local n=$1 want=$2 ok=1 k=0 one kind c low; shift 2
+  local n=$1 want=$2 ok=1 k=0 one kind c low d=400 set="BUSY=30 AFTER=45,60,75"; shift 2
+  [[ $n == halt-ro-* ]] && { d=120; set="RO=50"; }
   rm -f "$OUT"/r-*; free > "$OUT/mem"
   (while sleep 3; do free >> "$OUT/mem"; done) & SAMPLER=$!
   for one in "$@"; do
     k=$((k + 1)); IFS=: read -r kind c one <<< "$one"
     # shellcheck disable=SC2086
-    round "$OUT/r-change-$kind-$k.txt" change firefox $c 6 900x700 400 BUSY=30 AFTER=45,60,75 HOLDLOG=1 ${one//:/ }
+    round "$OUT/r-change-$kind-$k.txt" change firefox $c ${RUNS:-6} 900x700 $d $set HOLDLOG=1 ${one//:/ }
   done
   kill $SAMPLER 2>/dev/null; SAMPLER=""
   low=$(sort -n "$OUT/mem" | head -1); awk -v l="$low" 'BEGIN { exit !(l >= 8) }' || ok=0
@@ -106,6 +107,8 @@ halt() {
     # a delete below the view during a jump from the middle: no wait for an earlier scroll
     halt-mid-try) halts "$1" 12 mid-now:Bmid:HALT=now mid-v1:Bmid:HALT=v1 ;;
     halt-mid-*) halts "$1" 12 mid:Bmid mid:Bmid ;;
+    # size reports 50 ms late, the delete 120 ms after the click: before the jump has scrolled at all
+    halt-ro-*) RUNS=12 halts "$1" 1 real:B old:B:HALT=old real:B old:B:HALT=old ;;
     # a page zoomed out to half
     halt-zoom-*) halts "$1" 30 zoom-v1:B:HALT=v1:DSF=0.5 zoom-now:B:HALT=now:DSF=0.5 zoom-v1s:B:HALT=v1s:DSF=0.5 zoom-v1:B:HALT=v1:DSF=0.5 zoom-v1s:B:HALT=v1s:DSF=0.5 ;;
     *-swap) halts "$1" 36 v2:B:HALT=v2 now:B:HALT=now v1:B:HALT=v1 v2:B:HALT=v2 now:B:HALT=now v1:B:HALT=v1 ;;
