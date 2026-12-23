@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.18.1](https://github.com/115jon/yap/compare/qt-android-v0.18.0...qt-android-v0.18.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **native:** kick, ban and channel permission edits follow the server's rules ([#516](https://github.com/115jon/yap/issues/516)) ([03bcd23](https://github.com/115jon/yap/commit/03bcd23963e613a28780d4f19313b321df035eac))
+
 ## [0.18.0](https://github.com/115jon/yap/compare/qt-android-v0.17.2...qt-android-v0.18.0) (2026-12-21)
 
 
