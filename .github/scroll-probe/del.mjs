@@ -712,10 +712,16 @@ const cases = {
         Math.round(l.scrollHeight - l.scrollTop - l.clientHeight),
       );
     const start = await fromEnd();
+    // AFTER=45,60: the delete comes that long after the jump's smooth write, however slow the machine is.
+    const afters = process.env.AFTER?.split(",").map(Number);
+    const after = afters?.[i % afters.length];
     // When the click and the delete really happened, on the page's clock.
     await page.evaluate(() => {
       const m = window.__mark;
+      let begun;
+      window.__begun = new Promise((r) => (begun = r));
       window.__mark = (x) => {
+        if (/^scrollTo \S+ smooth/.test(x)) begun();
         if (x.startsWith("delete ")) window.__td = performance.now();
         m?.(x);
       };
@@ -733,7 +739,7 @@ const cases = {
       .getByText("Jump here please")
       .elementHandle();
     await page.evaluate(
-      async ([quote, delay, id, deleteFirst]) => {
+      async ([quote, delay, id, deleteFirst, after]) => {
         const { useChatStore } = await import("/src/stores/chat-store.ts");
         const click = () => {
           if (!quote.isConnected) window.__mark("THE QUOTE IS NOT IN THE DOM");
@@ -751,10 +757,11 @@ const cases = {
         };
         const [one, two] = deleteFirst ? [remove, click] : [click, remove];
         one();
-        await new Promise((r) => setTimeout(r, delay));
+        if (after !== undefined) await window.__begun;
+        await new Promise((r) => setTimeout(r, after ?? delay));
         two();
       },
-      [quote, delay, hid(125), this_name === "F"],
+      [quote, delay, hid(125), this_name === "F", after],
     );
     await wait(2500);
     const off = await list(
@@ -816,7 +823,7 @@ const cases = {
     await context.close();
     return {
       bad,
-      text: `after ${delay} (delete minus click ${real}): ${off}, then ${drift.toFixed(2)}, from end ${start} -> ${end}${how}`,
+      text: `after ${delay} (delete minus click ${real}${after === undefined ? "" : `, ${after} after the smooth write`}): ${off}, then ${drift.toFixed(2)}, from end ${start} -> ${end}${how}`,
       log,
     };
   },

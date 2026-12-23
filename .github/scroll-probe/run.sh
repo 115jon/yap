@@ -4,8 +4,9 @@
 # A group: click-firefox | slow-<engine>-<size>-<RO|CPU|BUSY>-<B|B2>-<20|120>-<part>
 # diag-<slow group>: one round of released, four of the change, two of them with the log of HOLDLOG. It gives a rate
 # and never stops; the logs of wrong runs of the change and of two good ones of delay 400 are printed.
-# halt-<part>[-swap]: what the change's halt does to a running glide, as it is (6 runs) and in two variants of del.mjs's
-# HALT (12 runs each), all at delay 400 with BUSY in Firefox. A rate too.
+# halt-<part>[-swap]: what the change's halt does to a running glide, as it is and in two variants of del.mjs's HALT,
+# 12 runs each, with BUSY in Firefox. The delete comes 45 to 75 ms after the smooth write: at a fixed delay after the
+# click a slower machine deletes before the rows have grown, and the shorter list then stops the glide by itself.
 # Exit 6: a wrong run of the change. A group that is not valid is run once more and never counted.
 set -u
 CHANGE=$1; RELEASED=$2; shift 2
@@ -82,17 +83,16 @@ diag() {
   node logs.cjs "$OUT"/r-change-log*.txt "$OUT"/r-change-plain*.txt
 }
 halt() {
-  local n=$1 ok=1 k v low order="v1 v2"
-  [[ $n == *-swap ]] && order="v2 v1"
+  local n=$1 ok=1 k v low order="v1 now v2"
+  [[ $n == *-swap ]] && order="v2 now v1"
   rm -f "$OUT"/r-*; free > "$OUT/mem"
   (while sleep 3; do free >> "$OUT/mem"; done) & SAMPLER=$!
   for k in 1 2; do
-    for v in $order; do round "$OUT/r-change-$v-$k.txt" change firefox B 6 900x700 400 BUSY=30 HOLDLOG=1 HALT=$v; done
-    [ $k = 1 ] && round "$OUT/r-change-now-1.txt" change firefox B 6 900x700 400 BUSY=30 HOLDLOG=1 HALT=now
+    for v in $order; do round "$OUT/r-change-$v-$k.txt" change firefox B 6 900x700 400 BUSY=30 AFTER=45,60,75 HOLDLOG=1 HALT=$v; done
   done
   kill $SAMPLER 2>/dev/null; SAMPLER=""
   low=$(sort -n "$OUT/mem" | head -1); awk -v l="$low" 'BEGIN { exit !(l >= 8) }' || ok=0
-  [ "$(cat "$OUT"/r-change-*.txt | grep -c 'HOLD halt done: ')" -ge 30 ] || { ok=0; echo "  A RUN WITHOUT THE HALT LINE"; }
+  [ "$(cat "$OUT"/r-change-*.txt | grep -c 'HOLD halt done: ')" -ge 36 ] || { ok=0; echo "  A RUN WITHOUT THE HALT LINE"; }
   node halt.cjs "$OUT"/r-change-*.txt
   echo "RESULT $n: lowest free $low GiB, $([ $ok = 1 ] && echo valid || echo "NOT VALID")"
   node logs.cjs "$OUT"/r-change-*.txt
