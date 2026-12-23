@@ -2,6 +2,8 @@
 # Runs groups of the scroll comparison: released and change alternate in rounds, one dev server at a time.
 # usage: run.sh <change checkout> <released checkout> <group>...
 # A group: click-firefox | slow-<engine>-<size>-<RO|CPU|BUSY>-<B|B2>-<20|120>-<part>
+# diag-<slow group>: one round of released, four of the change, two of them with the log of HOLDLOG. It gives a rate
+# and never stops; the logs of wrong runs of the change and of two good ones of delay 400 are printed.
 # Exit 6: a wrong run of the change. A group that is not valid is run once more and never counted.
 set -u
 CHANGE=$1; RELEASED=$2; shift 2
@@ -49,8 +51,37 @@ group() { # name; prints its RESULT line. 0 good, 1 not valid, 6 a wrong run of 
   [ "$(bad change)" = 0 ] || return 6
   [ $ok = 1 ]
 }
+# one round: file side engine case runs size delays set... ; sets ok=0 where it is not complete
+round() {
+  local f=$1 x=$2 e=$3 c=$4 runs=$5 size=$6 d=$7; shift 7
+  if up $x $e; then env "$@" DELAYS=$d LIST=1 ALLLOG=1 PORT=5241 BUILD=$x PAR=2 SIZE=$size timeout 240 node del.mjs $c $runs $e > "$f" 2>&1; else echo "no server" > "$f"; fi
+  down
+  [ "$(grep -c '^  run ' "$f")" = $runs ] && ! grep -qE '^  ERROR|CRASH' "$f" || { ok=0; echo "  $(basename "$f") not complete"; grep -E '^  ERROR|CRASH' "$f" | head -3 | cut -c1-200; }
+  echo "  $(node round.cjs "$f"), free now $(free) GiB"
+}
+diag() {
+  local n=$1 e size w c set ok=1 k low
+  IFS=- read -r _ _ e size w c _ <<< "$n"
+  case $w in RO) set="RO=50" ;; CPU) set="CPU=4" ;; BUSY) set="BUSY=30" ;; *) echo "unknown group $n"; exit 1 ;; esac
+  rm -f "$OUT"/r-*; free > "$OUT/mem"
+  (while sleep 3; do free >> "$OUT/mem"; done) & SAMPLER=$!
+  round "$OUT/r-released-1.txt" released $e $c 6 $size 120,220,400 $set
+  for k in 1 2; do
+    round "$OUT/r-change-plain$k.txt" change $e $c 6 $size 120,220,400 $set
+    round "$OUT/r-change-log$k.txt" change $e $c 6 $size 120,220,400 $set HOLDLOG=1
+  done
+  kill $SAMPLER 2>/dev/null; SAMPLER=""
+  low=$(sort -n "$OUT/mem" | head -1); awk -v l="$low" 'BEGIN { exit !(l >= 8) }' || ok=0
+  grep -q 'HOLD startJump' "$OUT"/r-change-log1.txt || { ok=0; echo "  NO HOLD LOG"; }
+  grep -hE '^  (done|run) ' "$OUT"/r-change-*.txt | grep '^  run ' | cut -c1-160
+  for k in plain log; do echo "RESULT $n $k: change $(cat "$OUT"/r-change-$k*.txt | grep -c '^  done BAD')/12 bad, of them at delay 400: $(cat "$OUT"/r-change-$k*.txt | grep '^  done BAD' | grep -c 'after 400')/4"; done
+  echo "RESULT $n: released $(grep -c '^  done BAD' "$OUT/r-released-1.txt")/6 bad, change $(cat "$OUT"/r-change-*.txt | grep -c '^  done BAD')/24 bad, lowest free $low GiB, $([ $ok = 1 ] && echo valid || echo "NOT VALID")"
+  # every wrong run of the change, then two good ones of delay 400
+  node logs.cjs "$OUT"/r-change-log*.txt "$OUT"/r-change-plain*.txt
+}
 for n in "$@"; do
   echo "GROUP $n $(date -u +%T)"
+  [[ $n == diag-* ]] && { diag "$n"; continue; }
   group "$n"; rc=$?
   [ $rc = 1 ] && { echo "again: $n"; group "$n"; rc=$?; }
   [ $rc = 6 ] && { echo "STOP: a wrong run of the change in $n"; exit 6; }

@@ -547,6 +547,97 @@ const record = (page) =>
     };
     tick();
   });
+// HOLDLOG=1, the change only: who starts, aims, halts and ends a jump, in the run's log. The page's own list-hold
+// and hold-place are wrapped while it runs; no chat file differs. Reads no layout of its own.
+const watchHold = (page) =>
+  page.evaluate(async () => {
+    const { ListHold } = await import("/src/components/chat/list-hold.ts");
+    const { HoldPlace } = await import("/src/components/chat/hold-place.tsx");
+    const say = (text) => window.__mark(`HOLD ${text}`);
+    const glide = (h) => (h.glide ? (h.glide.up ? "up" : "down") : "none");
+    const jump = (h) =>
+      h.jump
+        ? `${h.jump.id}${h.jump.smooth ? " smooth" : ""}${h.jump.aimed ? " aimed" : ""}${h.jump.glided ? " glided" : ""}`
+        : "none";
+    const state = (h) =>
+      `known ${h.known.toFixed(1)} glide ${glide(h)} jump ${jump(h)} atEnd ${h.atEnd.current} place ${h.place ? h.place.id : "none"}`;
+    const list = ListHold.prototype;
+    let starts = 0;
+    for (const name of [
+      "startJump",
+      "aimed",
+      "halt",
+      "stopJump",
+      "settle",
+      "watchGlide",
+      "input",
+      "keep",
+    ]) {
+      const real = list[name];
+      list[name] = function (...args) {
+        if (name === "startJump") starts++;
+        say(
+          `${name}${name === "startJump" ? ` ${args[0]}` : ""}: ${state(this)}`,
+        );
+        return real.apply(this, args);
+      };
+    }
+    const wait = list.wait;
+    list.wait = function () {
+      if (this.jump && !this.jump.glided)
+        say(`wait 300, not started: ${state(this)}`);
+      return wait.call(this);
+    };
+    const look = list.look;
+    list.look = function () {
+      const known = this.known;
+      const before = state(this);
+      const theirs = look.call(this);
+      if (theirs)
+        say(
+          `look: READER'S MOVE ${(this.known - known).toFixed(1)}, before it ${before}`,
+        );
+      return theirs;
+    };
+    const scripted = list.scripted;
+    list.scripted = function (from, options, relative) {
+      say(
+        `scripted ${relative ? "by" : "to"} ${options?.top?.toFixed?.(1)} ${options?.behavior ?? "auto"} from ${from.toFixed(1)}: ${state(this)}`,
+      );
+      return scripted.call(this, from, options, relative);
+    };
+    const did = HoldPlace.prototype.componentDidUpdate;
+    HoldPlace.prototype.componentDidUpdate = function (props, state_, before) {
+      const h = this.props.hold;
+      const running = h.jump;
+      if (before)
+        say(
+          `rows removed, keeps ${before === "bottom" ? "the end" : `${before.id} at ${before.y.toFixed(1)}`}: ${state(h)}`,
+        );
+      const count = starts;
+      did.call(this, props, state_, before);
+      if (before && running)
+        say(
+          starts > count
+            ? "onReaim CALLED"
+            : `onReaim NOT CALLED, jump now ${jump(h)}`,
+        );
+    };
+    const timeout = window.setTimeout;
+    window.setTimeout = (run, ms, ...args) => {
+      if (ms !== 200) return timeout.call(window, run, ms, ...args);
+      say("waits for the earlier scroll, 200 ms at most");
+      return timeout.call(
+        window,
+        () => {
+          say("200 ms over");
+          run();
+        },
+        ms,
+      );
+    };
+    say("on");
+  });
 const cases = {
   // At the bottom, three messages above deleted one by one; then someone sends one.
   async A(browser, w, h, i) {
@@ -585,6 +676,7 @@ const cases = {
     // B2: the jump starts a little above the end, so the reader is not "at the bottom".
     if (this_name === "B2") await wheel(page, -100, 900);
     await record(page);
+    if (process.env.HOLDLOG) await watchHold(page);
     const DELAYS = (process.env.DELAYS || "20,60,120,220,400")
       .split(",")
       .map(Number);
