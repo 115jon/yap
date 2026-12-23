@@ -1,7 +1,10 @@
 //! Our own offers after the server's offers of a call where a second share
 //! came and went unwatched. No server and no media: the far end's SDP is
 //! written here, with the header extension ids a real call negotiated and
-//! made-up credentials.
+//! made-up credentials. The last tests are about calls where our own share is
+//! the first video we send.
+
+use std::collections::BTreeMap;
 
 use super::*;
 
@@ -334,9 +337,8 @@ async fn our_offers_after_an_unwatched_share_should_apply() {
     assert!(failed.is_empty(), "own offers that failed: {failed:#?}");
 }
 
-/// A call with one share watched: mic pushed, a peer, the share's audio
-/// (mid 2) and video (mid 3).
-async fn call_with_a_watched_share() -> LibwebrtcSession {
+/// A call with our mic pushed and answered.
+async fn call_with_the_mic() -> LibwebrtcSession {
     let f = factory();
     let mic = NativeAudioSource::new(AudioSourceOptions::default(), 48_000, 1, 0);
     let (session, _) =
@@ -348,9 +350,20 @@ async fn call_with_a_watched_share() -> LibwebrtcSession {
         .apply_answer(&answer, "push answer")
         .await
         .expect("answer to the mic");
-    let first = [MIC, audio("peer"), audio("share-1"), video("screen-1")];
-    pulls(&session, 2, &first[..2]).await;
-    pulls(&session, 3, &first).await;
+    session
+}
+
+/// A call with a peer heard and no video.
+const PEER: [Section; 2] = [MIC, audio("peer")];
+
+/// That peer sharing: the share's audio (mid 2) and video (mid 3).
+const WATCHED: [Section; 4] = [MIC, audio("peer"), audio("share-1"), video("screen-1")];
+
+/// A call with one share watched: mic pushed, a peer, the share.
+async fn call_with_a_watched_share() -> LibwebrtcSession {
+    let session = call_with_the_mic().await;
+    pulls(&session, 2, &PEER).await;
+    pulls(&session, 3, &WATCHED).await;
     session
 }
 
@@ -582,5 +595,324 @@ async fn a_long_call_keeps_taking_our_offers() {
                 .unwrap_or_else(|e| panic!("close of {mid}, round {round}: {e}"));
         }
     }
+    session.close();
+}
+
+/// A call nothing was closed in: no video yet, or a share still watched.
+async fn untouched_call(watched: bool) -> (LibwebrtcSession, &'static [Section]) {
+    if watched {
+        return (call_with_a_watched_share().await, &WATCHED);
+    }
+    let session = call_with_the_mic().await;
+    pulls(&session, 2, &PEER).await;
+    (session, &PEER)
+}
+
+/// A call where `mids` of a watched share were closed again.
+async fn call_after_closing(mids: &[&str]) -> LibwebrtcSession {
+    let session = call_with_a_watched_share().await;
+    closes(&session, mids, &WATCHED).await.expect("close");
+    session
+}
+
+/// The share's video closed, with its audio or alone.
+const CLOSED: [(&str, &[&str]); 2] = [("share closed", &["2", "3"]), ("video closed", &["3"])];
+
+fn local_description(session: &LibwebrtcSession) -> String {
+    let local = session.pc.current_local_description();
+    local.map(|d| d.to_string()).unwrap_or_default()
+}
+
+/// The live sections of the bundle by mid, each with its extensions as
+/// (number, uri). Read here apart from the code under test.
+fn bundled_extensions(sdp: &str) -> BTreeMap<&str, Vec<(&str, &str)>> {
+    let (session, media) = split(sdp);
+    let bundled: Vec<&str> = session
+        .iter()
+        .find_map(|l| l.strip_prefix("a=group:BUNDLE "))
+        .expect("a bundle")
+        .split_whitespace()
+        .collect();
+    media
+        .iter()
+        .filter(|lines| lines[0].split_whitespace().nth(1) != Some("0"))
+        .filter_map(|lines| {
+            let mid = lines.iter().find_map(|l| l.strip_prefix("a=mid:"))?;
+            let extensions: Vec<_> = lines
+                .iter()
+                .filter_map(|l| {
+                    let mut words = l.strip_prefix("a=extmap:")?.split_whitespace();
+                    Some((words.next()?.split('/').next()?, words.next()?))
+                })
+                .collect();
+            bundled.contains(&mid).then_some((mid, extensions))
+        })
+        .collect()
+}
+
+/// `offer`, made after `before`, adds a send in `mid`: each number means one
+/// thing in the bundle, no section lost a mid, stream id or transport-cc
+/// extension, and the new one has those its kind uses.
+fn assert_sound(before: &str, offer: &str, mid: &str, is_video: bool, what: &str) {
+    let after = bundled_extensions(offer);
+    let mut meanings = BTreeMap::new();
+    for &(number, uri) in after.values().flatten() {
+        let first = *meanings.entry(number).or_insert(uri);
+        assert_eq!(first, uri, "{what}: two meanings for number {number}");
+    }
+    let has = |mid: &str, uri: &str| {
+        let extensions = after.get(mid);
+        extensions.is_some_and(|all| all.iter().any(|(_, u)| *u == uri))
+    };
+    for (old, extensions) in bundled_extensions(before) {
+        for (_, uri) in extensions {
+            if [MID, RID, REPAIRED_RID, TWCC].contains(&uri) {
+                assert!(has(old, uri), "{what}: mid {old} lost {uri}");
+            }
+        }
+    }
+    let needed: &[&str] = if is_video {
+        &[MID, RID, REPAIRED_RID, TWCC]
+    } else {
+        &[MID, TWCC]
+    };
+    for &uri in needed {
+        assert!(has(mid, uri), "{what}: the new mid {mid} is without {uri}");
+    }
+}
+
+/// One offer of our own as the app makes it: set, sound, and the far end's
+/// answer applied.
+async fn goes_through(
+    session: &LibwebrtcSession,
+    publish: impl std::future::Future<Output = Result<LocalOffer, MediaError>>,
+    is_video: bool,
+    sections: &[Section],
+    what: &str,
+) {
+    let before = local_description(session);
+    let offer = publish.await.unwrap_or_else(|e| panic!("{what}: {e}"));
+    assert_sound(&before, &offer.sdp, &offer.mid, is_video, what);
+    session
+        .apply_answer(&server_answer(&offer.sdp, sections), "push answer")
+        .await
+        .unwrap_or_else(|e| panic!("answer, {what}: {e}"));
+}
+
+/// Our share as the app pushes it: the video, then its audio.
+async fn shares_our_screen(session: &LibwebrtcSession, sections: &[Section], what: &str) {
+    let encoding = ShareEncoding {
+        max_bitrate: 4_000_000,
+        max_framerate: 30.0,
+        detail: true,
+    };
+    let screen = session.publish_screen("me", &encoding);
+    goes_through(session, screen, true, sections, what).await;
+    let sound = session.publish_screen_audio("me");
+    goes_through(session, sound, false, sections, what).await;
+}
+
+/// Whether libwebrtc takes its own offer for one more video, as written,
+/// before the rewrite. It may only refuse for the extension numbers, exactly
+/// when the rewrite has something to leave out. Changes the session.
+async fn taken_as_written(session: &LibwebrtcSession) -> bool {
+    let transceiver = session
+        .pc
+        .add_transceiver_for_media(
+            MediaType::Video,
+            RtpTransceiverInit {
+                direction: RtpTransceiverDirection::SendOnly,
+                stream_ids: vec!["me".into()],
+                send_encodings: vec![],
+            },
+        )
+        .expect("transceiver");
+    transceiver
+        .set_codec_preferences(vp8_first())
+        .expect("codec preferences");
+    let offer = session.pc.create_offer(OfferOptions::default()).await;
+    let offer = offer.expect("offer");
+    let clashes = super::offer_ids::unclash(&offer.to_string()).is_some();
+    let set = session.pc.set_local_description(offer).await;
+    if let Err(refused) = &set {
+        assert!(format!("{refused:?}").contains("extension"), "{refused:?}");
+    }
+    assert_eq!(set.is_err(), clashes, "refused only for a clash");
+    set.is_ok()
+}
+
+/// Nothing was closed, so nothing clashes: libwebrtc takes these offers as it
+/// writes them. This order says nothing about the rewrite; it holds that the
+/// rewrite leaves a working share alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn our_share_starts_as_our_first_video() {
+    for watched in [false, true] {
+        let what = format!("first share, watched {watched}");
+        let (session, _) = untouched_call(watched).await;
+        assert!(taken_as_written(&session).await, "{what}");
+        session.close();
+
+        let (session, sections) = untouched_call(watched).await;
+        shares_our_screen(&session, sections, &what).await;
+        session.close();
+    }
+}
+
+/// After a watched video closed, the offer for our share is refused as
+/// libwebrtc writes it and goes through as we send it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn our_share_starts_after_a_watched_video_closed() {
+    for (what, mids) in CLOSED {
+        let session = call_after_closing(mids).await;
+        assert!(!taken_as_written(&session).await, "{what}: no clash");
+        session.close();
+
+        let session = call_after_closing(mids).await;
+        shares_our_screen(&session, &WATCHED, what).await;
+        session.close();
+    }
+}
+
+/// The camera on, with our share already up, then off and on again. Off only
+/// parks the send; on again resumes it with no offer, or, once it has gone
+/// stale, pushes afresh, which is the offer made here.
+async fn camera_on_off_on(session: &LibwebrtcSession, sections: &[Section], what: &str) {
+    let camera = session.publish_camera("me");
+    goes_through(session, camera, true, sections, what).await;
+    session.set_camera_live(false);
+    let again = session.publish_camera("me");
+    goes_through(session, again, true, sections, what).await;
+}
+
+/// With nothing closed libwebrtc takes the camera offer as written, so that
+/// half says nothing about the rewrite. After a closed video our share's offer
+/// was already rewritten; whether the camera's would clash again is printed
+/// rather than assumed, and it must go through either way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn our_camera_starts_after_our_share_then_off_and_on() {
+    for watched in [false, true] {
+        let what = format!("camera after share, watched {watched}");
+        let (session, sections) = untouched_call(watched).await;
+        shares_our_screen(&session, sections, &what).await;
+        assert!(taken_as_written(&session).await, "{what}");
+        session.close();
+
+        let (session, sections) = untouched_call(watched).await;
+        shares_our_screen(&session, sections, &what).await;
+        camera_on_off_on(&session, sections, &what).await;
+        session.close();
+    }
+    for (name, mids) in CLOSED {
+        let what = format!("camera after share, {name}");
+        let session = call_after_closing(mids).await;
+        shares_our_screen(&session, &WATCHED, &what).await;
+        let taken = taken_as_written(&session).await;
+        session.close();
+        // Written past libtest's capture, so that a passing run shows it.
+        let _ = std::io::Write::write_fmt(
+            &mut std::io::stderr(),
+            format_args!("offer_replay: {what}: taken as written: {taken}\n"),
+        );
+
+        let session = call_after_closing(mids).await;
+        shares_our_screen(&session, &WATCHED, &what).await;
+        camera_on_off_on(&session, &WATCHED, &what).await;
+        session.close();
+    }
+}
+
+/// `offer` with H264, VP9, H265 and AV1, each with its RTX, written after VP8
+/// into the video sections we send in, as a device with more encoders offers
+/// them. The test's libwebrtc cannot be made to list them itself.
+fn with_more_codecs(offer: &str) -> String {
+    let codecs = [
+        (
+            "H264",
+            "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f",
+        ),
+        ("VP9", "profile-id=0"),
+        ("H265", "level-id=93"),
+        ("AV1", "level-idx=5;profile=0;tier=0"),
+    ];
+    let mut free = (96..128)
+        .chain(35..64)
+        .filter(|pt| !offer.contains(&format!("a=rtpmap:{pt} ")));
+    let mut types = String::new();
+    let mut lines_added = String::new();
+    for (name, fmtp) in codecs {
+        let pt = free.next().expect("a free payload type");
+        let rtx = free.next().expect("a free payload type");
+        types += &format!(" {pt} {rtx}");
+        lines_added += &format!(
+            "a=rtpmap:{pt} {name}/90000\r\n\
+             a=rtcp-fb:{pt} transport-cc\r\n\
+             a=rtcp-fb:{pt} nack\r\n\
+             a=rtcp-fb:{pt} nack pli\r\n\
+             a=fmtp:{pt} {fmtp}\r\n\
+             a=rtpmap:{rtx} rtx/90000\r\n\
+             a=fmtp:{rtx} apt={pt}\r\n"
+        );
+    }
+    let (head, media) = split(offer);
+    let mut sdp: String = head.iter().map(|l| format!("{l}\r\n")).collect();
+    let mut written = 0;
+    for lines in &media {
+        let ours = lines[0].starts_with("m=video")
+            && lines[0].split_whitespace().nth(1) != Some("0")
+            && lines.contains(&"a=sendonly");
+        sdp += lines[0];
+        if ours {
+            sdp += &types;
+        }
+        sdp += "\r\n";
+        for line in &lines[1..] {
+            sdp += &format!("{line}\r\n");
+        }
+        if ours {
+            sdp += &lines_added;
+            written += 1;
+        }
+    }
+    assert!(written > 0, "a video section to write in");
+    sdp
+}
+
+/// The rewrite reads extension lines only, so a long codec list changes
+/// neither the clash nor how it is settled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_codec_list_is_settled_the_same_way() {
+    let session = call_after_closing(&["2", "3"]).await;
+    let before = local_description(&session);
+    let transceiver = session
+        .pc
+        .add_transceiver_for_media(
+            MediaType::Video,
+            RtpTransceiverInit {
+                direction: RtpTransceiverDirection::SendOnly,
+                stream_ids: vec!["me".into()],
+                send_encodings: vec![],
+            },
+        )
+        .expect("transceiver");
+    transceiver
+        .set_codec_preferences(vp8_first())
+        .expect("codec preferences");
+    let offer = session.pc.create_offer(OfferOptions::default()).await;
+    let sdp = with_more_codecs(&offer.expect("offer").to_string());
+
+    let set = |sdp: &str| {
+        let offer = SessionDescription::parse(sdp, SdpType::Offer).expect("parses");
+        session.pc.set_local_description(offer)
+    };
+    let refused = set(&sdp).await.expect_err("the ids still clash");
+    assert!(format!("{refused:?}").contains("extension"), "{refused:?}");
+    let settled = super::offer_ids::unclash(&sdp).expect("a clash to settle");
+    set(&settled).await.expect("the settled offer");
+    let mid = transceiver.mid().expect("a mid");
+    assert_sound(&before, &settled, &mid, true, "long codec list");
+    session
+        .apply_answer(&server_answer(&settled, &WATCHED), "push answer")
+        .await
+        .expect("answer to our offer");
     session.close();
 }
