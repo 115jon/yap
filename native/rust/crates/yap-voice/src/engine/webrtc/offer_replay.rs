@@ -652,7 +652,7 @@ fn bundled_extensions(sdp: &str) -> BTreeMap<&str, Vec<(&str, &str)>> {
 
 /// `offer`, made after `before`, adds a send in `mid`: each number means one
 /// thing in the bundle, no section lost a mid, stream id or transport-cc
-/// extension, and the new one has those its kind uses.
+/// extension, and a new video has those it is sent with.
 fn assert_sound(before: &str, offer: &str, mid: &str, is_video: bool, what: &str) {
     let after = bundled_extensions(offer);
     let mut meanings = BTreeMap::new();
@@ -671,14 +671,50 @@ fn assert_sound(before: &str, offer: &str, mid: &str, is_video: bool, what: &str
             }
         }
     }
+    // What a new audio section carries depends on the call:
+    // `assert_like_the_mic`.
     let needed: &[&str] = if is_video {
         &[MID, RID, REPAIRED_RID, TWCC]
     } else {
-        &[MID, TWCC]
+        &[]
     };
     for &uri in needed {
         assert!(has(mid, uri), "{what}: the new mid {mid} is without {uri}");
     }
+}
+
+/// The extensions the last answer kept for the mic (mid 0), in order.
+fn mic_taken(session: &LibwebrtcSession) -> Vec<String> {
+    let local = local_description(session);
+    let remote = session.pc.current_remote_description();
+    let remote = remote.map(|d| d.to_string()).unwrap_or_default();
+    let theirs = bundled_extensions(&remote);
+    let mut taken: Vec<String> = bundled_extensions(&local)["0"]
+        .iter()
+        .filter(|(_, uri)| theirs["0"].iter().any(|(_, u)| u == uri))
+        .map(|&(_, uri)| uri.to_owned())
+        .collect();
+    taken.sort_unstable();
+    taken
+}
+
+/// libwebrtc starts a further audio send from what the answer kept for the
+/// mic, so there is no MID where the mic's had none. Its packets are then told
+/// apart by the source the section names.
+fn assert_like_the_mic(offer: &str, mid: &str, mic: &[String], what: &str) {
+    let bundle = bundled_extensions(offer);
+    let own = bundle
+        .get(mid)
+        .unwrap_or_else(|| panic!("{what}: mid {mid} is not in the bundle"));
+    let mut uris: Vec<&str> = own.iter().map(|&(_, uri)| uri).collect();
+    uris.sort_unstable();
+    assert_eq!(uris, mic, "{what}: mid {mid} is not written like the mic");
+    let (_, media) = split(offer);
+    let this = format!("a=mid:{mid}");
+    let named = media.iter().any(|lines| {
+        lines.iter().any(|l| *l == this) && lines.iter().any(|l| l.starts_with("a=ssrc:"))
+    });
+    assert!(named, "{what}: mid {mid} names no source");
 }
 
 /// One offer of our own as the app makes it: set, sound, and the far end's
@@ -691,8 +727,12 @@ async fn goes_through(
     what: &str,
 ) {
     let before = local_description(session);
+    let mic = mic_taken(session);
     let offer = publish.await.unwrap_or_else(|e| panic!("{what}: {e}"));
     assert_sound(&before, &offer.sdp, &offer.mid, is_video, what);
+    if !is_video {
+        assert_like_the_mic(&offer.sdp, &offer.mid, &mic, what);
+    }
     session
         .apply_answer(&server_answer(&offer.sdp, sections), "push answer")
         .await
