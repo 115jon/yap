@@ -2016,4 +2016,64 @@ describe("SFUClient track-unavailable recovery", () => {
     client.disconnect("component-unmount");
     clock.mockRestore();
   });
+
+  it("asks for an empty mic only while its owner is shown unmuted", () => {
+    const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+    const transport = new TestPartyTracksTransport();
+    const client = new SFUClient("test-room", {
+      createPartyTracksTransport: () => transport,
+    });
+    vi.spyOn(client.voiceGW, "connectVoice").mockImplementation(() => {});
+    const send = vi.spyOn(client.voiceGW, "send").mockReturnValue(true);
+    emitMediaReady(client);
+    client.voiceGW.emit("track-offered", {
+      participant_id: "remote",
+      track_name: "cam-audio-remote",
+      sfu_track_name: "opaque-remote",
+      session_id: "session-remote",
+      kind: "audio",
+    });
+    client.voiceGW.emit("track-offered", {
+      participant_id: "remote",
+      track_name: "cam-video-remote",
+      sfu_track_name: "opaque-camera",
+      session_id: "session-remote",
+      kind: "video",
+    });
+    let now = 0;
+    /** Empty answers every 5 s, spanning 10 s; the reports they caused. */
+    const reportsFromEmptyAnswers = (trackName = "opaque-remote") => {
+      send.mockClear();
+      for (let answer = 0; answer < 3; answer += 1) {
+        now += 5_000;
+        clock.mockReturnValue(now);
+        transport.pullErrors$.next({
+          sessionId: "session-remote",
+          trackName,
+          errorCode: "empty_track_error",
+        });
+      }
+      return send.mock.calls.filter(
+        ([message]) => message.op === GatewayOp.TrackUnavailable,
+      ).length;
+    };
+    const participant = (selfMute: boolean) =>
+      ({ id: "remote", self_mute: selfMute }) as VoiceState;
+
+    // Unknown, then muted.
+    expect(reportsFromEmptyAnswers()).toBe(0);
+    client.roomGW.emit("voice-state-update", {
+      participant: participant(true),
+      action: "join",
+    });
+    expect(reportsFromEmptyAnswers()).toBe(0);
+    // The unmute came while the room socket was down.
+    client.roomGW.emit("resumed", { participants: [participant(false)] });
+    expect(reportsFromEmptyAnswers()).toBe(1);
+    // A camera may be off without anyone being told.
+    expect(reportsFromEmptyAnswers("opaque-camera")).toBe(0);
+
+    client.disconnect("component-unmount");
+    clock.mockRestore();
+  });
 });

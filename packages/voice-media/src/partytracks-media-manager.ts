@@ -2,6 +2,7 @@ import { scheduleWithGlobalTimers, type ScheduleTimer } from "@ralph/realtime";
 import { BehaviorSubject, type Observable, Subscription } from "rxjs";
 import {
   type PartyTracksPullError,
+  SFU_TRACK_EMPTY,
   SFU_TRACK_NOT_FOUND,
 } from "./partytracks-pull-errors";
 import type {
@@ -57,7 +58,9 @@ export interface TrackUnavailableEvent {
   readonly track_name: string;
   readonly sfu_track_name: string;
   readonly session_id: string;
-  /** Not-found errors for this SFU track so far, and over how long. */
+  /** The SFU error the pulls keep getting: not found, or still empty. */
+  readonly errorCode: string;
+  /** How many of those this SFU track has had, and over how long. */
   readonly notFoundCount: number;
   readonly notFoundForMs: number;
   /** 1 for the first report of this alias since it last arrived. */
@@ -110,13 +113,19 @@ export interface PartyTracksMediaManagerOptions {
    * the same SFU track at least `trackUnavailableMinErrors` times spanning at
    * least `trackUnavailableAfterMs`. The pull-after-push race heals within a
    * few hundred ms (PartyTracks retries after 100, 200, 400 ms), so a report
-   * takes about 1.5 s of failures.
+   * takes about 1.5 s of failures. An empty track has its own, much longer
+   * threshold (DEFAULT_TRACK_EMPTY_AFTER_MS): it may only be starting.
    */
   readonly trackUnavailableAfterMs?: number;
   readonly trackUnavailableMinErrors?: number;
   /** Reports of one alias: at most this often, at most this many until it arrives. */
   readonly trackUnavailableReportIntervalMs?: number;
   readonly trackUnavailableMaxReports?: number;
+  /**
+   * Whether empty answers for this offer count (default: they do). Some
+   * publishers may rightly send nothing, such as a muted one.
+   */
+  readonly mayReportEmpty?: (offer: TrackInfo) => boolean;
   readonly now?: () => number;
   /**
    * Where pulled video is rendered and how large, for choosing simulcast
@@ -175,6 +184,11 @@ const DEFAULT_PULL_RETRY_BASE_MS = 1_000;
 const DEFAULT_PULL_RETRY_MAX_MS = 30_000;
 const DEFAULT_TRACK_UNAVAILABLE_AFTER_MS = 1_000;
 const DEFAULT_TRACK_UNAVAILABLE_MIN_ERRORS = 2;
+// A track is announced before its first packet, so a pull may find it empty
+// while the publisher is still connecting. A republish restarts the track,
+// so wait well beyond a slow start before asking for one.
+const DEFAULT_TRACK_EMPTY_AFTER_MS = 8_000;
+const DEFAULT_TRACK_EMPTY_MIN_ERRORS = 3;
 const DEFAULT_TRACK_UNAVAILABLE_REPORT_INTERVAL_MS = 5_000;
 const DEFAULT_TRACK_UNAVAILABLE_MAX_REPORTS = 3;
 const DEFAULT_LAYER_UPGRADE_DELAY_MS = 150;
@@ -214,14 +228,21 @@ interface PullRetry {
   cancel?: () => void;
 }
 
-/** Not-found errors of one remote alias, until its track arrives. */
+/** Not-found or empty errors of one remote alias, until its track arrives. */
 interface TrackNotFound {
+  /** Counting starts afresh when the error changes; reports carry over. */
+  errorCode: string;
   /** The SFU track (session id + SFU name) `firstAt` and `count` are for. */
   sfuTrack: string;
   firstAt: number;
   count: number;
-  /** Kept across SFU tracks of the alias, so republishes stay bounded. */
+  /**
+   * Reports so far, kept across SFU tracks of the alias so republishes stay
+   * bounded. Empty ones are counted apart: they never use up the reports of a
+   * track the SFU later drops.
+   */
   reports: number;
+  emptyReports: number;
   lastReportAt?: number;
 }
 
@@ -300,6 +321,7 @@ export class PartyTracksMediaManager {
   private readonly trackUnavailableReportIntervalMs: number;
   private readonly trackUnavailableMaxReports: number;
   private readonly now: () => number;
+  private readonly mayReportEmpty?: (offer: TrackInfo) => boolean;
   private readonly videoRenderDemand: VideoRenderDemandSource;
   private readonly unsubscribeVideoRenderDemand: () => void;
   private readonly layerUpgradeDelayMs: number;
@@ -338,6 +360,7 @@ export class PartyTracksMediaManager {
       options.trackUnavailableMaxReports ??
       DEFAULT_TRACK_UNAVAILABLE_MAX_REPORTS;
     this.now = options.now ?? (() => performance.now());
+    this.mayReportEmpty = options.mayReportEmpty;
     this.layerUpgradeDelayMs =
       options.layerUpgradeDelayMs ?? DEFAULT_LAYER_UPGRADE_DELAY_MS;
     this.layerDowngradeDelayMs =
@@ -751,6 +774,24 @@ export class PartyTracksMediaManager {
   }
 
   /**
+   * Forgets what this alias's failed pulls counted, reports included: its
+   * publisher has only now started to send (an unmute). The time of the last
+   * report stays, so the next one still keeps its distance.
+   */
+  restartTrackUnavailable(trackName: string): void {
+    const state = this.notFound.get(trackName);
+    if (!state) return;
+    this.notFound.set(trackName, {
+      ...state,
+      // No SFU track: the next error starts counting.
+      sfuTrack: "",
+      count: 0,
+      reports: 0,
+      emptyReports: 0,
+    });
+  }
+
+  /**
    * Their publisher withdrew these tracks (camera off, share stopped). A
    * pull that produced a track is parked rather than closed: hidden, but
    * kept with its transceiver. A publisher that keeps the withdrawn SFU
@@ -1043,7 +1084,10 @@ export class PartyTracksMediaManager {
    * track); only a fresh push by the publisher does.
    */
   private onPullError(error: PartyTracksPullError): void {
-    if (this.disposed || error.errorCode !== SFU_TRACK_NOT_FOUND) return;
+    const notFound = error.errorCode === SFU_TRACK_NOT_FOUND;
+    if (this.disposed || (!notFound && error.errorCode !== SFU_TRACK_EMPTY)) {
+      return;
+    }
     // A parked pull PartyTracks pulls again (its session was rebuilt) for
     // an SFU track that is gone: nothing will bring that track back, and
     // PartyTracks would retry it until the participant leaves.
@@ -1051,6 +1095,7 @@ export class PartyTracksMediaManager {
     for (const [trackName, pull] of this.pulls) {
       const pulled = pull.metadata$.value;
       if (
+        notFound &&
         pull.parked &&
         pulled.session_id === error.sessionId &&
         (pulled.sfu_track_name ?? pulled.track_name) === error.trackName
@@ -1068,7 +1113,7 @@ export class PartyTracksMediaManager {
       ) {
         continue;
       }
-      this.countNotFound(trackName, offer, sfuTrackName);
+      this.countNotFound(trackName, offer, sfuTrackName, error.errorCode);
     }
   }
 
@@ -1076,42 +1121,54 @@ export class PartyTracksMediaManager {
     trackName: string,
     offer: TrackInfo,
     sfuTrackName: string,
+    errorCode: string,
   ): void {
     const now = this.now();
+    const empty = errorCode === SFU_TRACK_EMPTY;
+    if (empty && this.mayReportEmpty?.(offer) === false) return;
     const sfuTrack = `${offer.session_id}\n${sfuTrackName}`;
     const previous = this.notFound.get(trackName);
     const state: TrackNotFound =
-      previous?.sfuTrack === sfuTrack
+      previous?.sfuTrack === sfuTrack && previous.errorCode === errorCode
         ? previous
         : {
             sfuTrack,
+            errorCode,
             firstAt: now,
             count: 0,
             reports: previous?.reports ?? 0,
+            emptyReports: previous?.emptyReports ?? 0,
             lastReportAt: previous?.lastReportAt,
           };
     state.count += 1;
     this.notFound.set(trackName, state);
     const notFoundForMs = now - state.firstAt;
+    const reports = empty ? state.emptyReports : state.reports;
     if (
-      state.count < this.trackUnavailableMinErrors ||
-      notFoundForMs < this.trackUnavailableAfterMs ||
-      state.reports >= this.trackUnavailableMaxReports ||
+      state.count <
+        (empty
+          ? DEFAULT_TRACK_EMPTY_MIN_ERRORS
+          : this.trackUnavailableMinErrors) ||
+      notFoundForMs <
+        (empty ? DEFAULT_TRACK_EMPTY_AFTER_MS : this.trackUnavailableAfterMs) ||
+      reports >= this.trackUnavailableMaxReports ||
       (state.lastReportAt !== undefined &&
         now - state.lastReportAt < this.trackUnavailableReportIntervalMs)
     ) {
       return;
     }
-    state.reports += 1;
+    if (empty) state.emptyReports += 1;
+    else state.reports += 1;
     state.lastReportAt = now;
     this.callbacks.onTrackUnavailable?.({
       participant_id: offer.participant_id,
       track_name: trackName,
       sfu_track_name: sfuTrackName,
       session_id: offer.session_id,
+      errorCode,
       notFoundCount: state.count,
       notFoundForMs,
-      report: state.reports,
+      report: reports + 1,
     });
   }
 

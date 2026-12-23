@@ -765,7 +765,7 @@ describe("PartyTracksMediaManager track-unavailable detection", () => {
     errorCode: "not_found_track_error",
   };
 
-  function setup() {
+  function setup(mayReportEmpty?: () => boolean) {
     const timers = new ManualTimers();
     const transport = new TestTransport();
     const reports: TrackUnavailableEvent[] = [];
@@ -783,6 +783,7 @@ describe("PartyTracksMediaManager track-unavailable detection", () => {
         pullWatchdogMs: 10 * 60_000,
         schedule: timers.schedule,
         now: timers.clock,
+        mayReportEmpty,
       },
     );
     /** One not-found answer `afterMs` from now. */
@@ -810,6 +811,7 @@ describe("PartyTracksMediaManager track-unavailable detection", () => {
         track_name: "cam-audio-publisher",
         sfu_track_name: "opaque-publisher-audio",
         session_id: "publisher-session",
+        errorCode: "not_found_track_error",
         notFoundCount: 5,
         notFoundForMs: 1_500,
         report: 1,
@@ -915,6 +917,160 @@ describe("PartyTracksMediaManager track-unavailable detection", () => {
     notFoundAfter(0);
     notFoundAfter(2_000);
     expect(reports).toEqual([]);
+  });
+
+  const EMPTY: PartyTracksPullError = {
+    ...NOT_FOUND,
+    errorCode: "empty_track_error",
+  };
+
+  it("reports a track that stays empty once, only after 8 s", () => {
+    const { reports, manager, notFoundAfter } = setup();
+    manager.offerTracks([offer]);
+    for (const gap of [0, 100, 200, 400, 800, 1_600, 3_200, 1_699]) {
+      notFoundAfter(gap, EMPTY);
+    }
+    expect(reports).toEqual([]);
+    notFoundAfter(1, EMPTY);
+    expect(reports).toEqual([
+      expect.objectContaining({
+        errorCode: "empty_track_error",
+        notFoundCount: 9,
+        notFoundForMs: 8_000,
+        report: 1,
+      }),
+    ]);
+    notFoundAfter(1_000, EMPTY);
+    expect(reports).toHaveLength(1);
+    manager.dispose();
+  });
+
+  it("counts empty answers only while the app says they may count", () => {
+    let unmuted = false;
+    const { reports, manager, notFoundAfter } = setup(() => unmuted);
+    manager.offerTracks([offer]);
+    for (let answer = 0; answer < 5; answer += 1) notFoundAfter(5_000, EMPTY);
+    expect(reports).toEqual([]);
+
+    unmuted = true;
+    manager.restartTrackUnavailable(offer.track_name);
+    notFoundAfter(1_000, EMPTY);
+    notFoundAfter(4_000, EMPTY);
+    notFoundAfter(3_999, EMPTY);
+    expect(reports).toEqual([]);
+    notFoundAfter(1, EMPTY);
+    expect(reports).toMatchObject([{ report: 1, notFoundForMs: 8_000 }]);
+    manager.dispose();
+  });
+
+  it("keeps every not-found report after the empty ones are used up", () => {
+    const { reports, manager, notFoundAfter } = setup();
+    manager.offerTracks([offer]);
+    for (let answer = 0; answer < 20; answer += 1) notFoundAfter(5_000, EMPTY);
+    expect(reports.map((event) => event.report)).toEqual([1, 2, 3]);
+
+    for (let answer = 0; answer < 20; answer += 1) notFoundAfter(5_000);
+    expect(reports.slice(3).map((event) => event.report)).toEqual([1, 2, 3]);
+    manager.dispose();
+  });
+
+  it("gives an alias its reports back when its wait restarts", () => {
+    const { reports, manager, notFoundAfter } = setup();
+    manager.offerTracks([offer]);
+    for (let answer = 0; answer < 20; answer += 1) notFoundAfter(5_000);
+    expect(reports).toHaveLength(3);
+
+    manager.restartTrackUnavailable(offer.track_name);
+    notFoundAfter(100);
+    notFoundAfter(1_000);
+    expect(reports.slice(3)).toMatchObject([{ report: 1 }]);
+    manager.dispose();
+  });
+
+  it("keeps reports 5 s apart across a restarted wait", () => {
+    const { reports, manager, notFoundAfter } = setup();
+    manager.offerTracks([offer]);
+    notFoundAfter(0);
+    notFoundAfter(1_000);
+    expect(reports).toHaveLength(1);
+
+    manager.restartTrackUnavailable(offer.track_name);
+    notFoundAfter(1_000);
+    notFoundAfter(3_999);
+    expect(reports).toHaveLength(1);
+    notFoundAfter(1);
+    expect(reports.slice(1)).toMatchObject([{ report: 1 }]);
+    manager.dispose();
+  });
+
+  it("needs three empty answers, however far apart", () => {
+    const { reports, manager, notFoundAfter } = setup();
+    manager.offerTracks([offer]);
+    notFoundAfter(0, EMPTY);
+    notFoundAfter(20_000, EMPTY);
+    expect(reports).toEqual([]);
+    notFoundAfter(1, EMPTY);
+    expect(reports).toHaveLength(1);
+    manager.dispose();
+  });
+
+  it("starts counting empty answers afresh once the track arrives", () => {
+    const { transport, reports, manager, notFoundAfter } = setup();
+    manager.offerTracks([offer]);
+    notFoundAfter(0, EMPTY);
+    notFoundAfter(3_000, EMPTY);
+    notFoundAfter(3_000, EMPTY);
+    transport.pulledTracks
+      .get(offer.track_name)
+      ?.next(mediaTrack("audio", "publisher-audio"));
+    // Without the reset the first of these would already be past 8 s.
+    notFoundAfter(5_000, EMPTY);
+    notFoundAfter(3_000, EMPTY);
+    notFoundAfter(4_000, EMPTY);
+    expect(reports).toEqual([]);
+    notFoundAfter(1_000, EMPTY);
+    expect(reports).toEqual([
+      expect.objectContaining({ notFoundForMs: 8_000 }),
+    ]);
+    manager.dispose();
+  });
+
+  it("reports nothing for a stopped track and counts a new offer afresh", () => {
+    const { reports, manager, notFoundAfter } = setup();
+    manager.offerTracks([offer]);
+    notFoundAfter(0, EMPTY);
+    notFoundAfter(3_000, EMPTY);
+    notFoundAfter(3_000, EMPTY);
+    manager.stopRemoteTracks([offer.track_name]);
+    notFoundAfter(5_000, EMPTY);
+    notFoundAfter(5_000, EMPTY);
+    expect(reports).toEqual([]);
+
+    manager.offerTracks([offer]);
+    notFoundAfter(0, EMPTY);
+    notFoundAfter(3_000, EMPTY);
+    notFoundAfter(4_999, EMPTY);
+    expect(reports).toEqual([]);
+    notFoundAfter(1, EMPTY);
+    expect(reports).toHaveLength(1);
+    manager.dispose();
+  });
+
+  it("does not let time spent empty shorten the wait for not-found", () => {
+    const { reports, manager, notFoundAfter } = setup();
+    manager.offerTracks([offer]);
+    notFoundAfter(0, EMPTY);
+    notFoundAfter(6_000, EMPTY);
+    notFoundAfter(1_000);
+    expect(reports).toEqual([]);
+    notFoundAfter(1_000);
+    expect(reports).toEqual([
+      expect.objectContaining({
+        errorCode: "not_found_track_error",
+        notFoundCount: 2,
+      }),
+    ]);
+    manager.dispose();
   });
 });
 
@@ -1210,6 +1366,22 @@ describe("PartyTracksMediaManager withdrawn remote tracks", () => {
     } as PartyTracksPullError);
     expect(remote.stop).toHaveBeenCalledOnce();
     expect(manager.hasRemotePulls).toBe(false);
+    manager.dispose();
+  });
+
+  it("keeps a withdrawn pull the SFU answers as empty", () => {
+    const { transport, manager } = setup();
+    manager.offerTracks([camera("sfu-camera")]);
+    const remote = mediaTrack("video", "remote-camera");
+    transport.pulledTracks.get("cam-video-remote")?.next(remote);
+    manager.withdrawRemoteTracks(["cam-video-remote"]);
+    transport.pullErrors$.next({
+      errorCode: "empty_track_error",
+      sessionId: "remote-session",
+      trackName: "sfu-camera",
+    });
+    expect(remote.stop).not.toHaveBeenCalled();
+    expect(manager.hasRemotePulls).toBe(true);
     manager.dispose();
   });
 

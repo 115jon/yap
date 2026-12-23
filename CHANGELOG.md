@@ -1,5 +1,15 @@
 # Changelog
 
+## [4.13.1](https://github.com/115jon/yap/compare/v4.13.0...v4.13.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **native:** camera and screen share no longer fail after a video stops being shown ([#535](https://github.com/115jon/yap/issues/535)) ([1da6230](https://github.com/115jon/yap/commit/1da6230e966f92300e96a84737f257ee162eb8b3))
+* **web:** keep the reader's place and the newest message in view ([#533](https://github.com/115jon/yap/issues/533)) ([cf6f741](https://github.com/115jon/yap/commit/cf6f741887cdb9a618006077260cb229a9f00011))
+* **web:** keep the reader's place when messages are deleted ([#534](https://github.com/115jon/yap/issues/534)) ([a7351c0](https://github.com/115jon/yap/commit/a7351c02719fb9f41bf070d67169e44a36530e71))
+* **web:** show every menu row the window can hold ([#530](https://github.com/115jon/yap/issues/530)) ([deb83c4](https://github.com/115jon/yap/commit/deb83c4bcee0e52a895586bcb6af4f02a17221be))
+
 ## [4.13.0](https://github.com/115jon/yap/compare/v4.12.1...v4.13.0) (2026-12-22)
 
 
