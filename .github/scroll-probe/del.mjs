@@ -92,6 +92,19 @@ const message = (i, total) => {
         reply_to_id: undefined,
       },
     });
+  // Case Bmid: a reply in the middle of the list, to jump from.
+  if (i === 135 && CASES.includes("Bmid"))
+    Object.assign(m, {
+      reply_to_id: "h-104",
+      reply_to: {
+        ...m,
+        id: "h-104",
+        content: "Jump far up",
+        attachments: undefined,
+        reply_to: undefined,
+        reply_to_id: undefined,
+      },
+    });
   return m;
 };
 
@@ -550,6 +563,7 @@ const record = (page) =>
 // HOLDLOG=1, the change only: who starts, aims, halts and ends a jump, in the run's log. The page's own list-hold
 // and hold-place are wrapped while it runs; no chat file differs. Reads no layout of its own.
 // HALT=v1 or v2: the page's halt writes a place 1 px off, v1 then the place it had, v2 leaves that to the held row.
+// v1s is v1 with a step of at least one pixel of the screen.
 // Upwards, at the top downwards; in a list too short to scroll it writes nothing. HALT=now: as it is.
 const watchHold = (page) =>
   page.evaluate(async (variant) => {
@@ -574,9 +588,16 @@ const watchHold = (page) =>
         const top = s.scrollTop;
         if (variant === "now") real.call(this);
         else if (s.scrollHeight - s.clientHeight >= 1) {
-          s.scrollTo({ top: top + (top >= 1 ? -1 : 1), behavior: "instant" });
-          say(`halt wrote, now at ${s.scrollTop.toFixed(2)}`);
-          if (variant === "v1") s.scrollTo({ top, behavior: "instant" });
+          const step =
+            variant === "v1s" ? Math.max(1, 1 / window.devicePixelRatio) : 1;
+          s.scrollTo({
+            top: top + (top >= 1 ? -step : step),
+            behavior: "instant",
+          });
+          say(
+            `halt wrote, now at ${s.scrollTop.toFixed(2)}, ratio ${window.devicePixelRatio}`,
+          );
+          if (variant !== "v2") s.scrollTo({ top, behavior: "instant" });
         }
         const off = s.scrollTop - top;
         const right = Math.abs(off) < (variant === "v2" ? 1.6 : 0.6);
@@ -698,6 +719,22 @@ const cases = {
     await wait(900);
     // B2: the jump starts a little above the end, so the reader is not "at the bottom".
     if (this_name === "B2") await wheel(page, -100, 900);
+    // Bmid: the jump starts in mid-list and the row removed is below the view,
+    // so no earlier scroll is waited for.
+    const mid = this_name === "Bmid";
+    if (mid) {
+      for (let k = 0; k < 60; k++) {
+        const y = await list(page, (l) => {
+          const el = document.getElementById("message-h-135");
+          return el
+            ? el.getBoundingClientRect().top - l.getBoundingClientRect().top
+            : -1;
+        });
+        if (y > 100) break;
+        await wheel(page, -100, 150);
+      }
+      await wait(900);
+    }
     await record(page);
     if (process.env.HOLDLOG) await watchHold(page);
     const DELAYS = (process.env.DELAYS || "20,60,120,220,400")
@@ -735,8 +772,8 @@ const cases = {
       );
     });
     const quote = await page
-      .locator("#message-h-150")
-      .getByText("Jump here please")
+      .locator(mid ? "#message-h-135" : "#message-h-150")
+      .getByText(mid ? "Jump far up" : "Jump here please")
       .elementHandle();
     await page.evaluate(
       async ([quote, delay, id, deleteFirst, after]) => {
@@ -761,7 +798,7 @@ const cases = {
         await new Promise((r) => setTimeout(r, after ?? delay));
         two();
       },
-      [quote, delay, hid(125), this_name === "F", after],
+      [quote, delay, hid(mid ? 148 : 125), this_name === "F", after],
     );
     await wait(2500);
     const off = await list(
@@ -832,6 +869,9 @@ const cases = {
   },
   async B2(browser, w, h, i) {
     return cases.B(browser, w, h, i, "B2");
+  },
+  async Bmid(browser, w, h, i) {
+    return cases.B(browser, w, h, i, "Bmid");
   },
   // Scrolled up, five rows above deleted one by one.
   async C(browser, w, h, i) {

@@ -95,7 +95,9 @@ for (const kind of [...new Set(runs.map((run) => run.kind))]) {
 }
 // The first runs of a variant whose glide ran on after all.
 for (const run of runs
-  .filter((one) => /^v/.test(one.kind) && one.ran !== undefined && !one.bad)
+  .filter(
+    (one) => !one.kind.includes("now") && one.ran !== undefined && !one.bad,
+  )
   .slice(0, 3)) {
   console.log(`LOG ${run.kind} ran on: ${run.head}`);
   for (const line of run.lines.slice(0, 260))

@@ -82,25 +82,44 @@ diag() {
   # every wrong run of the change, then two good ones of delay 400
   node logs.cjs "$OUT"/r-change-log*.txt "$OUT"/r-change-plain*.txt
 }
-halt() {
-  local n=$1 ok=1 k v low order="v1 now v2"
-  [[ $n == *-swap ]] && order="v2 now v1"
+# halts <group> <runs a halt line is needed from> <round>...; a round: <kind>:<case>[:SET=value...]
+halts() {
+  local n=$1 want=$2 ok=1 k=0 one kind c low; shift 2
   rm -f "$OUT"/r-*; free > "$OUT/mem"
   (while sleep 3; do free >> "$OUT/mem"; done) & SAMPLER=$!
-  for k in 1 2; do
-    for v in $order; do round "$OUT/r-change-$v-$k.txt" change firefox B 6 900x700 400 BUSY=30 AFTER=45,60,75 HOLDLOG=1 HALT=$v; done
+  for one in "$@"; do
+    k=$((k + 1)); IFS=: read -r kind c one <<< "$one"
+    # shellcheck disable=SC2086
+    round "$OUT/r-change-$kind-$k.txt" change firefox $c 6 900x700 400 BUSY=30 AFTER=45,60,75 HOLDLOG=1 ${one//:/ }
   done
   kill $SAMPLER 2>/dev/null; SAMPLER=""
   low=$(sort -n "$OUT/mem" | head -1); awk -v l="$low" 'BEGIN { exit !(l >= 8) }' || ok=0
-  [ "$(cat "$OUT"/r-change-*.txt | grep -c 'HOLD halt done: ')" -ge 36 ] || { ok=0; echo "  A RUN WITHOUT THE HALT LINE"; }
+  [ "$(cat "$OUT"/r-change-*.txt | grep -c 'HOLD halt: ')" -ge $want ] || { ok=0; echo "  A RUN WITHOUT THE HALT"; }
   node halt.cjs "$OUT"/r-change-*.txt
   echo "RESULT $n: lowest free $low GiB, $([ $ok = 1 ] && echo valid || echo "NOT VALID")"
   node logs.cjs "$OUT"/r-change-*.txt
 }
+halt() {
+  case $1 in
+    # the page's own halt, nothing exchanged
+    halt-real-*) halts "$1" 12 real:B real:B ;;
+    # a delete below the view during a jump from the middle: no wait for an earlier scroll
+    halt-mid-try) halts "$1" 12 mid-now:Bmid:HALT=now mid-v1:Bmid:HALT=v1 ;;
+    halt-mid-*) halts "$1" 12 mid:Bmid mid:Bmid ;;
+    # a page zoomed out to half
+    halt-zoom-*) halts "$1" 30 zoom-v1:B:HALT=v1:DSF=0.5 zoom-now:B:HALT=now:DSF=0.5 zoom-v1s:B:HALT=v1s:DSF=0.5 zoom-v1:B:HALT=v1:DSF=0.5 zoom-v1s:B:HALT=v1s:DSF=0.5 ;;
+    *-swap) halts "$1" 36 v2:B:HALT=v2 now:B:HALT=now v1:B:HALT=v1 v2:B:HALT=v2 now:B:HALT=now v1:B:HALT=v1 ;;
+    *) halts "$1" 36 v1:B:HALT=v1 now:B:HALT=now v2:B:HALT=v2 v1:B:HALT=v1 now:B:HALT=now v2:B:HALT=v2 ;;
+  esac
+}
 for n in "$@"; do
   echo "GROUP $n $(date -u +%T)"
   [[ $n == diag-* ]] && { diag "$n"; continue; }
-  [[ $n == halt-* ]] && { halt "$n"; continue; }
+  if [[ $n == halt-* ]]; then
+    halt "$n"
+    [[ $n =~ ^halt-(real|mid-[0-9]) ]] && cat "$OUT"/r-change-*.txt | grep -q '^  done BAD' && { echo "STOP: a wrong run of the change in $n"; exit 6; }
+    continue
+  fi
   group "$n"; rc=$?
   [ $rc = 1 ] && { echo "again: $n"; group "$n"; rc=$?; }
   [ $rc = 6 ] && { echo "STOP: a wrong run of the change in $n"; exit 6; }
