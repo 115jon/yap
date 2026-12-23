@@ -29,6 +29,7 @@ import {
   PartyTracksMediaManager,
   PartyTracksTransport,
   readReceiverFrames,
+  SessionRecovery,
   SplitVideoTransport,
   type PartyTracksMediaTransport,
   type PartyTracksTransportCredentials,
@@ -83,6 +84,8 @@ export interface PartyTracksClientTransport extends PartyTracksMediaTransport {
 export interface SFUClientOptions {
   createPartyTracksTransport?: (
     credentials: PartyTracksTransportCredentials,
+    /** The call session's recovery; the video session has its own. */
+    firstExchange?: SessionRecovery,
   ) => PartyTracksClientTransport;
 }
 
@@ -118,9 +121,12 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
    */
   public readonly statsHub: StatsHub;
 
-  private readonly createPartyTracksTransport: (
-    credentials: PartyTracksTransportCredentials,
-  ) => PartyTracksClientTransport;
+  private readonly createPartyTracksTransport: NonNullable<
+    SFUClientOptions["createPartyTracksTransport"]
+  >;
+  /** Replaces the media session if its first offer/answer fails. */
+  private sessionRecovery: SessionRecovery | null = null;
+  private stopOnlineWatch: (() => void) | null = null;
   private roomSlug: string;
   private participantId: string | null = null;
   /**
@@ -235,8 +241,9 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
     this.roomSlug = roomSlug;
     this.createPartyTracksTransport =
       options.createPartyTracksTransport ??
-      ((credentials) =>
+      ((credentials, firstExchange) =>
         new PartyTracksTransport(credentials, {
+          firstExchange,
           resolveApiUrl: apiUrl,
           configurePeerConnection: (peerConnection) => {
             installDistinctSendPayloadTypes(peerConnection);
@@ -637,6 +644,7 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
       }
 
       this.emit("voice-ready", { speaking: event.speaking ?? {} });
+      this.restartSessionRecovery();
       // Register local senders before replay pulls enqueue negotiation on the
       // shared PartyTracks session.
       if (this.partyTracksMedia) {
@@ -840,8 +848,9 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
       iceServers,
     };
     this.partyTracksCredentials = credentials;
+    const recovery = this.createSessionRecovery();
     const transport = new SplitVideoTransport(
-      this.createPartyTracksTransport(credentials),
+      this.createPartyTracksTransport(credentials, recovery),
       {
         // Pulls stay on the call's session; a camera pulled again (after its
         // pull closed or stalled) gets a connection with no recycled MID.
@@ -912,6 +921,8 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
         },
         onConnectionState: (state) => {
           this.markLatency(`peerConnection:${state}`);
+          // Failed until a session connects: the tries between are not shown.
+          if (this.sessionRecovery?.failed && state !== "connected") return;
           this.emit("connection-state", { state });
         },
         onError: (error) => {
@@ -922,11 +933,13 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
         },
         onPushStarted: (trackName, kind) => {
           this.markLatency("pushOfferAt", { trackName, kind });
+          this.reportMediaConnecting();
         },
         onPullStarted: (trackName) => {
           const firstPull =
             this.latencyTimeline.firstByMilestone.pullRequestedAt === undefined;
           this.markLatency("pullRequestedAt", { trackName });
+          this.reportMediaConnecting();
           if (firstPull) this.startJoinFirstRtpProbe();
         },
         onTrackUnavailable: (event) => {
@@ -1012,7 +1025,56 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
     this.partyTracksMedia.offerTracks(tracks);
   }
 
+  private createSessionRecovery(): SessionRecovery {
+    const recovery = new SessionRecovery({
+      prepared: () => this.standby,
+      onReplacing: () => {
+        sfuLog.warn("Replacing a media session that did not connect");
+        this.emit("connection-state", { state: "connecting" });
+      },
+      onFailed: (failure) => {
+        sfuLog.warn("Could not connect the media session", { failure });
+        this.emit("connection-state", { state: "failed" });
+        this.emit("audio-recovery", { stage: failure });
+      },
+      onRecovered: () => {
+        this.emit("audio-recovery", { stage: "recovered" });
+      },
+    });
+    this.sessionRecovery = recovery;
+    if (typeof window !== "undefined") {
+      const onOnline = () => this.restartSessionRecovery();
+      window.addEventListener?.("online", onOnline);
+      this.stopOnlineWatch = () =>
+        window.removeEventListener?.("online", onOnline);
+    }
+    return recovery;
+  }
+
+  /** The network or the voice socket is back: try the media session again. */
+  private restartSessionRecovery(): void {
+    if (!this.sessionRecovery?.restart()) return;
+    this.emit("connection-state", { state: "connecting" });
+    this.emit("audio-recovery", { stage: "restarted" });
+  }
+
+  /** The first push or pull of a session that has not connected yet. */
+  private reportMediaConnecting(): void {
+    if (this.sessionRecovery?.failed) return;
+    if (this.partyTracksMedia?.connectionState === "new") {
+      this.emit("connection-state", { state: "connecting" });
+    }
+  }
+
   private disposePartyTracksMedia(): void {
+    this.stopOnlineWatch?.();
+    this.stopOnlineWatch = null;
+    // A new session replaces one that had failed.
+    if (this.sessionRecovery?.failed && !this.isLeaving) {
+      this.emit("audio-recovery", { stage: "restarted" });
+    }
+    this.sessionRecovery?.dispose();
+    this.sessionRecovery = null;
     this.stopFirstRtpProbe?.();
     this.stopFirstRtpProbe = null;
     this.remoteVideoHealthSubscription?.();
@@ -1364,6 +1426,8 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
     if (this.promoted) return;
     this.promoted = true;
     this.standby = false;
+    // What it cost to prepare does not count against the call.
+    this.restartSessionRecovery();
     this.markLatency("standbyPromotedAt");
     this.connectVoice();
     this.flushDeferredRemoteTracks();
@@ -1427,10 +1491,23 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
     this.deferredRemoteTracks.clear();
   }
 
+  /**
+   * The media half of the state, for the moment a join is shown: not
+   * "connected" while audio that was asked for has yet to connect. Later
+   * changes arrive as `connection-state` events.
+   */
+  public getJoinedConnectionState(): "connected" | "connecting" | "failed" {
+    if (this.sessionRecovery?.failed) return "failed";
+    const state = this.partyTracksMedia?.connectionState;
+    return state === "new" || state === "connecting"
+      ? "connecting"
+      : "connected";
+  }
+
   public getConnectionState(): string {
     if (this.isLeaving) return "disconnected";
     if (!this.roomGW.isReady || !this.voiceGW.isReady) return "connecting";
-    if (!this.partyTracksMedia) return "failed";
+    if (!this.partyTracksMedia || this.sessionRecovery?.failed) return "failed";
     const state = this.partyTracksMedia.connectionState;
     if (state === "failed") return "failed";
     if (state === "disconnected" || state === "closed") {

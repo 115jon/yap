@@ -22,6 +22,7 @@ import {
   type PartyTracksApiHistory,
   type PartyTracksPullError,
 } from "./partytracks-pull-errors";
+import { SessionRecovery, type FirstExchange } from "./session-recovery";
 import type { IceServer, TrackInfo } from "./track-info";
 
 const BOOTSTRAP_STUN_SERVERS: IceServer[] = [
@@ -108,7 +109,14 @@ export function negotiatedSimulcastRids(
 }
 
 export interface PartyTracksTransportOptions {
-  factory?: (config: PartyTracksConfig) => PartyTracksClient;
+  factory?: (
+    config: PartyTracksConfig & { firstExchange?: FirstExchange },
+  ) => PartyTracksClient;
+  /**
+   * Replaces a session whose first offer/answer failed. Without one the
+   * transport uses its own, which reports nothing.
+   */
+  firstExchange?: FirstExchange;
   /**
    * The API URL for a path (web: the app's API origin; the Expo app: its
    * configured API base). Defaults to the path itself (same origin).
@@ -173,6 +181,7 @@ export class PartyTracksTransport {
   private readonly iceServers: RTCIceServer[];
   private readonly peerConnectionSubscription: Subscription;
   private readonly stopApiPhases: (() => void) | null;
+  private readonly ownRecovery: SessionRecovery | null;
   private activePeerConnection: RTCPeerConnection | null = null;
 
   constructor(
@@ -193,10 +202,12 @@ export class PartyTracksTransport {
       `/api/channels/${encodeURIComponent(credentials.roomSlug)}/partytracks`,
     );
     const factory = options.factory ?? ((config) => new PartyTracks(config));
+    this.ownRecovery = options.firstExchange ? null : new SessionRecovery();
     this.client = factory({
       prefix,
       headers: this.headers,
       iceServers: this.iceServers,
+      firstExchange: options.firstExchange ?? this.ownRecovery ?? undefined,
     });
     this.peerConnection$ = this.client.peerConnection$;
     this.session$ = this.client.session$;
@@ -241,6 +252,7 @@ export class PartyTracksTransport {
   }
 
   dispose(): void {
+    this.ownRecovery?.dispose();
     this.stopApiPhases?.();
     const peerConnection = this.activePeerConnection;
     this.activePeerConnection = null;

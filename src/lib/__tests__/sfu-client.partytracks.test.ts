@@ -1,14 +1,12 @@
 import { type TrackInfo, type VoiceState } from "@/lib/types";
 import { GatewayOp } from "@/lib/gateway-protocol";
-import type {
-  PartyTracksClientTransport,
-  SFUClientOptions,
-} from "@/lib/sfu-client";
+import type { PartyTracksClientTransport } from "@/lib/sfu-client";
 import type { PartyTracksPullError } from "@ralph/voice-media";
 import type { RalphPublishedTrack } from "@ralph/voice-media";
+import { SessionRecovery } from "@ralph/voice-media";
 import { Observable, Subject } from "rxjs";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SFUClient } from "../sfu-client";
+import { SFUClient, type SFUClientOptions } from "../sfu-client";
 import {
   MockRTCPeerConnection,
   MockMediaStream,
@@ -181,13 +179,175 @@ describe("SFUClient PartyTracks facade", () => {
     });
     await Promise.resolve();
 
-    expect(createPartyTracksTransport).toHaveBeenCalledWith({
-      roomSlug: "test-room",
-      participantId: "reserved-participant",
-      voiceToken: "bootstrap-token",
-      iceServers: FIRST_ICE_SERVERS,
-    });
+    expect(createPartyTracksTransport).toHaveBeenCalledWith(
+      {
+        roomSlug: "test-room",
+        participantId: "reserved-participant",
+        voiceToken: "bootstrap-token",
+        iceServers: FIRST_ICE_SERVERS,
+      },
+      expect.any(SessionRecovery),
+    );
     client.disconnect("component-unmount");
+  });
+
+  async function publishingClient(
+    createPartyTracksTransport: NonNullable<
+      SFUClientOptions["createPartyTracksTransport"]
+    >,
+  ) {
+    const client = new SFUClient("test-room", { createPartyTracksTransport });
+    const states: string[] = [];
+    const stages: string[] = [];
+    client.on("connection-state", ({ state }) => states.push(state));
+    client.on("audio-recovery", ({ stage }) => stages.push(stage));
+    emitMediaBootstrap(client, "local-participant", "voice-token");
+    await Promise.resolve();
+    const publish = () =>
+      client.publishTracks(
+        new MockMediaStream([
+          new MockMediaStreamTrack("audio") as unknown as MediaStreamTrack,
+        ]) as unknown as MediaStream,
+        "cam",
+      );
+    return { client, states, stages, publish };
+  }
+
+  it("shows a join as connecting only while its audio has yet to connect", async () => {
+    const cold = await publishingClient(() => new TestPartyTracksTransport());
+    expect(cold.client.getJoinedConnectionState()).toBe("connected");
+    await cold.publish();
+    expect(cold.states).toEqual(["connecting"]);
+    expect(cold.client.getJoinedConnectionState()).toBe("connecting");
+
+    // A prepared session: connected before the join, so nothing waits.
+    const transport = new TestPartyTracksTransport();
+    const prepared = await publishingClient(() => transport);
+    transport.peerConnectionState$.next("connected");
+    await prepared.publish();
+    expect(prepared.states).toEqual(["connected"]);
+    expect(prepared.client.getJoinedConnectionState()).toBe("connected");
+
+    cold.client.disconnect("component-unmount");
+    prepared.client.disconnect("component-unmount");
+  });
+
+  /** A client publishing audio, with its media sessions driven by hand. */
+  async function failingClient() {
+    let recovery!: SessionRecovery;
+    const transport = new TestPartyTracksTransport();
+    const made = await publishingClient((_credentials, firstExchange) => {
+      recovery = firstExchange!;
+      return transport;
+    });
+    await made.publish();
+    const sessions: EventTarget[] = [];
+    const open = () => {
+      const session = Object.assign(new EventTarget(), {
+        connectionState: "new",
+        close: () => {},
+      });
+      sessions.push(session);
+      recovery.watch(session as unknown as RTCPeerConnection, open);
+    };
+    open();
+    /** One failed offer, and the wait for what follows it. */
+    const fail = async (status: number) => {
+      const attempt = recovery.begin(
+        sessions.at(-1) as unknown as RTCPeerConnection,
+        "push",
+      );
+      attempt?.onStatus(status);
+      attempt?.failed();
+      await vi.advanceTimersByTimeAsync(20_000);
+    };
+    return { ...made, transport, sessions, fail };
+  }
+
+  it("says so when it gives up, and starts over when the voice socket is back", async () => {
+    vi.useFakeTimers();
+    const { client, sessions, stages, states, fail } = await failingClient();
+    await fail(400);
+    await fail(400);
+
+    expect(stages).toEqual(["gave-up"]);
+    expect(states.at(-1)).toBe("failed");
+    expect(client.getJoinedConnectionState()).toBe("failed");
+
+    client.voiceGW.emit("voice-ready", { tracks: [] });
+    expect(sessions).toHaveLength(3);
+    expect(stages).toEqual(["gave-up", "restarted"]);
+    expect(states.at(-1)).toBe("connecting");
+
+    client.disconnect("component-unmount");
+    vi.useRealTimers();
+  });
+
+  it("stays failed through the later tries until one connects", async () => {
+    vi.useFakeTimers();
+    const { client, transport, sessions, stages, states, fail } =
+      await failingClient();
+    for (let i = 0; i < 6; i++) await fail(503);
+    expect(stages).toEqual(["still-trying"]);
+    expect(states.at(-1)).toBe("failed");
+    const shown = states.length;
+
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(sessions).toHaveLength(7);
+    client.voiceGW.emit("voice-ready", { tracks: [] });
+    transport.peerConnectionState$.next("new");
+    transport.peerConnectionState$.next("connecting");
+    expect(states).toHaveLength(shown);
+    expect(client.getJoinedConnectionState()).toBe("failed");
+
+    Object.assign(sessions[6], { connectionState: "connected" });
+    sessions[6].dispatchEvent(new Event("connectionstatechange"));
+    transport.peerConnectionState$.next("connected");
+
+    expect(stages).toEqual(["still-trying", "recovered"]);
+    expect(states.at(-1)).toBe("connected");
+    expect(client.getJoinedConnectionState()).toBe("connected");
+
+    client.disconnect("component-unmount");
+    vi.useRealTimers();
+  });
+
+  it("shows a refused token as failed until the session connects", async () => {
+    vi.useFakeTimers();
+    const { client, transport, sessions, stages, states, fail } =
+      await failingClient();
+    await fail(401);
+    await fail(401);
+
+    expect(states.at(-1)).toBe("failed");
+    expect(client.getJoinedConnectionState()).toBe("failed");
+    expect(stages).toEqual(["denied"]);
+    expect(sessions).toHaveLength(1);
+
+    // The token is good again and the same session connects.
+    Object.assign(sessions[0], { connectionState: "connected" });
+    sessions[0].dispatchEvent(new Event("connectionstatechange"));
+    transport.peerConnectionState$.next("connected");
+    expect(stages).toEqual(["denied", "recovered"]);
+    expect(states.at(-1)).toBe("connected");
+
+    client.disconnect("component-unmount");
+    vi.useRealTimers();
+  });
+
+  it("starts over after a refused token when the voice socket is back", async () => {
+    vi.useFakeTimers();
+    const { client, sessions, stages, states, fail } = await failingClient();
+    await fail(401);
+    await fail(401);
+
+    client.voiceGW.emit("voice-ready", { tracks: [] });
+    expect(stages).toEqual(["denied", "restarted"]);
+    expect(states.at(-1)).toBe("connecting");
+    expect(sessions).toHaveLength(1);
+
+    client.disconnect("component-unmount");
+    vi.useRealTimers();
   });
 
   it("keeps a standby voice socket unidentified until promotion", async () => {

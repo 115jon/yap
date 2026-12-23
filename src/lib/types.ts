@@ -519,6 +519,14 @@ export interface SFUEventMap {
     avatarDisplay?: AvatarDisplay | string | null;
   };
   "connection-state": { state: string };
+  /**
+   * The media session could not be connected: tries go on ("still-trying"),
+   * have ended ("gave-up") or the token was refused ("denied"). "recovered":
+   * it connected after that. "restarted": it starts over.
+   */
+  "audio-recovery": {
+    stage: "still-trying" | "gave-up" | "denied" | "recovered" | "restarted";
+  };
   "voice-ready": { speaking?: Record<string, number> };
   disconnected: never;
   /**
