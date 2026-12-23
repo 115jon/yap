@@ -56,6 +56,56 @@ function held() {
   };
 }
 
+/** A list with a jump running, noting each position `scrollTo` is given. */
+function jumping(top: number, height = 5000) {
+  let at = top;
+  const writes: number[] = [];
+  const scroller = document.createElement("div");
+  Object.defineProperties(scroller, {
+    scrollTop: { get: () => at },
+    scrollHeight: { value: height },
+    clientHeight: { value: 400 },
+  });
+  scroller.scrollTo = ((options: ScrollToOptions) => {
+    at = options.top ?? at;
+    writes.push(at);
+  }) as typeof scroller.scrollTo;
+
+  const atEnd = { current: false };
+  const hold = new ListHold(atEnd, { current: false });
+  hold.attach(scroller, null);
+  hold.startJump("a", {}, true);
+  return { hold, writes, atEnd };
+}
+
+describe("halting a jump's scroll", () => {
+  it.each([
+    ["up and back in the middle of the list", 1000, [999, 1000]],
+    ["up and back at the end", 4600, [4599, 4600]],
+    ["down and back at the top", 0, [1, 0]],
+  ])("moves 1 px %s", (_, top, writes) => {
+    const list = jumping(top);
+    const { jump } = list.hold;
+
+    list.hold.halt();
+
+    expect(list.writes).toEqual(writes);
+    // Neither write reads as a move of the reader's: the position is known,
+    // the jump goes on, and the reader is no more at the end than before.
+    expect(list.hold.look()).toBe(false);
+    expect(list.hold.jump).toBe(jump);
+    expect(list.atEnd.current).toBe(false);
+  });
+
+  it("writes nothing in a list too short to scroll", () => {
+    const list = jumping(0, 400);
+
+    list.hold.halt();
+
+    expect(list.writes).toEqual([]);
+  });
+});
+
 describe("a held row and fractional scroll positions", () => {
   it("is put back once a correction leaves it over half a pixel off", async () => {
     const list = held();

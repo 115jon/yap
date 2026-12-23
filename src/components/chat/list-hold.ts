@@ -378,11 +378,16 @@ export class ListHold<Options = unknown> {
 
   /** Halt a smooth scroll where it is, to start another or none. */
   halt() {
-    // With the glide still known, what it has moved is not the reader's. It
-    // stays known: not every browser stops a glide for this write.
+    // With the glide still known, what it has moved is ours, not the reader's.
+    // It stays known, in case it goes on after all.
     this.look();
     const scroller = this.scroller;
-    scroller?.scrollTo?.({ top: scroller.scrollTop, behavior: "instant" });
+    if (!scroller || scroller.scrollHeight <= scroller.clientHeight) return;
+    const top = scroller.scrollTop;
+    // Firefox can glide on after a write of where the list already is, so the
+    // list is moved 1 px and back: up, or down where it is at the top.
+    for (const to of [top < 1 ? top + 1 : top - 1, top])
+      scroller.scrollTo?.({ top: to, behavior: "instant" });
   }
 
   /** Nothing is held any more, and no scroll to what was held is to land. */
