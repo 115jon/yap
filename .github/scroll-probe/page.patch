@@ -1,0 +1,35 @@
+diff --git a/src/components/dev/UiFixtures.tsx b/src/components/dev/UiFixtures.tsx
+index 4bdc1219a..34a741ed4 100644
+--- a/src/components/dev/UiFixtures.tsx
++++ b/src/components/dev/UiFixtures.tsx
+@@ -698,6 +698,7 @@ function seedStore(surface: string) {
+     messagesByChannelId: { [activeChannelId]: list },
+     messagesLoadedByChannelId: { [activeChannelId]: true },
+     messageHasMoreBeforeByChannelId: { [activeChannelId]: false },
++    ...(localStorage.getItem("paged") ? { messages: [], messagesByChannelId: {}, messagesLoadedByChannelId: {}, messageHasMoreBeforeByChannelId: {}, readStates: { "ch-general": new Date(Date.now() + 3600000).toISOString() }, scrollPositions: {} } : {}),
+     messageHasMoreAfterByChannelId: { [activeChannelId]: false },
+     members,
+     membersByServerId: { "s-1": members },
+@@ -845,8 +846,9 @@ function Shell({ surface }: { surface: string }) {
+   // closed there, so the fixture does too.
+   const phone = useIsMobile();
+   const dm = surface === "shell-dm";
++  const live = useChatStore((s) => s.activeChannelId);
+   const channelId =
+-    surface === "shell-empty" ? "ch-empty" : dm ? "dm-ada" : "ch-general";
++    surface === "shell-empty" ? "ch-empty" : dm ? "dm-ada" : (live ?? "ch-general");
+   const channelName =
+     surface === "shell-empty" ? "brand-new" : dm ? "Ada Lovelace" : "general";
+   return (
+diff --git a/src/lib/api-client.ts b/src/lib/api-client.ts
+index f347ac7ce..bfa8853f8 100644
+--- a/src/lib/api-client.ts
++++ b/src/lib/api-client.ts
+@@ -189,6 +189,7 @@ async function apiFetchWith<T>(
+   input: RequestInfo | URL,
+   init?: ApiFetchInit,
+ ): Promise<T> {
++  if (typeof localStorage !== "undefined" && localStorage.getItem("paged")) return (await fetch(input, init)).json() as Promise<T>;
+   const requestStartedAt = Date.now();
+   const {
+     skipAuth = false,
