@@ -99,7 +99,6 @@ interface Props {
   onMediaStop?: () => void;
   onManageShares?: () => void;
   onVisible?: () => void;
-  onHeightChange?: () => void;
   previewOnly?: boolean;
 }
 
@@ -415,7 +414,6 @@ const MessageItem = memo(
     onMediaStop,
     onManageShares,
     onVisible,
-    onHeightChange,
     previewOnly = false,
   }: Props) => {
     const time = useMessageTimeFormat();
@@ -574,36 +572,6 @@ const MessageItem = memo(
       return () =>
         window.removeEventListener(`edit-message-${message.id}`, handler);
     }, [message.id, message.content, previewOnly]);
-
-    const onHeightChangeRef = useRef(onHeightChange);
-    useEffect(() => {
-      onHeightChangeRef.current = onHeightChange;
-    }, [onHeightChange]);
-
-    const hasDynamicMedia =
-      (message.attachments?.length ?? 0) > 0 ||
-      (message.embeds?.length ?? 0) > 0;
-
-    useEffect(() => {
-      const el = rootRef.current;
-      if (!el || !onHeightChange || !hasDynamicMedia) return;
-      if (isMessageListScrolling()) return;
-
-      let previousHeight = el.clientHeight;
-
-      const observer = new ResizeObserver(() => {
-        const actualHeight = el.clientHeight;
-        if (actualHeight !== previousHeight) {
-          previousHeight = actualHeight;
-          onHeightChangeRef.current?.();
-        }
-      });
-
-      observer.observe(el);
-      return () => {
-        observer.disconnect();
-      };
-    }, [hasDynamicMedia, onHeightChange]);
 
     useEffect(() => {
       if (!onVisible || visibilityReportedRef.current) return;
@@ -2003,8 +1971,7 @@ const revealedBlockedMessages = new Set<string>();
  * Pending rows, the viewer's own messages and previews never collapse.
  */
 function BlockableMessageItem(props: Props) {
-  const { message, currentUserId, previewOnly, onHeightChange, onVisible } =
-    props;
+  const { message, currentUserId, previewOnly, onVisible } = props;
   const blocked = useChatStore(
     (state) =>
       !previewOnly &&
@@ -2015,12 +1982,6 @@ function BlockableMessageItem(props: Props) {
     revealedBlockedMessages.has(message.id),
   );
   const collapsed = blocked && !revealed;
-  const wasCollapsed = useRef(collapsed);
-  useEffect(() => {
-    // The row changed height: the list re-measures it.
-    if (wasCollapsed.current !== collapsed) onHeightChange?.();
-    wasCollapsed.current = collapsed;
-  }, [collapsed, onHeightChange]);
   const seenReported = useRef(false);
   useEffect(() => {
     // A collapsed row in the list counts as seen (read position), once.

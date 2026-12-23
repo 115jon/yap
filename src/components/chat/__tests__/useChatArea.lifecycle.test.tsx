@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { useChatArea } from "../useChatArea";
 
 const mocks = vi.hoisted(() => {
@@ -91,6 +91,307 @@ describe("useChatArea lifecycle", () => {
     mocks.state.messagesByChannelId = {};
     mocks.state.messagesLoadedByChannelId = {};
     mocks.state.messageHasMoreBeforeByChannelId = {};
+    mocks.state.scrollPositions = {};
+    mocks.state.readStates = {};
+    mocks.state.messages = [];
+    mocks.state.activeChannelId = "channel-1";
+    mocks.actions.dispatch.mockClear();
+    mocks.actions.markChannelRead.mockClear();
+    mocks.actions.loadMessagesAround.mockReset().mockResolvedValue({
+      hasMoreBefore: false,
+      hasMoreAfter: false,
+    });
+  });
+
+  const newest = {
+    id: "msg-9",
+    channel_id: "channel-1",
+    created_at: "2026-01-02",
+  };
+  const older = {
+    id: "msg-1",
+    channel_id: "channel-1",
+    created_at: "2026-01-01",
+  };
+
+  /**
+   * A channel opened on a target older than its loaded messages, with the fetch
+   * for it held until `answer`: the target arrives, or the fetch comes back
+   * empty-handed.
+   */
+  function openOnOlder(target: "saved place" | "pending jump") {
+    let answer!: (found: boolean, superseded?: boolean) => Promise<void>;
+    mocks.actions.loadMessagesAround.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = (found, superseded) =>
+          act(async () => {
+            if (found) mocks.state.messages = [older] as never[];
+            resolve({
+              hasMoreBefore: false,
+              hasMoreAfter: found,
+              stale: superseded,
+            });
+          });
+      }),
+    );
+    mocks.state.messages = [newest] as never[];
+    mocks.state.messagesByChannelId = { "channel-1": [newest] };
+    mocks.state.messagesLoadedByChannelId = { "channel-1": true };
+    mocks.state.readStates = { "channel-1": "2026-01-01" };
+    if (target === "saved place") {
+      mocks.state.scrollPositions = { "channel-1": "msg-1" };
+    }
+    // A focused window, or nothing would be marked read either way.
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    onTestFinished(() => focus.mockRestore());
+    const onJumped = vi.fn();
+    const hook = renderHook(
+      ({ channelId }) =>
+        useChatArea({
+          channelId,
+          jumpToMessageId: target === "pending jump" ? "msg-1" : null,
+          onJumped,
+        }),
+      { initialProps: { channelId: "channel-1" } },
+    );
+    return { hook, answer, onJumped };
+  }
+
+  /** What a list sitting at the end reports, and a scroll away and back. */
+  function listReports(hook: ReturnType<typeof openOnOlder>["hook"]) {
+    act(() => {
+      hook.result.current.handleInitialScrollSettled();
+      hook.result.current.handleScrollRangeChange(0);
+      hook.result.current.handleAtBottom(false);
+      hook.result.current.handleAtBottom(true);
+    });
+  }
+
+  /** Every write of the saved place, and every "read". */
+  const writes = () => [
+    ...mocks.actions.dispatch.mock.calls.filter(([action]) =>
+      ["SET_SCROLL_POSITION", "CLEAR_JUMP_ANCHOR"].includes(action.type),
+    ),
+    ...mocks.actions.markChannelRead.mock.calls,
+  ];
+
+  const targets = ["saved place", "pending jump"] as const;
+
+  it.each(targets)(
+    "opens at the end while an older %s is fetched, then goes to it",
+    async (target) => {
+      const { hook, answer, onJumped } = openOnOlder(target);
+      const opening = {
+        openedChannelId: "channel-1",
+        anchorScrollId: "BOTTOM",
+        initialScrollAlign: "end",
+        isDetached: false,
+      };
+      expect(hook.result.current.localState).toMatchObject(opening);
+
+      listReports(hook);
+      expect(writes()).toEqual([]);
+      expect(onJumped).not.toHaveBeenCalled();
+
+      await answer(true);
+      expect(hook.result.current.localState).toMatchObject({
+        anchorScrollId: "msg-1",
+        isDetached: true,
+        restoresSavedPlace: target === "saved place",
+      });
+    },
+  );
+
+  it.each([
+    ["the reader left there", "start", undefined],
+    ["a jump left", "center", "msg-1"],
+  ])("puts a fetched place %s at the %s", async (_, align, anchor) => {
+    mocks.state.jumpAnchors = anchor ? { "channel-1": anchor } : {};
+    onTestFinished(() => void (mocks.state.jumpAnchors = {}));
+    const { hook, answer } = openOnOlder("saved place");
+
+    await answer(true);
+    expect(hook.result.current.localState).toMatchObject({
+      anchorScrollId: "msg-1",
+      initialScrollAlign: align,
+      restoresSavedPlace: anchor === undefined,
+    });
+    // The stored place is what it was: the restore writes none.
+    act(() => hook.result.current.handleInitialScrollSettled());
+    expect(writes()).toEqual([]);
+  });
+
+  it.each(targets)(
+    "stays at the end when an older %s cannot be fetched",
+    async (target) => {
+      const { hook, answer, onJumped } = openOnOlder(target);
+
+      await answer(false);
+      expect(hook.result.current.localState).toMatchObject({
+        anchorScrollId: "BOTTOM",
+        isDetached: false,
+        loading: false,
+      });
+      expect(hook.result.current.localState.restoreInProgress).toBeFalsy();
+      expect(onJumped).toHaveBeenCalledTimes(target === "saved place" ? 0 : 1);
+      // The arrival at the end is read, once. The saved place is not touched.
+      expect(writes()).toEqual([["channel-1"]]);
+
+      // A real scroll saves as usual.
+      act(() => {
+        hook.result.current.handleScrollRangeChange(0);
+        hook.result.current.handleAtBottom(false);
+      });
+      expect(writes()).toContainEqual([
+        {
+          type: "SET_SCROLL_POSITION",
+          channelId: "channel-1",
+          messageId: "msg-9",
+        },
+      ]);
+    },
+  );
+
+  it.each(targets)(
+    "writes nothing for a failed %s when the reader has left the end",
+    async (target) => {
+      const { hook, answer } = openOnOlder(target);
+      act(() => hook.result.current.handleAtBottom(false));
+
+      await answer(false);
+      expect(writes()).toEqual([]);
+    },
+  );
+
+  it.each(targets)(
+    "writes nothing when the fetch for a %s was superseded",
+    async (target) => {
+      const { answer } = openOnOlder(target);
+
+      await answer(false, true);
+      expect(writes()).toEqual([]);
+    },
+  );
+
+  /** The window loses focus and a message arrives, unseen. */
+  function arriveUnseen(hook: ReturnType<typeof openOnOlder>["hook"]) {
+    vi.mocked(document.hasFocus).mockReturnValue(false);
+    act(() => void window.dispatchEvent(new Event("blur")));
+    arrive(hook, "msg-10");
+    expect(hook.result.current.localState.unreadCount).toBe(1);
+  }
+
+  function arrive(hook: ReturnType<typeof openOnOlder>["hook"], id: string) {
+    mocks.state.messages = [
+      ...mocks.state.messages,
+      { ...newest, id },
+    ] as never[];
+    act(() => hook.rerender({ channelId: "channel-1" }));
+  }
+
+  function windowReturns() {
+    vi.mocked(document.hasFocus).mockReturnValue(true);
+    act(() => void window.dispatchEvent(new Event("focus")));
+  }
+
+  it.each(targets)(
+    "marks nothing read on a window's return while a %s is fetched",
+    async (target) => {
+      const { hook, answer } = openOnOlder(target);
+      arriveUnseen(hook);
+      windowReturns();
+      arrive(hook, "msg-11");
+      expect(writes()).toEqual([]);
+
+      // Failed: the reader is at the end after all, and the banner goes.
+      await answer(false);
+      expect(writes()).toEqual([["channel-1"]]);
+      expect(hook.result.current.localState.unreadCount).toBe(0);
+    },
+  );
+
+  it.each(targets)(
+    "reads a failed %s only when a hidden window returns",
+    async (target) => {
+      const { hook, answer } = openOnOlder(target);
+      arriveUnseen(hook);
+
+      await answer(false);
+      expect(writes()).toEqual([]);
+      expect(hook.result.current.localState.unreadCount).toBe(1);
+
+      windowReturns();
+      expect(writes()).toEqual([["channel-1"]]);
+      expect(hook.result.current.localState.unreadCount).toBe(0);
+    },
+  );
+
+  it.each(targets)(
+    "ignores a late answer for an older %s after another channel opened",
+    async (target) => {
+      const { hook, answer } = openOnOlder(target);
+      mocks.state.activeChannelId = "channel-2";
+      mocks.state.messages = [];
+      mocks.state.messagesByChannelId = { "channel-2": [] };
+      mocks.state.messagesLoadedByChannelId = { "channel-2": true };
+      await act(async () => hook.rerender({ channelId: "channel-2" }));
+      const before = hook.result.current.localState;
+      mocks.actions.dispatch.mockClear();
+      mocks.actions.markChannelRead.mockClear();
+
+      await answer(true);
+      expect(hook.result.current.localState).toEqual(before);
+      expect(writes()).toEqual([]);
+      // And the new channel's own reports count again.
+      act(() => hook.result.current.handleAtBottom(true));
+      expect(writes()).not.toEqual([]);
+    },
+  );
+
+  const openOn = (channelId: string) =>
+    renderHook((props) => useChatArea(props), {
+      initialProps: { channelId },
+    });
+
+  it("opens the channel that follows when the store moved on first", async () => {
+    mocks.state.messagesLoadedByChannelId = {
+      "channel-1": true,
+      "channel-2": true,
+    };
+    mocks.state.activeChannelId = "channel-2";
+    const hook = openOn("channel-1");
+    expect(hook.result.current.localState.openedChannelId).toBeNull();
+
+    // The channel shown is the store's active one, so it follows.
+    await act(async () => hook.rerender({ channelId: "channel-2" }));
+    expect(hook.result.current.localState.openedChannelId).toBe("channel-2");
+  });
+
+  it("opens a channel whose first load failed, and stays open", async () => {
+    const hook = openOn("channel-1");
+    await waitFor(() => {
+      expect(hook.result.current.localState.openedChannelId).toBe("channel-1");
+    });
+
+    mocks.state.messages = [newest] as never[];
+    await act(async () => hook.rerender({ channelId: "channel-1" }));
+    expect(hook.result.current.localState).toMatchObject({
+      openedChannelId: "channel-1",
+      anchorScrollId: "BOTTOM",
+    });
+  });
+
+  it("opens a channel whose first load was overtaken", async () => {
+    mocks.loadMessages.mockResolvedValueOnce({
+      messages: [newest],
+      hasMoreBefore: false,
+      hasMoreAfter: false,
+      stale: true,
+    });
+    const hook = openOn("channel-1");
+    await waitFor(() => {
+      expect(hook.result.current.localState.openedChannelId).toBe("channel-1");
+    });
   });
 
   it("does not bulk-refresh embeds when opening a channel from cached messages", async () => {
@@ -134,5 +435,204 @@ describe("useChatArea lifecycle", () => {
     expect(mocks.loadMessages).toHaveBeenCalledTimes(
       loadCountAfterInitialMount,
     );
+  });
+
+  /**
+   * After a restore of a saved place the list's first top row can be the row
+   * above it, by a fraction of a pixel.
+   */
+  describe("the saved place after a restore", () => {
+    const row = (id: string) => ({
+      id,
+      channel_id: "channel-1",
+      created_at: "2026-01-01",
+    });
+    // msg-1 is the saved one, msg-0 the row above it.
+    const rows = ["msg-0", "msg-1", "msg-2", "msg-3"].map(row);
+    type Hook = ReturnType<
+      typeof renderHook<ReturnType<typeof useChatArea>, { channelId: string }>
+    >;
+
+    async function restore(
+      path: "fetched" | "cached",
+      { superseded = false, found = true, during = (_: Hook) => {} } = {},
+    ) {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      const loaded = path === "cached" ? rows : [newest];
+      mocks.state.messages = loaded as never[];
+      mocks.state.messagesByChannelId = {
+        "channel-1": loaded,
+        "channel-2": [row("msg-8")],
+      };
+      mocks.state.messagesLoadedByChannelId = {
+        "channel-1": true,
+        "channel-2": true,
+      };
+      mocks.state.scrollPositions = { "channel-1": "msg-1" };
+      let answer = () => {};
+      // Queued only where it is used, or a later jump would be given it.
+      if (path === "fetched") {
+        mocks.actions.loadMessagesAround.mockReturnValueOnce(
+          new Promise((resolve) => {
+            answer = () => {
+              if (found) mocks.state.messages = rows as never[];
+              resolve({
+                hasMoreBefore: true,
+                hasMoreAfter: true,
+                stale: superseded,
+              });
+            };
+          }),
+        );
+      }
+      const hook = renderHook(({ channelId }) => useChatArea({ channelId }), {
+        initialProps: { channelId: "channel-1" },
+      });
+      if (path === "fetched") {
+        act(() => during(hook));
+        await act(async () => answer());
+      }
+      // The list leaves the end.
+      act(() => hook.result.current.handleAtBottom(false));
+      return hook;
+    }
+    /** The list at rest with this row at its top, past the delay of a save. */
+    const report = (hook: Hook, index: number) =>
+      act(() => {
+        hook.result.current.handleScrollRangeChange(index);
+        vi.advanceTimersByTime(200);
+      });
+    const stored = () =>
+      mocks.actions.dispatch.mock.calls
+        .filter(([action]) => action.type === "SET_SCROLL_POSITION")
+        .map(([action]) => action.messageId);
+
+    it.each(["fetched", "cached"] as const)(
+      "keeps it, by id, until another top row is reported (%s)",
+      async (path) => {
+        const hook = await restore(path);
+        report(hook, 0);
+        report(hook, 0);
+        // Older rows arrive above: the same row, one number further down.
+        mocks.state.messages = [row("msg-older"), ...rows] as never[];
+        report(hook, 1);
+        expect(stored()).toEqual([]);
+
+        report(hook, 3);
+        report(hook, 1);
+        expect(stored()).toEqual(["msg-2", "msg-0"]);
+      },
+    );
+
+    it.each(["fetched", "cached"] as const)(
+      "tells the list it restores a saved place (%s), and no longer elsewhere",
+      async (path) => {
+        const hook = await restore(path);
+        expect(hook.result.current.localState.restoresSavedPlace).toBe(true);
+
+        mocks.state.activeChannelId = "channel-2";
+        mocks.state.messages = [row("msg-8")] as never[];
+        hook.rerender({ channelId: "channel-2" });
+        expect(hook.result.current.localState.restoresSavedPlace).toBe(false);
+      },
+    );
+
+    it("does not call the first unread message a saved place", () => {
+      mocks.state.messages = rows as never[];
+      mocks.state.messagesByChannelId = { "channel-1": rows };
+      mocks.state.messagesLoadedByChannelId = { "channel-1": true };
+      mocks.state.readStates = { "channel-1": "2025-12-31" };
+      const hook = renderHook(() => useChatArea({ channelId: "channel-1" }));
+      expect(hook.result.current.localState).toMatchObject({
+        anchorScrollId: "msg-0",
+        initialScrollAlign: "start",
+        restoresSavedPlace: false,
+      });
+    });
+
+    it("is not stored when the list leaves the end again on that row", async () => {
+      const hook = await restore("cached");
+      report(hook, 0);
+      act(() => hook.result.current.handleAtBottom(false));
+      expect(stored()).toEqual([]);
+    });
+
+    it("gives way to an arrival at the end, which is stored and read", async () => {
+      const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      onTestFinished(() => focus.mockRestore());
+      const hook = await restore("cached");
+      report(hook, 0);
+      mocks.actions.markChannelRead.mockClear();
+      act(() => hook.result.current.handleAtBottom(true));
+      expect(mocks.actions.markChannelRead).toHaveBeenCalledWith("channel-1");
+      act(() => hook.result.current.handleAtBottom(false));
+      expect(stored()).toEqual(["BOTTOM", "msg-0"]);
+    });
+
+    // Dropped before any report: after one, any other row ends it anyway.
+    it("is not carried to the next channel", async () => {
+      const hook = await restore("cached");
+      mocks.state.activeChannelId = "channel-2";
+      mocks.state.messages = [row("msg-8")] as never[];
+      hook.rerender({ channelId: "channel-2" });
+      report(hook, 0);
+      expect(stored()).toEqual(["msg-8"]);
+    });
+
+    it.each([
+      ["a jump to a loaded message", "handleJumpToMessage", "msg-3"],
+      ["a jump to another message", "handleJumpToMessage", "msg-far"],
+      ["Jump to present", "handleJumpToPresent", undefined],
+    ] as const)("is let go by %s", async (_, jump, id) => {
+      const hook = await restore("cached");
+      await act(async () => {
+        await hook.result.current[jump](id as string);
+      });
+      mocks.actions.dispatch.mockClear();
+      report(hook, 2);
+      expect(stored()).toEqual(["msg-2"]);
+    });
+
+    it.each([
+      ["superseded", { superseded: true }],
+      ["failed", { found: false }],
+    ])("is not held after a %s fetch", async (_, fetch) => {
+      const hook = await restore("fetched", fetch);
+      if ("found" in fetch) mocks.state.messages = rows as never[];
+      report(hook, 0);
+      expect(stored()).toEqual(["msg-0"]);
+    });
+
+    it("counts the first row from the restored list, not from the fetch", async () => {
+      const hook = await restore("fetched", {
+        during: (opening: Hook) =>
+          opening.result.current.handleScrollRangeChange(0),
+      });
+      report(hook, 0);
+      expect(stored()).toEqual([]);
+      report(hook, 1);
+      expect(stored()).toEqual(["msg-1"]);
+    });
+
+    it.each(["wheel", "touchstart", "pointerdown", "keydown"])(
+      "saves the first row the reader scrolls to when nothing was reported (%s)",
+      async (input) => {
+        const hook = await restore("cached");
+        window.dispatchEvent(new Event(input));
+        report(hook, 2);
+        expect(stored()).toEqual(["msg-2"]);
+      },
+    );
+
+    it("stays kept through input once the restored list has reported", async () => {
+      const hook = await restore("cached");
+      report(hook, 0);
+      window.dispatchEvent(new Event("wheel"));
+      report(hook, 0);
+      expect(stored()).toEqual([]);
+    });
   });
 });

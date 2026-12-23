@@ -37,9 +37,9 @@ import {
   NewMessageSeparator,
 } from "./NewMessageSeparator";
 import { HoldPlace } from "./hold-place";
+import { BOTTOM_LOCK_THRESHOLD_PX, ListHold, type Jump } from "./list-hold";
 import { setMessageListScrolling } from "./message-list-scroll";
 import { estimateListItemSize } from "./message-row-height";
-import { tellVirtua } from "./tell-virtua";
 import { CallRecordRow } from "./CallRecordRow";
 import { useMessageTimeFormat } from "./message-time";
 import { buildMessageRows, type MessageRow } from "./message-rows";
@@ -49,7 +49,16 @@ const log = clog("VirtualMessageList");
 
 type ScrollBehavior = "auto" | "smooth";
 
-const BOTTOM_LOCK_THRESHOLD_PX = 12;
+interface JumpOptions {
+  align: "start" | "center" | "end";
+  behavior?: ScrollBehavior;
+  preserveAnimation?: boolean;
+  highlight?: boolean;
+  highlightMessageId: string;
+  onSettled?: () => void;
+  offset?: number;
+}
+
 const HISTORY_FETCH_PX = 800;
 // The list is at rest this long after its last scroll event.
 const REST_MS = 150;
@@ -83,9 +92,13 @@ interface Props {
   isDetached?: boolean;
   initialScrollMessageId?: string | null;
   initialScrollAlign?: "start" | "center" | "end";
+  /** The rows are here, what to open them at is not: put the list nowhere. */
+  awaitingTarget?: boolean;
   initialScrollBehavior?: ScrollBehavior;
   highlightInitialScroll?: boolean;
   restoreInProgress?: boolean;
+  /** The opening target is the reader's saved place, not a jump or unread. */
+  restoresSavedPlace?: boolean;
   onInitialScrollSettled?: () => void;
   welcomeContent?: ReactNode;
   onLoadMore: () => Promise<void> | void;
@@ -202,7 +215,6 @@ interface VirtualMessageRowProps {
   onMediaPlay: (messageId: string) => void;
   onMediaStop: (messageId: string) => void;
   onMessageVisible?: (messageId: string) => void;
-  onHeightChange: () => void;
 }
 
 const VirtualMessageRow = memo(function VirtualMessageRow({
@@ -224,7 +236,6 @@ const VirtualMessageRow = memo(function VirtualMessageRow({
   onMediaPlay,
   onMediaStop,
   onMessageVisible,
-  onHeightChange,
 }: VirtualMessageRowProps) {
   const handleMediaPlay = useCallback(
     () => onMediaPlay(message.id),
@@ -273,7 +284,6 @@ const VirtualMessageRow = memo(function VirtualMessageRow({
           onMediaPlay={handleMediaPlay}
           onMediaStop={handleMediaStop}
           onVisible={onMessageVisible ? handleVisible : undefined}
-          onHeightChange={onHeightChange}
         />
       )}
     </div>
@@ -297,9 +307,11 @@ const VirtualMessageList = memo(
         isDetached = false,
         initialScrollMessageId = null,
         initialScrollAlign = "center",
+        awaitingTarget = false,
         initialScrollBehavior = "auto",
         highlightInitialScroll = false,
         restoreInProgress = false,
+        restoresSavedPlace = false,
         onInitialScrollSettled,
         welcomeContent,
         onLoadMore,
@@ -340,6 +352,8 @@ const VirtualMessageList = memo(
       // virtualizer's estimate doesn't change under it.
       const [itemSize] = useState(() => estimateListItemSize(messageRows));
       const [startMargin, setStartMargin] = useState(0);
+      // Key to force remount on context changes
+      const [mountKey, setMountKey] = useState(0);
       const headerRef = useRef<HTMLDivElement>(null);
       const showLeadingHeader = !hasMore && !loading;
       /** First row while there was still older history, until the header shows. */
@@ -357,7 +371,7 @@ const VirtualMessageList = memo(
         const observer = new ResizeObserver(update);
         observer.observe(el);
         return () => observer.disconnect();
-      }, [showLeadingHeader, welcomeContent]);
+      }, [showLeadingHeader, welcomeContent, mountKey]);
       const messageIndexMap = useMemo(
         () => buildIndexMap(safeMessages),
         [safeMessages],
@@ -371,6 +385,8 @@ const VirtualMessageList = memo(
       }
 
       const virtualizerRef = useRef<VirtualizerHandle>(null);
+      /** Rows were rendered with `shift` since virtua last ended a scroll. */
+      const shiftedRef = useRef(false);
       const scrollContainerRef = useRef<HTMLDivElement>(null);
       const lastReportedStartIndexRef = useRef<number | null>(null);
       const isUserScrollingRef = useRef(false);
@@ -383,13 +399,14 @@ const VirtualMessageList = memo(
       const indexMapRef = useRef<Map<string, number>>(messageIndexMap);
       indexMapRef.current = messageIndexMap;
 
-      // ── Stick-to-bottom tracking (from official Chat story) ──────────────
-      // This ref tracks whether we should auto-scroll when items change.
-      // Updated on every scroll event using virtua's exact formula.
-      const shouldStickToBottom = useRef(true);
+      // True while the reader is at the end. `hold` keeps them there, and only
+      // a move of their own makes it false.
+      const shouldStickToBottom = useRef(!awaitingTarget);
+      const [hold] = useState(
+        () => new ListHold<JumpOptions>(shouldStickToBottom, touchingRef),
+      );
       const prevIsAtBottomRef = useRef(true);
       const restoreSettledRef = useRef(false);
-      const scrollPendingRef = useRef(false);
       const scrollRunIdRef = useRef(0);
 
       // Gate to prevent loadMore from firing during initial scroll setup.
@@ -488,6 +505,26 @@ const VirtualMessageList = memo(
         lastMessage?.author_id !== undefined &&
         lastMessage.author_id === currentUserId;
 
+      // virtua keeps row sizes by index. When rows go from above what the reader
+      // sees, dropping sizes from the start leaves every row in view its own.
+      const prevIndexRef = useRef(messageIndexMap);
+      const previousIndex = prevIndexRef.current;
+      let removedAbove = false;
+      if (
+        messageIndexMap.size < previousIndex.size &&
+        [...messageIndexMap.keys()].every((id) => previousIndex.has(id))
+      ) {
+        const handle = virtualizerRef.current;
+        const gone = [...previousIndex].find(
+          ([id]) => !messageIndexMap.has(id),
+        )?.[1];
+        removedAbove =
+          gone !== undefined &&
+          typeof handle?.findItemIndex === "function" &&
+          gone < handle.findItemIndex(handle.scrollOffset);
+      }
+      if (wasPrepend || removedAbove) shiftedRef.current = true;
+
       // The tail message that just arrived (not a prepend, not the echo
       // replacing an optimistic row): it gets list-enter for one mount.
       const [enteringId, setEnteringId] = useState<string | null>(null);
@@ -521,22 +558,20 @@ const VirtualMessageList = memo(
           scroller &&
           safeMessages.some((message) => message.id === heldId)
         ) {
-          scroller.scrollTop += header.offsetHeight;
           // virtua keeps no spare rows below while it counts the list as moving
-          // up, so the move must not reach it a frame late.
-          tellVirtua(scroller);
+          // up, so the move must not reach it a frame late: `moveTo` tells it.
+          hold.moveTo(scroller.scrollTop + header.offsetHeight);
         }
         heldPlaceRef.current = false;
         prevFirstMsgIdRef.current = firstMsgId;
         prevLastMsgIdRef.current = lastMsgId;
         prevMessageCountRef.current = safeMessages.length;
+        prevIndexRef.current = messageIndexMap;
       });
 
       // Track whether initial scroll has been done
       const initialScrollDoneRef = useRef(false);
 
-      // Key to force remount on context changes
-      const [mountKey, setMountKey] = useState(0);
       const prevDetachedRef = useRef(isDetached);
       const prevInitialScrollIdRef = useRef(initialScrollMessageId);
       const previousDetached = prevDetachedRef.current;
@@ -551,8 +586,22 @@ const VirtualMessageList = memo(
         initialScrollMessageId !== null &&
         initialScrollMessageId !== "" &&
         initialScrollMessageId !== "BOTTOM";
+      // The list the reader has been shown; none while there are no rows, which
+      // leave a new scroller at the top.
+      const listChannelId = safeMessages[0]?.channel_id;
+      const shownListRef = useRef(listChannelId);
+      const openedAnotherList =
+        listChannelId !== undefined && listChannelId !== shownListRef.current;
+      shownListRef.current = listChannelId;
       const shouldRemount =
-        enteredDetached || leftViaJumpToPresent || hasNonBottomScrollTarget;
+        enteredDetached ||
+        leftViaJumpToPresent ||
+        hasNonBottomScrollTarget ||
+        openedAnotherList;
+
+      const awaitedRef = useRef(awaitingTarget);
+      const awaitingChanged = awaitingTarget !== awaitedRef.current;
+      awaitedRef.current = awaitingTarget;
 
       // Apply restore-context changes before commit so the list never renders
       // with media pins or scroll state from the previous message context.
@@ -563,16 +612,35 @@ const VirtualMessageList = memo(
         pendingStartReachedRef.current = false;
         pendingEndReachedRef.current = false;
         setMessageListScrolling(false);
+        // The list that is remounted has been given no `shift`.
+        shiftedRef.current = false;
         setMountKey((k) => k + 1);
         initialScrollDoneRef.current = false;
         restoreSettledRef.current = false;
         canLoadMoreRef.current = false;
+        hold.reset();
+      }
+      // Where a list opens, once that is known. Anything else that decides it
+      // belongs here.
+      if (shouldRemount || awaitingChanged) {
         shouldStickToBottom.current =
-          !initialScrollMessageId || initialScrollMessageId === "BOTTOM";
+          !awaitingTarget &&
+          (!initialScrollMessageId || initialScrollMessageId === "BOTTOM");
       }
 
       prevDetachedRef.current = isDetached;
       prevInitialScrollIdRef.current = initialScrollMessageId;
+
+      const hasRows = safeMessages.length > 0;
+      useLayoutEffect(() => {
+        const scroller = scrollContainerRef.current;
+        if (!hasRows || !scroller) return;
+        // The virtualizer is the last element in the scroller.
+        return hold.attach(scroller, scroller.lastElementChild);
+      }, [hold, hasRows, mountKey]);
+      useLayoutEffect(() => {
+        hold.follow = !isDetached;
+      }, [hold, isDetached]);
 
       useEffect(() => {
         const activeMediaCounts = activeMediaCountsRef.current;
@@ -611,6 +679,7 @@ const VirtualMessageList = memo(
 
       const scrollToBottomIndex = useCallback(
         (smooth = false) => {
+          hold.forget();
           virtualizerRef.current?.scrollToIndex(
             Math.max(0, safeMessages.length - 1),
             {
@@ -619,21 +688,27 @@ const VirtualMessageList = memo(
             },
           );
         },
-        [safeMessages.length],
+        [hold, safeMessages.length],
       );
 
+      /**
+       * Until a scroll ends, virtua stays in the mode `shift` put it in, where
+       * correcting a measured row cancels the smooth scroll it is still waiting
+       * to start. A scroll to where the list already is ends that mode. Nothing
+       * happens if no rows have shifted since the last scroll ended.
+       */
+      const endShift = useCallback(() => {
+        const scroller = scrollContainerRef.current;
+        if (!shiftedRef.current || !scroller) return;
+        shiftedRef.current = false;
+        virtualizerRef.current?.scrollTo?.(scroller.scrollTop);
+      }, []);
+
+      /** A jump's smooth scroll, waiting for virtua to end the scroll before. */
+      const onRestRef = useRef<(() => void) | null>(null);
+
       const scrollToVirtualIndex = useCallback(
-        (
-          targetIndex: number,
-          options: {
-            align: "start" | "center" | "end";
-            behavior?: ScrollBehavior;
-            preserveAnimation?: boolean;
-            highlight?: boolean;
-            highlightMessageId?: string;
-            onSettled?: () => void;
-          },
-        ) => {
+        (targetIndex: number, options: JumpOptions) => {
           const {
             align,
             behavior = "smooth",
@@ -641,13 +716,17 @@ const VirtualMessageList = memo(
             highlight = false,
             highlightMessageId,
             onSettled,
+            offset,
           } = options;
           const runId = ++scrollRunIdRef.current;
+          hold.startJump(highlightMessageId, options, behavior === "smooth");
           const totalAttempts = preserveAnimation
             ? 3
             : behavior === "smooth"
               ? 6
               : 3;
+
+          let waited = false;
 
           const runAttempt = (attempt: number) => {
             if (scrollRunIdRef.current !== runId) return;
@@ -655,10 +734,29 @@ const VirtualMessageList = memo(
               !preserveAnimation || attempt === totalAttempts;
             const useSmooth =
               behavior === "smooth" && attempt === totalAttempts;
+            // Until virtua ends the scroll a removal or a prepend made, a smooth
+            // scroll can be cancelled or pushed off its target. It is asked for
+            // at that end, or after 200 ms where none comes.
+            if (useSmooth && shiftedRef.current && !waited) {
+              waited = true;
+              const go = () => {
+                if (onRestRef.current !== go) return;
+                onRestRef.current = null;
+                runAttempt(attempt);
+              };
+              onRestRef.current = go;
+              setTimeout(go, 200);
+              return;
+            }
             if (shouldScrollNow) {
-              virtualizerRef.current?.scrollToIndex(targetIndex, {
+              if (useSmooth) endShift();
+              // The target's row as it is now: older rows can load meanwhile.
+              const index =
+                indexMapRef.current.get(highlightMessageId) ?? targetIndex;
+              virtualizerRef.current?.scrollToIndex(index, {
                 align,
                 smooth: useSmooth,
+                offset,
               });
             }
             debugChatScroll("programmatic scroll attempt", {
@@ -673,14 +771,11 @@ const VirtualMessageList = memo(
               scrollTop: scrollContainerRef.current?.scrollTop ?? null,
               scrollHeight: scrollContainerRef.current?.scrollHeight ?? null,
             });
-            if (
-              highlight &&
-              highlightMessageId &&
-              attempt === Math.min(2, totalAttempts)
-            ) {
+            if (highlight && attempt === Math.min(2, totalAttempts)) {
               highlightMessage(highlightMessageId);
             }
             if (attempt >= totalAttempts) {
+              hold.aimed();
               if (onSettled) {
                 requestAnimationFrame(() => {
                   if (scrollRunIdRef.current !== runId) return;
@@ -702,44 +797,37 @@ const VirtualMessageList = memo(
 
           runAttempt(1);
         },
-        [highlightMessage],
+        [endShift, highlightMessage, hold],
       );
 
-      const handleHeightChange = useCallback(() => {
-        if (shouldStickToBottom.current && !scrollPendingRef.current) {
-          scrollPendingRef.current = true;
-          requestAnimationFrame(() => {
-            scrollPendingRef.current = false;
-            scrollToBottomIndex();
-          });
-        }
-      }, [scrollToBottomIndex]);
-
-      // A shorter list (window, keyboard, a growing composer) fires no scroll
-      // event, so a reader at the bottom is put back there. Others stay put.
-      const hasRows = safeMessages.length > 0;
-      useEffect(() => {
-        const scroller = scrollContainerRef.current;
-        if (!hasRows || !scroller || typeof ResizeObserver === "undefined") {
-          return;
-        }
-        let height = scroller.clientHeight;
-        const observer = new ResizeObserver(() => {
-          const shorter = scroller.clientHeight < height;
-          height = scroller.clientHeight;
-          if (shorter && shouldStickToBottom.current) {
-            scroller.scrollTop = scroller.scrollHeight;
+      /** After rows were removed, send a running jump to its target again. */
+      const reaimJump = useCallback(
+        (jump: Jump<JumpOptions>) => {
+          const index = indexMapRef.current.get(jump.id);
+          if (index !== undefined) scrollToVirtualIndex(index, jump.options);
+        },
+        [scrollToVirtualIndex],
+      );
+      useLayoutEffect(() => {
+        hold.onJumpStopped = (jump) => {
+          scrollRunIdRef.current += 1;
+          const virtualizer = virtualizerRef.current;
+          // virtua may still be measuring its way to the target: call it off.
+          if (!jump.glided) {
+            hold.forget();
+            virtualizer?.scrollTo?.(virtualizer.scrollOffset);
           }
-        });
-        observer.observe(scroller);
-        return () => observer.disconnect();
-      }, [hasRows, mountKey]);
+          // An opening jump is over either way. Not during the commit that
+          // ended it.
+          queueMicrotask(() => jump.options.onSettled?.());
+        };
+      }, [hold]);
 
       // ── Stick-to-bottom: auto-scroll when items change ─────────────────────
       // ListHeader is Virtualizer child index 0, so the last message is at
       // index `messages.length` (not messages.length - 1).
       useEffect(() => {
-        if (!virtualizerRef.current) return;
+        if (!virtualizerRef.current || awaitingTarget) return;
         const shouldRestoreInitialBottom =
           !canLoadMoreRef.current &&
           shouldStickToBottom.current &&
@@ -753,11 +841,15 @@ const VirtualMessageList = memo(
             scrollHeight: scrollContainerRef.current?.scrollHeight ?? null,
             scrollTop: scrollContainerRef.current?.scrollTop ?? null,
           });
+          const opened = scrollContainerRef.current;
           scrollToBottomIndex();
           // Re-run bottom alignment while ResizeObserver settles dynamic rows.
+          // A list that has been replaced since is not this opening's.
           requestAnimationFrame(() => {
+            if (scrollContainerRef.current !== opened) return;
             scrollToBottomIndex();
             requestAnimationFrame(() => {
+              if (scrollContainerRef.current !== opened) return;
               scrollToBottomIndex();
               if (!canLoadMoreRef.current) {
                 canLoadMoreRef.current = true;
@@ -789,6 +881,7 @@ const VirtualMessageList = memo(
           (shouldStickToBottom.current || didAppendOwnMessage)
         ) {
           if (didAppendOwnMessage) {
+            hold.stopJump();
             shouldStickToBottom.current = true;
           }
           debugChatScroll("stick to bottom on tail append", {
@@ -801,20 +894,23 @@ const VirtualMessageList = memo(
           scrollToBottomIndex();
         }
       }, [
+        awaitingTarget,
         currentUserId,
         didAppendOwnMessage,
         didAppendToEnd,
         finishInitialRestore,
+        hold,
         initialScrollMessageId,
         isDetached,
         messages.length,
+        mountKey,
         safeMessages.length,
         scrollToBottomIndex,
       ]);
 
       // ── Initial scroll to specific message ID ──────────────────────────────
       useEffect(() => {
-        if (initialScrollDoneRef.current) return;
+        if (awaitingTarget || initialScrollDoneRef.current) return;
         if (safeMessages.length === 0) return;
 
         if (!initialScrollMessageId || initialScrollMessageId === "BOTTOM") {
@@ -845,6 +941,13 @@ const VirtualMessageList = memo(
             preserveAnimation: initialScrollBehavior === "smooth",
             highlight: highlightInitialScroll,
             highlightMessageId: initialScrollMessageId,
+            // 1 px into a saved place: a browser can leave the scroll a
+            // fraction short of the row, and virtua then takes the row above
+            // as in view and lets its late growth push the saved one down.
+            offset:
+              restoresSavedPlace && initialScrollAlign === "start"
+                ? 1
+                : undefined,
             onSettled: () => {
               initialScrollDoneRef.current = true;
               finishInitialRestore();
@@ -852,12 +955,14 @@ const VirtualMessageList = memo(
           });
         }
       }, [
+        awaitingTarget,
         safeMessages.length,
         messages.length,
         initialScrollMessageId,
         initialScrollAlign,
         initialScrollBehavior,
         highlightInitialScroll,
+        restoresSavedPlace,
         mountKey,
         finishInitialRestore,
         scrollToVirtualIndex,
@@ -870,6 +975,7 @@ const VirtualMessageList = memo(
         () => ({
           scrollToBottom(behavior: ScrollBehavior = "smooth") {
             scrollRunIdRef.current += 1;
+            hold.stopJump();
             shouldStickToBottom.current = true;
             scrollToBottomIndex(behavior === "smooth");
             // Re-run once after measurement settles for dynamic-height rows.
@@ -899,7 +1005,7 @@ const VirtualMessageList = memo(
           },
         }),
         // eslint-disable-next-line react-hooks/exhaustive-deps
-        [safeMessages.length, scrollToBottomIndex, scrollToVirtualIndex],
+        [hold, safeMessages.length, scrollToBottomIndex, scrollToVirtualIndex],
       );
 
       // ── Load-more guards ─────────────────────────────────────────────────
@@ -996,9 +1102,10 @@ const VirtualMessageList = memo(
               scrollContainerRef.current.scrollTop -
               scrollContainerRef.current.clientHeight
             : scrollSize - offset - viewportSize;
-          const atBottom = actualDistanceFromBottom <= BOTTOM_LOCK_THRESHOLD_PX;
-
-          shouldStickToBottom.current = atBottom;
+          hold.scrolled();
+          const atBottom =
+            shouldStickToBottom.current ||
+            actualDistanceFromBottom <= BOTTOM_LOCK_THRESHOLD_PX;
 
           // Don't export scroll state during initial settling — intermediate
           // positions would overwrite "BOTTOM" in the parent's saved state.
@@ -1045,6 +1152,7 @@ const VirtualMessageList = memo(
         },
         [
           hasMore,
+          hold,
           onAtBottom,
           onLoadAfter,
           onScrollRangeChange,
@@ -1059,6 +1167,7 @@ const VirtualMessageList = memo(
       // Both it and the timer end here; whichever is second does nothing.
       const handleRest = useCallback(() => {
         clearTimeout(restTimerRef.current);
+        hold.rested();
         if (!isUserScrollingRef.current) return;
         setScrollingVisualState(false);
 
@@ -1082,6 +1191,7 @@ const VirtualMessageList = memo(
       }, [
         handleEndReached,
         handleStartReached,
+        hold,
         onScrollRangeChange,
         restoreInProgress,
         setScrollingVisualState,
@@ -1092,7 +1202,6 @@ const VirtualMessageList = memo(
 
       // A wait started by one list never loads for the next: cancel it on a
       // remount, on another channel and on the way out.
-      const listChannelId = safeMessages[0]?.channel_id;
       useLayoutEffect(
         () => () => {
           clearTimeout(restTimerRef.current);
@@ -1109,7 +1218,8 @@ const VirtualMessageList = memo(
       }, []);
       const handleTouchEnd = useCallback(() => {
         touchingRef.current = false;
-      }, []);
+        hold.released();
+      }, [hold]);
 
       const renderVirtualItem = useCallback(
         (row: MessageRow) => (
@@ -1137,7 +1247,6 @@ const VirtualMessageList = memo(
             onMediaPlay={handleMediaPlay}
             onMediaStop={handleMediaStop}
             onMessageVisible={onMessageVisible}
-            onHeightChange={handleHeightChange}
           />
         ),
         [
@@ -1147,7 +1256,6 @@ const VirtualMessageList = memo(
           currentUserId,
           enteringId,
           formatDayLabel,
-          handleHeightChange,
           handleMediaPlay,
           handleMediaStop,
           onKick,
@@ -1215,9 +1323,13 @@ const VirtualMessageList = memo(
               data={messageRows}
               startMargin={startMargin}
               scrollRef={scrollContainerRef}
-              shift={wasPrepend}
+              shift={wasPrepend || removedAbove}
               onScroll={handleScroll}
-              onScrollEnd={handleRest}
+              onScrollEnd={() => {
+                shiftedRef.current = false;
+                onRestRef.current?.();
+                handleRest();
+              }}
               bufferSize={VIRTUALIZER_BUFFER_PX}
               itemSize={itemSize}
               keepMounted={keepMounted}
@@ -1229,7 +1341,9 @@ const VirtualMessageList = memo(
               list={`${mountKey}:${listChannelId}`}
               scrollerRef={scrollContainerRef}
               virtualizerRef={virtualizerRef}
-              atBottomRef={shouldStickToBottom}
+              startMargin={startMargin}
+              hold={hold}
+              onReaim={reaimJump}
               readyRef={canLoadMoreRef}
               heldRef={heldPlaceRef}
             />

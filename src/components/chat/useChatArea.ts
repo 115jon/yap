@@ -115,6 +115,8 @@ export function useChatArea({
       isDetached: false,
       hasMoreAfterAnchor: false,
       anchorScrollId: null as string | null,
+      /** The channel whose opening target `anchorScrollId` was worked out for. */
+      openedChannelId: null as string | null,
       initialScrollBehavior: "auto" as "auto" | "smooth",
       replyTo: null as Message | null,
       showSearch: false,
@@ -125,6 +127,8 @@ export function useChatArea({
       showChannelDetails: false,
       highlightAnchor: false,
       restoreInProgress: false,
+      /** The opening target is the saved place, not a jump or first unread. */
+      restoresSavedPlace: false,
       unreadSeparatorId: null as string | null,
       unreadCount: 0,
       unreadSince: null as string | null,
@@ -160,6 +164,13 @@ export function useChatArea({
   const prevChannelRef = useRef<string | null>(null);
   const internalPendingJumpRef = useRef<string | null>(null);
   const pendingInitialJumpRef = useRef<string | null>(null);
+  /**
+   * Set by a restore of a saved place. The first top row reported after it is
+   * where the restore left the list, at times the row above the saved one, and
+   * storing it would walk the place back with every visit. So no top row is
+   * stored until another one is reported.
+   */
+  const placeHoldRef = useRef<{ top: string | null } | null>(null);
   const onJumpedRef = useRef(onJumped);
   const channelRequestControllerRef = useRef<AbortController | null>(null);
   const notificationsRef = useRef(state.notifications);
@@ -172,7 +183,23 @@ export function useChatArea({
     notificationsRef.current = state.notifications;
   }, [state.notifications]);
 
+  // A restore may report nothing, and then the first report is the reader's
+  // own: their input ends a hold that is still waiting for one.
+  useEffect(() => {
+    const release = () => {
+      if (placeHoldRef.current?.top === null) placeHoldRef.current = null;
+    };
+    const inputs = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+    const options = { capture: true, passive: true };
+    for (const type of inputs) window.addEventListener(type, release, options);
+    return () => {
+      for (const type of inputs)
+        window.removeEventListener(type, release, options);
+    };
+  }, []);
+
   const scheduleVirtualListJump = useCallback((messageId: string) => {
+    placeHoldRef.current = null;
     const run = () => {
       virtualListRef.current?.scrollToMessageId(messageId);
     };
@@ -258,7 +285,17 @@ export function useChatArea({
     [channelId, markNotificationsRead],
   );
 
+  /**
+   * True while a target older than the loaded messages is fetched. The list is
+   * at its end only until then, so what it reports is not the reader's: nothing
+   * is saved or marked read, and a pending jump stays pending.
+   */
+  const fetchingTargetRef = useRef(false);
+  /** Whether the reader is still at that end. */
+  const atEndWhileFetchingRef = useRef(true);
+
   const handleInitialScrollSettled = useCallback(() => {
+    if (fetchingTargetRef.current) return;
     const targetMessageId = internalPendingJumpRef.current ?? anchorScrollId;
     if (!targetMessageId || targetMessageId === "BOTTOM") return;
     markNotificationsForMessage(targetMessageId);
@@ -308,7 +345,8 @@ export function useChatArea({
         !isDocumentHiddenRef.current &&
         isAtBottomRef.current &&
         channelId &&
-        !isDetached
+        !isDetached &&
+        !fetchingTargetRef.current
       ) {
         if (hasUnreadMessages()) markChannelRead(channelId);
         setLocalState({ unreadCount: 0, unreadSince: null });
@@ -397,7 +435,7 @@ export function useChatArea({
     }
     if (isUnmountingRef.current || !channelId) return;
     if (isDetached && useChatStore.getState().jumpAnchors[channelId]) return;
-    if (isAtBottomRef.current) return;
+    if (isAtBottomRef.current || placeHoldRef.current) return;
     const startIndex = lastStartIndexRef.current;
     if (startIndex == null) return;
     const msg = useChatStore.getState().messages[startIndex];
@@ -406,11 +444,29 @@ export function useChatArea({
     dispatch({ type: "SET_SCROLL_POSITION", channelId, messageId: msg.id });
   }, [channelId, dispatch, isDetached]);
 
+  /** An arrival at the end: read, unless nobody is looking. */
+  const markReadAtEnd = useCallback(() => {
+    // Don't mark as read while tab is hidden — keep readState stale
+    // so the separator/banner can identify unreads correctly.
+    if (!channelId || isDocumentHiddenRef.current) return;
+    if (hasUnreadMessages()) markChannelRead(channelId);
+    // Clear the banner but keep the separator line
+    setLocalState({ unreadCount: 0, unreadSince: null });
+  }, [channelId, markChannelRead, hasUnreadMessages]);
+  const markReadAtEndRef = useRef(markReadAtEnd);
+  useEffect(() => {
+    markReadAtEndRef.current = markReadAtEnd;
+  }, [markReadAtEnd]);
+
   const handleAtBottom = useCallback(
     (isAtBottom: boolean) => {
       if (isUnmountingRef.current) return;
 
       isAtBottomRef.current = isAtBottom;
+      if (fetchingTargetRef.current) {
+        atEndWhileFetchingRef.current = isAtBottom;
+        return;
+      }
 
       // Only lock scroll position in detached mode with an active jump anchor.
       // Scroll-up detached mode (no jump anchor) saves positions normally.
@@ -433,13 +489,8 @@ export function useChatArea({
           clearTimeout(scrollPersistTimerRef.current);
           scrollPersistTimerRef.current = null;
         }
-        // Don't mark as read while tab is hidden — keep readState stale
-        // so the separator/banner can identify unreads correctly.
-        if (!isDocumentHiddenRef.current) {
-          if (hasUnreadMessages()) markChannelRead(channelId);
-          // Clear the banner but keep the separator line
-          setLocalState({ unreadCount: 0, unreadSince: null });
-        }
+        markReadAtEnd();
+        placeHoldRef.current = null;
         lastPersistedScrollIdRef.current = "BOTTOM";
         dispatch({
           type: "SET_SCROLL_POSITION",
@@ -448,7 +499,7 @@ export function useChatArea({
         });
         dispatch({ type: "CLEAR_JUMP_ANCHOR", channelId });
       } else if (!isAtBottom && channelId && !lockPosition) {
-        if (lastStartIndexRef.current !== null) {
+        if (lastStartIndexRef.current !== null && !placeHoldRef.current) {
           const msg =
             useChatStore.getState().messages[lastStartIndexRef.current];
           if (msg) {
@@ -462,11 +513,13 @@ export function useChatArea({
         }
       }
     },
-    [channelId, isDetached, markChannelRead, hasUnreadMessages, dispatch],
+    [channelId, isDetached, markReadAtEnd, dispatch],
   );
 
   const handleScrollRangeChange = useCallback(
     (startIndex: number) => {
+      // A row number of the list that the fetch is about to replace.
+      if (fetchingTargetRef.current) return;
       lastStartIndexRef.current = startIndex;
 
       if (isUnmountingRef.current) return;
@@ -476,6 +529,11 @@ export function useChatArea({
         channelId && useChatStore.getState().jumpAnchors[channelId]
       );
       const msg = useChatStore.getState().messages[startIndex];
+      const held = placeHoldRef.current;
+      if (held && msg) {
+        held.top ??= msg.id;
+        if (held.top !== msg.id) placeHoldRef.current = null;
+      }
 
       debugChatScroll("handleScrollRangeChange", {
         channelId,
@@ -521,6 +579,7 @@ export function useChatArea({
 
   const handleJumpToPresent = useCallback(async () => {
     if (!channelId) return;
+    placeHoldRef.current = null;
     setLocalState({ loading: true });
     setLocalState({ anchorScrollId: null });
     setLocalState({ isDetached: false });
@@ -737,6 +796,7 @@ export function useChatArea({
         setLocalState({ showPins: false });
       }
 
+      placeHoldRef.current = null;
       const inSlice = state.messages.some((m) => m.id === messageId);
       if (inSlice) {
         debugChatScroll("jump in loaded slice", { channelId, messageId });
@@ -754,6 +814,7 @@ export function useChatArea({
       // matching the reload restore behavior.
       setLocalState({
         anchorScrollId: messageId,
+        openedChannelId: channelId,
         initialScrollAlign: "center",
         initialScrollBehavior: "auto",
         highlightAnchor: true,
@@ -794,6 +855,7 @@ export function useChatArea({
   );
 
   const initChannel = useCallback(() => {
+    placeHoldRef.current = null;
     if (!channelId) return;
     channelRequestControllerRef.current?.abort();
     const requestController = new AbortController();
@@ -814,16 +876,34 @@ export function useChatArea({
       showChannelDetails: false,
       isDetached: false,
       anchorScrollId: null,
+      openedChannelId: null,
       initialScrollAlign: "end",
       initialScrollBehavior: "auto",
       highlightAnchor: false,
+      restoresSavedPlace: false,
     });
     pendingScrollId.current = null;
+    fetchingTargetRef.current = false;
     debugChatScroll("init channel", {
       channelId,
       hasCachedMessages,
       cachedMessageCount: cachedMessages.length,
     });
+
+    const startTargetFetch = () => {
+      fetchingTargetRef.current = true;
+      atEndWhileFetchingRef.current = true;
+      setLocalState({ openedChannelId: channelId, anchorScrollId: "BOTTOM" });
+    };
+
+    // The list stays at its end, and that arrival went unheard. It reads the
+    // channel as any other, but the saved place stays for a later fetch. A
+    // superseded fetch says nothing: the reader has gone on to something else.
+    const arriveAfterFailedFetch = (superseded?: boolean) => {
+      if (superseded || !atEndWhileFetchingRef.current) return;
+      isAtBottomRef.current = true;
+      markReadAtEndRef.current();
+    };
 
     const applyLoadedMessages = (
       result: Awaited<ReturnType<typeof loadMessages>>,
@@ -853,11 +933,13 @@ export function useChatArea({
         pendingInitialJumpRef.current = msgId;
 
         if (!msgs.some((m) => m.id === msgId)) {
+          startTargetFetch();
           loadMessagesAround(channelId, msgId, {
             signal: requestController.signal,
-          }).then(({ hasMoreBefore, hasMoreAfter }) => {
+          }).then(({ hasMoreBefore, hasMoreAfter, stale }) => {
             if (isUnmountingRef.current || requestController.signal.aborted)
               return;
+            fetchingTargetRef.current = false;
             const loadedTarget = useChatStore
               .getState()
               .messages.some((m) => m.id === msgId);
@@ -870,10 +952,11 @@ export function useChatArea({
                 hasMore: result.hasMoreBefore,
                 loading: false,
                 anchorScrollId: "BOTTOM",
+                openedChannelId: channelId,
                 initialScrollAlign: "end",
                 initialScrollBehavior: "auto",
-                restoreInProgress: true,
               });
+              arriveAfterFailedFetch(stale);
               return;
             }
 
@@ -882,6 +965,7 @@ export function useChatArea({
               hasMoreAfterAnchor: hasMoreAfter,
               loading: false,
               anchorScrollId: msgId,
+              openedChannelId: channelId,
               initialScrollAlign: "center",
               initialScrollBehavior: "auto",
               isDetached: true,
@@ -907,6 +991,7 @@ export function useChatArea({
           hasMore: result.hasMoreBefore,
           loading: false,
           anchorScrollId: msgId,
+          openedChannelId: channelId,
           initialScrollAlign: "center",
           initialScrollBehavior: "auto",
           highlightAnchor: true,
@@ -920,6 +1005,7 @@ export function useChatArea({
 
         let targetId: string | null = null;
         let targetAlign = "end";
+        let savedPlace = false;
 
         // 1. If we have a saved scroll position, find it
         if (lastScrollId && lastScrollId !== "BOTTOM") {
@@ -929,6 +1015,8 @@ export function useChatArea({
             const isLastMessage =
               msgs.length > 0 && msgs[msgs.length - 1].id === lastScrollId;
             targetId = lastScrollId;
+            savedPlace = true;
+            placeHoldRef.current = { top: null };
             targetAlign = isLastMessage ? "end" : "start";
             debugChatScroll("restore saved id in initial slice", {
               channelId,
@@ -939,12 +1027,24 @@ export function useChatArea({
           } else {
             // Saved position is not in the initial messages (historical context).
             // Load messages around that position.
+            startTargetFetch();
             loadMessagesAround(channelId, lastScrollId, {
               signal: requestController.signal,
-            }).then(({ hasMoreBefore, hasMoreAfter }) => {
+            }).then(({ hasMoreBefore, hasMoreAfter, stale }) => {
               if (isUnmountingRef.current || requestController.signal.aborted)
                 return;
+              fetchingTargetRef.current = false;
               const restoredState = useChatStore.getState();
+              // Gone or unreachable: the list stays at the end it opened at.
+              if (!restoredState.messages.some((m) => m.id === lastScrollId)) {
+                setLocalState({
+                  hasMore: result.hasMoreBefore,
+                  loading: false,
+                });
+                arriveAfterFailedFetch(stale);
+                return;
+              }
+              if (!stale) placeHoldRef.current = { top: null };
               // Highlight only if this position was from a manual jump
               const wasJump =
                 restoredState.jumpAnchors[channelId] === lastScrollId;
@@ -960,10 +1060,12 @@ export function useChatArea({
                 hasMoreAfterAnchor: hasMoreAfter,
                 loading: false,
                 anchorScrollId: lastScrollId,
-                initialScrollAlign: "center",
+                openedChannelId: channelId,
+                initialScrollAlign: wasJump ? "center" : "start",
                 initialScrollBehavior: "auto",
                 isDetached: true,
                 highlightAnchor: wasJump,
+                restoresSavedPlace: !wasJump,
                 restoreInProgress: true,
               });
             });
@@ -1023,10 +1125,12 @@ export function useChatArea({
           hasMore: result.hasMoreBefore,
           loading: false,
           anchorScrollId: targetId || "BOTTOM",
+          openedChannelId: channelId,
           initialScrollAlign: targetAlign,
           initialScrollBehavior: "auto",
           isDetached: false,
           restoreInProgress: true,
+          restoresSavedPlace: savedPlace,
           unreadSeparatorId: separatorId,
           unreadCount: unreadMsgCount,
           unreadSince: firstUnreadTime,
@@ -1082,7 +1186,8 @@ export function useChatArea({
       isAtBottomRef.current &&
       !isDocumentHiddenRef.current &&
       channelId &&
-      !isDetached
+      !isDetached &&
+      !fetchingTargetRef.current
     ) {
       if (hasUnreadMessages()) markChannelRead(channelId);
       setLocalState({ unreadCount: 0, unreadSince: null });

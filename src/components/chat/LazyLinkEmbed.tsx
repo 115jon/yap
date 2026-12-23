@@ -264,6 +264,11 @@ function EmbedPlaceholder({
                 {embed.rawDescription}
               </div>
             )}
+            {(variant === "rich" || variant === "link") && embed.author && (
+              <div className="invisible text-ui-sm font-semibold break-words">
+                {embed.author.name}
+              </div>
+            )}
             {media && (
               <div
                 className="w-full max-w-full rounded-md bg-tint-1"
