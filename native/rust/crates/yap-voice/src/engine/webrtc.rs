@@ -1227,6 +1227,24 @@ impl LibwebrtcEngine {
     }
 }
 
+/// Our offer as it is set and sent: see [`offer_ids`].
+fn unclashed(offer: SessionDescription) -> SessionDescription {
+    let before = offer.to_string();
+    let Some(sdp) = offer_ids::unclash(&before) else {
+        return offer;
+    };
+    match SessionDescription::parse(&sdp, SdpType::Offer) {
+        Ok(settled) => {
+            eprintln!("[voice] numbers that clashed in our offer settled");
+            settled
+        }
+        Err(error) => {
+            eprintln!("[voice] offer left as it is: the settled one does not parse: {error:?}");
+            offer
+        }
+    }
+}
+
 impl LibwebrtcSession {
     /// Adds the mic as a send-only Opus transceiver and offers it.
     async fn push_mic(&self, stream_id: &str) -> Result<LocalOffer, MediaError> {
@@ -1259,7 +1277,8 @@ impl LibwebrtcSession {
             .pc
             .create_offer(OfferOptions::default())
             .await
-            .map_err(err("offer"))?;
+            .map_err(err("offer"))
+            .map(unclashed)?;
         self.pc
             .set_local_description(offer.clone())
             .await
@@ -1405,7 +1424,8 @@ impl MediaSession for LibwebrtcSession {
             .pc
             .create_offer(OfferOptions::default())
             .await
-            .map_err(err("close offer"))?;
+            .map_err(err("close offer"))
+            .map(unclashed)?;
         self.pc
             .set_local_description(offer.clone())
             .await
@@ -1452,7 +1472,8 @@ impl MediaSession for LibwebrtcSession {
             .pc
             .create_offer(OfferOptions::default())
             .await
-            .map_err(err("camera offer"))?;
+            .map_err(err("camera offer"))
+            .map(unclashed)?;
         self.pc
             .set_local_description(offer.clone())
             .await
@@ -1626,7 +1647,8 @@ impl MediaSession for LibwebrtcSession {
             .pc
             .create_offer(OfferOptions::default())
             .await
-            .map_err(err("share offer"))?;
+            .map_err(err("share offer"))
+            .map(unclashed)?;
         self.pc
             .set_local_description(offer.clone())
             .await
@@ -1724,7 +1746,8 @@ impl MediaSession for LibwebrtcSession {
             .pc
             .create_offer(OfferOptions::default())
             .await
-            .map_err(err("share audio offer"))?;
+            .map_err(err("share audio offer"))
+            .map(unclashed)?;
         self.pc
             .set_local_description(offer.clone())
             .await
@@ -2402,6 +2425,10 @@ mod tests {
         );
     }
 }
+
+mod offer_ids;
+#[cfg(test)]
+mod offer_replay;
 
 #[cfg(test)]
 mod rgba_tests {
