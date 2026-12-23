@@ -824,10 +824,10 @@ async fn camera_on_off_on(session: &LibwebrtcSession, sections: &[Section], what
     goes_through(session, again, true, sections, what).await;
 }
 
-/// With nothing closed libwebrtc takes the camera offer as written, so that
-/// half says nothing about the rewrite. After a closed video our share's offer
-/// was already rewritten; whether the camera's would clash again is printed
-/// rather than assumed, and it must go through either way.
+/// With nothing closed libwebrtc takes a further video offer as written, so
+/// that half says nothing about the rewrite. After a closed video our share's
+/// offer is rewritten first. The camera's own offer, with simulcast, has to go
+/// through in both.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn our_camera_starts_after_our_share_then_off_and_on() {
     for watched in [false, true] {
@@ -846,13 +846,10 @@ async fn our_camera_starts_after_our_share_then_off_and_on() {
         let what = format!("camera after share, {name}");
         let session = call_after_closing(mids).await;
         shares_our_screen(&session, &WATCHED, &what).await;
-        let taken = taken_as_written(&session).await;
+        // After our share's rewritten offer, a one-layer video offer standing
+        // in for the camera's no longer clashes.
+        assert!(taken_as_written(&session).await, "{what}");
         session.close();
-        // Written past libtest's capture, so that a passing run shows it.
-        let _ = std::io::Write::write_fmt(
-            &mut std::io::stderr(),
-            format_args!("offer_replay: {what}: taken as written: {taken}\n"),
-        );
 
         let session = call_after_closing(mids).await;
         shares_our_screen(&session, &WATCHED, &what).await;
