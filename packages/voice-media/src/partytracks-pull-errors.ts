@@ -7,6 +7,13 @@ import { Observable } from "rxjs";
  */
 export const SFU_TRACK_NOT_FOUND = "not_found_track_error";
 
+/**
+ * The SFU's answer when a pulled track exists but no media has reached it:
+ * normal for a moment after its publisher announces it, and lasting when the
+ * publication is dead although its publisher believes it is sending.
+ */
+export const SFU_TRACK_EMPTY = "empty_track_error";
+
 /** One SFU error for one remote track a pull asked for. */
 export interface PartyTracksPullError {
   /** The publisher's SFU session id, as the pull named it. */

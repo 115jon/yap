@@ -200,6 +200,8 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
   private partyTracksReadyResolve: (() => void) | null = null;
   private partyTracksReadyReject: ((reason?: unknown) => void) | null = null;
   private remoteSpeakingUntil = new Map<string, number>();
+  /** Each participant's self-mute as the room last told it; absent: unknown. */
+  private readonly remoteSelfMute = new Map<string, boolean>();
   /**
    * Remote participants whose voice socket said ClientDisconnect: their
    * pulls are kept for REMOTE_RECONNECT_GRACE_MS in case they are only
@@ -505,6 +507,9 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
         participants: event.participants,
         spatialAudioState: event.spatialAudioState,
       };
+      for (const participant of event.participants) {
+        this.noteRemoteMute(participant);
+      }
       this.emit("joined", this.joinedSnapshot);
       this.vad.refreshSpeakingState(true);
       this.connectVoice();
@@ -518,6 +523,10 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
         this.voiceGW.updateVoiceToken(event.voiceToken);
         this.updatePartyTracksCredentials({ voiceToken: event.voiceToken });
         this.partyTracksTransport?.updateVoiceToken(event.voiceToken);
+      }
+      // Mutes changed while the socket was down come with this snapshot.
+      for (const participant of event.participants) {
+        this.noteRemoteMute(participant);
       }
       this.emit("participants-sync", {
         participants: event.participants,
@@ -586,6 +595,11 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
       this.emit("participant-left", event);
     });
     this.roomGW.on("voice-state-update", (event) => {
+      if (event.action === "leave") {
+        this.remoteSelfMute.delete(event.participant.id);
+      } else {
+        this.noteRemoteMute(event.participant);
+      }
       this.mergeStandbyVoiceState(event);
       this.emit("voice-state-update", event);
     });
@@ -920,15 +934,17 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
             participantId: event.participant_id,
             trackName: event.track_name,
             sfuTrackName: event.sfu_track_name,
+            errorCode: event.errorCode,
             notFoundCount: event.notFoundCount,
             notFoundForMs: Math.round(event.notFoundForMs),
             report: event.report,
           });
           sfuLog.warn(
-            "SFU keeps not finding a pulled track; asking for a republish",
+            "SFU keeps failing a pulled track; asking for a republish",
             {
               participantId: event.participant_id,
               trackName: event.track_name,
+              errorCode: event.errorCode,
               notFoundCount: event.notFoundCount,
               report: event.report,
             },
@@ -947,6 +963,12 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
       {
         createVideoKeepalive,
         readVideoFrames: (track) => this.readRemoteVideoFrames(track),
+        // Only a mic whose owner is shown unmuted should always be sending.
+        // A muted one may rightly send nothing (its app may stop recording),
+        // and nothing tells us when a camera or a share does.
+        mayReportEmpty: (offer) =>
+          offer.track_name.startsWith("cam-audio-") &&
+          this.remoteSelfMute.get(offer.participant_id) === false,
       },
     );
     this.remoteVideoHealthSubscription =
@@ -1229,6 +1251,18 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
     return this.participantId;
   }
 
+  private noteRemoteMute(participant: VoiceState | VoiceStateDelta): void {
+    if (typeof participant.self_mute !== "boolean") return;
+    const wasMuted = this.remoteSelfMute.get(participant.id);
+    this.remoteSelfMute.set(participant.id, participant.self_mute);
+    // Unmuted just now: the wait for its media starts here.
+    if (wasMuted && !participant.self_mute) {
+      this.partyTracksMedia?.restartTrackUnavailable(
+        `cam-audio-${participant.id}`,
+      );
+    }
+  }
+
   private upsertStandbyParticipant(participant: VoiceState): void {
     const snapshot = this.joinedSnapshot;
     if (!this.standby || !snapshot) return;
@@ -1378,6 +1412,7 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
     this.vad.stop();
     this.audio.dispose();
     this.remoteSpeakingUntil.clear();
+    this.remoteSelfMute.clear();
     this.remoteReconnectGrace.dispose();
     this.participantId = null;
     this.previousParticipantIds.clear();
