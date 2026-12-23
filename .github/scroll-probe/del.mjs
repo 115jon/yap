@@ -549,8 +549,10 @@ const record = (page) =>
   });
 // HOLDLOG=1, the change only: who starts, aims, halts and ends a jump, in the run's log. The page's own list-hold
 // and hold-place are wrapped while it runs; no chat file differs. Reads no layout of its own.
+// HALT=v1 or v2: the page's halt writes a place 1 px off, v1 then the place it had, v2 leaves that to the held row.
+// Upwards, at the top downwards; in a list too short to scroll it writes nothing. HALT=now: as it is.
 const watchHold = (page) =>
-  page.evaluate(async () => {
+  page.evaluate(async (variant) => {
     const { ListHold } = await import("/src/components/chat/list-hold.ts");
     const { HoldPlace } = await import("/src/components/chat/hold-place.tsx");
     const say = (text) => window.__mark(`HOLD ${text}`);
@@ -562,6 +564,27 @@ const watchHold = (page) =>
     const state = (h) =>
       `known ${h.known.toFixed(1)} glide ${glide(h)} jump ${jump(h)} atEnd ${h.atEnd.current} place ${h.place ? h.place.id : "none"}`;
     const list = ListHold.prototype;
+    if (variant) {
+      const real = list.halt;
+      list.halt = function () {
+        const s = this.scroller;
+        this.look();
+        const running = this.jump;
+        const atEnd = this.atEnd.current;
+        const top = s.scrollTop;
+        if (variant === "now") real.call(this);
+        else if (s.scrollHeight - s.clientHeight >= 1) {
+          s.scrollTo({ top: top + (top >= 1 ? -1 : 1), behavior: "instant" });
+          say(`halt wrote, now at ${s.scrollTop.toFixed(2)}`);
+          if (variant === "v1") s.scrollTo({ top, behavior: "instant" });
+        }
+        const off = s.scrollTop - top;
+        const right = Math.abs(off) < (variant === "v2" ? 1.6 : 0.6);
+        say(
+          `halt done: ${variant} ${off.toFixed(2)} px off${right ? "" : " NOT RIGHT"}, known ${this.known === s.scrollTop ? "right" : "NOT RIGHT"}, jump ${this.jump === running ? "kept" : "NOT KEPT"}, atEnd ${this.atEnd.current === atEnd ? "kept" : "NOT KEPT"}`,
+        );
+      };
+    }
     let starts = 0;
     for (const name of [
       "startJump",
@@ -637,7 +660,7 @@ const watchHold = (page) =>
       );
     };
     say("on");
-  });
+  }, process.env.HALT);
 const cases = {
   // At the bottom, three messages above deleted one by one; then someone sends one.
   async A(browser, w, h, i) {

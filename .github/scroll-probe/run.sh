@@ -4,6 +4,8 @@
 # A group: click-firefox | slow-<engine>-<size>-<RO|CPU|BUSY>-<B|B2>-<20|120>-<part>
 # diag-<slow group>: one round of released, four of the change, two of them with the log of HOLDLOG. It gives a rate
 # and never stops; the logs of wrong runs of the change and of two good ones of delay 400 are printed.
+# halt-<part>[-swap]: what the change's halt does to a running glide, as it is (6 runs) and in two variants of del.mjs's
+# HALT (12 runs each), all at delay 400 with BUSY in Firefox. A rate too.
 # Exit 6: a wrong run of the change. A group that is not valid is run once more and never counted.
 set -u
 CHANGE=$1; RELEASED=$2; shift 2
@@ -79,9 +81,26 @@ diag() {
   # every wrong run of the change, then two good ones of delay 400
   node logs.cjs "$OUT"/r-change-log*.txt "$OUT"/r-change-plain*.txt
 }
+halt() {
+  local n=$1 ok=1 k v low order="v1 v2"
+  [[ $n == *-swap ]] && order="v2 v1"
+  rm -f "$OUT"/r-*; free > "$OUT/mem"
+  (while sleep 3; do free >> "$OUT/mem"; done) & SAMPLER=$!
+  for k in 1 2; do
+    for v in $order; do round "$OUT/r-change-$v-$k.txt" change firefox B 6 900x700 400 BUSY=30 HOLDLOG=1 HALT=$v; done
+    [ $k = 1 ] && round "$OUT/r-change-now-1.txt" change firefox B 6 900x700 400 BUSY=30 HOLDLOG=1 HALT=now
+  done
+  kill $SAMPLER 2>/dev/null; SAMPLER=""
+  low=$(sort -n "$OUT/mem" | head -1); awk -v l="$low" 'BEGIN { exit !(l >= 8) }' || ok=0
+  [ "$(cat "$OUT"/r-change-*.txt | grep -c 'HOLD halt done: ')" -ge 30 ] || { ok=0; echo "  A RUN WITHOUT THE HALT LINE"; }
+  node halt.cjs "$OUT"/r-change-*.txt
+  echo "RESULT $n: lowest free $low GiB, $([ $ok = 1 ] && echo valid || echo "NOT VALID")"
+  node logs.cjs "$OUT"/r-change-*.txt
+}
 for n in "$@"; do
   echo "GROUP $n $(date -u +%T)"
   [[ $n == diag-* ]] && { diag "$n"; continue; }
+  [[ $n == halt-* ]] && { halt "$n"; continue; }
   group "$n"; rc=$?
   [ $rc = 1 ] && { echo "again: $n"; group "$n"; rc=$?; }
   [ $rc = 6 ] && { echo "STOP: a wrong run of the change in $n"; exit 6; }
