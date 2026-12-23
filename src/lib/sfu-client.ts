@@ -37,6 +37,7 @@ import {
 } from "@ralph/voice-media";
 import { readMainSessionVideoFrames } from "./voice/main-session-video-frames";
 import { opusPtimeConfigurator } from "./voice/opus-ptime";
+import { installDistinctSendPayloadTypes } from "./voice/send-payload-types";
 import { createVideoKeepalive } from "./voice/video-keepalive";
 import { StatsHub } from "./voice/stats-hub";
 import { ConnectionStatsMonitor } from "./voice/stats-monitor";
@@ -235,7 +236,10 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
       ((credentials) =>
         new PartyTracksTransport(credentials, {
           resolveApiUrl: apiUrl,
-          configurePeerConnection: opusPtimeConfigurator(),
+          configurePeerConnection: (peerConnection) => {
+            installDistinctSendPayloadTypes(peerConnection);
+            opusPtimeConfigurator()?.(peerConnection);
+          },
           onApiPhase: (phase, detail) => markVoice(phase, { ...detail }),
         }));
 
