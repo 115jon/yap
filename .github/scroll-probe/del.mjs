@@ -638,6 +638,13 @@ const watchHold = (page) =>
         say(`wait 300, not started: ${state(this)}`);
       return wait.call(this);
     };
+    const askAgain = list.askAgain;
+    list.askAgain = function () {
+      const before = state(this);
+      const asked = askAgain.call(this);
+      if (asked) say(`second ask made: ${before}`);
+      return asked;
+    };
     const look = list.look;
     list.look = function () {
       const known = this.known;

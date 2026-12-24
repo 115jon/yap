@@ -51,6 +51,7 @@ group() { # name; prints its RESULT line. 0 good, 1 not valid, 6 a wrong run of 
   bad() { cat "$OUT"/r-$1-*.txt | grep -c '^  done BAD'; }
   cat "$OUT"/r-*.txt | grep '^  done BAD' | cut -c1-200
   echo "RESULT $n: released $(bad released)/$((2 * runs)) bad, change $(bad change)/$((2 * runs)) bad, lowest free $low GiB, $([ $ok = 1 ] && echo valid || echo "NOT VALID")"
+  for x in released change; do node first.cjs $x "$OUT"/r-$x-*.txt; done
   # every wrong run of the change with its log, judged by that log
   BADONLY=1 node logs.cjs "$OUT"/r-change-*.txt
   node known.cjs "$OUT"/r-change-*.txt > "$OUT/judged"; cat "$OUT/judged"
@@ -163,6 +164,7 @@ plain() {
   grep -q 'delete nothing' "$OUT"/r-change-1.txt || { ok=0; echo "  NO MARK"; }
   for x in released change; do node first.cjs $x "$OUT"/r-$x-*.txt; echo "RESULT $n $x: $(cat "$OUT"/r-$x-*.txt | grep -c '^  done BAD')/12 bad, never moved $(cat "$OUT"/r-$x-*.txt | grep '^  done BAD' | grep -c 'NEVER MOVED')"; done
   echo "RESULT $n: lowest free $low GiB, $([ $ok = 1 ] && echo valid || echo "NOT VALID")"
+  node known.cjs "$OUT"/r-change-*.txt
   # three logs are enough where all runs go wrong
   node logs.cjs "$OUT"/r-change-*.txt | awk '/^LOG /{ n++ } n <= 3'
 }

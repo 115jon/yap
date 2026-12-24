@@ -37,7 +37,19 @@ for (const file of process.argv.slice(2))
         "ended as the reader's",
       ],
     ].filter(([right]) => !right);
+    // What the page's own second ask did, and when virtua first wrote for measured rows after the first ask.
+    const times = rest
+      .map((line) => line.match(/^\s*(\d+) (.*)$/))
+      .filter(Boolean)
+      .map(([, t, text]) => ({ t: Number(t), text }));
+    const ask = times.find(({ text }) => /^ASK /.test(text));
+    const since = (test) => {
+      const found =
+        ask && times.find(({ t, text }) => t >= ask.t && test.test(text));
+      return found ? `${found.t - ask.t} ms after the first ask` : "never";
+    };
+    const more = `second ask ${since(/^HOLD second ask/)}, rows measured ${since(/^scroll(To|By) \S+ instant <- (?!halt)/)}`;
     console.log(
-      `  ${why.length ? "OTHER" : "KNOWN"} ${file.split("/").pop()}: ${why.length ? why.map(([, text]) => text).join(", ") : "first ask after the delete, never started, ended by the wait"}`,
+      `  ${why.length ? "OTHER" : "KNOWN"} ${file.split("/").pop()}: ${why.length ? why.map(([, text]) => text).join(", ") : "first ask after the delete, never started, ended by the wait"}; ${more}`,
     );
   }

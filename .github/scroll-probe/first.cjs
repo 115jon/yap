@@ -5,6 +5,8 @@ const [build, ...files] = process.argv.slice(2);
 const wrote = [];
 const moved = [];
 let runs = 0;
+let again = 0;
+let logged = 0;
 for (const file of files)
   for (const block of fs
     .readFileSync(file, "utf8")
@@ -20,6 +22,11 @@ for (const file of files)
     const from = all.findIndex(({ text }) => text === "click");
     if (from < 0) continue;
     const lines = all.slice(from);
+    if (lines.some(({ text }) => text.startsWith("HOLD "))) logged++;
+    const asks = lines.filter(({ text }) => text.startsWith("HOLD second ask"));
+    if (asks.length > 1)
+      console.log(`  MORE THAN ONE second ask: ${asks.length}`);
+    if (asks.length) again++;
     const write = lines.find(({ text }) => /^scrollTo \S+ smooth/.test(text));
     const move = lines.find(
       ({ text }) =>
@@ -36,5 +43,5 @@ const say = (list) => {
     : `0/${runs} runs`;
 };
 console.log(
-  `RESULT times ${build}: smooth scroll written ${say(wrote)}; first movement seen ${say(moved)}`,
+  `RESULT times ${build}: smooth scroll written ${say(wrote)}; first movement seen ${say(moved)}${logged ? `; second ask in ${again} of ${logged} logged runs` : ""}`,
 );
