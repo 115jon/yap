@@ -32,8 +32,8 @@ up() { # side engine
   setsid bash -c "cd '$dir' && exec env CI=true RALPH_AUTH=dev node node_modules/vite/bin/vite.js dev --host 127.0.0.1 --port 5241 --strictPort" > "$OUT/dev.log" 2>&1 &
   SERVER=$!
   for i in $(seq 90); do curl -sf -o /dev/null --max-time 60 "http://127.0.0.1:5241/ui-fixtures?surface=shell-chat&theme=light" && break; sleep 1; done
-  # the page really comes from the side asked for: only the change has "fromEnd" in list-hold
-  got=$(curl -s --max-time 30 http://127.0.0.1:5241/src/components/chat/list-hold.ts | grep -c 'fromEnd' )
+  # the page really comes from the side asked for: only the change has $MARK in $MARKED
+  got=$(curl -s --max-time 30 http://127.0.0.1:5241/src/components/chat/${MARKED:-list-hold.ts} | grep -c "${MARK:-fromEnd}" )
   [ "$([ "$got" -gt 0 ] && echo 1 || echo 0)" = $want ] || { echo "  WRONG BUILD served for $1 (marker $got)"; return 1; }
   # one run to warm the server up; not counted
   for i in 1 2 3; do PORT=5241 BUILD=warm LIST=1 timeout 120 node del.mjs B 1 "$2" > "$OUT/warm.txt" 2>&1; grep -q '^  run ' "$OUT/warm.txt" && ! grep -q '^  ERROR' "$OUT/warm.txt" && return 0; done
@@ -285,6 +285,25 @@ clips() {
   done
   ls -l "$CLIPS" | awk '{ print "  " $5, $9 }'
 }
+# rows: the failed-load rows, released beside the change. What overlaps, what is cut, what moves and where the focus
+# goes, in Chromium and Firefox; 12 pictures a build from Chromium, the only thing left in $CLIPS/rows. A page where
+# the change moves a row in view, or covers or cuts a button, stops the job.
+rows() {
+  local x e rc=0 MARK=handleRetryOpening MARKED=useChatArea.ts
+  mkdir -p "$CLIPS/rows" || return 1
+  for x in released change; do for e in chromium firefox; do
+    up $x $e || return 1
+    env SHOTS="$CLIPS/rows" SOURCES="$CHANGE" LIST=1 PORT=5241 BUILD=$x timeout 600 node del.mjs ROWS 1 $e > "$OUT/rows.txt" 2>&1
+    down
+    grep -E '^  (rows|says|done|ERROR)' "$OUT/rows.txt" | cut -c1-600
+    grep -q '^  done ' "$OUT/rows.txt" || { echo "STOP: no result for $x $e"; grep -E 'Error' "$OUT/rows.txt" | head -5 | cut -c1-200; return 1; }
+    echo "RESULT rows $x $e: $(grep '^  done ' "$OUT/rows.txt" | cut -d: -f2- | cut -c1-400)"
+    if [ $x = change ]; then grep -q '^  done ok' "$OUT/rows.txt" || rc=6; else grep -q '^  done ok' "$OUT/rows.txt" || rc=1; fi
+  done; done
+  echo "RESULT rows: $(ls "$CLIPS/rows" | grep -c '^rows-before-') pictures before, $(ls "$CLIPS/rows" | grep -c '^rows-after-') after"
+  [ "$(ls "$CLIPS/rows" | grep -c '\.png$')" = 24 ] || { [ $rc = 6 ] || rc=1; }
+  return $rc
+}
 OVER=0
 for n in "$@"; do
   echo "GROUP $n $(date -u +%T)"
@@ -292,6 +311,7 @@ for n in "$@"; do
   [[ $n == diag-* ]] && { diag "$n"; continue; }
   [[ $n == stall-* ]] && { stall "$n"; continue; }
   [[ $n == clips ]] && { clips || exit $?; continue; }
+  [[ $n == rows ]] && { rows || exit $?; continue; }
   if [[ $n == halt-* ]]; then
     halt "$n"
     [[ $n =~ ^halt-(real|mid-[0-9]) ]] && cat "$OUT"/r-change-*.txt | grep -q '^  done BAD' && { echo "STOP: a wrong run of the change in $n"; exit 6; }

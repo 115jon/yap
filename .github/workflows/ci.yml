@@ -19,14 +19,14 @@ jobs:
       matrix:
         groups: ${{ fromJSON(inputs.jobs) }}
     env:
-      CHANGE: 39c548ec32d25585b2c3cea1e766bacd88d3db06
-      RELEASED: 39c548ec32d25585b2c3cea1e766bacd88d3db06
+      CHANGE: e15795c4b573d529fe5829effc7c1e31264cd441
+      RELEASED: e15795c4b573d529fe5829effc7c1e31264cd441
     steps:
       - name: Checkout the change
         # actions/checkout v4.4.0
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: 39c548ec32d25585b2c3cea1e766bacd88d3db06
+          ref: e15795c4b573d529fe5829effc7c1e31264cd441
           persist-credentials: false
       - name: Checkout the released build and the scripts
         run: |
@@ -66,13 +66,13 @@ jobs:
           echo "change   $(git rev-parse HEAD) chat files $(git rev-parse HEAD:src/components/chat)"
           echo "released $(git -C "$RUNNER_TEMP/released" rev-parse HEAD) chat files $(git -C "$RUNNER_TEMP/released" rev-parse HEAD:src/components/chat)"
           test "$(git rev-parse HEAD)" = "$CHANGE"
-          test "$(git rev-parse HEAD:src/components/chat)" = a9b43ef7bc0e8156009fc51f537a738487ba1b5c
-          test "$(git -C "$RUNNER_TEMP/released" rev-parse HEAD:src/components/chat)" = a9b43ef7bc0e8156009fc51f537a738487ba1b5c
-          # the change is that same commit with one patch on its list
+          test "$(git rev-parse HEAD:src/components/chat)" = 3c7369f01575c885596f7a9200c301fa20efbca7
+          test "$(git -C "$RUNNER_TEMP/released" rev-parse HEAD:src/components/chat)" = 3c7369f01575c885596f7a9200c301fa20efbca7
+          # the change is that same commit with one patch
           git apply "$RUNNER_TEMP/scripts/.github/scroll-probe/change.patch"
-          test "$(git hash-object src/components/chat/VirtualMessageList.tsx)" = 0cfb5bb5d3fda066b133a9890e0d69ba5959e02f
-          test "$(git hash-object src/components/chat/hold-place.tsx)" = 777bb327f1bc11c1f340c8677156f3b195a25c88
-          test "$(git hash-object src/components/chat/list-hold.ts)" = dd550294f795c3875badef12d2b735a07d126a1c
+          test "$(git hash-object src/components/chat/ChatArea.tsx)" = 1819691582a57648ac9303e95dc57f4998749321
+          test "$(git hash-object src/components/chat/ChatLoadFailed.tsx)" = 96c68ed87367d5252cd0e4e7b1f7d9c398f63c91
+          test "$(git hash-object src/components/chat/useChatArea.ts)" = 5a778ca9b91ab870f19668bb5621abb7dedc9dc3
           test "$(git status --porcelain src/components/chat | wc -l)" = 3
       - name: Run the groups
         env:
@@ -93,5 +93,14 @@ jobs:
         with:
           name: chat-scroll-clips
           path: ${{ runner.temp }}/clips/clip-*.mp4
+          if-no-files-found: error
+          retention-days: 90
+      - name: Keep the pictures
+        if: always() && matrix.groups == 'rows'
+        # actions/upload-artifact v4.6.2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: failed-load-rows
+          path: ${{ runner.temp }}/clips/rows/*.png
           if-no-files-found: error
           retention-days: 90
