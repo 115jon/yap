@@ -22,6 +22,8 @@ vi.mock("../MessageItem", () => ({
 
 /** What virtua was told and said, in order. */
 const told = vi.hoisted(() => [] as string[]);
+/** When each smooth scroll was asked for. */
+const smoothAt = vi.hoisted(() => [] as number[]);
 
 // virtua's own list, noting when it is given rows with `shift` and when it
 // ends a scroll.
@@ -45,7 +47,10 @@ vi.mock("virtua", async (original) => {
             patched.add(handle);
             const scrollToIndex = handle.scrollToIndex;
             handle.scrollToIndex = (index, options) => {
-              if (options?.smooth) told.push("smooth");
+              if (options?.smooth) {
+                told.push("smooth");
+                smoothAt.push(performance.now());
+              }
               scrollToIndex(index, options);
             };
           }
@@ -654,11 +659,13 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
       view.rerender(listOf(without(rows, "j375")));
       await frames(1);
       told.length = 0;
+      smoothAt.length = 0;
       await jump("j200");
       for (let i = 0; i < 40 && !smooths(); i++) await frames(1);
-      // No frame, so nothing is measured.
-      await pause(200);
-      expect(smooths()).toBe(1);
+      // No frame, so nothing is measured, until it is asked for again.
+      for (let i = 0; i < 100 && smooths() < 2; i++) await pause(10);
+      expect(smooths()).toBe(2);
+      expect(smoothAt[1] - smoothAt[0]).toBeGreaterThanOrEqual(250);
       expect(fromEnd()).toBeLessThan(1);
       await arrives("j200");
       expect(smooths()).toBe(2);
