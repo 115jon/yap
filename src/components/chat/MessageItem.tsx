@@ -1927,8 +1927,10 @@ const MessageItem = memo(
 
 /**
  * The header time: `8:12 PM` in mono ink-3, the full date in a tooltip. The
- * tooltip mounts only when the time itself is hovered or focused, so a long
- * list doesn't carry a Radix root per row.
+ * tooltip mounts only when the time is first hovered, so a long list doesn't
+ * carry a Radix root per row. It mounts inside the `<time>`, on a layer of its
+ * own: Chromium sends no `pointerout` for an element removed under the
+ * pointer, and React then misses the next `pointerenter`.
  */
 function MessageHeaderTime({
   iso,
@@ -1940,27 +1942,28 @@ function MessageHeaderTime({
   children: React.ReactNode;
 }) {
   const [armed, setArmed] = useState(false);
-  const stamp = (
+  return (
     <time
       dateTime={iso}
       aria-label={full}
       tabIndex={-1}
-      className="shrink-0 cursor-default select-none whitespace-nowrap"
+      className="relative shrink-0 cursor-default select-none whitespace-nowrap"
       onPointerEnter={() => setArmed(true)}
     >
       <Num className="text-ink-3">{children}</Num>
+      {armed && (
+        <TooltipProvider>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span aria-hidden="true" className="absolute inset-0" />
+            </TooltipTrigger>
+            <TooltipContent side="top" sideOffset={6}>
+              {full}
+            </TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
+      )}
     </time>
-  );
-  if (!armed) return stamp;
-  return (
-    <TooltipProvider>
-      <Tooltip>
-        <TooltipTrigger asChild>{stamp}</TooltipTrigger>
-        <TooltipContent side="top" sideOffset={6}>
-          {full}
-        </TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
   );
 }
 
