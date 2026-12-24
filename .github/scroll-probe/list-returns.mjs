@@ -148,6 +148,7 @@ async function open(
     delay = 0,
     holdImages = false,
     serveAfter = false,
+    watch = false,
   } = {},
 ) {
   const context = await browser.newContext({
@@ -250,6 +251,7 @@ async function open(
   await page.addInitScript(() => localStorage.setItem("paged", "1"));
   if (process.env.COUNTS) await page.addInitScript(PROBE);
   if (process.env.POINTS) await page.addInitScript(BLOCK);
+  if (watch) await page.addInitScript(WATCH);
   await page.addInitScript(() => {
     const Real = window.ResizeObserver;
     window.__ro = new Set();
@@ -1769,6 +1771,308 @@ const POINTS = {
     };
   },
 };
+// A jump asked with no frame drawn since rows changed (mode `noframe`, noframe.sh). One build, main. The page records
+// what reached the list between the change and the jump's smooth write; a try where virtua heard a scroll event there
+// was not in that state.
+const WATCH = () => {
+  const w = (window.__nf = { on: false, log: [], drawn: new Set() });
+  const realRaf = window.requestAnimationFrame.bind(window);
+  const realTimeout = window.setTimeout.bind(window);
+  const mine = (el) => el.matches?.("[data-message-scroller]");
+  const note = (what) => {
+    if (w.on) w.log.push(what);
+  };
+  w.raf = realRaf;
+  w.busy = (ms) => {
+    const until = performance.now() + ms;
+    while (performance.now() < until) {
+      // blocked
+    }
+  };
+  // Started before the change, so its callback is the first of every frame after it.
+  w.count = () => {
+    const tick = () => {
+      note("frame");
+      realRaf(tick);
+    };
+    realRaf(tick);
+  };
+  addEventListener(
+    "scroll",
+    (e) => {
+      if (e.target instanceof Element && mine(e.target)) note("scroll");
+    },
+    true,
+  );
+  const scrollTo = Element.prototype.scrollTo;
+  Element.prototype.scrollTo = function (...a) {
+    if (a[0]?.behavior === "smooth" && mine(this)) note("write");
+    return scrollTo.apply(this, a);
+  };
+  window.setTimeout = (fn, ms, ...rest) => {
+    // The list's fallback for a smooth scroll that waits for the end of the one before.
+    if (!w.on || ms !== 200 || fn?.name !== "go")
+      return realTimeout(fn, ms, ...rest);
+    note("armed");
+    // Forced tries: the fallback runs at once, so that no frame can come first.
+    if (w.hurry) {
+      queueMicrotask(fn);
+      return 0;
+    }
+    const timer = realTimeout(fn, ms, ...rest);
+    w.armed?.();
+    return timer;
+  };
+  // Every row ever drawn: virtua has measured these.
+  new MutationObserver(() => {
+    for (const row of document.querySelectorAll("[data-row-id]"))
+      w.drawn.add(row.dataset.rowId);
+  }).observe(document, { childList: true, subtree: true });
+};
+
+/** Where the reader rests, as a share of the list's height, and the row jumped to. */
+const NOFRAME = {
+  down: { from: 0.3, to: 540 },
+  up: { from: 0.75, to: 345 },
+  "older-down": { from: 0.3, to: 540, older: true },
+  "older-up": { from: 0.75, to: 345, older: true },
+  // A second delete lands while the fallback waits.
+  "again-up": { from: 0.75, to: 345, again: true },
+};
+
+/** Change the rows as the app does, then ask for the jump as the app does. */
+const changeAndAsk = async ({
+  target,
+  older,
+  again,
+  blocked,
+  forced,
+  hidden,
+}) => {
+  const w = window.__nf;
+  const { useChatStore } = await import("/src/stores/chat-store.ts");
+  const l = document.querySelector("[data-message-scroller]");
+  const micro = () => new Promise((r) => queueMicrotask(r));
+  // The server's broadcast of a delete, of the third row above the first one in view.
+  const remove = () => {
+    const top = l.getBoundingClientRect().top;
+    const rows = [...l.querySelectorAll("[data-row-id]")]
+      .map((row) => ({
+        id: row.dataset.rowId,
+        ...row.getBoundingClientRect().toJSON(),
+      }))
+      .sort((a, b) => a.top - b.top);
+    const first = rows.findIndex((row) => row.bottom > top);
+    w.log.push("change");
+    useChatStore
+      .getState()
+      .dispatch({ type: "DELETE_MESSAGE", id: rows[first - 3].id });
+  };
+  const drawn = w.drawn.has(target);
+  w.on = true;
+  if (!hidden) {
+    w.count();
+    await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+  }
+  w.log.length = 0;
+  const before = l.scrollTop;
+  if (older) {
+    w.log.push("change");
+    useChatStore.getState().dispatch({
+      type: "PREPEND_MESSAGES",
+      channelId: "ch-general",
+      hasMoreBefore: true,
+      messages: older,
+    });
+  } else remove();
+  // The list commits in a microtask.
+  await micro();
+  await micro();
+  const shifted = Math.round(l.scrollTop - before);
+  let second = again;
+  w.armed = () => {
+    if (second) {
+      second = false;
+      queueMicrotask(() => {
+        remove();
+        if (blocked) queueMicrotask(() => queueMicrotask(() => w.busy(300)));
+      });
+    } else if (blocked) w.busy(300);
+  };
+  if (forced) {
+    w.hurry = true;
+    window.requestAnimationFrame = (run) => {
+      queueMicrotask(() => run(performance.now()));
+      return 0;
+    };
+  }
+  w.log.push("ask");
+  window.dispatchEvent(
+    new CustomEvent("jump-to-message", {
+      detail: { channelId: "ch-general", messageId: target },
+    }),
+  );
+  if (forced) {
+    for (let i = 0; i < 100 && !w.log.includes("write"); i++) await micro();
+    window.requestAnimationFrame = w.raf;
+    w.hurry = false;
+  } else if (blocked) w.busy(300);
+  return { drawn, shifted };
+};
+
+/** True once neither the position nor the height has changed for 1.5 s. */
+const quiet = async (page) => {
+  let last = null,
+    still = 0;
+  for (let t = 0; t < 8000 && still < 1500; t += 100) {
+    await wait(100);
+    const now = await list(page, (l) => `${l.scrollTop} ${l.scrollHeight}`);
+    still = now === last ? still + 100 : 0;
+    last = now;
+  }
+  return still >= 1500;
+};
+
+const landing = (page, target) =>
+  list(
+    page,
+    (l, target) => {
+      const w = window.__nf;
+      w.on = false;
+      const count = (part, what) => part.filter((x) => x === what).length;
+      const ask = w.log.indexOf("ask");
+      const change = w.log.lastIndexOf("change");
+      const write = w.log.indexOf("write", change);
+      const toAsk = change < ask ? w.log.slice(change + 1, ask) : null;
+      const toWrite = write < 0 ? null : w.log.slice(change + 1, write);
+      const seen = (part) =>
+        part ? `${count(part, "frame")}f/${count(part, "scroll")}s` : "-";
+      const row = l.querySelector(`[data-row-id="${target}"]`);
+      // virtua centres its own box of the row, in the list without its padding.
+      const box = row?.parentElement.getBoundingClientRect();
+      const view = l.getBoundingClientRect();
+      const height =
+        l.clientHeight - parseFloat(getComputedStyle(l).paddingBottom);
+      return {
+        off: box
+          ? Math.round(
+              (box.top + box.height / 2 - view.top - height / 2) * 10,
+            ) / 10
+          : "gone",
+        inview:
+          box && box.bottom > view.top && box.top < view.top + l.clientHeight
+            ? "yes"
+            : "no",
+        heard:
+          toWrite === null
+            ? "nowrite"
+            : count(toWrite, "scroll")
+              ? "yes"
+              : "no",
+        toask: seen(toAsk),
+        towrite: seen(toWrite),
+        armed: w.log.includes("armed") ? "yes" : "no",
+        writes: count(w.log, "write"),
+        changes: count(w.log, "change"),
+      };
+    },
+    target,
+  );
+
+async function noframeTry(browser, name, { blocked, forced, hidden }) {
+  const { from, to, older, again } = NOFRAME[name];
+  const { context, page, errors } = await open(
+    browser,
+    PORT,
+    SIZE[0],
+    SIZE[1],
+    {
+      total: 600,
+      initial: 300,
+      watch: true,
+    },
+  );
+  await list(
+    page,
+    (l, from) => {
+      l.scrollTop = l.scrollHeight * from;
+    },
+    from,
+  );
+  await wait(1200);
+  let other = null;
+  if (hidden) {
+    other = await context.newPage();
+    await other.bringToFront();
+    await wait(300);
+  }
+  const target = hid(to);
+  const { drawn, shifted } = await page.evaluate(changeAndAsk, {
+    target,
+    older: older
+      ? Array.from({ length: 50 }, (_, i) => message(250 + i, 600))
+      : null,
+    again: !!again,
+    blocked,
+    forced,
+    hidden,
+  });
+  if (other) {
+    await wait(800);
+    await page.bringToFront();
+  }
+  const rested = await quiet(page);
+  const out = await landing(page, target);
+  await context.close();
+  return {
+    target,
+    ...out,
+    drawn: drawn ? "yes" : "no",
+    shifted,
+    rested: rested ? "yes" : "no",
+    ...(errors.length && { pageerrors: errors.length }),
+  };
+}
+
+const fields = (out) =>
+  Object.entries(out)
+    .map(([k, v]) => `${k} ${v}`)
+    .join(" ");
+
+/** Whether a page put behind another one stops drawing here. Nothing about it is faked. */
+async function stopsDrawing(browser) {
+  const { context, page } = await open(browser, PORT, SIZE[0], SIZE[1]);
+  await page.evaluate(() => {
+    window.__changes = 0;
+    document.addEventListener("visibilitychange", () => window.__changes++);
+  });
+  const other = await context.newPage();
+  await other.bringToFront();
+  await wait(500);
+  const seen = await page.evaluate(
+    () =>
+      new Promise((done) => {
+        let frames = 0;
+        const tick = () => {
+          frames++;
+          requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+        setTimeout(
+          () =>
+            done({
+              state: document.visibilityState,
+              changes: window.__changes,
+              frames,
+            }),
+          1000,
+        );
+      }),
+  );
+  await context.close();
+  return seen;
+}
+
 for (const engine of ENGINES) {
   const browser = await (engine === "firefox" ? firefox : chromium).launch({
     headless: true,
@@ -1794,6 +2098,36 @@ for (const engine of ENGINES) {
           `${by < 0 ? "up" : "down"}:${how}`,
         ),
     );
+  if (MODE === "noframe") {
+    const forced = process.env.FORCED === "1";
+    for (const name of (process.env.CASES || "up").split(",")) {
+      if (name === "hidden") {
+        const seen = await guard(stopsDrawing(browser));
+        const stops =
+          seen.state === "hidden" && seen.changes > 0 && seen.frames < 3;
+        console.log(
+          `HIDDEN ${tag}: ${stops ? "tried" : "left out"}; behind another page: ${fields(seen)}`,
+        );
+        if (!stops) continue;
+      }
+      // Each try in a fresh page, with its control: the same without the block.
+      const which = name === "hidden" ? "up" : name;
+      for (let i = 1; i <= RUNS; i++)
+        for (const blocked of [true, false]) {
+          const got = await guard(
+            noframeTry(browser, which, {
+              blocked,
+              forced: forced && blocked,
+              hidden: name === "hidden",
+            }),
+          );
+          for (const c of browser.contexts()) await c.close().catch(() => {});
+          console.log(
+            `TRY ${tag} ${name} ${i} ${blocked ? (forced ? "forced" : "blocked") : "control"}: ${fields(got)}`,
+          );
+        }
+    }
+  }
   if (MODE === "points")
     for (const [name, ...args] of [
       ["olderJump", false],

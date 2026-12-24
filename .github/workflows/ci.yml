@@ -19,14 +19,14 @@ jobs:
       matrix:
         groups: ${{ fromJSON(inputs.jobs) }}
     env:
-      CHANGE: dc4ebb533853e9cdf333d38f057260833234f0ca
-      RELEASED: dc4ebb533853e9cdf333d38f057260833234f0ca
+      CHANGE: 617c3f4260d9b0253e09be4f3c4cf88f91de4e74
+      RELEASED: 617c3f4260d9b0253e09be4f3c4cf88f91de4e74
     steps:
       - name: Checkout the change
         # actions/checkout v4.4.0
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: dc4ebb533853e9cdf333d38f057260833234f0ca
+          ref: 617c3f4260d9b0253e09be4f3c4cf88f91de4e74
           persist-credentials: false
       - name: Checkout the released build and the scripts
         run: |
@@ -66,8 +66,8 @@ jobs:
           echo "change   $(git rev-parse HEAD) chat files $(git rev-parse HEAD:src/components/chat)"
           echo "released $(git -C "$RUNNER_TEMP/released" rev-parse HEAD) chat files $(git -C "$RUNNER_TEMP/released" rev-parse HEAD:src/components/chat)"
           test "$(git rev-parse HEAD)" = "$CHANGE"
-          test "$(git rev-parse HEAD:src/components/chat)" = 0d29d2371b7b66e6b170fe5de3b994977b10da0e
-          test "$(git -C "$RUNNER_TEMP/released" rev-parse HEAD:src/components/chat)" = 0d29d2371b7b66e6b170fe5de3b994977b10da0e
+          test "$(git rev-parse HEAD:src/components/chat)" = 8b2779d0c25b40bf1ecf5ef830931f48f162f189
+          test "$(git -C "$RUNNER_TEMP/released" rev-parse HEAD:src/components/chat)" = 8b2779d0c25b40bf1ecf5ef830931f48f162f189
           # the change is that same commit with one patch
           git apply "$RUNNER_TEMP/scripts/.github/scroll-probe/change.patch"
           test "$(git hash-object src/components/chat/VirtualMessageList.tsx)" = f7160a29ac596f95bcf1a4d3879230b5d75cb998
@@ -80,11 +80,12 @@ jobs:
         run: |
           # shellcheck disable=SC2086
           set -- $GROUPS_TO_RUN
-          # a job's groups are all of one script: list2.sh has a-*, F-* and returns, saved.sh saved-*
+          # a job's groups are all of one script: list2.sh has a-*, F-* and returns, saved.sh saved-*, noframe.sh noframe-*
           script=run.sh
           if [[ $1 =~ ^(a-|F-|returns$) ]]; then script=list2.sh; fi
           if [[ $1 == stop-* ]]; then script=stop.sh; fi
           if [[ $1 == saved-* ]]; then script=saved.sh; fi
+          if [[ $1 == noframe-* ]]; then script=noframe.sh; fi
           if [[ $1 == row-* ]]; then script=row.sh; fi
           if [[ $1 == row-*-older-* ]]; then script=older.sh; fi
           bash "$RUNNER_TEMP/scripts/.github/scroll-probe/$script" "$PWD" "$RUNNER_TEMP/released" "$@"
