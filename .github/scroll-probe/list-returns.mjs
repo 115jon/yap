@@ -1,5 +1,6 @@
 // A long, paged conversation. Run here for `points` with ONLY=returns.
 import fs from "node:fs";
+import zlib from "node:zlib";
 import { createRequire } from "node:module";
 import { failed } from "./machine.mjs";
 const { chromium } = createRequire(import.meta.url)("playwright-core");
@@ -12,6 +13,36 @@ const users = [
   { id: "u-linus", username: "linus", display_name: "Linus" },
 ];
 const START = Date.parse("2026-10-21T10:00:00Z");
+
+/** A plain grey picture of the given size. */
+const grey = (width, height) => {
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const out = Buffer.alloc(body.length + 8);
+    out.writeUInt32BE(data.length, 0);
+    body.copy(out, 4);
+    out.writeUInt32BE(zlib.crc32(body), body.length + 4);
+    return out;
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(width, 0);
+  head.writeUInt32BE(height, 4);
+  head[8] = 8;
+  // Each line: its filter byte, none, then one grey byte per pixel.
+  const lines = Buffer.alloc((width + 1) * height, 0x80);
+  for (let y = 0; y < height; y++) lines[y * (width + 1)] = 0;
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk("IHDR", head),
+    chunk("IDAT", zlib.deflateSync(lines)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+};
+/** Small, so that a list which does not hold the saved row still has it on the page. */
+const latePicture = grey(240, 100);
+/** The visit whose rows h-024 and h-026 carry a picture of no known size, or null. */
+let lateVisit = null;
+
 // Rows of mixed height: wrapped lines, paragraphs, code, reply lines, pictures with and without a known size.
 const message = (i, total) => {
   const author = users[Math.floor(i / 3) % 3];
@@ -89,6 +120,18 @@ const message = (i, total) => {
           "Words of description that wrap onto a second line in the card, more or less, on a narrow window.",
         thumbnail: i % 2 ? { url: `/scroll-img/nodim-e${i}.png` } : undefined,
         fields: [],
+      },
+    ];
+  if (lateVisit !== null && (i === 24 || i === 26))
+    m.attachments = [
+      {
+        id: `l${i}`,
+        filename: "late.png",
+        content_type: "image/png",
+        size_bytes: 500,
+        // A new address each visit, so that none comes from the cache.
+        url: `/scroll-img/late-${i}-${lateVisit}.png`,
+        file_key: `x/late-${i}-${lateVisit}.png`,
       },
     ];
   return m;
@@ -1203,14 +1246,65 @@ const POINTS = {
   // and where it shows must be the same every time. Two rows above the saved
   // one grow late on each visit.
   // `<kind>-self` grows the saved row itself instead, on one visit.
+  // `endpic` and `endnew` are `end` with those two rows carrying pictures that
+  // load late; in `endnew` the newer page has arrived below before they do.
   async returns(browser, what) {
     const [kind, self] = what.split("-");
-    const at = { older: 15, cached: 100, end: 27 }[kind];
+    const late = kind === "endpic" || kind === "endnew";
+    const at = { older: 15, cached: 100, end: 27, endpic: 27, endnew: 27 }[
+      kind
+    ];
     const id = hid(at);
-    const { context, page } = await open(browser, PORT, SIZE[0], SIZE[1], {
+    lateVisit = null;
+    const { context, page, net } = await open(browser, PORT, SIZE[0], SIZE[1], {
       total: 220,
       initial: kind === "cached" ? 220 : 50,
+      serveAfter: kind === "endnew",
     });
+    // The pictures' requests, until they are let go.
+    const held = [];
+    await page.route(/scroll-img\/late-/, async (route) => {
+      const row = route
+        .request()
+        .url()
+        .match(/late-(\d+)-/)?.[1];
+      await new Promise((go) => held.push({ row, go }));
+      await route
+        .fulfill({ body: latePicture, contentType: "image/png" })
+        .catch(() => {});
+    });
+    const letGo = () => {
+      for (const { go } of held.splice(0)) go();
+    };
+    /** Rows h-024 and h-026 and the saved one, as they are now. */
+    const rowsNow = () =>
+      page.evaluate(async (id) => {
+        const list = document.querySelector("[data-message-scroller]");
+        const top = list.getBoundingClientRect().top;
+        const box = (x) =>
+          document.getElementById(`message-${x}`)?.getBoundingClientRect();
+        const { useChatStore } = await import("/src/stores/chat-store.ts");
+        const saved = box(id);
+        return {
+          rows: ["h-024", "h-026"].map((x) => {
+            const b = box(x);
+            return b && saved
+              ? {
+                  h: b.height,
+                  // Starts in the view and ends above the saved row.
+                  inView:
+                    b.top - top >= -1 &&
+                    b.top - top < list.clientHeight &&
+                    b.bottom <= saved.top + 1,
+                }
+              : null;
+          }),
+          newer: useChatStore.getState().messages.some((m) => m.id === "h-030"),
+          below: Math.round(
+            list.scrollHeight - list.scrollTop - list.clientHeight,
+          ),
+        };
+      }, id);
     const show = (channelId) =>
       send(page, [{ type: "SET_ACTIVE_CHANNEL", channelId }]);
     const stored = () =>
@@ -1258,7 +1352,19 @@ const POINTS = {
       grown = [],
       before = [],
       above = [];
+    // For the late pictures, one entry a visit.
+    const pics = [],
+      grew = [],
+      view = [],
+      newer = [],
+      fetched = [];
     for (let i = 0; i < (self ? 1 : 5); i++) {
+      if (late) {
+        letGo();
+        lateVisit = i + 1;
+        net.newer = 0;
+      }
+      const askedBefore = around;
       await show("ch-general");
       await page
         .locator(`#message-${id}`)
@@ -1282,40 +1388,66 @@ const POINTS = {
       );
       before.push(rest[0]);
       above.push(rest[1]);
-      grown.push(
-        await page.evaluate(
-          (ids) =>
-            ids.filter((id) => {
-              const el = document.getElementById(`message-${id}`);
-              if (!el) return false;
-              const more = document.createElement("div");
-              more.style.height = "80px";
-              el.appendChild(more);
-              return true;
-            }).length,
-          self ? [id] : [hid(at - 1), hid(at - 3)],
-        ),
-      );
+      let was;
+      if (late) {
+        for (let n = 0; n < 50 && new Set(held.map((p) => p.row)).size < 2; n++)
+          await wait(100);
+        pics.push(new Set(held.map((p) => p.row)).size);
+        was = await rowsNow();
+        fetched.push(around - askedBefore);
+        letGo();
+      } else
+        grown.push(
+          await page.evaluate(
+            (ids) =>
+              ids.filter((id) => {
+                const el = document.getElementById(`message-${id}`);
+                if (!el) return false;
+                const more = document.createElement("div");
+                more.style.height = "80px";
+                el.appendChild(more);
+                return true;
+              }).length,
+            self ? [id] : [hid(at - 1), hid(at - 3)],
+          ),
+        );
       await wait(1200);
-      const y = await page.evaluate((id) => {
-        const el = document.getElementById(`message-${id}`);
-        return el
-          ? Math.round(
-              el.getBoundingClientRect().top -
-                document
-                  .querySelector("[data-message-scroller]")
-                  .getBoundingClientRect().top,
-            )
-          : "gone";
-      }, id);
+      const y = await page.evaluate(
+        ([id, fine]) => {
+          const el = document.getElementById(`message-${id}`);
+          if (!el) return "gone";
+          const d =
+            el.getBoundingClientRect().top -
+            document
+              .querySelector("[data-message-scroller]")
+              .getBoundingClientRect().top;
+          return fine ? Math.round(d * 100) / 100 : Math.round(d);
+        },
+        [id, late],
+      );
       ys.push(y);
+      if (late) {
+        const now = await rowsNow();
+        grew.push(
+          was.rows
+            .map((row, k) =>
+              row && now.rows[k] ? Math.round(now.rows[k].h - row.h) : "gone",
+            )
+            .join("/"),
+        );
+        view.push(was.rows.every((row) => row?.inView) ? "yes" : "no");
+        // Below before the pictures were let go: the newer rows, and how far they reach.
+        newer.push(was.newer && was.below > 50 ? `yes:${was.below}` : "no");
+      }
       tops.push((await look(page)).first?.id);
       await show("ch-random");
       await wait(800);
       places.push(await stored());
       await evict();
     }
+    letGo();
     await context.close();
+    lateVisit = null;
     const moved = Math.max(
       ...ys.map((y, i) => Math.round(Math.abs(y - before[i]) * 100) / 100),
     );
@@ -1329,8 +1461,15 @@ const POINTS = {
       aboveEnds: above.join(","),
       y: ys.join(","),
       top: tops.join(","),
-      grown: grown.join(","),
+      grown: grown.join(",") || "-",
       asked: around,
+      ...(late && {
+        fetched: fetched.join(","),
+        pics: pics.join(","),
+        grew: grew.join(","),
+        view: view.join(","),
+        newer: newer.join(","),
+      }),
     };
   },
   async blockedJump(browser) {
