@@ -1139,6 +1139,7 @@ const MessageItem = memo(
     const keepBar = showEmojiPicker;
     const showBar =
       !previewOnly && (interactive || keepBar) && isSettled && !editing;
+    const quoted = hideReplyConnector ? undefined : message.reply_to;
 
     const handlePointerEnter = useCallback(() => {
       if (barTimerRef.current) {
@@ -1300,7 +1301,7 @@ const MessageItem = memo(
       >
         {/* Reply: a guide stroke rises from the avatar's centre and turns
             into the quoted line, which starts on the text column. */}
-        {message.reply_to && !hideReplyConnector && (
+        {quoted && (
           <div className="relative flex h-5 items-center pr-6 pl-17">
             <button
               type="button"
@@ -1337,11 +1338,9 @@ const MessageItem = memo(
               />
               <span className="min-w-0 flex-1 truncate">
                 <ReplyPreviewContent
-                  content={message.reply_to.content}
+                  content={quoted.content}
                   attachmentsCount={
-                    message.reply_to.attachment_count ??
-                    message.reply_to.attachments?.length ??
-                    0
+                    quoted.attachment_count ?? quoted.attachments?.length ?? 0
                   }
                 />
               </span>
@@ -1723,7 +1722,10 @@ const MessageItem = memo(
                 aria-label="Message actions"
                 data-open={keepBar || undefined}
                 className={cn(
-                  "pointer-events-none absolute -top-4 right-6 z-20 flex max-w-[calc(100vw-96px)] origin-bottom-right items-center gap-0.5 overflow-x-auto rounded-md border border-line bg-ply-3 p-0.5 shadow-float",
+                  "pointer-events-none absolute right-6 z-20 flex max-w-[calc(100vw-96px)] origin-bottom-right items-center gap-0.5 overflow-x-auto rounded-md border border-line bg-ply-3 p-0.5 shadow-float",
+                  // It straddles the row's top edge, but a quote is up there:
+                  // over one it would take the clicks meant for the quote.
+                  quoted ? "top-0" : "-top-4",
                   "scale-97 opacity-0 transition-[opacity,scale] duration-(--dur-1) ease-out",
                   "starting:scale-97 starting:opacity-0",
                   "pointer-fine:group-hover/row:pointer-events-auto pointer-fine:group-hover/row:scale-100 pointer-fine:group-hover/row:opacity-100",
