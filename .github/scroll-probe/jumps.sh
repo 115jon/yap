@@ -6,6 +6,11 @@
 #        again-<chromium|firefox>-<commit>                      (the second delete, 3 tries a case)
 #        edge-<chromium|firefox>-<commit>                       (1 to 4 rows under a picture, at once and late, 3 tries)
 #   <commit> is one of the table below; the cases are JUMPS in list-returns.mjs.
+# For the fix (builds: main = 73c340c9a, fix = main with fix.patch, snap = fix without the one going on, snap.cjs):
+#        pass-<engine>-<build>-<now|a500|a1500>-<down|up>   (targets 1 to 4 rows under a picture of no known size,
+#            5 tries; the picture at once, or 500 ms / 1.5 s after the list first rested)
+#        ctl-<engine>-<build>    (no picture near, and a sized picture just above; 5 tries)
+#        shot-<engine>-<build>   (one clip of the target just under the picture, at once; $CLIPS/jump-*.webm)
 # Prints TRY per try, TRACE for a case's first try and its first off by more than 50 px, SUMMARY per case,
 # PAGEERROR once. The list library of the released checkout is made to report what it decides (virtua-hook.cjs).
 # Exits 1 where a case is short of tries or a build is not the one asked for.
@@ -35,8 +40,23 @@ build() {
       VML=d76c44d5256b74620b76ee85e8c173eb76404a03 HOLD=2128f51f4e93ed62fb27eb6f8719e7c11bb26a43 MARKS=nyy ;;
     610e01cdb) FULL=610e01cdb932afc173e356a3f753d31e5f853416 TREE=ac81c397a40b0471d233b0bb5c66b569bdaf801e
       VML=f7160a29ac596f95bcf1a4d3879230b5d75cb998 HOLD=1031019ea1a84dd2f8b42e285dc24450e2ea4615 MARKS=yyy ;;
+    main | fix | snap) FULL=73c340c9a35937e1d5519435399d176fb1c86114 TREE=ac81c397a40b0471d233b0bb5c66b569bdaf801e
+      VML=f7160a29ac596f95bcf1a4d3879230b5d75cb998 HOLD=1031019ea1a84dd2f8b42e285dc24450e2ea4615 MARKS=yyy ;;
     *) echo "no build $1 in the table"; return 1 ;;
   esac
+  # what the served and written files are after the patch
+  case $1 in
+    fix | snap) FIXVML=efcf8bf14c08012236560ecabb3615a0bac563f7 FIXHOLD=5f2bbf81e0d1001b7b07694421490c669d6cfc14 ;;
+  esac
+  [ "$1" != snap ] || FIXHOLD=6d267d27a6d76df5a9a90af066bc4c837bd6bbd4
+}
+# $1: fix or snap
+patched() {
+  local r=$RELEASED
+  git -C "$r" apply "$SCRIPTS/fix.patch" || return 1
+  [ "$1" != snap ] || node "$SCRIPTS/snap.cjs" "$r/src/components/chat/list-hold.ts" || return 1
+  [ "$(git -C "$r" hash-object src/components/chat/VirtualMessageList.tsx)" = "$FIXVML" ] &&
+    [ "$(git -C "$r" hash-object src/components/chat/list-hold.ts)" = "$FIXHOLD" ]
 }
 checkout() {
   local r=$RELEASED
@@ -60,6 +80,8 @@ up() {
     { echo "no server"; return 1; }
   got=$(has 'keepRow(' "$OUT/hold.js")$(has 'meant(' "$OUT/hold.js")$(has 'useHeldPage' "$OUT/list.js")
   [ "$got" = "$MARKS" ] || { echo "the served build has $got, not $MARKS"; return 1; }
+  got=$(has 'holdAim(' "$OUT/hold.js")
+  [ "$got" = "$HELD" ] || { echo "the served hold of a jump's target: $got, not $HELD"; return 1; }
 }
 
 rc=0
@@ -70,8 +92,23 @@ for group in "$@"; do
   case $rest in *:*) cases=${rest#*:}; rest=${rest%%:*} ;; esac
   engine=${rest%-*}
   sha=${rest##*-}
+  when= dir= passing= clip= HELD=n
+  case $group in
+    pass-*) IFS=- read -r _ engine sha when dir <<< "${group%%:*}" ;;
+    ctl-*|shot-*) IFS=- read -r _ engine sha <<< "${group%%:*}" ;;
+  esac
+  case $sha in fix|snap) HELD=y ;; esac
   case $engine in chromium|firefox) ;; *) echo "unknown group $group"; exit 1 ;; esac
   case $group in
+    pass-*)
+      case $dir in down) rows="537 538 539 540" letter=d ;; up) rows="353 354 355 356" letter=u ;; *) echo "unknown group $group"; exit 1 ;; esac
+      case $when in now) late= ;; a500|a1500) late=-$when ;; *) echo "unknown group $group"; exit 1 ;; esac
+      runs=5 passing=1
+      for row in $rows; do cases=${cases:+$cases,}$letter$row$late; done ;;
+    ctl-*) runs=5 passing=1; : "${cases:=d552,d550,u345,u346}" ;;
+    shot-*) runs=1; : "${cases:=d537}"
+      mkdir -p "${CLIPS:?}" || exit 1
+      clip=$CLIPS/jump-$engine-$sha.webm ;;
     jumps-*) runs=5; : "${cases:=d448,d436,d494,d540,d552,d540-small,d540-delete,d540-older,u345,u356}" ;;
     again-*) runs=3; : "${cases:=again,block,u345-delete}" ;;
     edge-*) runs=3; : "${cases:=d537,d538,d539,d540,d537-late,d538-late,d539-late,d540-late}" ;;
@@ -80,12 +117,13 @@ for group in "$@"; do
   build "$sha" || exit 1
   down
   checkout || { echo "the checkout is not $sha"; exit 1; }
+  case $sha in fix|snap) patched "$sha" || { echo "the patched build is not $sha"; exit 1; } ;; esac
   node "$SCRIPTS/virtua-hook.cjs" "$RELEASED/node_modules/virtua/lib/index.js" || exit 1
   up || exit 1
   # one short run to warm the server up; not counted
   PORT=5241 BUILD=warm SIZE=900x700 CASES=u345 timeout 180 node list-returns.mjs jumps 1 chromium > /dev/null 2>&1 || true
   echo "served $FULL chat files $TREE marks $MARKS"
-  env PORT=5241 BUILD="$sha" SIZE=900x700 CASES="$cases" \
+  env PORT=5241 BUILD="$sha" SIZE=900x700 CASES="$cases" PASS="$passing" CLIP="$clip" \
     timeout 540 node list-returns.mjs jumps $runs "$engine" > "$OUT/raw.txt" 2>&1
   run=$?
   echo "run: exit $run"

@@ -1,5 +1,6 @@
 // A long, paged conversation. Run here for `points` with ONLY=returns.
 import fs from "node:fs";
+import { dirname } from "node:path";
 import zlib from "node:zlib";
 import { createRequire } from "node:module";
 import { failed } from "./machine.mjs";
@@ -149,9 +150,16 @@ async function open(
     holdImages = false,
     serveAfter = false,
     watch = false,
+    video = "",
   } = {},
 ) {
   const context = await browser.newContext({
+    ...(video && {
+      recordVideo: {
+        dir: dirname(video),
+        size: { width: w, height: h },
+      },
+    }),
     viewport: { width: w, height: h },
     hasTouch: w < 768,
     isMobile: false,
@@ -2108,6 +2116,21 @@ const JUMPS = {
   "u345-delete": { from: 0.75, to: 345, change: "delete" },
 };
 
+// Under the picture in h-536, and going up under the one in h-352: 1 to 4 rows. `after`: that picture, like every
+// one asked for once the jump is, is served so many ms after the list first rests.
+for (const [to, from] of [537, 538, 539, 540, 353, 354, 355, 356].map((to) => [
+  to,
+  to > 500 ? 0.3 : 0.75,
+])) {
+  const name = `${to > 500 ? "d" : "u"}${to}`;
+  JUMPS[name] ??= { from, to };
+  for (const after of [500, 1500])
+    JUMPS[`${name}-a${after}`] = { from, to, after };
+}
+// A sized picture just above the target.
+JUMPS.d550 = { from: 0.3, to: 550 };
+JUMPS.u346 = { from: 0.75, to: 346 };
+
 /**
  * Put into the page before the jump: a record of every write of the list's position and of every row's growth, in the
  * order they happen. It uses the page alone, so it reads a built app too. `target` is the row element's id; `names`
@@ -2256,7 +2279,7 @@ const TRACE = ({ target, names }) => {
       if (was === undefined || Math.abs(h - was) < 40) continue;
       const p = place();
       say(
-        `row ${name(row.id)} grew ${was}>${h}; target lies at ${p.y}, ${p.off} from the middle`,
+        `row ${name(row.id)} grew ${was}>${h}, its top ${r(box(row).getBoundingClientRect().top - l.getBoundingClientRect().top)} from the view's; target lies at ${p.y}, ${p.off} from the middle`,
       );
       t.grew.push({ id: name(row.id), by: h - was, after: t.writes > 0 });
     }
@@ -2325,8 +2348,8 @@ const VHOOK = async (target) => {
   const t = window.__tr;
   const r = Math.round;
   const messages = () => useChatStore.getState().messages;
-  // The library's first child is the list's header.
-  const name = (i) => messages()[i - 1]?.id ?? `#${i}`;
+  // Its rows are the messages, by number.
+  const name = (i) => messages()[i]?.id ?? `#${i}`;
   window.__v = (kind, d) => {
     if (!t.on) return;
     t.virtua = true;
@@ -2344,7 +2367,7 @@ const VHOOK = async (target) => {
       return t.say(
         `virtua scroll end: held back ${r(d.pending)}, direction ${d.direction}, mode ${d.mode}`,
       );
-    const at = messages().findIndex((m) => m.id === target) + 1;
+    const at = messages().findIndex((m) => m.id === target);
     const big = d.rows.filter(([, was, is]) => Math.abs(is - was) >= 100);
     if (!big.length) return;
     const list = (part) =>
@@ -2370,18 +2393,26 @@ const askOnly = (target) => {
 
 async function jumpTry(
   browser,
-  { from, to, small, late, change, blocked, again },
+  { from, to, small, late, after, change, blocked, again },
 ) {
   const { context, page, errors } = await open(
     browser,
     PORT,
     SIZE[0],
     SIZE[1],
-    { total: 600, initial: 300, watch: true },
+    { total: 600, initial: 300, watch: true, video: process.env.CLIP },
   );
-  if (small || late)
+  // Set as the jump is asked for: pictures asked for from then on wait for it.
+  let gate = null;
+  let release = () => {};
+  if (small || late || after)
     await page.route(/\/scroll-img\/nodim-/, async (route) => {
       if (late) await wait(late);
+      if (gate) {
+        await gate;
+        // The wait for the rest has taken 300 ms of it.
+        await wait(Math.max(0, after - 300));
+      }
       await route
         .fulfill({
           body: small ? grey(2, 2) : png,
@@ -2401,6 +2432,8 @@ async function jumpTry(
   await page.evaluate(TRACE, { target: `message-${target}` });
   await page.evaluate(HOLD);
   await page.evaluate(VHOOK, target);
+  if (after) gate = new Promise((resolve) => (release = resolve));
+  const began = await list(page, (l) => l.scrollTop);
   if (!change) await page.evaluate(askOnly, target);
   else
     await page.evaluate(changeAndAsk, {
@@ -2414,7 +2447,18 @@ async function jumpTry(
       forced: false,
       hidden: false,
     });
-  const rested = await quiet(page, late ? 2000 : 1000);
+  if (after) {
+    for (let i = 0; i < 100; i++) {
+      if ((await list(page, (l) => l.scrollTop)) !== began) break;
+      await wait(50);
+    }
+    await quiet(page, 300);
+    release();
+  }
+  const rested = await quiet(
+    page,
+    late || after || process.env.PASS ? 2000 : 1000,
+  );
   const out = await list(
     page,
     (l, target) => {
@@ -2450,7 +2494,32 @@ async function jumpTry(
     },
     target,
   );
+  // A second look a second on: the place asked for is to be held still.
+  if (process.env.PASS) {
+    await wait(1000);
+    out.later = await list(
+      page,
+      (l, target) => {
+        const row = l.querySelector(`[data-row-id="${target}"]`);
+        const box = row?.parentElement.getBoundingClientRect();
+        const height =
+          l.clientHeight - parseFloat(getComputedStyle(l).paddingBottom);
+        return box
+          ? Math.round(
+              (box.top +
+                box.height / 2 -
+                l.getBoundingClientRect().top -
+                height / 2) *
+                10,
+            ) / 10
+          : "gone";
+      },
+      target,
+    );
+  }
+  const video = process.env.CLIP && page.video();
   await context.close();
+  if (video) await video.saveAs(process.env.CLIP);
   return {
     target,
     ...out,
@@ -2530,6 +2599,7 @@ for (const engine of ENGINES) {
     for (const name of (process.env.CASES || "d540").split(",")) {
       const offs = [];
       let traced = false;
+      let held = 0;
       for (let i = 1; i <= RUNS; i++) {
         const got = await guard(
           JUMPS[name]
@@ -2545,6 +2615,7 @@ for (const engine of ENGINES) {
         }
         if (got.error) continue;
         offs.push(out.off);
+        if ([out.off, out.later].every((o) => Math.abs(o) <= 8)) held++;
         // The first try, and the first that lands off.
         const off = out.off === "gone" || Math.abs(out.off) > 50;
         if (i > 1 && (traced || !off)) continue;
@@ -2557,7 +2628,7 @@ for (const engine of ENGINES) {
       }
       const right = offs.filter((o) => o !== "gone" && Math.abs(o) <= 50);
       console.log(
-        `SUMMARY ${tag} ${name}: tries ${offs.length}/${RUNS}, right ${right.length}, off ${offs.join(",") || "-"}`,
+        `SUMMARY ${tag} ${name}: tries ${offs.length}/${RUNS}, right ${right.length}, off ${offs.join(",") || "-"}${process.env.PASS ? `, within 8 px twice ${held}` : ""}`,
       );
       if (offs.length < RUNS) process.exitCode = 1;
     }

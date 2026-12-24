@@ -86,7 +86,7 @@ jobs:
           if [[ $1 == stop-* ]]; then script=stop.sh; fi
           if [[ $1 == saved-* ]]; then script=saved.sh; fi
           if [[ $1 == noframe-* ]]; then script=noframe.sh; fi
-          if [[ $1 =~ ^(jumps|again|edge)- ]]; then script=jumps.sh; fi
+          if [[ $1 =~ ^(jumps|again|edge|pass|ctl|shot)- ]]; then script=jumps.sh; fi
           if [[ $1 == row-* ]]; then script=row.sh; fi
           if [[ $1 == row-*-older-* ]]; then script=older.sh; fi
           bash "$RUNNER_TEMP/scripts/.github/scroll-probe/$script" "$PWD" "$RUNNER_TEMP/released" "$@"
@@ -97,6 +97,15 @@ jobs:
         with:
           name: chat-scroll-clips
           path: ${{ runner.temp }}/clips/clip-*.mp4
+          if-no-files-found: error
+          retention-days: 90
+      - name: Keep the jump clips
+        if: always() && contains(matrix.groups, 'shot-')
+        # actions/upload-artifact v4.6.2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: jump-clips-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/clips/jump-*.webm
           if-no-files-found: error
           retention-days: 90
       - name: Keep the pictures
