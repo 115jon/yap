@@ -346,7 +346,7 @@ jumpf() {
 barcause() {
   local e=$1 MARK='data-toast-avoid' MARKED=ChatJumpToPresent.tsx
   up released $e || return 1
-  env SOURCES="$CHANGE" LIST=1 PORT=5241 BUILD=released timeout 400 node del.mjs BARCAUSE 1 $e > "$OUT/barcause.txt" 2>&1
+  env SOURCES="$CHANGE" LIST=1 PORT=5241 BUILD=released timeout 900 node del.mjs BARCAUSE 1 $e > "$OUT/barcause.txt" 2>&1
   down
   grep -E '^  (barcause|done|ERROR)' "$OUT/barcause.txt" | cut -c1-1200
   grep -q '^  done ok' "$OUT/barcause.txt" || { echo "STOP: no result"; grep -E 'Error' "$OUT/barcause.txt" | head -5 | cut -c1-200; return 1; }

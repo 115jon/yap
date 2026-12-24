@@ -4915,7 +4915,7 @@ cases.JUMPF = async (browser) => {
 // Why a row now and then comes without its bar: a mouse goes from a row with a header up into the row above, over the
 // header's time or beside it. Printed: which element the pointer was on last, whether it is still in the page at the
 // next pointerover, what was taken out and put in meanwhile, and whether the bar comes. Changes nothing.
-const barWay = async (browser, w, h, say) => {
+const barWay = async (browser, w, h, gap, say) => {
   const { page, context } = await hoverPage(browser, w, h, { touch: false });
   try {
     await page.evaluate(() => {
@@ -4979,7 +4979,7 @@ const barWay = async (browser, w, h, say) => {
           : { x: time.x + time.width / 2, y: time.y + time.height / 2 };
       await page.evaluate(() => (window.__swap.length = 0));
       await page.mouse.move(from.x, from.y);
-      await wait(120);
+      if (gap) await wait(gap);
       await page.mouse.move(from.x, row.y + row.height - 8);
       const shown = await barShown(page, above);
       await page.mouse.move(from.x + 4, row.y + row.height - 9);
@@ -4987,10 +4987,11 @@ const barWay = async (browser, w, h, say) => {
       await wait(400);
       const kept = await page.locator(barAt(n)).count();
       const seen = await page.evaluate(() => window.__swap.splice(0));
-      say(
-        `${how}, h-${n} to h-${above}: bar ${shown ? "shown" : "MISSING"}, after 4 px more ${later ? "shown" : "MISSING"}; h-${n}'s own bar ${kept ? "STAYS mounted" : "gone"} | ${seen.join("; ")}`,
-      );
-      return `${how}: ${shown ? "shown" : "MISSING"}`;
+      if (!shown || (n === 141 && how === "over the time"))
+        say(
+          `${how}, h-${n} to h-${above}: bar ${shown ? "shown" : "MISSING"}, after 4 px more ${later ? "shown" : "MISSING"}; h-${n}'s own bar ${kept ? "STAYS mounted" : "gone"} | ${seen.join("; ")}`,
+        );
+      return `${gap} ms, ${how}: ${shown ? "shown" : "MISSING"}`;
     };
     const found = [];
     for (const n of [141, 135, 132, 129]) {
@@ -5009,15 +5010,18 @@ const barWay = async (browser, w, h, say) => {
 };
 cases.BARCAUSE = async (browser) => {
   const all = [];
-  for (const [w, h] of [
-    [900, 700],
-    [390, 844],
-  ])
-    all.push(
-      ...(await barWay(browser, w, h, (line) =>
-        console.log(`  barcause ${engineName} ${w}x${h}: ${line}`),
-      )),
-    );
+  for (const gap of [0, 8, 16, 32, 64, 120])
+    for (const [w, h] of [
+      [900, 700],
+      [390, 844],
+    ])
+      all.push(
+        ...(await barWay(browser, w, h, gap, (line) =>
+          console.log(
+            `  barcause ${engineName} ${w}x${h} after ${gap} ms: ${line}`,
+          ),
+        )),
+      );
   const sum = {};
   for (const x of all) sum[x] = (sum[x] ?? 0) + 1;
   return {
