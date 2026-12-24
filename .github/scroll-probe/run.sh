@@ -157,7 +157,7 @@ plain() {
   rm -f "$OUT"/r-*; free > "$OUT/mem"
   (while sleep 3; do free >> "$OUT/mem"; done) & SAMPLER=$!
   for k in 1 2; do for x in $order; do
-    round "$OUT/r-$x-$k.txt" $x $e B 6 900x700 120 $set NODEL=1 $([ $x = change ] && echo HOLDLOG=1)
+    round "$OUT/r-$x-$k.txt" $x $e B 6 900x700 120 $set NODEL=1 STACK=14 $([ $x = change ] && echo HOLDLOG=1)
   done; done
   kill $SAMPLER 2>/dev/null; SAMPLER=""
   low=$(sort -n "$OUT/mem" | head -1); awk -v l="$low" 'BEGIN { exit !(l >= 8) }' || ok=0
@@ -167,6 +167,37 @@ plain() {
   node known.cjs "$OUT"/r-change-*.txt
   # three logs are enough where all runs go wrong
   node logs.cjs "$OUT"/r-change-*.txt | awk '/^LOG /{ n++ } n <= 3'
+  BADONLY=1 LONG=1 node logs.cjs "$OUT"/r-released-*.txt | awk '/^LOG /{ n++ } n <= 2'
+}
+# new-<engine>-<J2|W|WRO|SP|NP|P|CL>-<part>: what the reader does during a jump or a load, 12 runs a build in turn.
+# J2 a second jump during the first one's glide, W a wheel right after a click on a far reply (WRO: size reports
+# 50 ms late), SP a wheel as a saved place opens, NP the last newer page while the wheel turns, P the way to the present
+# after a stopped jump, CL a list the browser takes to its end. No fault is known here. A VOID run did not hit its
+# moment: at most 3 of 12 may.
+# red-...: the same groups, to see them fail on a build with the faults: they never stop the job and count for nothing.
+new() {
+  local n=$1 e c part set=NONE=0 ok=1 k order low x
+  IFS=- read -r _ e c part <<< "$n"
+  [ "$c" = WRO ] && { c=W; set=RO=50; }
+  order="released change"; [ $((part % 2)) = 0 ] && order="change released"
+  rm -f "$OUT"/r-*; free > "$OUT/mem"
+  (while sleep 3; do free >> "$OUT/mem"; done) & SAMPLER=$!
+  for k in 1 2; do for x in $order; do
+    round "$OUT/r-$x-$k.txt" $x $e $c 6 900x700 0 $set $([ $x = change ] && echo HOLDLOG=1)
+  done; done
+  kill $SAMPLER 2>/dev/null; SAMPLER=""
+  low=$(sort -n "$OUT/mem" | head -1); awk -v l="$low" 'BEGIN { exit !(l >= 8) }' || ok=0
+  cat "$OUT"/r-*.txt | grep -E '^  (run|missed) ' | cut -c1-300
+  for x in released change; do
+    k=$(cat "$OUT"/r-$x-*.txt | grep '^  run ' | grep -c ': VOID '); [ "$k" -le 3 ] || ok=0
+    echo "RESULT $n $x: void $k/12, glide allowance used in $(cat "$OUT"/r-$x-*.txt | grep '^  run ' | grep -c 'ALLOWANCE USED')"
+  done
+  echo "RESULT $n: released $(cat "$OUT"/r-released-*.txt | grep -c '^  done BAD')/12 bad, change $(cat "$OUT"/r-change-*.txt | grep -c '^  done BAD')/12 bad, lowest free $low GiB, $([ $ok = 1 ] && echo valid || echo "NOT VALID")"
+  if [[ $n == red-* ]]; then BADONLY=1 node logs.cjs "$OUT"/r-change-*.txt | awk '/^LOG /{ n++ } n <= 2'; else BADONLY=1 node logs.cjs "$OUT"/r-change-*.txt; fi
+  BADONLY=1 node logs.cjs "$OUT"/r-released-*.txt | awk '/^LOG /{ n++ } n <= 1'
+  [[ $n == red-* ]] && return 0
+  ! cat "$OUT"/r-change-*.txt | grep -q '^  done BAD' || return 6
+  [ $ok = 1 ]
 }
 OVER=0
 for n in "$@"; do
@@ -178,7 +209,7 @@ for n in "$@"; do
     [[ $n =~ ^halt-(real|mid-[0-9]) ]] && cat "$OUT"/r-change-*.txt | grep -q '^  done BAD' && { echo "STOP: a wrong run of the change in $n"; exit 6; }
     continue
   fi
-  run=group; [[ $n =~ ^(c|fx|f[1-8])$ ]] && run=full
+  run=group; [[ $n =~ ^(c|fx|f[1-8])$ ]] && run=full; [[ $n =~ ^(new|red)- ]] && run=new
   $run "$n"; rc=$?
   [ $rc = 1 ] && { echo "again: $n"; $run "$n"; rc=$?; }
   [ $rc = 6 ] && { echo "STOP: a wrong run of the change in $n"; exit 6; }

@@ -34,5 +34,7 @@ for (const run of [
 ]) {
   console.log(`LOG ${run.head}`);
   for (const line of run.lines.slice(0, 260))
-    console.log(`  ${line.replaceAll(/\/[^ ]*\//g, "").slice(0, 260)}`);
+    console.log(
+      `  ${line.replaceAll(/\/[^ ]*\//g, "").slice(0, process.env.LONG ? 900 : 260)}`,
+    );
 }

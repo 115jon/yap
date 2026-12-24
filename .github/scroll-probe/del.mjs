@@ -105,6 +105,36 @@ const message = (i, total) => {
         reply_to_id: undefined,
       },
     });
+  // Case P: a reply to a loaded message in the oldest page.
+  if (i === 28 && CASES.includes("P"))
+    Object.assign(m, {
+      attachments: undefined,
+      reply_to_id: "h-004",
+      reply_to: {
+        ...m,
+        id: "h-004",
+        content: "Jump up there",
+        attachments: undefined,
+        reply_to: undefined,
+        reply_to_id: undefined,
+      },
+    });
+  // Case J2, back down: two replies in mid-list, one to each side.
+  if ((i === 126 || i === 127) && CASES.includes("J2")) {
+    const up = i === 126;
+    Object.assign(m, {
+      attachments: undefined,
+      reply_to_id: up ? "h-104" : "h-144",
+      reply_to: {
+        ...m,
+        id: up ? "h-104" : "h-144",
+        content: up ? "Jump far up" : "Jump far down",
+        attachments: undefined,
+        reply_to: undefined,
+        reply_to_id: undefined,
+      },
+    });
+  }
   return m;
 };
 
@@ -141,6 +171,8 @@ async function open(
     Array.from({ length: b - a }, (_, i) => message(a + i, total));
   const net = {
     newer: 0,
+    holdNewer: false,
+    releaseNewer: null,
     older: 0,
     hold: false,
     release: null,
@@ -187,6 +219,7 @@ async function open(
     if (url.searchParams.has("after")) {
       if (!serveAfter) return;
       const start = 30 + 50 * net.newer++;
+      if (net.holdNewer) await new Promise((r) => (net.releaseNewer = r));
       const end = Math.min(total, start + 50);
       if (delay) await wait(delay);
       return route.fulfill({
@@ -485,81 +518,78 @@ const removeEach = (page, ids, gap) =>
     [ids, gap],
   );
 // Per-frame record of the list, for a bad run.
-const record = (page) =>
-  page.evaluate(() => {
-    const log = (window.__f = []);
-    const t0 = performance.now();
-    let last = "";
-    const l = document.querySelector("[data-message-scroller]");
-    l.addEventListener("scroll", () =>
-      log.push(
-        `${Math.round(performance.now() - t0)} scroll event st ${Math.round(l.scrollTop)} short ${Math.round(l.scrollHeight - l.scrollTop - l.clientHeight)}`,
-      ),
+const recorder = () => {
+  const log = (window.__f = []);
+  const t0 = performance.now();
+  let last = "";
+  const l = document.querySelector("[data-message-scroller]");
+  l.addEventListener("scroll", () =>
+    log.push(
+      `${Math.round(performance.now() - t0)} scroll event st ${Math.round(l.scrollTop)} short ${Math.round(l.scrollHeight - l.scrollTop - l.clientHeight)}`,
+    ),
+  );
+  window.__slow = true;
+  const fine = window.__traceRows,
+    num = (v) => (fine ? Number(v).toFixed(3) : Math.round(v));
+  const removed = (id) => {
+    const row = l.querySelector(`[data-row-id="${id}"]`),
+      a = document.getElementById(window.__a);
+    return ` row h ${row ? row.getBoundingClientRect().height.toFixed(3) : "not in DOM"} row top ${row ? (row.getBoundingClientRect().top - l.getBoundingClientRect().top).toFixed(3) : "-"} st ${l.scrollTop.toFixed(3)} sh ${l.scrollHeight} y ${a ? (a.getBoundingClientRect().top - l.getBoundingClientRect().top).toFixed(3) : "gone"}`;
+  };
+  window.__mark = (x) =>
+    log.push(
+      `${Math.round(performance.now() - t0)} ${x}${fine && x.startsWith("delete ") ? removed(x.slice(7)) : ""}`,
     );
-    window.__slow = true;
-    const fine = window.__traceRows,
-      num = (v) => (fine ? Number(v).toFixed(3) : Math.round(v));
-    const removed = (id) => {
-      const row = l.querySelector(`[data-row-id="${id}"]`),
-        a = document.getElementById(window.__a);
-      return ` row h ${row ? row.getBoundingClientRect().height.toFixed(3) : "not in DOM"} row top ${row ? (row.getBoundingClientRect().top - l.getBoundingClientRect().top).toFixed(3) : "-"} st ${l.scrollTop.toFixed(3)} sh ${l.scrollHeight} y ${a ? (a.getBoundingClientRect().top - l.getBoundingClientRect().top).toFixed(3) : "gone"}`;
-    };
-    window.__mark = (x) =>
-      log.push(
-        `${Math.round(performance.now() - t0)} ${x}${fine && x.startsWith("delete ") ? removed(x.slice(7)) : ""}`,
+  const who = () =>
+    new Error().stack
+      .split("\n")
+      .map((x) => x.trim())
+      .filter(Boolean)
+      .slice(1, 1 + 2 * (window.__deep || 4))
+      .map((x) => {
+        const m = x.match(
+          /^(?:at )?([^\s(@]*)[\s(@]*.*\/([^\/?:]+)[^\/]*?:(\d+):\d+\)?$/,
+        );
+        return m ? `${m[1] || "?"}:${m[2]}:${m[3]}` : null;
+      })
+      .filter((x) => x && !/record|who/.test(x))
+      .slice(0, window.__deep || 4)
+      .join(" < ");
+  const prop = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
+  Object.defineProperty(l, "scrollTop", {
+    configurable: true,
+    get() {
+      return prop.get.call(this);
+    },
+    set(v) {
+      const b = prop.get.call(this);
+      prop.set.call(this, v);
+      window.__mark(
+        `set ${num(v)}${fine ? ` (st ${num(b)} -> ${num(prop.get.call(this))})` : ""} <- ${who()}`,
       );
-    const who = () =>
-      new Error().stack
-        .split("\n")
-        .map((x) => x.trim())
-        .filter(Boolean)
-        .slice(1, 9)
-        .map((x) => {
-          const m = x.match(
-            /^(?:at )?([^\s(@]*)[\s(@]*.*\/([^\/?:]+)[^\/]*?:(\d+):\d+\)?$/,
-          );
-          return m ? `${m[1] || "?"}:${m[2]}:${m[3]}` : null;
-        })
-        .filter((x) => x && !/record|who/.test(x))
-        .slice(0, 4)
-        .join(" < ");
-    const prop = Object.getOwnPropertyDescriptor(
-      Element.prototype,
-      "scrollTop",
-    );
-    Object.defineProperty(l, "scrollTop", {
-      configurable: true,
-      get() {
-        return prop.get.call(this);
-      },
-      set(v) {
-        const b = prop.get.call(this);
-        prop.set.call(this, v);
-        window.__mark(
-          `set ${num(v)}${fine ? ` (st ${num(b)} -> ${num(prop.get.call(this))})` : ""} <- ${who()}`,
-        );
-      },
-    });
-    for (const fn of ["scrollTo", "scrollBy"]) {
-      const real = l[fn];
-      l[fn] = function (...a) {
-        const b = this.scrollTop;
-        const out = real.apply(this, a);
-        window.__mark(
-          `${fn} ${num(a[0]?.top ?? a[1] ?? 0)}${a[0]?.behavior ? ` ${a[0].behavior}` : ""}${fine ? ` (st ${num(b)} -> ${num(this.scrollTop)})` : ""} <- ${who()}`,
-        );
-        return out;
-      };
-    }
-    const tick = () => {
-      const s = `st ${num(l.scrollTop)} sh ${l.scrollHeight} short ${Math.round(l.scrollHeight - l.scrollTop - l.clientHeight)} rows ${l.querySelectorAll("[data-row-id]").length}${window.__a ? ` y ${document.getElementById(window.__a) ? num(document.getElementById(window.__a).getBoundingClientRect().top - l.getBoundingClientRect().top) : "gone"}` : ""}`;
-      if (s !== last)
-        log.push(`${Math.round(performance.now() - t0)} frame ${s}`);
-      last = s;
-      requestAnimationFrame(tick);
-    };
-    tick();
+    },
   });
+  for (const fn of ["scrollTo", "scrollBy"]) {
+    const real = l[fn];
+    l[fn] = function (...a) {
+      const b = this.scrollTop;
+      const out = real.apply(this, a);
+      window.__mark(
+        `${fn} ${num(a[0]?.top ?? a[1] ?? 0)}${a[0]?.behavior ? ` ${a[0].behavior}` : ""}${fine ? ` (st ${num(b)} -> ${num(this.scrollTop)})` : ""} <- ${who()}`,
+      );
+      return out;
+    };
+  }
+  const tick = () => {
+    const s = `st ${num(l.scrollTop)} sh ${l.scrollHeight} short ${Math.round(l.scrollHeight - l.scrollTop - l.clientHeight)} rows ${l.querySelectorAll("[data-row-id]").length}${window.__a ? ` y ${document.getElementById(window.__a) ? num(document.getElementById(window.__a).getBoundingClientRect().top - l.getBoundingClientRect().top) : "gone"}` : ""}`;
+    if (s !== last)
+      log.push(`${Math.round(performance.now() - t0)} frame ${s}`);
+    last = s;
+    requestAnimationFrame(tick);
+  };
+  tick();
+};
+const record = (page) => page.evaluate(recorder);
 // HOLDLOG=1, the change only: who starts, aims, halts and ends a jump, in the run's log. The page's own list-hold
 // and hold-place are wrapped while it runs; no chat file differs. Reads no layout of its own.
 // HALT=v1 or v2: the page's halt writes a place 1 px off, v1 then the place it had, v2 leaves that to the held row.
@@ -748,6 +778,12 @@ const cases = {
       }
       await wait(900);
     }
+    // STACK=14: that many callers behind each scroll write, not 4.
+    if (process.env.STACK)
+      await page.evaluate((deep) => {
+        window.__deep = deep;
+        Error.stackTraceLimit = 3 * deep;
+      }, Number(process.env.STACK));
     await record(page);
     if (process.env.HOLDLOG) await watchHold(page);
     const DELAYS = (process.env.DELAYS || "20,60,120,220,400")
@@ -928,6 +964,560 @@ const cases = {
     await context.close();
     return { bad, text: `gap ${gap}: ${moved}`, log };
   },
+};
+// The four cases below: what the reader does during a jump or a load.
+const middle = async (page) => {
+  const box = await page
+    .locator("[data-message-scroller]")
+    .first()
+    .boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+};
+// How far a row's middle is from the middle of the list, and how far it goes in the 60 frames after.
+const centred = (page, id) =>
+  page.evaluate(
+    (id) =>
+      new Promise((done) => {
+        const l = document.querySelector("[data-message-scroller]");
+        const at = () => {
+          const el = document.getElementById(`message-${id}`);
+          return el
+            ? el.getBoundingClientRect().top -
+                l.getBoundingClientRect().top +
+                el.offsetHeight / 2 -
+                l.clientHeight / 2
+            : null;
+        };
+        const off = at();
+        if (off === null) return done({ off: "gone", drift: 0 });
+        let drift = 0,
+          n = 0;
+        const tick = () => {
+          const now = at();
+          drift = Math.max(drift, now === null ? 1e6 : Math.abs(now - off));
+          if (++n < 60) requestAnimationFrame(tick);
+          else done({ off: Math.round(off), drift });
+        };
+        requestAnimationFrame(tick);
+      }),
+    id,
+  );
+const reply = (i, to, content) =>
+  extra(i, `See ${content}`, {
+    reply_to_id: hid(to),
+    reply_to: {
+      ...message(to, 1e6),
+      content,
+      attachments: undefined,
+      reply_to: undefined,
+      reply_to_id: undefined,
+    },
+  });
+// The page's own marks: the click, each wheel with the place of the first whole row, each smooth write.
+const marks = (page) =>
+  page.evaluate(() => {
+    const m = window.__mark;
+    window.__smooth = 0;
+    window.__wheels = [];
+    window.__mark = (x) => {
+      if (/^scrollTo \S+ smooth/.test(x)) window.__smooth++;
+      m(x);
+    };
+    document.addEventListener(
+      "click",
+      () => {
+        window.__tc = performance.now();
+        window.__mark("click");
+      },
+      true,
+    );
+    // The longest step of the last three frames, for a list that glides.
+    const steps = (window.__steps = [0, 0, 0]);
+    let top = null;
+    const step = () => {
+      const now = document.querySelector("[data-message-scroller]")?.scrollTop;
+      if (now !== undefined && top !== null) {
+        steps.shift();
+        steps.push(Math.abs(now - top));
+      }
+      top = now ?? null;
+      requestAnimationFrame(step);
+    };
+    step();
+    window.__first = () => {
+      const l = document.querySelector("[data-message-scroller]");
+      const top = l.getBoundingClientRect().top;
+      const row = [...l.querySelectorAll('[id^="message-"]')]
+        .map((el) => ({ id: el.id, y: el.getBoundingClientRect().top - top }))
+        .sort((a, b) => a.y - b.y)
+        .find((r) => r.y >= 0);
+      return row ?? { id: "none", y: 0 };
+    };
+    document.addEventListener(
+      "wheel",
+      () => {
+        const at = window.__first();
+        window.__wheels.push({
+          ...at,
+          t: performance.now(),
+          smooth: window.__smooth,
+          step: Math.max(...steps),
+          top: document.querySelector("[data-message-scroller]").scrollTop,
+          heard: window.__open?.heard ?? null,
+        });
+        window.__mark(`wheel, ${at.id} at ${Math.round(at.y)}`);
+      },
+      { capture: true, passive: true },
+    );
+  });
+const yNow = (page, id) =>
+  page.evaluate((id) => {
+    const el = document.getElementById(id);
+    return el
+      ? el.getBoundingClientRect().top -
+          document
+            .querySelector("[data-message-scroller]")
+            .getBoundingClientRect().top
+      : null;
+  }, id);
+const finish = async ({ context, page }, bad, text) => {
+  const log =
+    bad || process.env.ALLLOG ? await page.evaluate(() => window.__f) : null;
+  await context.close();
+  return { bad, text, log };
+};
+// A second click on a reply while the first one's glide runs: it goes to the second message.
+cases.J2 = async (browser, w, h, i) => {
+  const c = await open(browser, PORT, w, h);
+  const { page } = c;
+  const back = i % 2 === 1;
+  // Further up: from the end, to 125, then to 104. Back down: from the middle, to 104, then to 144.
+  if (back) {
+    for (let k = 0; k < 60; k++) {
+      const y = await yNow(page, "message-h-126");
+      if (y !== null && y > h / 4) break;
+      await wheel(page, -100, 150);
+    }
+  } else {
+    await store(page, reply(150, 125, "Jump up here"));
+    await store(page, reply(151, 104, "Jump further up"));
+  }
+  await wait(900);
+  await record(page);
+  if (process.env.HOLDLOG) await watchHold(page);
+  await marks(page);
+  const quote = (n, text) =>
+    page.locator(`#message-h-${n}`).getByText(text).elementHandle();
+  const [one, two] = back
+    ? [await quote(126, "Jump far up"), await quote(127, "Jump far down")]
+    : [await quote(150, "Jump up here"), await quote(151, "Jump further up")];
+  const px = 150;
+  const how = await page.evaluate(
+    ([one, two, px]) =>
+      new Promise((done) => {
+        const l = document.querySelector("[data-message-scroller]");
+        const click = (el) =>
+          el.dispatchEvent(
+            new MouseEvent("click", {
+              bubbles: true,
+              cancelable: true,
+              composed: true,
+            }),
+          );
+        const from = l.scrollTop;
+        const t0 = performance.now();
+        click(one);
+        const tick = () => {
+          const moved = Math.abs(l.scrollTop - from);
+          if (moved < px) {
+            if (performance.now() - t0 > 3000) return done("NO GLIDE");
+            return requestAnimationFrame(tick);
+          }
+          if (!two.isConnected) return done("THE QUOTE IS NOT IN THE DOM");
+          click(two);
+          done(
+            `second click after ${Math.round(performance.now() - t0)} ms and ${Math.round(moved)} px`,
+          );
+        };
+        requestAnimationFrame(tick);
+      }),
+    [one, two, px],
+  );
+  await wait(3000);
+  const { off, drift } = await centred(page, back ? hid(144) : hid(104));
+  const bad =
+    !how.startsWith("second click") ||
+    off === "gone" ||
+    Math.abs(off) > 40 ||
+    drift > 0.5;
+  return finish(
+    c,
+    bad,
+    `${back ? "back down" : "further up"}, ${how}: ${off}, then ${drift.toFixed(2)}`,
+  );
+};
+// A click on a reply far up, then one turn of the wheel: the reader stays where they were, give or take that turn.
+cases.W = async (browser, w, h, i) => {
+  const c = await open(browser, PORT, w, h);
+  const { page } = c;
+  const delay = [0, 30, 100][i % 3];
+  const mid = i % 6 > 2;
+  await store(page, reply(150, 104, "Jump here please"));
+  await wait(900);
+  if (mid) await wheel(page, -100, 900);
+  await middle(page);
+  await record(page);
+  if (process.env.HOLDLOG) await watchHold(page);
+  await marks(page);
+  const quote = await page
+    .locator("#message-h-150")
+    .getByText("Jump here please")
+    .elementHandle();
+  await page.evaluate(
+    ([quote, delay]) => {
+      quote.dispatchEvent(
+        new MouseEvent("click", {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+        }),
+      );
+      return new Promise((r) => (delay ? setTimeout(r, delay) : r()));
+    },
+    [quote, delay],
+  );
+  await page.mouse.wheel(0, -100);
+  await wait(2500);
+  const seen = await page.evaluate(() => ({
+    wheel: window.__wheels[0],
+    n: window.__wheels.length,
+    tc: window.__tc,
+  }));
+  const at = seen.wheel;
+  const y = at && (await yNow(page, at.id));
+  const moved = !at || y === null ? "gone" : Math.round(y - at.y);
+  // A glide that had begun may have drawn two frames more than the page had heard of.
+  const more = at?.smooth ? Math.round(2 * at.step) : 0;
+  const bad = moved === "gone" || moved < -40 || moved > 140 + more;
+  const used = !bad && moved > 140 ? ", GLIDE ALLOWANCE USED" : "";
+  return finish(
+    c,
+    bad,
+    `${mid ? "above the end" : "at the end"}, wheel asked ${delay}, came ${at ? Math.round(at.t - seen.tc) : "never"} ms after the click, jump ${at?.smooth ? `gliding, ${more} px allowed for it` : "not started"}: the row went ${moved} px${used}`,
+  );
+};
+// A channel opened at the saved place, and the wheel turned before virtua has heard of the scroll that took it there.
+// The page is held busy for 90 ms after the first frame with rows, as a slow device is; the wheel is sent into that.
+// A run whose wheel came later is void and tried again with a new page, four times at most.
+cases.SP = async (browser, w, h, i) => {
+  const c = await open(browser, PORT, w, h);
+  const { page } = c;
+  await scrollUp(page, 1400);
+  const away = async () => {
+    await store(page, { type: "SET_ACTIVE_CHANNEL", channelId: "ch-random" });
+    await page
+      .locator('[id^="message-r-"]')
+      .first()
+      .waitFor({ state: "attached", timeout: 8000 });
+    await wait(900);
+  };
+  // Back in the channel: the page says at once when it will switch, and later when its rows were first drawn.
+  const back = (busy) =>
+    page.evaluate(
+      async ([busy]) => {
+        const { useChatStore } = await import("/src/stores/chat-store.ts");
+        const at = Date.now() + 300;
+        const w = (window.__open = { shown: null, scrolled: null });
+        setTimeout(() => {
+          const seen = new MutationObserver(() => {
+            if (!document.querySelector('[id^="message-h-"]')) return;
+            seen.disconnect();
+            // The list is a new element: its own log, from its first rows on.
+            window.__record();
+            document
+              .querySelector("[data-message-scroller]")
+              .addEventListener("scroll", () => {
+                w.scrolled ??= performance.now();
+                w.heard = document.querySelector(
+                  "[data-message-scroller]",
+                ).scrollTop;
+              });
+            requestAnimationFrame(() => {
+              const after = new MessageChannel();
+              after.port1.onmessage = () => {
+                w.shown = performance.now();
+                w.took = Date.now() - at;
+                window.__mark("rows drawn, page busy");
+                while (performance.now() - w.shown < busy);
+                window.__mark("page free");
+              };
+              after.port2.postMessage(0);
+            });
+          });
+          seen.observe(document.body, { childList: true, subtree: true });
+          useChatStore
+            .getState()
+            .dispatch({ type: "SET_ACTIVE_CHANNEL", channelId: "ch-general" });
+        }, 300);
+        return at;
+      },
+      [busy],
+    );
+  await away();
+  await record(page);
+  if (process.env.HOLDLOG) await watchHold(page);
+  await marks(page);
+  // The 0 keeps playwright from calling it.
+  await page.evaluate(`window.__record = ${recorder}; 0`);
+  // Once for the time it takes.
+  await back(0);
+  await wait(2500);
+  const took = await page.evaluate(() => window.__open.took ?? 100);
+  await away();
+  const saved = await page.evaluate(
+    async () =>
+      (await import("/src/stores/chat-store.ts")).useChatStore.getState()
+        .scrollPositions["ch-general"] ?? null,
+  );
+  await page.evaluate((id) => (window.__a = `message-${id}`), saved);
+  await middle(page);
+  const dy = i % 2 ? 100 : -100;
+  const at = await back(90);
+  await wait(Math.max(0, at + took + 30 - Date.now()));
+  await page.mouse.wheel(0, dy);
+  await wait(3000);
+  const seen = await page.evaluate(() => ({
+    wheel: window.__wheels[0],
+    ...window.__open,
+  }));
+  // In time: after the rows were drawn, and before the list's first scroll event, or with a later write of the
+  // opening's not yet heard of. Less than the wheel's own turn does not count as one.
+  const stale =
+    seen.wheel && seen.wheel.heard !== null
+      ? Math.round(seen.wheel.top - seen.wheel.heard)
+      : null;
+  const hit =
+    !!seen.wheel &&
+    seen.shown !== null &&
+    seen.wheel.t >= seen.shown &&
+    (seen.scrolled === null ||
+      seen.wheel.t <= seen.scrolled ||
+      Math.abs(stale) > 120);
+  const tries = (cases.SP.tries[i] = (cases.SP.tries[i] ?? 0) + 1);
+  const ms = (t) =>
+    t === null || t === undefined ? "never" : Math.round(t - seen.shown);
+  const text = `saved ${saved}, wheel ${dy} came ${ms(seen.wheel?.t)} ms after the rows were drawn, the first scroll event ${ms(seen.scrolled)}, ${stale === null ? "none heard yet" : `${stale} px not heard of`}`;
+  if (!hit && tries < 4) {
+    await c.context.close();
+    console.log(`  missed: ${text}`);
+    return cases.SP(browser, w, h, i);
+  }
+  const y = await yNow(page, `message-${saved}`);
+  const place = y === null ? "gone" : Math.round(y);
+  const bad =
+    !saved ||
+    saved === "BOTTOM" ||
+    (hit &&
+      (place === "gone" ||
+        place < Math.min(0, -dy) - 40 ||
+        place > Math.max(0, -dy) + 40));
+  return finish(
+    c,
+    bad,
+    `${hit ? "" : "VOID "}${text}, try ${tries}: the saved row at ${place}`,
+  );
+};
+cases.SP.tries = {};
+// Older messages opened by a jump; the last newer page comes in while the wheel turns, or just after it.
+cases.NP = async (browser, w, h, i) => {
+  const c = await open(browser, PORT, w, h, { total: 80, serveAfter: true });
+  const { page, net } = c;
+  net.holdNewer = true;
+  await page.locator("#message-h-079").getByText("Message number 5.").click();
+  await page.locator("#message-h-005").waitFor({ timeout: 8000 });
+  await wait(1200);
+  await middle(page);
+  // To the end of what is loaded; the page there is asked for and held back.
+  for (let k = 0; k < 40 && !(net.releaseNewer && (await end(page)) < 1); k++) {
+    await page.mouse.wheel(0, 350);
+    await wait(200);
+  }
+  await wait(600);
+  const before = await end(page);
+  await record(page);
+  if (process.env.HOLDLOG) await watchHold(page);
+  await marks(page);
+  const on = i % 2 === 0;
+  const last = "message-h-029";
+  await page.evaluate((id) => {
+    window.__a = id;
+    // "Jump to present" goes in the commit that says the end is the present.
+    const there = () =>
+      [...document.querySelectorAll("button")].some((b) =>
+        b.textContent.includes("Jump to present"),
+      );
+    window.__button = there();
+    const gone = new MutationObserver(() => {
+      if (there()) return;
+      gone.disconnect();
+      window.__present = performance.now();
+      window.__mark("not detached any more");
+    });
+    gone.observe(document.body, { childList: true, subtree: true });
+  }, last);
+  for (let k = 0; k < 4; k++) {
+    await page.mouse.wheel(0, 30);
+    await wait(40);
+  }
+  const y0 = await yNow(page, last);
+  const wheels = await page.evaluate(() => window.__wheels.length);
+  const asked = !!net.releaseNewer;
+  net.releaseNewer?.();
+  for (let k = 0; on && k < 8; k++) {
+    await wait(40);
+    await page.mouse.wheel(0, 30);
+  }
+  await wait(1500);
+  const rows = await page.evaluate(
+    async () =>
+      (await import("/src/stores/chat-store.ts")).useChatStore.getState()
+        .messages.length,
+  );
+  const y = await yNow(page, last);
+  const moved = y === null || y0 === null ? "gone" : Math.round(y - y0);
+  const left = await end(page);
+  const most = on ? 240 : 0;
+  const when = await page.evaluate(() => {
+    const t = window.__wheels.map((one) => one.t);
+    const p = window.__present;
+    return {
+      button: window.__button,
+      since:
+        p === undefined
+          ? null
+          : Math.round(p - Math.max(...t.filter((one) => one <= p))),
+      later: t.filter((one) => one > p).length,
+    };
+  });
+  // The list counts as in use for 150 ms after a turn of the wheel.
+  const hit = when.since !== null && when.since < 140;
+  const bad =
+    !asked ||
+    !when.button ||
+    when.since === null ||
+    before > 1 ||
+    rows !== 80 ||
+    (hit &&
+      (moved === "gone" || moved > 40 || moved < -most - 40 || left < 500));
+  return finish(
+    c,
+    bad,
+    `${hit ? "" : "VOID "}${on ? "wheel turning on" : "wheel just turned"} (${wheels} turns before the page), the present ${when.since} ms after a turn and ${when.later} more after it, started ${before} from the loaded end, ${rows} messages: the old last row went ${moved}, now ${left} from the end`,
+  );
+};
+// A jump stopped by the wheel before it starts, then at once the way to the present: it arrives at the end.
+// In turn by the button, in older messages, and by a message of the reader's own.
+cases.P = async (browser, w, h, i) => {
+  const own = i % 2 === 1;
+  const c = await open(browser, PORT, w, h, own ? {} : { total: 80 });
+  const { page } = c;
+  if (own) await store(page, reply(150, 104, "Jump here please"));
+  else {
+    await page.locator("#message-h-079").getByText("Message number 5.").click();
+    await page.locator("#message-h-005").waitFor({ timeout: 8000 });
+    await wait(1200);
+    for (let k = 0; k < 40 && (await end(page)) > 200; k++)
+      await wheel(page, 200, 200);
+  }
+  await wait(900);
+  await middle(page);
+  await record(page);
+  if (process.env.HOLDLOG) await watchHold(page);
+  await marks(page);
+  const quote = await page
+    .locator(own ? "#message-h-150" : "#message-h-028")
+    .getByText(own ? "Jump here please" : "Jump up there")
+    .elementHandle();
+  // The present is asked for in the task after the wheel.
+  await page.evaluate(
+    ([quote, mine]) => {
+      document.addEventListener(
+        "wheel",
+        () =>
+          setTimeout(async () => {
+            window.__before = window.__smooth;
+            window.__mark("to the present");
+            if (mine) {
+              const { useChatStore } =
+                await import("/src/stores/chat-store.ts");
+              useChatStore.getState().dispatch(mine);
+            } else
+              [...document.querySelectorAll("button")]
+                .find((b) => b.textContent.includes("Jump to present"))
+                .click();
+          }, 0),
+        { once: true, passive: true },
+      );
+      quote.dispatchEvent(
+        new MouseEvent("click", {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+        }),
+      );
+    },
+    [
+      quote,
+      own
+        ? extra(151, "Here I am", {
+            author_id: "u-me",
+            author: { id: "u-me", username: "robin", display_name: "Robin" },
+          })
+        : null,
+    ],
+  );
+  await page.mouse.wheel(0, -100);
+  await wait(3000);
+  const left = await end(page);
+  const newest = await tail(page);
+  const glided = await page.evaluate(() => window.__before);
+  const id = own ? hid(151) : hid(79);
+  // A jump that had begun is the other case; the end is to be reached all the same.
+  return finish(
+    c,
+    left > 1 || newest.id !== id || glided === undefined,
+    `${own ? "own message" : "button"}, jump ${glided ? "gliding" : "not started"} at the wheel: ${left} from the end, last row ${newest.id}`,
+  );
+};
+// 60 px above the end, a row gets shorter by more than that, so the browser takes the list to its end; the next
+// message is followed.
+cases.CL = async (browser, w, h, i) => {
+  const c = await open(browser, PORT, w, h);
+  const { page } = c;
+  const long = Array.from({ length: 10 }, (_, k) => `line ${k + 1}`).join("\n");
+  await store(page, extra(150, "Here it is"));
+  await store(page, extra(151, long));
+  await store(page, extra(152, "And this"));
+  await wait(900);
+  await wheel(page, -60, 900);
+  const before = await end(page);
+  await record(page);
+  if (process.env.HOLDLOG) await watchHold(page);
+  await store(page, {
+    type: "UPDATE_MESSAGE",
+    id: hid(151),
+    content: "short now",
+  });
+  await wait([100, 400, 900][i % 3]);
+  const clamped = await end(page);
+  await store(page, extra(153, "A new one"));
+  await wait(1200);
+  const left = await end(page);
+  return finish(
+    c,
+    before < 40 || before > 80 || clamped > 1 || left > 1,
+    `${before} from the end, ${clamped} once the row was shorter, ${left} after the next message`,
+  );
 };
 // A long series of single deletes above a reader who has scrolled up.
 const COUNT = Number(process.env.COUNT || 5);
