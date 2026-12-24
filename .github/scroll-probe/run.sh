@@ -352,6 +352,22 @@ barcause() {
   grep -q '^  done ok' "$OUT/barcause.txt" || { echo "STOP: no result"; grep -E 'Error' "$OUT/barcause.txt" | head -5 | cut -c1-200; return 1; }
   echo "RESULT barcause $e: $(grep '^  done ' "$OUT/barcause.txt" | cut -d: -f2-)"
 }
+# bartime-*, barsweep-* (chromium, firefox): the hover bar after a row's time was hovered, released beside the change. In Chromium the
+# released build must show the fault; the change must not in either.
+bartime() {
+  local x c=$1 e=$2 rc=0 MARK='absolute inset-0' MARKED=MessageItem.tsx
+  for x in released change; do
+    up $x $e || return 1
+    env SOURCES="$CHANGE" LIST=1 PORT=5241 BUILD=$x timeout 1100 node del.mjs $c 1 $e > "$OUT/bartime.txt" 2>&1
+    down
+    grep -E '^  (bartime|done|ERROR)' "$OUT/bartime.txt" | cut -c1-900
+    grep -q '^  done ' "$OUT/bartime.txt" || { echo "STOP: no result for $x $e"; grep -E 'Error' "$OUT/bartime.txt" | head -5 | cut -c1-200; return 1; }
+    echo "RESULT $c $x $e: $(grep '^  done ' "$OUT/bartime.txt" | cut -d: -f2- | cut -c1-6000)"
+    ! grep -q 'ERROR' "$OUT/bartime.txt" || rc=1
+    if [ $x = change ]; then grep -q '^  done ok' "$OUT/bartime.txt" || rc=6; elif [ $c$e = BARTIMEchromium ]; then grep -q '^  done BAD' "$OUT/bartime.txt" || rc=1; fi
+  done
+  return $rc
+}
 OVER=0
 for n in "$@"; do
   echo "GROUP $n $(date -u +%T)"
@@ -360,6 +376,8 @@ for n in "$@"; do
   [[ $n == stall-* ]] && { stall "$n"; continue; }
   [[ $n == clips ]] && { clips || exit $?; continue; }
   [[ $n == rows ]] && { rows || exit $?; continue; }
+  [[ $n == bartime-* ]] && { bartime BARTIME "${n#bartime-}" || exit $?; continue; }
+  [[ $n == barsweep-* ]] && { bartime BARSWEEP "${n#barsweep-}" || exit $?; continue; }
   [[ $n == barcause-* ]] && { barcause "${n#barcause-}" || exit $?; continue; }
   [[ $n == jumpf-* ]] && { jumpf "${n#jumpf-}" || exit $?; continue; }
   [[ $n == hoverbar-* ]] && { hoverbar "${n#hoverbar-}" || exit $?; continue; }

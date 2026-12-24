@@ -37,6 +37,7 @@ const HOVER_ROWS = {
   147: { to: 110, own: true, text: "Yes, see @" },
   148: { to: 116, text: "@ and a link in its first line" },
 };
+const FULL_ROWS = [141, 129];
 const LONG_QUOTE =
   "A quote that goes on for so long that it fills the width of its row and is cut off at the end, as a long quote is, with yet more words after that.";
 const message = (i, total) => {
@@ -156,6 +157,36 @@ const message = (i, total) => {
       },
     });
   }
+  // Case BARSWEEP: everything a row can hold, on two rows with a header and a short row above.
+  if (FULL_ROWS.includes(i) && CASES.includes("BARSWEEP"))
+    Object.assign(m, {
+      content: `See http://127.0.0.1:${PORT}/about for more.`,
+      updated_at: m.created_at,
+      reactions: [
+        { emoji: "\u{1F389}", count: 1, me: false, users: ["u-ada"] },
+      ],
+      attachments: [
+        {
+          id: `f${i}`,
+          filename: "sketch.png",
+          content_type: "image/png",
+          size_bytes: 1800,
+          width: 320,
+          height: 120,
+          url: `/scroll-img/dim-${i}.png`,
+          file_key: `x/dim-${i}.png`,
+        },
+      ],
+      reply_to_id: hid(i - 3),
+      reply_to: {
+        ...m,
+        id: hid(i - 3),
+        content: `Message number ${i - 3}.`,
+        attachments: undefined,
+        reply_to: undefined,
+        reply_to_id: undefined,
+      },
+    });
   const hover = CASES.includes("HOVER") && HOVER_ROWS[i];
   if (hover) {
     const who = hover.own
@@ -4991,7 +5022,7 @@ const barWay = async (browser, w, h, gap, say) => {
         say(
           `${how}, h-${n} to h-${above}: bar ${shown ? "shown" : "MISSING"}, after 4 px more ${later ? "shown" : "MISSING"}; h-${n}'s own bar ${kept ? "STAYS mounted" : "gone"} | ${seen.join("; ")}`,
         );
-      return `${gap} ms, ${how}: ${shown ? "shown" : "MISSING"}`;
+      return `${gap} ms, ${how}: ${shown ? "shown" : "MISSING"}${kept ? " and the old bar STAYS" : ""}`;
     };
     const found = [];
     for (const n of [141, 135, 132, 129]) {
@@ -5031,6 +5062,225 @@ cases.BARCAUSE = async (browser) => {
       .join(", "),
   };
 };
+// A hover bar after the header's time was hovered, released beside the change: the bar for every stop, the time's box
+// and the header's before and after its first hover, its tooltip on a first hover, and one first hover over every other
+// thing in a row on the way to the row above. Bad is a bar that is missing or stays, a box that changes, a wrong text.
+const DATE_TIP = '[data-slot="tooltip-content"]';
+const bringTo = async (page, n) => {
+  await page.mouse.move(2, 2);
+  for (let i = 0; i < 12 && !(await page.locator(rowAt(n)).count()); i++) {
+    await list(page, (l) => (l.scrollTop -= 500));
+    await wait(500);
+  }
+  await list(
+    page,
+    (l, sel) => {
+      l.scrollTop +=
+        document.querySelector(sel).getBoundingClientRect().top -
+        l.getBoundingClientRect().top -
+        140;
+    },
+    rowAt(n),
+  );
+  await wait(900);
+};
+const timeBoxes = (page, n) =>
+  page.evaluate((sel) => {
+    const t = document.querySelector(`${sel} time[aria-label]`);
+    const b = (el) => {
+      const r = el.getBoundingClientRect();
+      return [r.x, r.y, r.width, r.height].join(" ");
+    };
+    return `time ${b(t)}, header ${b(t.parentElement)}, row ${b(document.querySelector(sel))}`;
+  }, rowAt(n));
+const firstTip = async (page, n, how, note, say) => {
+  await bringTo(page, n);
+  const sel = `${rowAt(n)} time[aria-label]`;
+  const before = await timeBoxes(page, n);
+  const b = await boxOf(page, sel);
+  const at = { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  if (how === "a path that ends on it") {
+    await page.mouse.move(at.x + 90, at.y + 50);
+    await page.mouse.move(at.x, at.y, { steps: 12 });
+  } else await page.mouse.move(at.x, at.y);
+  const from = Date.now();
+  let tip = null;
+  for (let i = 0; Date.now() - from < 2500 && !tip; i++) {
+    if (how === "small moves on it" && i < 20)
+      await page.mouse.move(at.x + (i % 3), at.y);
+    tip = await page.evaluate((s) => {
+      const el = [...document.querySelectorAll(s)].at(-1);
+      return el && getComputedStyle(el).visibility !== "hidden"
+        ? el.firstChild.textContent
+        : null;
+    }, DATE_TIP);
+    await wait(30);
+  }
+  const ms = Date.now() - from;
+  await wait(400);
+  const armed = await timeBoxes(page, n);
+  const label = await page.locator(sel).first().getAttribute("aria-label");
+  const place = tip
+    ? await page.evaluate(
+        ([s, t]) => {
+          const r = [...document.querySelectorAll(s)]
+            .at(-1)
+            .getBoundingClientRect();
+          const o = document.querySelector(t).getBoundingClientRect();
+          return `${Math.round(r.x + r.width / 2 - o.x - o.width / 2)} px off its middle, ${Math.round((o.y - r.bottom) * 10) / 10} px above`;
+        },
+        [DATE_TIP, sel],
+      )
+    : "";
+  await page.mouse.move(2, 2);
+  await wait(500);
+  const left = await page.locator(DATE_TIP).count();
+  const after = await timeBoxes(page, n);
+  const same = before === armed && before === after;
+  say(
+    `tooltip, ${how}, h-${n}: ${tip ? `opens after ${ms} ms, ${tip === label ? "the full date" : `WRONG TEXT "${tip}"`}, ${place}` : "DOES NOT OPEN"}, ${left ? "STAYS" : "goes"} on leaving; boxes ${same ? "the same" : `CHANGE: ${before} | ${armed} | ${after}`}`,
+  );
+  note(!tip || tip === label, `tooltip text (${how})`);
+  note(!left, `tooltip stays (${how})`);
+  note(same, `boxes (${how})`);
+  return `tooltip, ${how}: ${tip ? "opens" : "does not open"}`;
+};
+const THINGS = {
+  avatar: (n) => `${rowAt(n)} button[aria-label*="profile" i]`,
+  name: (n) => `${rowAt(n)} button.font-display-tuned`,
+  quote: quoteAt,
+  link: linkAt,
+  image: (n) => `${rowAt(n)} img[src*="scroll-img"]`,
+  reaction: (n) => `${rowAt(n)} button:has-text("\u{1F389}")`,
+  "edited mark": (n) => `${rowAt(n)} span[title^="Edited"]`,
+};
+// One first hover over a thing in the row, then straight to the row above.
+const leaveThing = async (page, n, what, sel, gap, note, say) => {
+  await bringTo(page, n);
+  const above = await boxOf(page, rowAt(n - 1));
+  const to = { x: above.x + above.width / 3, y: above.y + above.height / 2 };
+  if (what.startsWith("bar button")) {
+    const r = await boxOf(page, rowAt(n));
+    await page.mouse.move(r.x + 34, r.y + r.height - 8);
+    if (!(await barShown(page, n))) throw new Error(`no bar on h-${n}`);
+  }
+  const b = await boxOf(page, sel);
+  if (!b) throw new Error(`no ${what} in h-${n}`);
+  const at = { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  await page.mouse.move(at.x, at.y);
+  if (gap) await wait(gap);
+  const hit = await page
+    .locator(sel)
+    .first()
+    .evaluate((x, p) => {
+      const el = document.elementFromPoint(p.x, p.y);
+      return x === el || x.contains(el);
+    }, at);
+  await page.mouse.move(to.x, to.y);
+  const shown = await barShown(page, n - 1);
+  await wait(400);
+  const kept = await page.locator(barAt(n)).count();
+  if (!shown || kept || !hit)
+    say(
+      `${what}, ${gap} ms, h-${n}: bar above ${shown ? "shown" : "MISSING"}, old bar ${kept ? "STAYS" : "gone"}${hit ? "" : ", the pointer was NOT ON IT"}`,
+    );
+  note(shown && !kept, `${what} ${gap} ms`);
+  note(hit, `${what} ${gap} ms: not on it`);
+  return `${what} ${gap} ms: ${shown ? "shown" : "MISSING"}${kept ? " and the old bar STAYS" : ""}`;
+};
+const barTime = async (browser, sweep) => {
+  const wrong = [];
+  const all = [];
+  for (const [w, h] of [
+    [900, 700],
+    [390, 844],
+  ]) {
+    const say = (line) =>
+      console.log(`  bartime ${engineName} ${w}x${h}: ${line}`);
+    const note = (good, what) => {
+      if (!good) wrong.push(`${w}x${h} ${what}`);
+    };
+    for (const gap of sweep ? [] : [0, 8, 16, 32, 64, 120]) {
+      const found = await barWay(browser, w, h, gap, say);
+      for (const x of found) note(!/MISSING|STAYS/.test(x), x);
+      all.push(...found);
+    }
+    for (let round = 0; round < (sweep ? 0 : 3); round++) {
+      const { page, context, errors } = await hoverPage(browser, w, h, {
+        touch: false,
+      });
+      try {
+        for (const [i, how] of [
+          "one move onto it",
+          "a path that ends on it",
+          "small moves on it",
+        ].entries())
+          all.push(
+            await firstTip(
+              page,
+              [138, 135, 132][(i + round) % 3],
+              how,
+              note,
+              say,
+            ),
+          );
+        for (const e of errors) say(`page error ${e}`);
+      } finally {
+        await context.close();
+      }
+    }
+    for (let round = 0; round < (sweep ? 3 : 0); round++) {
+      const swept = await hoverPage(browser, w, h, { touch: false });
+      try {
+        for (const [i, gap] of [0, 8].entries()) {
+          const n = FULL_ROWS[(i + round) % 2];
+          for (const [what, sel] of Object.entries(THINGS))
+            all.push(
+              await leaveThing(swept.page, n, what, sel(n), gap, note, say),
+            );
+          await bringTo(swept.page, n);
+          const r = await boxOf(swept.page, rowAt(n));
+          await swept.page.mouse.move(r.x + 34, r.y + r.height - 8);
+          await barShown(swept.page, n);
+          const names = await swept.page.evaluate(
+            (s) =>
+              [...document.querySelectorAll(`${s} button`)].map(
+                (b) => b.getAttribute("aria-label") ?? b.textContent.trim(),
+              ),
+            barAt(n),
+          );
+          if (names.length < 3)
+            throw new Error(`bar with ${names.length} buttons`);
+          for (const [k, name] of names.entries())
+            all.push(
+              await leaveThing(
+                swept.page,
+                n,
+                `bar button ${name}`,
+                `${barAt(n)} button >> nth=${k}`,
+                gap,
+                note,
+                say,
+              ),
+            );
+        }
+        for (const e of swept.errors) say(`page error ${e}`);
+      } finally {
+        await swept.context.close();
+      }
+    }
+  }
+  const sum = {};
+  for (const x of all) sum[x] = (sum[x] ?? 0) + 1;
+  return {
+    bad: wrong.length > 0,
+    text: `${wrong.length} wrong; ${Object.entries(sum)
+      .map(([k, v]) => `${k} ${v}`)
+      .join(", ")}`,
+  };
+};
+cases.BARTIME = (browser) => barTime(browser, false);
+cases.BARSWEEP = (browser) => barTime(browser, true);
 const PAR = Number(process.env.PAR || 1);
 let engineName = "";
 for (const engine of ENGINES) {

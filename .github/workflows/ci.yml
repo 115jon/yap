@@ -19,14 +19,14 @@ jobs:
       matrix:
         groups: ${{ fromJSON(inputs.jobs) }}
     env:
-      CHANGE: 04a0c5ba084c4260e8506250bace3e7111f25018
-      RELEASED: 04a0c5ba084c4260e8506250bace3e7111f25018
+      CHANGE: f55978aef33949e7c52f9ae0519399f2278528cc
+      RELEASED: f55978aef33949e7c52f9ae0519399f2278528cc
     steps:
       - name: Checkout the change
         # actions/checkout v4.4.0
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: 04a0c5ba084c4260e8506250bace3e7111f25018
+          ref: f55978aef33949e7c52f9ae0519399f2278528cc
           persist-credentials: false
       - name: Checkout the released build and the scripts
         run: |
@@ -66,18 +66,12 @@ jobs:
           echo "change   $(git rev-parse HEAD) chat files $(git rev-parse HEAD:src/components/chat)"
           echo "released $(git -C "$RUNNER_TEMP/released" rev-parse HEAD) chat files $(git -C "$RUNNER_TEMP/released" rev-parse HEAD:src/components/chat)"
           test "$(git rev-parse HEAD)" = "$CHANGE"
-          test "$(git rev-parse HEAD:src/components/chat)" = e5039bbbbe9bc2312fde96ba486d175d941a03f7
-          test "$(git -C "$RUNNER_TEMP/released" rev-parse HEAD:src/components/chat)" = e5039bbbbe9bc2312fde96ba486d175d941a03f7
+          test "$(git rev-parse HEAD:src/components/chat)" = 88dd4e0ed7a6c58df0627d4d15b75c423ede498f
+          test "$(git -C "$RUNNER_TEMP/released" rev-parse HEAD:src/components/chat)" = 88dd4e0ed7a6c58df0627d4d15b75c423ede498f
           # the change is that same commit with one patch
           git apply "$RUNNER_TEMP/scripts/.github/scroll-probe/change.patch"
-          test "$(git hash-object src/components/chat/ChatArea.tsx)" = 55003fd06e44b27f877007faa871a377d88751f3
-          test "$(git hash-object src/components/chat/ChatJumpToPresent.tsx)" = a4fb5bc48ce97b42c490a3f2e25dc2b3131beab1
-          test "$(git hash-object src/components/chat/ChatLoadFailed.tsx)" = bebd36074a4cb42fc6f6dd919c34a735d55d53f3
-          test "$(git hash-object src/components/chat/jumpToast.ts)" = e02619f6026469be32e5e32e938ff8f8bf2913ec
-          test "$(git hash-object src/components/chat/useChatArea.ts)" = 3241cf292dbf5c440b689e96e6a094ea1cd1abfc
-          test "$(git hash-object src/components/chat/useFocusLostRef.ts)" = b4759d72ed2b2309712488cde43547c4d05307c5
-          test "$(git hash-object src/components/ui/toast.tsx)" = 9f3ee16c438ee7615acdddef942f8a75a639a310
-          test "$(git status --porcelain -uall src/components/chat src/components/ui | wc -l)" = 13
+          test "$(git hash-object src/components/chat/MessageItem.tsx)" = af9d0b22cb743741efa84fa36e85941ed1871df1
+          test "$(git status --porcelain -uall src/components/chat src/components/ui | wc -l)" = 2
       - name: Run the groups
         env:
           GROUPS_TO_RUN: ${{ matrix.groups }}

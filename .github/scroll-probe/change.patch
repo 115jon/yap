@@ -1,1258 +1,164 @@
-diff --git a/src/components/chat/ChatArea.tsx b/src/components/chat/ChatArea.tsx
-index e41255f0b..55003fd06 100644
---- a/src/components/chat/ChatArea.tsx
-+++ b/src/components/chat/ChatArea.tsx
-@@ -8,11 +8,13 @@ import {
-   useCallback,
-   useEffect,
-   useMemo,
-+  useRef,
-   useState,
- } from "react";
- import { lazy } from "@/lib/recoverable-lazy";
- import { LazyChannelSettingsModal, LazySearchPanel } from "./lazy-panels";
- import MemberList from "./MemberList";
-+import { MESSAGE_SCROLLER_ATTRIBUTE } from "./message-list-buffer";
- import MessageInput, { ComposerReadOnly } from "./MessageInput";
- import { PinModal } from "./PinModal";
- import { PinnedMessagesSidebar } from "./PinnedMessagesSidebar";
-@@ -58,6 +60,26 @@ import { EmptyChatArea } from "./EmptyChatArea";
- import { useChatArea } from "./useChatArea";
- 
- const MemoizedChatWelcomeContent = memo(ChatWelcomeContent);
-+
-+/**
-+ * Focuses a region that is not otherwise a focus target, and only for as long
-+ * as it keeps the focus: clicks and the Tab order stay as they were.
-+ */
-+function focusForNow(region: HTMLElement) {
-+  if (!region.hasAttribute("tabindex")) {
-+    region.tabIndex = -1;
-+    region.addEventListener("blur", function release() {
-+      queueMicrotask(() => {
-+        // A window that loses the focus blurs it too, and it keeps it.
-+        if (document.activeElement === region) return;
-+        region.removeAttribute("tabindex");
-+        region.removeEventListener("blur", release);
-+      });
-+    });
-+  }
-+  region.focus({ preventScroll: true });
-+}
-+
- const DMCallRegion = lazy(() =>
-   import("./DMCallRegion").then((module) => ({ default: module.DMCallRegion })),
- );
-@@ -159,6 +181,14 @@ export default function ChatArea({
-     handleMessageVisible,
-   } = useChatArea({ channelId, jumpToMessageId, onJumped });
-   const dmBlock = useDmComposerBlock(channelId, !!isDM);
-+  const listBoxRef = useRef<HTMLDivElement>(null);
-+  /** For a keyboard whose button went: it goes on in the messages. */
-+  const focusList = useCallback(() => {
-+    const list = listBoxRef.current?.querySelector<HTMLElement>(
-+      `[${MESSAGE_SCROLLER_ATTRIBUTE}]`,
-+    );
-+    if (list) focusForNow(list);
-+  }, []);
-   const [renderedPinMessage, setRenderedPinMessage] = useState(
-     pinModal.message ?? null,
-   );
-@@ -367,7 +397,10 @@ export default function ChatArea({
-           <div className="flex flex-1 min-h-0 flex-col">
-             {/* In-DM call region */}
-             {isDM && channelId && <DMCallRegionHost channelId={channelId} />}
--            <div className="relative flex min-h-0 flex-1 flex-col">
-+            <div
-+              ref={listBoxRef}
-+              className="relative flex min-h-0 flex-1 flex-col"
-+            >
-               {/* Overlays the list's top edge (and its sticky day label), so
-                 the column never jumps when unread state changes. */}
-               <div className="absolute inset-x-0 top-0 z-20 flex flex-col">
-@@ -379,6 +412,7 @@ export default function ChatArea({
-                   />
-                 )}
-                 <ChatLoadFailed
-+                  onFocusLost={focusList}
-                   state={localState.openLoad ?? localState.olderLoad}
-                   onRetry={
-                     localState.openLoad ? handleRetryOpening : handleLoadMore
-@@ -428,6 +462,7 @@ export default function ChatArea({
-               <ChatLoadFailed
-                 state={failedNewer}
-                 onRetry={handleLoadAfter}
-+                onFocusLost={focusList}
-                 className="absolute inset-x-0 bottom-0 z-30"
-               />
-               {/* Inside the list's box, so the composer's height never
-@@ -436,6 +471,7 @@ export default function ChatArea({
-                 isDetached={isDetached}
-                 onJumpToPresent={handleJumpToPresent}
-                 raised={!!failedNewer}
-+                onFocusLost={focusList}
-               />
-             </div>
-           </div>
-diff --git a/src/components/chat/ChatJumpToPresent.tsx b/src/components/chat/ChatJumpToPresent.tsx
-index 45428e2d4..a4fb5bc48 100644
---- a/src/components/chat/ChatJumpToPresent.tsx
-+++ b/src/components/chat/ChatJumpToPresent.tsx
-@@ -1,12 +1,15 @@
- import { Button } from "@/components/ui/button";
- import { Icon } from "@/components/ui/icon";
- import { cn } from "@/lib/utils";
-+import { useFocusLostRef } from "./useFocusLostRef";
- 
- interface ChatJumpToPresentProps {
-   isDetached: boolean;
-   onJumpToPresent: () => void;
-   /** Clear of a row on the list's bottom edge. */
-   raised?: boolean;
-+  /** The button went while it held the focus, which fell to the page. */
-+  onFocusLost?: () => void;
- }
+diff --git a/src/components/chat/MessageItem.tsx b/src/components/chat/MessageItem.tsx
+index c886126de..af9d0b22c 100644
+--- a/src/components/chat/MessageItem.tsx
++++ b/src/components/chat/MessageItem.tsx
+@@ -1927,8 +1927,10 @@ const MessageItem = memo(
  
  /**
-@@ -17,10 +20,14 @@ export function ChatJumpToPresent({
-   isDetached,
-   onJumpToPresent,
-   raised,
-+  onFocusLost,
- }: ChatJumpToPresentProps) {
-+  const watchFocus = useFocusLostRef(onFocusLost);
-   if (!isDetached) return null;
-   return (
-     <div
-+      ref={watchFocus}
-+      data-toast-avoid=""
-       className={cn(
-         "absolute left-1/2 z-30 -translate-x-1/2 transition-[opacity,translate] duration-(--dur-3) ease-out starting:translate-y-(--motion-shift) starting:opacity-0",
-         raised ? "bottom-12" : "bottom-2",
-diff --git a/src/components/chat/ChatLoadFailed.tsx b/src/components/chat/ChatLoadFailed.tsx
-index 96c68ed87..bebd36074 100644
---- a/src/components/chat/ChatLoadFailed.tsx
-+++ b/src/components/chat/ChatLoadFailed.tsx
-@@ -1,9 +1,12 @@
- import { Button } from "@/components/ui/button";
- import { cn } from "@/lib/utils";
-+import { useFocusLostRef } from "./useFocusLostRef";
- 
- interface ChatLoadFailedProps {
-   state: "failed" | "retrying" | null | undefined;
-   onRetry: () => void;
-+  /** The row went while it held the focus, which fell to the page. */
-+  onFocusLost?: () => void;
-   className?: string;
+  * The header time: `8:12 PM` in mono ink-3, the full date in a tooltip. The
+- * tooltip mounts only when the time itself is hovered or focused, so a long
+- * list doesn't carry a Radix root per row.
++ * tooltip mounts only when the time is first hovered, so a long list doesn't
++ * carry a Radix root per row. It mounts inside the `<time>`, on a layer of its
++ * own: Chromium sends no `pointerout` for an element removed under the
++ * pointer, and React then misses the next `pointerenter`.
+  */
+ function MessageHeaderTime({
+   iso,
+@@ -1940,28 +1942,29 @@ function MessageHeaderTime({
+   children: React.ReactNode;
+ }) {
+   const [armed, setArmed] = useState(false);
+-  const stamp = (
++  return (
+     <time
+       dateTime={iso}
+       aria-label={full}
+       tabIndex={-1}
+-      className="shrink-0 cursor-default select-none whitespace-nowrap"
++      className="relative shrink-0 cursor-default select-none whitespace-nowrap"
+       onPointerEnter={() => setArmed(true)}
+     >
+       <Num className="text-ink-3">{children}</Num>
++      {armed && (
++        <TooltipProvider>
++          <Tooltip>
++            <TooltipTrigger asChild>
++              <span aria-hidden="true" className="absolute inset-0" />
++            </TooltipTrigger>
++            <TooltipContent side="top" sideOffset={6}>
++              {full}
++            </TooltipContent>
++          </Tooltip>
++        </TooltipProvider>
++      )}
+     </time>
+   );
+-  if (!armed) return stamp;
+-  return (
+-    <TooltipProvider>
+-      <Tooltip>
+-        <TooltipTrigger asChild>{stamp}</TooltipTrigger>
+-        <TooltipContent side="top" sideOffset={6}>
+-          {full}
+-        </TooltipContent>
+-      </Tooltip>
+-    </TooltipProvider>
+-  );
  }
  
-@@ -14,14 +17,20 @@ interface ChatLoadFailedProps {
- export function ChatLoadFailed({
-   state,
-   onRetry,
-+  onFocusLost,
-   className,
- }: ChatLoadFailedProps) {
-+  const watchFocus = useFocusLostRef(onFocusLost);
-+
-   // The live region stays mounted: one added along with its words is not
-   // reliably read out.
-   return (
-     <div role="status" className={cn(className)}>
-       {state && (
--        <div className="flex h-10 items-center justify-center gap-3 border-y border-line bg-ply-0 px-4">
-+        <div
-+          ref={watchFocus}
-+          className="flex h-10 items-center justify-center gap-3 border-y border-line bg-ply-0 px-4"
-+        >
-           <span className="min-w-0 truncate text-ui-sm text-ink-2">
-             Couldn't load messages.
-           </span>
-diff --git a/src/components/chat/__tests__/ChatArea.load-failed.dom.test.tsx b/src/components/chat/__tests__/ChatArea.load-failed.dom.test.tsx
-index b166867ca..284dd7e2a 100644
---- a/src/components/chat/__tests__/ChatArea.load-failed.dom.test.tsx
-+++ b/src/components/chat/__tests__/ChatArea.load-failed.dom.test.tsx
-@@ -1,13 +1,14 @@
- // @vitest-environment jsdom
- 
- import {
-+  act,
-   cleanup,
-   fireEvent,
-   render,
-   screen,
-   waitFor,
- } from "@testing-library/react";
--import { afterEach, describe, expect, it, vi } from "vitest";
-+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
- 
- const { apiGet } = vi.hoisted(() => ({ apiGet: vi.fn() }));
- vi.mock("@/lib/api-client", async (importOriginal) => ({
-@@ -20,20 +21,38 @@ vi.mock("@/lib/api-client", async (importOriginal) => ({
- // The list, reduced to what this file asks of it.
- type List = {
-   endSpace?: boolean;
-+  initialScrollMessageId?: string | null;
-   onJump: (messageId: string) => void;
-   onLoadAfter?: () => void;
-+  onLoadMore: () => void;
- };
- vi.mock("../VirtualMessageList", () => ({
--  default: ({ endSpace, onJump, onLoadAfter }: List) => (
--    <>
-+  default: ({
-+    endSpace,
-+    initialScrollMessageId,
-+    onJump,
-+    onLoadAfter,
-+    onLoadMore,
-+  }: List) => (
-+    <div data-message-scroller data-testid="list">
-+      <p>Opens at: {initialScrollMessageId}</p>
-       <p>End space: {endSpace ? "yes" : "no"}</p>
-       <button type="button" onClick={() => onJump("m-old")}>
-         Jump to a reply
-       </button>
-+      <button type="button" onClick={() => onJump("m-gone")}>
-+        Jump to a lost reply
-+      </button>
-+      <button type="button" onClick={() => onJump("m-new")}>
-+        Jump to a loaded reply
-+      </button>
-       <button type="button" onClick={() => onLoadAfter?.()}>
-         Scroll to the end
-       </button>
--    </>
-+      <button type="button" onClick={() => onLoadMore()}>
-+        Scroll to the start
-+      </button>
-+    </div>
-   ),
- }));
- vi.mock("../MessageInput", () => ({
-@@ -42,8 +61,10 @@ vi.mock("../MessageInput", () => ({
- }));
- vi.mock("../ChatHeader", () => ({ ChatHeader: () => null }));
- 
-+import { toast, Toaster } from "@/components/ui/toast";
- import { useChatStore } from "@/stores/chat-store";
- import ChatArea from "../ChatArea";
-+import { clearJumpToast } from "../jumpToast";
- import { modRoles, seedServer } from "./member-removal-fixture";
- 
- const initialState = useChatStore.getState();
-@@ -68,6 +89,151 @@ const row = () =>
- const jumpBox = () =>
-   screen.getByRole("button", { name: "Jump to present" }).parentElement;
- 
-+describe('chat: the focus after "Try again"', () => {
-+  it.each([
-+    ["newer", "after=", "Scroll to the end"],
-+    ["older", "before=", "Scroll to the start"],
-+  ])("goes to the list with the row of %s messages", async (_, part, edge) => {
-+    let answers = false;
-+    apiGet.mockImplementation((url: string) => {
-+      if (url.includes("around=")) {
-+        return Promise.resolve({
-+          messages: [message("m-old", 1)],
-+          hasMoreBefore: true,
-+          hasMoreAfter: true,
-+        });
-+      }
-+      if (!url.includes(part)) return new Promise(() => {});
-+      if (!answers) return Promise.reject(new Error("offline"));
-+      return Promise.resolve({
-+        messages: [message("m-more", 2)],
-+        hasMoreBefore: false,
-+        hasMoreAfter: false,
-+      });
-+    });
-+    seedServer(modRoles);
-+    useChatStore.setState({ activeChannelId: "c-1" });
-+    render(
-+      <ChatArea
-+        channelId="c-1"
-+        channelName="general"
-+        serverId="s-1"
-+        showMembers={false}
-+        onMenuClick={vi.fn()}
-+      />,
-+    );
-+    const list = screen.getByTestId("list");
-+
-+    fireEvent.click(screen.getByRole("button", { name: "Jump to a reply" }));
-+    await screen.findByRole("button", { name: "Jump to present" });
-+    fireEvent.click(screen.getByRole("button", { name: edge }));
-+    const retry = await screen.findByRole("button", { name: "Try again" });
-+    // A click in the list is left as it was.
-+    expect(list.hasAttribute("tabindex")).toBe(false);
-+
-+    answers = true;
-+    retry.focus();
-+    await act(async () => void fireEvent.click(retry));
-+    await waitFor(() => expect(document.activeElement).toBe(list));
-+    expect(list.getAttribute("tabindex")).toBe("-1");
-+
-+    // Focusable for no longer than it holds the focus.
-+    await act(async () =>
-+      screen.getByRole("button", { name: "Jump to a reply" }).focus(),
-+    );
-+    expect(list.hasAttribute("tabindex")).toBe(false);
-+  });
-+});
-+
-+describe('chat: "Jump to present" from the keyboard', () => {
-+  it("hands the focus to the list as the button goes", async () => {
-+    let atPresent = false;
-+    apiGet.mockImplementation((url: string) => {
-+      if (url.includes("around=")) {
-+        return Promise.resolve({
-+          messages: [message("m-old", 1)],
-+          hasMoreBefore: true,
-+          hasMoreAfter: true,
-+        });
-+      }
-+      if (!atPresent || !url.includes("/messages?")) {
-+        return new Promise(() => {});
-+      }
-+      return Promise.resolve({
-+        messages: [message("m-new", 2)],
-+        hasMoreBefore: true,
-+      });
-+    });
-+    seedServer(modRoles);
-+    useChatStore.setState({ activeChannelId: "c-1" });
-+    render(
-+      <ChatArea
-+        channelId="c-1"
-+        channelName="general"
-+        serverId="s-1"
-+        showMembers={false}
-+        onMenuClick={vi.fn()}
-+      />,
-+    );
-+    const list = screen.getByTestId("list");
-+
-+    fireEvent.click(screen.getByRole("button", { name: "Jump to a reply" }));
-+    const jump = await screen.findByRole("button", {
-+      name: "Jump to present",
-+    });
-+    atPresent = true;
-+    jump.focus();
-+    await act(async () => void fireEvent.click(jump));
-+    await waitFor(() => expect(jump.isConnected).toBe(false));
-+    await waitFor(() => expect(document.activeElement).toBe(list));
-+  });
-+});
-+
-+describe("chat: an opening that fails with a jump pending", () => {
-+  it("leaves it to the row, whose retry ends at the target", async () => {
-+    const said = vi.spyOn(toast, "error");
-+    onTestFinished(() => said.mockRestore());
-+    let answers = false;
-+    apiGet.mockImplementation((url: string) => {
-+      if (url.includes("around=")) {
-+        return Promise.resolve({
-+          messages: [message("m-old", 1)],
-+          hasMoreBefore: false,
-+          hasMoreAfter: true,
-+        });
-+      }
-+      if (!url.includes("/messages?")) return new Promise(() => {});
-+      if (!answers) return Promise.reject(new Error("offline"));
-+      return Promise.resolve({
-+        messages: [message("m-new", 2)],
-+        hasMoreBefore: true,
-+      });
-+    });
-+    seedServer(modRoles);
-+    useChatStore.setState({ activeChannelId: "c-1" });
-+    render(
-+      <ChatArea
-+        channelId="c-1"
-+        channelName="general"
-+        serverId="s-1"
-+        showMembers={false}
-+        onMenuClick={vi.fn()}
-+        jumpToMessageId="m-old"
-+        onJumped={vi.fn()}
-+      />,
-+    );
-+
-+    await screen.findByText("Couldn't load messages.");
-+    expect(said).not.toHaveBeenCalled();
-+
-+    answers = true;
-+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-+    await screen.findByText("Opens at: m-old");
-+    expect(screen.queryByText("Couldn't load messages.")).toBeNull();
-+    expect(said).not.toHaveBeenCalled();
-+  });
-+});
-+
- describe("chat: a failed load of newer messages", () => {
-   it("lies on the bottom edge, with the list and the jump clear of it", async () => {
-     let newerAnswers = false;
-@@ -118,3 +284,109 @@ describe("chat: a failed load of newer messages", () => {
-     ).toBeNull();
-   });
- });
-+
-+describe("chat: the toast of a failed jump", () => {
-+  afterEach(() => {
-+    clearJumpToast();
-+    toast.dismiss();
-+  });
-+
-+  const said = "Couldn't jump to that message.";
-+  const page = (id: string, minute: number) => ({
-+    messages: [message(id, minute)],
-+    hasMoreBefore: true,
-+    hasMoreAfter: true,
-+  });
-+  const click = (name: string) =>
-+    fireEvent.click(screen.getByRole("button", { name }));
-+  const gone = () => waitFor(() => expect(screen.queryByText(said)).toBeNull());
-+
-+  type Answer = (url: string) => Promise<ReturnType<typeof page>>;
-+
-+  /** The chat of c-1 at its newest message, with a toaster beside it. */
-+  async function opened(
-+    around: Answer,
-+    messages: Answer = async () => page("m-new", 2),
-+  ) {
-+    apiGet.mockImplementation((url: string) => {
-+      if (url.includes("around=")) return around(url);
-+      if (url.includes("/messages?")) return messages(url);
-+      return new Promise(() => {});
-+    });
-+    seedServer(modRoles);
-+    useChatStore.setState({ activeChannelId: "c-1" });
-+    const chat = (channelId: string, jumpToMessageId?: string) => (
-+      <>
-+        <ChatArea
-+          channelId={channelId}
-+          channelName="general"
-+          serverId="s-1"
-+          showMembers={false}
-+          onMenuClick={vi.fn()}
-+          jumpToMessageId={jumpToMessageId}
-+          onJumped={vi.fn()}
-+        />
-+        <Toaster />
-+      </>
-+    );
-+    const view = render(chat("c-1"));
-+    await waitFor(() =>
-+      expect(useChatStore.getState().messages).toHaveLength(1),
-+    );
-+    return { view, chat };
-+  }
-+
-+  const offline = () => Promise.reject(new Error("offline"));
-+  const unanswered = () => new Promise<never>(() => {});
-+
-+  it("goes as the reader asks for another jump", async () => {
-+    let answer: Answer = offline;
-+    await opened((url) => answer(url));
-+
-+    click("Jump to a reply");
-+    await screen.findByText(said);
-+    answer = unanswered;
-+    click("Jump to a lost reply");
-+
-+    await gone();
-+  });
-+
-+  it("goes with a jump within the loaded messages", async () => {
-+    await opened(offline);
-+
-+    click("Jump to a reply");
-+    await screen.findByText(said);
-+    click("Jump to a loaded reply");
-+
-+    await gone();
-+  });
-+
-+  it("goes with a jump to the present", async () => {
-+    await opened((url) =>
-+      url.includes("m-old") ? Promise.resolve(page("m-old", 1)) : offline(),
-+    );
-+    click("Jump to a reply");
-+    await screen.findByRole("button", { name: "Jump to present" });
-+    click("Jump to a lost reply");
-+    await screen.findByText(said);
-+
-+    click("Jump to present");
-+
-+    await gone();
-+  });
-+
-+  it("goes with a jump from another channel", async () => {
-+    // The target is among the newest there, so nothing else is asked for.
-+    const { view, chat } = await opened(offline, async (url) =>
-+      url.includes("c-2") ? page("m-far", 3) : page("m-new", 2),
-+    );
-+    click("Jump to a reply");
-+    await screen.findByText(said);
-+
-+    act(() => useChatStore.setState({ activeChannelId: "c-2" }));
-+    view.rerender(chat("c-2", "m-far"));
-+
-+    await screen.findByText("Opens at: m-far");
-+    await gone();
-+  });
-+});
-diff --git a/src/components/chat/__tests__/ChatLoadFailed.test.tsx b/src/components/chat/__tests__/ChatLoadFailed.test.tsx
-index 64ddccdd9..848d1041e 100644
---- a/src/components/chat/__tests__/ChatLoadFailed.test.tsx
-+++ b/src/components/chat/__tests__/ChatLoadFailed.test.tsx
-@@ -1,6 +1,12 @@
- // @vitest-environment jsdom
- 
--import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-+import {
-+  act,
-+  cleanup,
-+  fireEvent,
-+  render,
-+  screen,
-+} from "@testing-library/react";
- import { afterEach, describe, expect, it, vi } from "vitest";
- import { ChatLoadFailed } from "../ChatLoadFailed";
- 
-@@ -28,4 +34,80 @@ describe("ChatLoadFailed", () => {
-     fireEvent.click(button);
-     expect(onRetry).toHaveBeenCalledTimes(1);
-   });
-+
-+  const focused = () => {
-+    const button = screen.getByRole("button", { name: "Try again" });
-+    button.focus();
-+    return button;
-+  };
-+
-+  /** The row, and a button elsewhere in the page. */
-+  function Page({
-+    state,
-+    onFocusLost,
-+  }: {
-+    state: "failed" | "retrying" | null;
-+    onFocusLost: () => void;
-+  }) {
-+    return (
-+      <>
-+        <button type="button">Elsewhere</button>
-+        <ChatLoadFailed
-+          state={state}
-+          onRetry={() => {}}
-+          onFocusLost={onFocusLost}
-+        />
-+      </>
-+    );
-+  }
-+
-+  it("says when it takes the focus with it", async () => {
-+    const onFocusLost = vi.fn();
-+    const view = render(<Page state="failed" onFocusLost={onFocusLost} />);
-+    focused();
-+    await act(async () =>
-+      view.rerender(<Page state={null} onFocusLost={onFocusLost} />),
-+    );
-+    expect(document.activeElement).toBe(document.body);
-+    expect(onFocusLost).toHaveBeenCalledTimes(1);
-+  });
-+
-+  it("keeps its button focused while it tries, and after it fails", async () => {
-+    const onFocusLost = vi.fn();
-+    const view = render(<Page state="failed" onFocusLost={onFocusLost} />);
-+    const button = focused();
-+    for (const state of ["retrying", "failed"] as const) {
-+      await act(async () =>
-+        view.rerender(<Page state={state} onFocusLost={onFocusLost} />),
-+      );
-+      expect(document.activeElement).toBe(button);
-+      expect(button.hasAttribute("disabled")).toBe(false);
-+    }
-+    expect(onFocusLost).not.toHaveBeenCalled();
-+  });
-+
-+  it.each(["Elsewhere", "nothing"])(
-+    "says nothing when the focus was on %s",
-+    async (where) => {
-+      const onFocusLost = vi.fn();
-+      const view = render(<Page state="failed" onFocusLost={onFocusLost} />);
-+      if (where !== "nothing") screen.getByText(where).focus();
-+      await act(async () =>
-+        view.rerender(<Page state={null} onFocusLost={onFocusLost} />),
-+      );
-+      expect(onFocusLost).not.toHaveBeenCalled();
-+    },
-+  );
-+
-+  it("says nothing when only its listener changes", async () => {
-+    const first = vi.fn();
-+    const second = vi.fn();
-+    const view = render(<Page state="failed" onFocusLost={first} />);
-+    focused();
-+    await act(async () =>
-+      view.rerender(<Page state="failed" onFocusLost={second} />),
-+    );
-+    expect(first).not.toHaveBeenCalled();
-+    expect(second).not.toHaveBeenCalled();
-+  });
- });
-diff --git a/src/components/chat/__tests__/jumpToast.dom.test.tsx b/src/components/chat/__tests__/jumpToast.dom.test.tsx
+ /** Blocked messages shown this session (they stay open as the list scrolls). */
+diff --git a/src/components/chat/__tests__/MessageItem.header-time.dom.test.tsx b/src/components/chat/__tests__/MessageItem.header-time.dom.test.tsx
 new file mode 100644
-index 000000000..6c7b7a048
+index 000000000..1323fe403
 --- /dev/null
-+++ b/src/components/chat/__tests__/jumpToast.dom.test.tsx
-@@ -0,0 +1,97 @@
++++ b/src/components/chat/__tests__/MessageItem.header-time.dom.test.tsx
+@@ -0,0 +1,98 @@
 +// @vitest-environment jsdom
-+// The real toaster: what a dismissal does to the next toast is the library's.
 +
 +import {
++  act,
 +  cleanup,
 +  fireEvent,
 +  render,
 +  screen,
-+  waitFor,
 +} from "@testing-library/react";
-+import { afterEach, describe, expect, it } from "vitest";
++import { afterEach, describe, expect, it, vi } from "vitest";
 +
-+import { toast, Toaster } from "@/components/ui/toast";
-+
-+import { clearJumpToast, sayJumpFailed } from "../jumpToast";
-+
-+afterEach(() => {
-+  clearJumpToast();
-+  toast.dismiss();
-+  cleanup();
-+});
-+
-+/** The toasts in the list that carry `text`. */
-+const shown = (text: string) =>
-+  [...document.querySelectorAll("[data-sonner-toast]")].filter((node) =>
-+    node.textContent!.includes(text),
-+  ).length;
-+
-+/** Waits until no toast is on its way out. */
-+const settled = (gone: string) =>
-+  waitFor(() => {
-+    expect(shown(gone)).toBe(0);
-+    expect(document.querySelector('[data-removed="true"]')).toBeNull();
-+  });
-+
-+const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
-+
-+describe("the toast of a failed jump", () => {
-+  it.each([0, 60, 150, 1000])(
-+    "is on screen once when the next jump fails %i ms later",
-+    async (gap) => {
-+      render(<Toaster />);
-+      sayJumpFailed("first failure");
-+      await screen.findByText("first failure");
-+
-+      clearJumpToast();
-+      await sleep(gap);
-+      sayJumpFailed("second failure");
-+
-+      await screen.findByText("second failure");
-+      await settled("first failure");
-+      expect(shown("second failure")).toBe(1);
-+    },
-+  );
-+
-+  it("takes the place of the one before it", async () => {
-+    render(<Toaster />);
-+    sayJumpFailed("first failure");
-+    await screen.findByText("first failure");
-+
-+    sayJumpFailed("second failure");
-+
-+    await screen.findByText("second failure");
-+    await settled("first failure");
-+    expect(shown("second failure")).toBe(1);
-+  });
-+
-+  it("leaves the other toasts alone", async () => {
-+    render(<Toaster />);
-+    toast.info("something else");
-+    await screen.findByText("something else");
-+
-+    // Nothing is remembered yet.
-+    clearJumpToast();
-+    sayJumpFailed("a failure");
-+    await screen.findByText("a failure");
-+    clearJumpToast();
-+    // Nor after it is forgotten.
-+    clearJumpToast();
-+
-+    await settled("a failure");
-+    expect(shown("something else")).toBe(1);
-+  });
-+
-+  it("is not brought back by a jump after the reader closed it", async () => {
-+    render(<Toaster />);
-+    sayJumpFailed("a failure");
-+    await screen.findByText("a failure");
-+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
-+    await settled("a failure");
-+
-+    clearJumpToast();
-+    await sleep(100);
-+
-+    expect(document.querySelectorAll("[data-sonner-toast]")).toHaveLength(0);
-+  });
-+});
-diff --git a/src/components/chat/__tests__/useChatArea.lifecycle.test.tsx b/src/components/chat/__tests__/useChatArea.lifecycle.test.tsx
-index ac18f940d..e3ca5b882 100644
---- a/src/components/chat/__tests__/useChatArea.lifecycle.test.tsx
-+++ b/src/components/chat/__tests__/useChatArea.lifecycle.test.tsx
-@@ -54,9 +54,15 @@ const mocks = vi.hoisted(() => {
-     { getState: () => state },
-   );
- 
--  return { state, actions, loadMessages, useChatStore };
-+  const toastError = vi.fn();
-+
-+  return { state, actions, loadMessages, useChatStore, toastError };
- });
- 
-+vi.mock("@/components/ui/toast", () => ({
-+  toast: { error: mocks.toastError },
++vi.mock("@/lib/api-client", () => ({
++  apiGet: vi.fn(() => new Promise(() => {})),
++  apiPost: vi.fn(() => new Promise(() => {})),
++  apiPut: vi.fn(() => new Promise(() => {})),
++  apiPatch: vi.fn(() => new Promise(() => {})),
++  apiDelete: vi.fn(() => new Promise(() => {})),
 +}));
 +
- vi.mock("@/stores/chat-store", () => ({
-   useChatStore: mocks.useChatStore,
-   useChatActions: () => mocks.actions,
-@@ -103,6 +109,7 @@ describe("useChatArea lifecycle", () => {
-     mocks.state.activeChannelId = "channel-1";
-     mocks.actions.dispatch.mockClear();
-     mocks.actions.markChannelRead.mockClear();
-+    mocks.toastError.mockClear();
-     mocks.actions.loadMessagesAround.mockReset().mockResolvedValue({
-       hasMoreBefore: false,
-       hasMoreAfter: false,
-@@ -536,6 +543,93 @@ describe("useChatArea lifecycle", () => {
-       expect(mocks.actions.dispatch).not.toHaveBeenCalled();
-     });
- 
-+    it("to a message says so", async () => {
-+      const hook = opened();
-+      mocks.actions.loadMessagesAround.mockResolvedValueOnce(failed);
-+      await act(() => hook.result.current.handleJumpToMessage("msg-far"));
-+      expect(mocks.toastError.mock.calls).toEqual([
-+        ["Couldn't jump to that message."],
-+      ]);
-+    });
++import type { Message } from "@/lib/types";
++import MessageItem from "../MessageItem";
 +
-+    it.each([
-+      ["a reload overtook", { ...failed, failed: undefined, stale: true }],
-+      ["failed after a reload overtook it", { ...failed, stale: true }],
-+    ])("says nothing of a jump that %s", async (_, answer) => {
-+      const hook = opened();
-+      mocks.actions.loadMessagesAround.mockResolvedValueOnce(answer);
-+      await act(() => hook.result.current.handleJumpToMessage("msg-far"));
-+      expect(mocks.toastError).not.toHaveBeenCalled();
-+    });
++afterEach(() => {
++  cleanup();
++  vi.useRealTimers();
++});
 +
-+    it("says nothing of a jump that a second jump overtook", async () => {
-+      const hook = opened();
-+      const answers = held(mocks.actions.loadMessagesAround);
-+      act(() => void hook.result.current.handleJumpToMessage("msg-far"));
-+      act(() => void hook.result.current.handleJumpToMessage("msg-further"));
-+      await act(async () => answers[0](failed));
-+      expect(mocks.toastError).not.toHaveBeenCalled();
-+    });
++const message = {
++  id: "m-1",
++  channel_id: "c-1",
++  author_id: "u-1",
++  author: { id: "u-1", username: "ada" },
++  content: "Hello",
++  created_at: "2026-01-02T03:04:05.000Z",
++} as unknown as Message;
 +
-+    it("says nothing of a jump the reader left the channel during", async () => {
-+      const hook = opened();
-+      const answers = held(mocks.actions.loadMessagesAround);
-+      act(() => void hook.result.current.handleJumpToMessage("msg-far"));
-+      mocks.state.activeChannelId = "channel-2";
-+      await act(async () => hook.rerender({ channelId: "channel-2" }));
-+      await act(async () => answers[0](failed));
-+      expect(mocks.toastError).not.toHaveBeenCalled();
-+    });
-+
-+    it("reads what came unseen when the window returns mid-jump", async () => {
-+      const hook = opened();
-+      const answers = held(mocks.actions.loadMessagesAround);
-+      act(() => void hook.result.current.handleJumpToMessage("msg-far"));
-+      arriveUnseen(hook);
-+      windowReturns();
-+      await act(async () => answers[0](failed));
-+      expect(hook.result.current.localState.unreadCount).toBe(0);
-+      expect(mocks.actions.markChannelRead).toHaveBeenCalledWith("channel-1");
-+    });
-+
-+    it("to a message away from the present reads nothing", async () => {
-+      const hook = await detached();
-+      mocks.actions.loadMessagesAround.mockResolvedValueOnce(failed);
-+      await act(() => hook.result.current.handleJumpToMessage("msg-far"));
-+      expect(writes()).toEqual([]);
-+    });
-+
-+    it("to a message keeps a place a failed opening kept", async () => {
-+      const { hook, answer } = openOnOlder("saved place");
-+      await answer(false);
-+      // The store has the channel read now.
-+      mocks.state.readStates = { "channel-1": newest.created_at };
-+      await act(async () => hook.rerender({ channelId: "channel-1" }));
-+      mocks.actions.dispatch.mockClear();
-+      mocks.actions.markChannelRead.mockClear();
-+      mocks.actions.loadMessagesAround.mockResolvedValueOnce(failed);
-+      await act(() => hook.result.current.handleJumpToMessage("msg-far"));
-+      expect(writes()).toEqual([]);
-+    });
-+
-+    it("to a message reads nothing of a channel that never loaded", async () => {
-+      const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
-+      onTestFinished(() => focus.mockRestore());
-+      const openings = held(mocks.loadMessages);
-+      const jumps = held(mocks.actions.loadMessagesAround);
-+      const hook = openOn("channel-1");
-+      // Asked for while the channel is still opening: no report of the list's
-+      // end is heard from here on.
-+      act(() => void hook.result.current.handleJumpToMessage("msg-far"));
-+      await act(async () => openings[0](failed));
-+      expect(hook.result.current.localState.openLoad).toBe("failed");
-+      // What arrives live is not the history that failed to load.
-+      mocks.state.messages = [newest] as never[];
-+      await act(async () => hook.rerender({ channelId: "channel-1" }));
-+      await act(async () => jumps[0](failed));
-+      expect(writes()).toEqual([]);
-+    });
-+
-     it("that a newer one overtook leaves its target alone", async () => {
-       const hook = opened();
-       const before = hook.result.current.localState;
-@@ -595,6 +689,110 @@ describe("useChatArea lifecycle", () => {
-       });
-     });
- 
-+    it("to the present says so", async () => {
-+      const hook = await detached();
-+      mocks.loadMessages.mockResolvedValueOnce(failed);
-+      await act(() => hook.result.current.handleJumpToPresent());
-+      expect(mocks.toastError.mock.calls).toEqual([
-+        ["Couldn't load the newest messages."],
-+      ]);
-+    });
-+
-+    it.each([
-+      ["a reload overtook", { ...failed, failed: undefined, stale: true }],
-+      ["failed after a reload overtook it", { ...failed, stale: true }],
-+    ])("says nothing of a jump to the present that %s", async (_, answer) => {
-+      const hook = await detached();
-+      mocks.loadMessages.mockResolvedValueOnce(answer);
-+      await act(() => hook.result.current.handleJumpToPresent());
-+      expect(mocks.toastError).not.toHaveBeenCalled();
-+    });
-+
-+    it("says nothing of a jump to the present that a jump overtook", async () => {
-+      const hook = await detached();
-+      const presents = held(mocks.loadMessages);
-+      held(mocks.actions.loadMessagesAround);
-+      act(() => void hook.result.current.handleJumpToPresent());
-+      act(() => void hook.result.current.handleJumpToMessage("msg-far"));
-+      await act(async () => presents[0](failed));
-+      expect(mocks.toastError).not.toHaveBeenCalled();
-+    });
-+
-+    it("says nothing of a jump to the present the reader left behind", async () => {
-+      const hook = await detached();
-+      const presents = held(mocks.loadMessages);
-+      act(() => void hook.result.current.handleJumpToPresent());
-+      mocks.state.activeChannelId = "channel-2";
-+      await act(async () => hook.rerender({ channelId: "channel-2" }));
-+      await act(async () => presents[0](failed));
-+      expect(mocks.toastError).not.toHaveBeenCalled();
-+    });
-+
-+    const withoutTarget = { hasMoreBefore: false, hasMoreAfter: false };
-+
-+    /** Opened by a jump from elsewhere, to a message that is not loaded. */
-+    async function openedByJump() {
-+      const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
-+      onTestFinished(() => focus.mockRestore());
-+      mocks.state.messages = [newest] as never[];
-+      mocks.state.messagesByChannelId = { "channel-1": [newest] };
-+      mocks.state.messagesLoadedByChannelId = { "channel-1": true };
-+      const onJumped = vi.fn();
-+      const hook = renderHook(() =>
-+        useChatArea({
-+          channelId: "channel-1",
-+          jumpToMessageId: "msg-1",
-+          onJumped,
-+        }),
-+      );
-+      await act(async () => {});
-+      return hook;
-+    }
-+
-+    it.each([
-+      ["fails", failed],
-+      ["is answered without its target", withoutTarget],
-+    ])("says so, once, when a jump from elsewhere %s", async (_, answer) => {
-+      mocks.actions.loadMessagesAround.mockResolvedValueOnce(answer);
-+      await openedByJump();
-+      expect(mocks.toastError.mock.calls).toEqual([
-+        ["Couldn't jump to that message."],
-+      ]);
-+    });
-+
-+    it.each([
-+      ["was overtaken", { ...withoutTarget, stale: true }],
-+      ["failed after being overtaken", { ...failed, stale: true }],
-+    ])("says nothing when a jump from elsewhere %s", async (_, answer) => {
-+      mocks.actions.loadMessagesAround.mockResolvedValueOnce(answer);
-+      await openedByJump();
-+      expect(mocks.toastError).not.toHaveBeenCalled();
-+    });
-+
-+    it("says nothing of a jump from elsewhere the store has left", async () => {
-+      const answers = held(mocks.actions.loadMessagesAround);
-+      await openedByJump();
-+      mocks.state.activeChannelId = "channel-2";
-+      await act(async () => answers[0](failed));
-+      expect(mocks.toastError).not.toHaveBeenCalled();
-+    });
-+
-+    it("says nothing when a jump from elsewhere arrives", async () => {
-+      mocks.actions.loadMessagesAround.mockImplementationOnce(async () => {
-+        mocks.state.messages = [older] as never[];
-+        return { hasMoreBefore: false, hasMoreAfter: true };
-+      });
-+      const hook = await openedByJump();
-+      expect(hook.result.current.localState.anchorScrollId).toBe("msg-1");
-+      expect(mocks.toastError).not.toHaveBeenCalled();
-+    });
-+
-+    it("says nothing of a restored place that cannot be fetched", async () => {
-+      const { answer } = openOnOlder("saved place");
-+      await answer(false);
-+      expect(mocks.toastError).not.toHaveBeenCalled();
-+    });
-+
-     it("shows its row until a load of older history gets through", async () => {
-       const hook = opened();
-       mocks.loadMessages.mockResolvedValueOnce(failed);
-diff --git a/src/components/chat/floating/__tests__/FloatingSurface.dom.test.tsx b/src/components/chat/floating/__tests__/FloatingSurface.dom.test.tsx
-index e384d58c0..0482e373e 100644
---- a/src/components/chat/floating/__tests__/FloatingSurface.dom.test.tsx
-+++ b/src/components/chat/floating/__tests__/FloatingSurface.dom.test.tsx
-@@ -19,6 +19,7 @@ import {
-   vi,
- } from "vitest";
- 
-+import { ChatJumpToPresent } from "../../ChatJumpToPresent";
- import { FloatingSurface } from "../FloatingSurface";
- 
- const viewport = vi.hoisted(() => ({ phone: false }));
-@@ -257,6 +258,23 @@ describe("FloatingSurface on a phone", () => {
-     await placedAt(root, 78, 844 - (844 - 760 + 8) - 56);
-   });
- 
-+  it("stays put under the jump to present button", async () => {
-+    render(<ChatJumpToPresent isDetached onJumpToPresent={() => {}} />);
-+    screen.getByRole("button", {
-+      name: "Jump to present",
-+    }).parentElement!.getBoundingClientRect = () =>
-+      ({
-+        top: 780,
-+        bottom: 812,
-+        left: 125,
-+        right: 265,
-+        width: 140,
-+        height: 32,
-+      }) as DOMRect;
-+    const root = renderPlayer();
-+    await placedAt(root, 78, 776);
-+  });
-+
-   it("taps open a sheet; its controls don't", async () => {
-     const onPlay = vi.fn();
-     const user = userEvent.setup();
-diff --git a/src/components/chat/jumpToast.ts b/src/components/chat/jumpToast.ts
-new file mode 100644
-index 000000000..e02619f60
---- /dev/null
-+++ b/src/components/chat/jumpToast.ts
-@@ -0,0 +1,19 @@
-+import { toast } from "@/components/ui/toast";
-+
-+// Module state, not a hook's: the toast outlives a remount of the chat.
-+let shown: string | number | undefined;
-+
-+/** Takes the last failed jump's toast away. */
-+export function clearJumpToast() {
-+  // Without an id, `dismiss` closes every toast.
-+  if (shown === undefined) return;
-+  toast.dismiss(shown);
-+  shown = undefined;
-+}
-+
-+export function sayJumpFailed(text: string) {
-+  clearJumpToast();
-+  // A new id each time. A repeat under an id just dismissed is merged into the
-+  // toast that is still leaving, and removed with it.
-+  shown = toast.error(text);
-+}
-diff --git a/src/components/chat/useChatArea.ts b/src/components/chat/useChatArea.ts
-index 5a778ca9b..3241cf292 100644
---- a/src/components/chat/useChatArea.ts
-+++ b/src/components/chat/useChatArea.ts
-@@ -31,6 +31,7 @@ import {
- import { flushSync } from "react-dom";
- import { useShallow } from "zustand/shallow";
- import type { BanTarget } from "./BanMemberDialog";
-+import { clearJumpToast, sayJumpFailed } from "./jumpToast";
- import type { KickTarget } from "./KickMemberDialog";
- import { canRemoveMember } from "./removable-member";
- import type { VirtualMessageListHandle } from "./VirtualMessageList";
-@@ -621,6 +622,7 @@ export function useChatArea({
-   }, [channelId, hasMore, loading, state.messages, loadMessages]);
- 
-   const handleJumpToPresent = useCallback(async () => {
-+    clearJumpToast();
-     if (!channelId) return;
-     placeHoldRef.current = null;
-     const owner = ++loadingOwnerRef.current;
-@@ -646,6 +648,9 @@ export function useChatArea({
-     if (result.stale || result.failed) {
-       fetchingPresentRef.current = false;
-       setLocalState({ loading: false });
-+      if (result.failed && !result.stale) {
-+        sayJumpFailed("Couldn't load the newest messages.");
-+      }
-       return;
-     }
-     const msgs = result.messages;
-@@ -867,6 +872,7 @@ export function useChatArea({
- 
-   const handleJumpToMessage = useCallback(
-     async (messageId: string, options?: { closePins?: boolean }) => {
-+      clearJumpToast();
-       if (options?.closePins !== false) {
-         setLocalState({ showPins: false });
-       }
-@@ -913,8 +919,21 @@ export function useChatArea({
-       if (stale || failed) {
-         fetchingJumpRef.current = false;
-         setLocalState({ loading: false });
-+        // One that something newer overtook has nothing to tell.
-+        if (failed && !stale) {
-+          sayJumpFailed("Couldn't jump to that message.");
-+        }
-         // So the reader's arrival at it is taken now.
-         if (atEndWhileFetchingRef.current) handleAtBottomRef.current(true);
-+        // At the end all along: a window that came back during the fetch was
-+        // not let read it then. History that never loaded is not read.
-+        else if (
-+          !fetchingTargetRef.current &&
-+          !isDetached &&
-+          isAtBottomRef.current
-+        ) {
-+          markReadAtEndRef.current();
-+        }
-         return;
-       }
-       // The reader is at another place, however the channel opened.
-@@ -953,6 +972,7 @@ export function useChatArea({
-     },
-     [
-       channelId,
-+      isDetached,
-       state.messages,
-       loadMessagesAround,
-       dispatch,
-@@ -1044,6 +1064,7 @@ export function useChatArea({
-       });
- 
-       if (internalPendingJumpRef.current) {
-+        clearJumpToast();
-         const msgId = internalPendingJumpRef.current;
-         pendingInitialJumpRef.current = msgId;
- 
-@@ -1060,6 +1081,13 @@ export function useChatArea({
-               .messages.some((m) => m.id === msgId);
- 
-             if (!loadedTarget) {
-+              // Asked for and not reached, whatever the answer was.
-+              if (
-+                !stale &&
-+                useChatStore.getState().activeChannelId === channelId
-+              ) {
-+                sayJumpFailed("Couldn't jump to that message.");
-+              }
-               pendingInitialJumpRef.current = null;
-               internalPendingJumpRef.current = null;
-               onJumpedRef.current?.();
-diff --git a/src/components/chat/useFocusLostRef.ts b/src/components/chat/useFocusLostRef.ts
-new file mode 100644
-index 000000000..b4759d72e
---- /dev/null
-+++ b/src/components/chat/useFocusLostRef.ts
-@@ -0,0 +1,20 @@
-+import { useCallback } from "react";
-+
-+/**
-+ * A ref for a box that can leave the page while it holds the focus.
-+ * `onFocusLost` is called when the focus has then fallen to the page.
-+ */
-+export function useFocusLostRef(onFocusLost: (() => void) | undefined) {
-+  // A ref's cleanup runs while the element is still in the page, so it can tell
-+  // whether the focus goes with it.
-+  return useCallback(
-+    (element: HTMLDivElement) => () => {
-+      if (!element.contains(document.activeElement)) return;
-+      queueMicrotask(() => {
-+        const focused = document.activeElement;
-+        if (!focused || focused === document.body) onFocusLost?.();
-+      });
-+    },
-+    [onFocusLost],
++/** The header time of a freshly drawn row. */
++function headerTime() {
++  const { container } = render(
++    <MessageItem
++      id="row"
++      message={message}
++      showHeader
++      currentUserId="u-2"
++      canPin={false}
++      onReply={vi.fn()}
++      onPin={vi.fn()}
++      onUnpin={vi.fn()}
++      onJump={vi.fn()}
++    />,
 +  );
++  const find = () => container.querySelector("time")!;
++  return { find, time: find() };
 +}
-diff --git a/src/components/ui/__tests__/toast.dom.test.tsx b/src/components/ui/__tests__/toast.dom.test.tsx
-index 7b4c61375..47a6a559c 100644
---- a/src/components/ui/__tests__/toast.dom.test.tsx
-+++ b/src/components/ui/__tests__/toast.dom.test.tsx
-@@ -7,7 +7,7 @@ import {
-   screen,
-   waitFor,
- } from "@testing-library/react";
--import { afterEach, describe, expect, it, vi } from "vitest";
-+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
- 
- const custom = vi.hoisted(() => vi.fn());
- 
-@@ -28,6 +28,7 @@ import {
-   measureToastClearance,
-   toast,
- } from "../toast";
-+import { ChatJumpToPresent } from "@/components/chat/ChatJumpToPresent";
- 
- afterEach(() => {
-   act(() => {
-@@ -103,6 +104,72 @@ describe("toast", () => {
-     composer.remove();
-   });
- 
-+  /** Puts `el` at these heights, as a box 140px wide. */
-+  function placeAt(el: Element, top: number, bottom: number) {
-+    el.getBoundingClientRect = () =>
-+      ({
-+        top,
-+        bottom,
-+        left: 125,
-+        right: 265,
-+        width: 140,
-+        height: bottom - top,
-+      }) as DOMRect;
-+  }
 +
-+  function marked(attribute: string, top: number, bottom: number) {
-+    const el = document.createElement("div");
-+    el.setAttribute(attribute, "");
-+    placeAt(el, top, bottom);
-+    document.body.appendChild(el);
-+    onTestFinished(() => {
-+      el.remove();
-+    });
-+  }
++describe("the header time, on its first hover", () => {
++  // Chromium sends no `pointerout` for an element removed under the pointer,
++  // and React then misses the next `pointerenter`.
++  it("keeps the elements that are under the pointer", () => {
++    const { find, time } = headerTime();
++    const num = time.querySelector('[data-slot="num"]')!;
 +
-+  /** The real button's box, placed at these heights. */
-+  function jumpButton(top: number, bottom: number) {
-+    const view = render(
-+      <ChatJumpToPresent isDetached onJumpToPresent={() => {}} />,
-+    );
-+    const box = screen.getByRole("button", {
-+      name: "Jump to present",
-+    }).parentElement!;
-+    placeAt(box, top, bottom);
-+    return { box, ...view };
-+  }
++    fireEvent.pointerEnter(num);
 +
-+  it("measures clearance above the jump to present button", () => {
-+    const vh = window.innerHeight;
-+    marked("data-floating-avoid", vh - 72, vh);
-+    expect(measureToastClearance()).toBe(72);
-+
-+    const { box, unmount } = jumpButton(vh - 112, vh - 80);
-+    expect(box).toHaveAttribute("data-toast-avoid", "");
-+    expect(measureToastClearance()).toBe(112);
-+
-+    unmount();
-+    expect(measureToastClearance()).toBe(72);
++    expect(find()).toBe(time);
++    expect(time.querySelector('[data-slot="num"]')).toBe(num);
 +  });
 +
-+  it("measures clearance above that button however high it sits", () => {
-+    const vh = window.innerHeight;
-+    const composer = vh / 2;
-+    marked("data-floating-avoid", composer, vh);
++  it("opens the tooltip with the full date", () => {
++    vi.useFakeTimers();
++    const { find, time } = headerTime();
++    const full = time.getAttribute("aria-label")!;
 +
-+    jumpButton(composer - 40, composer - 8);
++    fireEvent.pointerEnter(time);
++    // The next move lands on whatever now lies on top of the time.
++    fireEvent.pointerMove(find().querySelector("[aria-hidden]") ?? find());
++    act(() => void vi.advanceTimersByTime(500));
 +
-+    expect(composer - 8).toBeLessThan(vh * (2 / 3));
-+    expect(measureToastClearance()).toBe(vh - (composer - 40));
++    expect(screen.getByRole("tooltip")).toHaveTextContent(full);
 +  });
 +
-+  it("leaves other marked chrome above the bottom third alone", () => {
-+    const vh = window.innerHeight;
-+    marked("data-floating-avoid", vh / 2 - 40, vh / 2);
++  it("adds a trigger that a screen reader and the layout do not see", () => {
++    const { find, time } = headerTime();
++    const full = time.getAttribute("aria-label");
++    const text = time.textContent;
++    expect(full).toContain("2026");
 +
-+    expect(measureToastClearance()).toBe(0);
++    fireEvent.pointerEnter(time);
++
++    const trigger = find().querySelector('[data-slot="tooltip-trigger"]');
++    expect(trigger).toHaveAttribute("aria-hidden", "true");
++    expect(trigger).toHaveClass("absolute", "inset-0");
++    expect(find()).toHaveClass("relative");
++    expect(find().getAttribute("aria-label")).toBe(full);
++    expect(find().textContent).toBe(text);
++    expect(screen.getByLabelText(full!)).toBe(find());
 +  });
-+
-   it("copyToClipboard confirms success and reports a blocked clipboard", async () => {
-     render(<Toaster />);
-     const writeText = vi.fn().mockResolvedValueOnce(undefined);
-diff --git a/src/components/ui/toast.tsx b/src/components/ui/toast.tsx
-index ff265eaf6..9f3ee16c4 100644
---- a/src/components/ui/toast.tsx
-+++ b/src/components/ui/toast.tsx
-@@ -14,8 +14,9 @@
-  *
-  * Placement: bottom-centre below md, bottom-right from md. Either way the
-  * stack sits above whatever marks itself `data-floating-avoid` (composer, tab
-- * bar, voice dock), measured when a toast is shown, and above the home
-- * indicator.
-+ * bar, voice dock) or `data-toast-avoid` (a control the toast must not cover
-+ * and the floating player need not move for), measured when a toast is shown,
-+ * and above the home indicator.
-  */
- 
- import * as React from "react";
-@@ -202,20 +203,23 @@ const GAP_PX = 12;
- 
- /**
-  * Height from the viewport's bottom edge to the top of the highest visible
-- * `data-floating-avoid` element that touches the bottom third of the screen.
-- * Written to a CSS variable the toaster's offset reads, so the stack never
-- * covers the composer or tab bar.
-+ * element the stack must not cover: a `data-floating-avoid` one that touches
-+ * the bottom third of the screen, or a `data-toast-avoid` one at any height.
-+ * Written to a CSS variable the toaster's offset reads.
-  */
- export function measureToastClearance(): number {
-   if (typeof document === "undefined") return 0;
-   const vh = window.innerHeight;
-   let clearance = 0;
-   document
--    .querySelectorAll<HTMLElement>("[data-floating-avoid]")
-+    .querySelectorAll<HTMLElement>("[data-floating-avoid], [data-toast-avoid]")
-     .forEach((el) => {
-       const rect = el.getBoundingClientRect();
--      if (rect.width === 0 || rect.height === 0) return;
--      if (rect.bottom < vh * (2 / 3) || rect.top >= vh) return;
-+      if (rect.width === 0 || rect.height === 0 || rect.top >= vh) return;
-+      // Over a tall composer or an open keyboard such a control sits higher
-+      // than the bottom third, and the stack would still land on it.
-+      const high = rect.bottom < vh * (2 / 3);
-+      if (high && !el.hasAttribute("data-toast-avoid")) return;
-       clearance = Math.max(clearance, vh - rect.top);
-     });
-   document.documentElement.style.setProperty(CLEARANCE_VAR, `${clearance}px`);
++});
