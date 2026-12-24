@@ -1,4 +1,4 @@
-// The logs of all wrong runs, and of two good runs of each kind of round with the HOLD lines. From just before the click.
+// The logs of all wrong runs, and of two good runs of each kind of round with the HOLD lines (BADONLY=1: none). From just before the click.
 const fs = require("fs");
 const runs = process.argv.slice(2).flatMap((file) =>
   fs
@@ -28,7 +28,10 @@ const two = good.filter(
   (run, i) =>
     good.slice(0, i).filter((one) => kind(one) === kind(run)).length < 2,
 );
-for (const run of [...runs.filter((one) => one.bad), ...two]) {
+for (const run of [
+  ...runs.filter((one) => one.bad),
+  ...(process.env.BADONLY ? [] : two),
+]) {
   console.log(`LOG ${run.head}`);
   for (const line of run.lines.slice(0, 260))
     console.log(`  ${line.replaceAll(/\/[^ ]*\//g, "").slice(0, 260)}`);
