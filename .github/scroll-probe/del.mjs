@@ -197,8 +197,8 @@ async function open(
         );
       if (readAt) {
         const dated = body.replace(
-          /Date\.now\(\)\s*\+\s*(?:3600000|36e5|3\.6e6)/,
-          `Date.parse("${readAt}")`,
+          /(["']?ch-general["']?\s*:\s*)at\(0\)/g,
+          `$1"${readAt}"`,
         );
         if (dated === body)
           console.log("  ERROR no read time in the served fixture");
@@ -282,6 +282,10 @@ async function open(
     posted: null,
     gate,
     answer: null,
+    // How often each kind of load was asked for.
+    asks: {},
+    // Newer messages: answer that there are none.
+    empty: false,
   };
   await page.route(/\/api\/channels\/[^/]+\/messages/, async (route) => {
     const req = route.request();
@@ -321,9 +325,14 @@ async function open(
     const kind =
       ["around", "after", "before"].find((k) => url.searchParams.has(k)) ??
       "newest";
+    net.asks[kind] = (net.asks[kind] || 0) + 1;
     if (net.gate === kind && !(await new Promise((r) => (net.answer = r))))
       return route.abort("failed");
     if (url.searchParams.has("after")) {
+      if (net.empty)
+        return route.fulfill({
+          json: { messages: [], hasMoreBefore: true, hasMoreAfter: false },
+        });
       if (!serveAfter) return;
       const start = 30 + 50 * net.newer++;
       if (net.holdNewer) await new Promise((r) => (net.releaseNewer = r));
@@ -2981,6 +2990,13 @@ const LOAD = {
   banner: "before",
   bottom: "after",
   opening: "newest",
+  // Older messages that simply arrive, to compare with a retry's.
+  control: "before",
+  // The first message under the row, with the list at its very start.
+  first: "before",
+  // As `bottom`: a retry that brings nothing, and a press on "Jump to present".
+  empty: "after",
+  present: "after",
 };
 const until = async (test, why) => {
   for (let i = 0; i < 100; i++) {
@@ -3103,6 +3119,201 @@ const layout = (page) =>
     };
   }, ROW_TEXT);
 
+// The rows in view: each message's top from the list's and its height, and the height of its whole row.
+const detail = (page) =>
+  page.evaluate(() => {
+    const l = document.querySelector("[data-message-scroller]");
+    if (!l) return { at: 0, tall: 0, max: 0, head: 0, rows: [] };
+    const box = l.getBoundingClientRect();
+    const head = l.firstElementChild;
+    return {
+      at: Math.round(l.scrollTop),
+      tall: l.clientHeight,
+      max: Math.round(l.scrollHeight - l.clientHeight),
+      head:
+        head && !head.querySelector("[data-row-id]")
+          ? Math.round(head.getBoundingClientRect().height)
+          : 0,
+      rows: [...l.querySelectorAll("[data-row-id]")].flatMap((row) => {
+        const el =
+          row.querySelector(`[id="message-${row.dataset.rowId}"]`) ?? row;
+        const r = el.getBoundingClientRect();
+        return r.bottom > box.top && r.top < box.bottom
+          ? [
+              {
+                id: row.dataset.rowId,
+                y: r.top - box.top,
+                h: r.height,
+                row: row.getBoundingClientRect().height,
+              },
+            ]
+          : [];
+      }),
+    };
+  });
+const shifts = (say, label, a, b) => {
+  say(
+    `${label}: list header ${a.head} > ${b.head} px, scrollTop ${a.at} > ${b.at}, end ${a.max} > ${b.max}`,
+  );
+  const n = Math.round;
+  for (const r of a.rows) {
+    const q = b.rows.find((x) => x.id === r.id);
+    say(
+      q
+        ? `${label}: ${r.id} y ${n(r.y)} > ${n(q.y)} (moved ${n(q.y - r.y)}), message ${n(r.h)} > ${n(q.h)}, its row ${n(r.row)} > ${n(q.row)}`
+        : `${label}: ${r.id} not in view after`,
+    );
+  }
+  // The row under the reader, the one at the middle of the list, and the first loaded one.
+  const moved = (r) => {
+    const q = r && b.rows.find((x) => x.id === r.id);
+    return q ? `${r.id} moved ${n(q.y - r.y)} px` : `${r?.id ?? "none"}: gone`;
+  };
+  const under = a.rows.filter((r) => r.y <= a.tall / 2).at(-1);
+  say(
+    `${label}: under the reader ${moved(under)}; first row in view ${moved(a.rows[0])}`,
+  );
+};
+const toLowest = (page) =>
+  list(page, (l) => {
+    l.scrollTop = l.scrollHeight;
+  });
+// The list's bottom edge: the failed row, "Jump to present" and the last loaded message.
+const edge = (page) =>
+  page.evaluate((ROW_TEXT) => {
+    const l = document.querySelector("[data-message-scroller]");
+    const box = l.getBoundingClientRect();
+    const said = [...document.querySelectorAll('[role="status"] span')].find(
+      (s) => s.textContent === ROW_TEXT,
+    );
+    const row = said?.parentElement.getBoundingClientRect();
+    const jump = [...document.querySelectorAll("button")]
+      .find((b) => b.textContent.trim().startsWith("Jump to present"))
+      ?.getBoundingClientRect();
+    const messages = [...l.querySelectorAll('[id^="message-"]')];
+    const last = messages.reduce((a, b) =>
+      b.getBoundingClientRect().bottom > a.getBoundingClientRect().bottom
+        ? b
+        : a,
+    );
+    const r = last.getBoundingClientRect();
+    const n = Math.round;
+    const under = !row
+      ? []
+      : messages.flatMap((el) => {
+          const q = el.getBoundingClientRect();
+          const by = Math.min(q.bottom, row.bottom) - Math.max(q.top, row.top);
+          return by > 0.5 ? [`${el.id.slice(8)} by ${n(by)} px`] : [];
+        });
+    const lines = [
+      `list ${n(box.top)}..${n(box.bottom)}, last loaded ${last.id.slice(8)} ${n(r.top)}..${n(r.bottom)}`,
+    ];
+    if (row)
+      lines.push(
+        `failed row ${n(row.top)}..${n(row.bottom)}, ${n(box.bottom - row.bottom)} px above the list's bottom edge; last message ends ${n(row.top - r.bottom)} px above the row`,
+        `rows partly under the failed row: ${under.join(", ") || "none"}`,
+      );
+    if (jump) {
+      // Text of the last message that the button lies over.
+      let hidden = 0;
+      const walk = document.createTreeWalker(last, NodeFilter.SHOW_TEXT);
+      for (let t = walk.nextNode(); t; t = walk.nextNode()) {
+        if (!t.data.trim()) continue;
+        const range = document.createRange();
+        range.selectNodeContents(t);
+        for (const q of range.getClientRects())
+          if (
+            Math.min(q.right, jump.right) - Math.max(q.left, jump.left) > 0.5 &&
+            Math.min(q.bottom, jump.bottom) - Math.max(q.top, jump.top) > 0.5
+          )
+            hidden++;
+      }
+      lines.push(
+        `"Jump to present" ${n(jump.top)}..${n(jump.bottom)}, ${row ? `${n(row.top - jump.bottom)} px above the row` : `${n(box.bottom - jump.bottom)} px above the list's bottom edge`}; lies over ${hidden} lines of the last message's text`,
+      );
+    }
+    return {
+      lines,
+      hidden: lines.some((l) => / lies over [1-9]/.test(l)),
+      right:
+        !!row &&
+        !!jump &&
+        Math.abs(box.bottom - row.bottom) < 1 &&
+        Math.abs(row.top - jump.bottom - 8) < 1,
+      under: under.length,
+    };
+  }, ROW_TEXT);
+// What of the first loaded message's header is free: its name, time and avatar against the failed row and the day label.
+const firstHeader = (page) =>
+  page.evaluate(
+    ([ROW_TEXT, names]) => {
+      const l = document.querySelector("[data-message-scroller]");
+      const said = [...document.querySelectorAll('[role="status"] span')].find(
+        (s) => s.textContent === ROW_TEXT,
+      );
+      const row = said?.parentElement;
+      const day = document.querySelector(
+        "[data-message-scroller] ~ [data-visible='true']",
+      );
+      const first = [...l.querySelectorAll('[id^="message-"]')].reduce(
+        (a, b) =>
+          b.getBoundingClientRect().top < a.getBoundingClientRect().top ? b : a,
+      );
+      const leaf = (test) =>
+        [...first.querySelectorAll("*")].find(
+          (e) => !e.childElementCount && test(e.textContent.trim()),
+        );
+      const parts = {
+        name: leaf((t) => names.includes(t)),
+        time:
+          first.querySelector("time") ?? leaf((t) => /\d{1,2}:\d\d/.test(t)),
+        avatar: first.querySelector("img, [class*='rounded-full']"),
+      };
+      const n = Math.round;
+      const over = (r, el) => {
+        if (!el) return 0;
+        const q = el.getBoundingClientRect();
+        const wide = Math.min(r.right, q.right) - Math.max(r.left, q.left);
+        const high = Math.min(r.bottom, q.bottom) - Math.max(r.top, q.top);
+        return wide > 0.5 && high > 0.5 ? n(high) : 0;
+      };
+      const span = (el) => {
+        const r = el.getBoundingClientRect();
+        return `${n(r.top)}..${n(r.bottom)}`;
+      };
+      return [
+        `list from ${n(l.getBoundingClientRect().top)}, failed row ${row ? span(row) : "none"}, day label ${day ? span(day) : "not shown"}, first message ${first.id.slice(8)} ${span(first)}`,
+        ...Object.entries(parts).map(([part, el]) => {
+          if (!el) return `its ${part}: not found`;
+          const r = el.getBoundingClientRect();
+          const x = r.left + r.width / 2;
+          const points = [r.top + 2, r.top + r.height / 2, r.bottom - 2];
+          const free = points.filter((y) => {
+            const at = document.elementFromPoint(x, y);
+            return el === at || el.contains(at);
+          }).length;
+          return `its ${part} ${span(el)}: ${over(r, row)} of ${n(r.height)} px under the failed row, ${over(r, day)} under the day label; topmost at ${free} of 3 points`;
+        }),
+      ];
+    },
+    [ROW_TEXT, users.map((u) => u.display_name)],
+  );
+// A page that is not set up says at once what it shows instead.
+const must = async (page, id) => {
+  try {
+    await page.locator(`#message-${id}`).waitFor({ timeout: 10_000 });
+  } catch {
+    const seen = await page.evaluate(() =>
+      [...document.querySelectorAll("[data-row-id]")].map(
+        (r) => r.dataset.rowId,
+      ),
+    );
+    throw new Error(
+      `NOT SET UP: no ${id}, the list shows ${seen.length} rows, ${seen[0]} to ${seen.at(-1)}`,
+    );
+  }
+};
+
 const rowPage = async (browser, what, theme, w, h) => {
   const released = process.env.BUILD === "released";
   const at = await open(browser, PORT, w, h, {
@@ -3112,7 +3323,7 @@ const rowPage = async (browser, what, theme, w, h) => {
     ...(what === "banner" && {
       readAt: "2026-10-21T12:04:30Z",
       away: true,
-      ready: `#message-${hid(125)}`,
+      ready: false,
     }),
     ...(what === "opening" && { gate: "newest", ready: false }),
   });
@@ -3121,34 +3332,102 @@ const rowPage = async (browser, what, theme, w, h) => {
   const say = (line) =>
     console.log(`  rows ${process.env.BUILD} ${tag}: ${line}`);
   let bad = false;
+  const low = LOAD[what] === "after";
   try {
-    if (what === "bottom") {
-      // The start of the quote: the bar that comes on hover covers its end.
-      await page
+    if (what === "banner") await must(page, hid(125));
+    if (low) {
+      // The start of the quote, pressed as a reader would; what lies at that point is said before and with the pointer.
+      const quote = page
         .locator("#message-h-149")
-        .getByText("Message number 5.", { exact: true })
-        .click({ position: { x: 4, y: 4 } });
-      await page.locator(`#message-${hid(5)}`).waitFor({ timeout: 20_000 });
+        .getByText("Message number 5.", { exact: true });
+      const spot = await quote.boundingBox();
+      const x = spot.x + 4;
+      const y = spot.y + 4;
+      const there = () =>
+        page.evaluate(
+          ([x, y]) => {
+            const el = document.elementFromPoint(x, y);
+            const in_ = el?.closest('[role="toolbar"]')
+              ? "the hover bar"
+              : el?.closest('button[aria-label^="Reply to"]')
+                ? "the quote"
+                : "neither the quote nor the hover bar";
+            return `${el?.tagName} in ${in_}, of ${el?.closest('[id^="message-"]')?.id ?? "no message"}`;
+          },
+          [x, y],
+        );
+      const before = await there();
+      await page.mouse.move(x, y);
+      await wait(600);
+      const under = await there();
+      let pressed = "clicked";
+      await quote
+        .click({ position: { x: 4, y: 4 }, timeout: 5000 })
+        .catch((e) => {
+          pressed = `not clicked: ${e.message.split("\n").find((l) => l.includes("intercepts")) ?? "timed out"}`;
+        });
+      await wait(1500);
+      const jumped = await page.locator(`#message-${hid(5)}`).count();
+      if (what === "bottom" && theme === "light")
+        say(
+          `the quote's click point ${Math.round(x)},${Math.round(y)}: ${before}; with the pointer there: ${under}; ${pressed}, asked for the messages around it ${net.asks.around ?? 0} times, h-005 ${jumped ? "shown" : "NOT shown"}`,
+        );
+      if (!jumped) await quote.dispatchEvent("click");
+      await must(page, hid(5));
       await wait(1500);
     }
     if (what !== "opening") {
       net.gate = LOAD[what];
       for (let i = 0; i < 60 && !net.answer; i++)
-        await wheel(page, what === "bottom" ? 500 : -500, 150);
+        await wheel(page, low ? 500 : -500, 150);
     }
     await until(() => net.answer, "the load was not asked for");
+    if (low) await toLowest(page);
     await wait(800);
+    if (what === "control") {
+      const before = await detail(page);
+      net.answer(true);
+      await wait(1500);
+      shifts(say, "older messages arrive", before, await detail(page));
+      return { tag, bad };
+    }
     const asked = await places(page);
-    net.answer(false);
+    const asks = net.asks[LOAD[what]];
+    const answer = net.answer;
+    answer(false);
     await wait(1500);
+    if (what === "first") {
+      // Scrolling there is the reader moving, which may ask again: that fails too.
+      net.answer = null;
+      await list(page, (l) => {
+        l.scrollTop = 0;
+      });
+      await wait(800);
+      net.answer?.(false);
+      await wait(1500);
+      const d = await detail(page);
+      say(`scrollTop ${d.at}, list header ${d.head} px`);
+      for (const line of await firstHeader(page)) say(line);
+      if (engineName === "chromium") {
+        await says(page, tag);
+        await page.screenshot({
+          path: `${process.env.SHOTS}/first-${released ? "before" : "after"}-${theme}-${w}x${h}.png`,
+        });
+      }
+      return { tag, bad };
+    }
     const came = movedBy(asked, await places(page));
     const seen = await layout(page);
     for (const line of seen.lines) say(line);
     say(
-      `failed row ${seen.row ? "shown" : "none"}; rows in view as it failed: ${came === null ? "none to compare" : `moved ${came} px`}`,
+      `failed row ${seen.row ? "shown" : "none"}; rows in view as it failed${low ? ", reader at the very end" : ""}: ${came === null ? "none to compare" : `moved ${came} px`}`,
     );
     if (!released)
       bad = !seen.row || seen.covered || (came !== null && came !== 0);
+    if (released && what === "bottom" && !seen.jump)
+      say(
+        "main believes it is at the present: the load failed and Jump to present is gone",
+      );
     // A page that is not the one asked for shows nothing.
     if (
       (what === "banner" && !seen.banner) ||
@@ -3159,7 +3438,41 @@ const rowPage = async (browser, what, theme, w, h) => {
       );
       bad = true;
     }
-    if (what !== "opening" && engineName === "chromium") {
+    if (low) {
+      say(`asked again with no move of the reader's: ${net.asks.after - asks}`);
+      if (!released && net.asks.after !== asks) bad = true;
+      // The end of the list as it is now, which may be further down.
+      net.answer = null;
+      await toLowest(page);
+      await wait(800);
+      if (net.answer) {
+        say("the reader's scroll to the end asked again; that fails too");
+        net.answer(false);
+        await wait(1500);
+      }
+      const at = await edge(page);
+      for (const line of at.lines) say(`at the lowest position: ${line}`);
+      if (!released && (!at.right || at.under || at.hidden)) bad = true;
+    }
+    if (what === "present") {
+      // A real press: it fails if anything lies over the button.
+      await page.getByRole("button", { name: "Jump to present" }).click();
+      await must(page, hid(149));
+      await wait(1500);
+      const left = await fromBottom(page);
+      const stays =
+        (await page.getByRole("button", { name: "Jump to present" }).count()) +
+        (await page.getByText(ROW_TEXT, { exact: true }).count());
+      say(
+        `a press on Jump to present: ${left} px from the newest message's end, button and row ${stays ? "still there" : "gone"}`,
+      );
+      if (left > 1 || stays) bad = true;
+      return { tag, bad };
+    }
+    if (
+      !["opening", "empty", "present"].includes(what) &&
+      engineName === "chromium"
+    ) {
       await says(page, tag);
       await page.screenshot({
         path: `${process.env.SHOTS}/rows-${released ? "before" : "after"}-${what}-${theme}-${w}x${h}.png`,
@@ -3173,6 +3486,10 @@ const rowPage = async (browser, what, theme, w, h) => {
       await wait(500);
       say(`focus while it tries: ${await focused(page)}`);
       const tried = await places(page);
+      const before = await detail(page);
+      const sent = net.asks[LOAD[what]];
+      net.empty = what === "empty";
+      if (net.empty) say("the retry brings nothing new");
       net.answer(true);
       await page
         .getByText(ROW_TEXT, { exact: true })
@@ -3182,7 +3499,19 @@ const rowPage = async (browser, what, theme, w, h) => {
       say(
         `focus after the retry got through: ${await focused(page)}; rows in view as the row went: ${went === null ? "none to compare" : `moved ${went} px`}`,
       );
-      if (went !== null && went !== 0) bad = true;
+      if (what !== "opening")
+        shifts(say, "the retry gets through", before, await detail(page));
+      if (low) say(`asked again after the retry: ${net.asks.after - sent}`);
+      let judged = went;
+      if (what === "top" || what === "banner") {
+        const first = `message-${before.rows[0]?.id}`;
+        delete tried[first];
+        judged = movedBy(tried, await places(page));
+        say(
+          `rows below the first one in view as the row went: ${judged === null ? "none to compare" : `moved ${judged} px`}`,
+        );
+      }
+      if (what !== "empty" && judged !== null && judged !== 0) bad = true;
     }
     if (errors.length) say(`page errors: ${errors.length}, first ${errors[0]}`);
   } finally {
@@ -3198,11 +3527,14 @@ cases.ROWS = async (browser) => {
     [390, 844],
   ])
     for (const theme of ["light", "dark"])
-      for (const what of ["top", "banner", "bottom", "opening"]) {
+      for (const what of Object.keys(LOAD)) {
         // The opening is only asked where the focus goes: one theme, the change.
+        // The two that only measure need one theme.
         if (
-          what === "opening" &&
-          (theme === "dark" || process.env.BUILD === "released")
+          (["opening", "empty", "present"].includes(what) &&
+            process.env.BUILD === "released") ||
+          (theme === "dark" &&
+            ["opening", "control", "first", "empty", "present"].includes(what))
         )
           continue;
         const tag = `${what} ${theme} ${w}x${h}`;
@@ -3210,7 +3542,7 @@ cases.ROWS = async (browser) => {
           if ((await rowPage(browser, what, theme, w, h)).bad) wrong.push(tag);
         } catch (e) {
           console.log(
-            `  rows ${process.env.BUILD} ${engineName} ${tag}: ERROR ${String(e.message).split("\n")[0].slice(0, 200)}`,
+            `  rows ${process.env.BUILD} ${engineName} ${tag}: ERROR ${String(e.message).split("\n")[0].slice(0, 300)}`,
           );
           wrong.push(`${tag} (error)`);
         }

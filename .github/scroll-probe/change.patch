@@ -1,5 +1,5 @@
 diff --git a/src/components/chat/ChatArea.tsx b/src/components/chat/ChatArea.tsx
-index 9c5d6f2f8..181969158 100644
+index 9c5d6f2f8..e41255f0b 100644
 --- a/src/components/chat/ChatArea.tsx
 +++ b/src/components/chat/ChatArea.tsx
 @@ -43,6 +43,7 @@ interface Props {
@@ -18,7 +18,17 @@ index 9c5d6f2f8..181969158 100644
      handleSend,
      handleTyping,
      handleTogglePins,
-@@ -365,14 +367,21 @@ export default function ChatArea({
+@@ -291,6 +293,9 @@ export default function ChatArea({
+     return <EmptyChatArea onMenuClick={onMenuClick} />;
+   }
+ 
++  // A failed load of newer messages: its row lies over the list's bottom edge.
++  const failedNewer = isDetached ? localState.newerLoad : null;
++
+   return (
+     <div
+       className="flex flex-1 flex-col min-h-0 min-w-0 relative bg-ply-0 chat-area-container"
+@@ -365,14 +370,21 @@ export default function ChatArea({
              <div className="relative flex min-h-0 flex-1 flex-col">
                {/* Overlays the list's top edge (and its sticky day label), so
                  the column never jumps when unread state changes. */}
@@ -47,18 +57,67 @@ index 9c5d6f2f8..181969158 100644
                <VirtualMessageList
                  ref={virtualListRef}
                  messages={state.messages}
-@@ -412,6 +421,11 @@ export default function ChatArea({
+@@ -382,6 +394,7 @@ export default function ChatArea({
+                 hasMore={hasMore}
+                 loading={loading}
+                 isDetached={isDetached}
++                endSpace={!!failedNewer}
+                 initialScrollMessageId={anchorScrollId}
+                 awaitingTarget={localState.openedChannelId !== channelId}
+                 initialScrollAlign={localState.initialScrollAlign || "center"}
+@@ -412,11 +425,17 @@ export default function ChatArea({
                  onScrollRangeChange={handleScrollRangeChange}
                  onMessageVisible={handleMessageVisible}
                />
 +              <ChatLoadFailed
-+                state={isDetached ? localState.newerLoad : null}
++                state={failedNewer}
 +                onRetry={handleLoadAfter}
-+                className="absolute inset-x-0 bottom-12 z-30"
++                className="absolute inset-x-0 bottom-0 z-30"
 +              />
                {/* Inside the list's box, so the composer's height never
                  covers it. */}
                <ChatJumpToPresent
+                 isDetached={isDetached}
+                 onJumpToPresent={handleJumpToPresent}
++                raised={!!failedNewer}
+               />
+             </div>
+           </div>
+diff --git a/src/components/chat/ChatJumpToPresent.tsx b/src/components/chat/ChatJumpToPresent.tsx
+index bd043740e..45428e2d4 100644
+--- a/src/components/chat/ChatJumpToPresent.tsx
++++ b/src/components/chat/ChatJumpToPresent.tsx
+@@ -1,9 +1,12 @@
+ import { Button } from "@/components/ui/button";
+ import { Icon } from "@/components/ui/icon";
++import { cn } from "@/lib/utils";
+ 
+ interface ChatJumpToPresentProps {
+   isDetached: boolean;
+   onJumpToPresent: () => void;
++  /** Clear of a row on the list's bottom edge. */
++  raised?: boolean;
+ }
+ 
+ /**
+@@ -13,10 +16,16 @@ interface ChatJumpToPresentProps {
+ export function ChatJumpToPresent({
+   isDetached,
+   onJumpToPresent,
++  raised,
+ }: ChatJumpToPresentProps) {
+   if (!isDetached) return null;
+   return (
+-    <div className="absolute bottom-2 left-1/2 z-30 -translate-x-1/2 transition-[opacity,translate] duration-(--dur-3) ease-out starting:translate-y-(--motion-shift) starting:opacity-0">
++    <div
++      className={cn(
++        "absolute left-1/2 z-30 -translate-x-1/2 transition-[opacity,translate] duration-(--dur-3) ease-out starting:translate-y-(--motion-shift) starting:opacity-0",
++        raised ? "bottom-12" : "bottom-2",
++      )}
++    >
+       <Button
+         type="button"
+         variant="secondary"
 diff --git a/src/components/chat/ChatLoadFailed.tsx b/src/components/chat/ChatLoadFailed.tsx
 new file mode 100644
 index 000000000..96c68ed87
@@ -106,6 +165,40 @@ index 000000000..96c68ed87
 +    </div>
 +  );
 +}
+diff --git a/src/components/chat/VirtualMessageList.tsx b/src/components/chat/VirtualMessageList.tsx
+index 0cfb5bb5d..e6231d612 100644
+--- a/src/components/chat/VirtualMessageList.tsx
++++ b/src/components/chat/VirtualMessageList.tsx
+@@ -90,6 +90,8 @@ interface Props {
+   hasMore: boolean;
+   loading: boolean;
+   isDetached?: boolean;
++  /** A row lies over the bottom edge, "Jump to present" above it: end later. */
++  endSpace?: boolean;
+   initialScrollMessageId?: string | null;
+   initialScrollAlign?: "start" | "center" | "end";
+   /** The rows are here, what to open them at is not: put the list nowhere. */
+@@ -305,6 +307,7 @@ const VirtualMessageList = memo(
+         hasMore,
+         loading,
+         isDetached = false,
++        endSpace = false,
+         initialScrollMessageId = null,
+         initialScrollAlign = "center",
+         awaitingTarget = false,
+@@ -1311,7 +1314,11 @@ const VirtualMessageList = memo(
+             onTouchEnd={handleTouchEnd}
+             onTouchCancel={handleTouchEnd}
+             className={cn(
+-              "flex-1 overscroll-contain custom-scrollbar pb-2",
++              "flex-1 overscroll-contain custom-scrollbar",
++              // 8px, or 88px to clear a 40px row on the bottom edge and the
++              // 32px button 8px above it. As padding it also shrinks the
++              // height virtua aligns a jump in.
++              endSpace ? "pb-22" : "pb-2",
+               "[&.is-scrolling>*]:pointer-events-none",
+             )}
+             style={{
 diff --git a/src/components/chat/useChatArea.ts b/src/components/chat/useChatArea.ts
 index 025f7f6c4..5a778ca9b 100644
 --- a/src/components/chat/useChatArea.ts

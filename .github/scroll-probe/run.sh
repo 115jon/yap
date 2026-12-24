@@ -301,7 +301,8 @@ rows() {
     if [ $x = change ]; then grep -q '^  done ok' "$OUT/rows.txt" || rc=6; else grep -q '^  done ok' "$OUT/rows.txt" || rc=1; fi
   done; done
   echo "RESULT rows: $(ls "$CLIPS/rows" | grep -c '^rows-before-') pictures before, $(ls "$CLIPS/rows" | grep -c '^rows-after-') after"
-  [ "$(ls "$CLIPS/rows" | grep -c '\.png$')" = 24 ] || { [ $rc = 6 ] || rc=1; }
+  echo "RESULT rows: $(ls "$CLIPS/rows" | grep -c '^first-') pictures of the first message"
+  [ "$(ls "$CLIPS/rows" | grep -c '^rows-')" = 24 ] && [ "$(ls "$CLIPS/rows" | grep -c '^first-')" = 4 ] || { [ $rc = 6 ] || rc=1; }
   return $rc
 }
 OVER=0
