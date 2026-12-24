@@ -7,6 +7,13 @@
 # halt-<part>[-swap]: what the change's halt does to a running glide, as it is and in two variants of del.mjs's HALT,
 # 12 runs each, with BUSY in Firefox. The delete comes 45 to 75 ms after the smooth write: at a fixed delay after the
 # click a slower machine deletes before the rows have grown, and the shorter list then stops the glide by itself.
+# stall-<engine>-<older|gone>-<none|250|mid>: at the end, a delete and then a click on a far reply; after the jump's ask
+# older rows load, or its target goes. 250: the main thread is blocked that long, 30 ms after the click. mid: no block,
+# and the rows change 2 frames after the first smooth write instead. 12 runs a build in turn. It gives numbers and never
+# stops. A VOID run (a stall whose ask was not early; mid: not mid-glide) is run again, 3 times at most.
+# stall-<engine>-above-mid: the same, but a tall row above the view goes. Every mid run goes on with one wheel notch and a
+# jump to the newest message. Their RESULT lines count a list that moved more than 40 px off the notch, rows with a hole
+# or an overlap before or after it, and a jump that ended short of the end; `bad` counts none of these.
 # Exit 6: a wrong run of the change. A group that is not valid is run once more and never counted.
 set -u
 CHANGE=$1; RELEASED=$2; shift 2
@@ -68,7 +75,7 @@ group() { # name; prints its RESULT line. 0 good, 1 not valid, 6 a wrong run of 
 # one round: file side engine case runs size delays set... ; sets ok=0 where it is not complete
 round() {
   local f=$1 x=$2 e=$3 c=$4 runs=$5 size=$6 d=$7; shift 7
-  if up $x $e; then env "$@" DELAYS=$d LIST=1 ALLLOG=1 PORT=5241 BUILD=$x PAR=2 SIZE=$size timeout 240 node del.mjs $c $runs $e > "$f" 2>&1; else echo "no server" > "$f"; fi
+  if up $x $e; then env "$@" DELAYS=$d LIST=1 ALLLOG=1 PORT=5241 BUILD=$x PAR=${AT_ONCE:-2} SIZE=$size timeout ${LIMIT:-240} node del.mjs $c $runs $e > "$f" 2>&1; else echo "no server" > "$f"; fi
   down
   [ "$(grep -c '^  run ' "$f")" = $runs ] && ! grep -qE '^  ERROR|CRASH' "$f" || { ok=0; echo "  $(basename "$f") not complete"; grep -E '^  ERROR|CRASH' "$f" | head -3 | cut -c1-200; }
   echo "  $(node round.cjs "$f"), free now $(free) GiB"
@@ -210,11 +217,40 @@ new() {
   ! cat "$OUT"/r-change-*.txt | grep -q '^  done BAD' || return 6
   [ $ok = 1 ]
 }
+stall() {
+  local n=$1 e c s mid="" ok=1 k order low x f
+  # one page at a time: a blocked main thread must not be another page's too. Void runs take longer.
+  local AT_ONCE=1 LIMIT=420
+  IFS=- read -r _ e c s <<< "$n"
+  [[ $c =~ ^(older|gone|above)$ && $s =~ ^(none|250|mid)$ && ($c != above || $s == mid) ]] || { echo "unknown group $n"; exit 1; }
+  [ "$s" = mid ] && mid=MID=2 s=0 LIMIT=600
+  [ "$s" = none ] && s=0
+  rm -f "$OUT"/r-*; free > "$OUT/mem"
+  (while sleep 3; do free >> "$OUT/mem"; done) & SAMPLER=$!
+  for k in 1 2; do
+    order="released change"; [ $k = 2 ] && order="change released"
+    for x in $order; do
+      round "$OUT/r-$x-$k.txt" $x $e $c 6 900x700 0 STALL=$s $mid $([ $x = change ] && echo HOLDLOG=1)
+    done
+  done
+  kill $SAMPLER 2>/dev/null; SAMPLER=""
+  low=$(sort -n "$OUT/mem" | head -1); awk -v l="$low" 'BEGIN { exit !(l >= 8) }' || ok=0
+  cat "$OUT"/r-*.txt | grep -E '^  (run|void) ' | cut -c1-1400
+  for x in released change; do
+    echo "RESULT $n $x: bad $(cat "$OUT"/r-$x-*.txt | grep -c '^  done BAD')/12, early $(cat "$OUT"/r-$x-*.txt | grep '^  run ' | grep -c ', EARLY '), void attempts $(cat "$OUT"/r-$x-*.txt | grep -cE '^  void |^  run .*: VOID '), runs still void $(cat "$OUT"/r-$x-*.txt | grep '^  run ' | grep -c ': VOID ')"
+    [ -z "$mid" ] || { f=$(cat "$OUT"/r-$x-*.txt | grep -E '^  (run|void) '); echo "RESULT $n $x: landed mid-glide in $(echo "$f" | grep -c ', MID-GLIDE ') of $(echo "$f" | grep -c .) attempts"; }
+    [ -z "$mid" ] || { f=$(cat "$OUT"/r-$x-*.txt | grep '^  run ' | grep -v ': VOID '); echo "RESULT $n $x: jump after a notch: $(echo "$f" | grep -c ', notch JUMP') of $(echo "$f" | grep -c .), largest $(echo "$f" | grep -oE 'notch off -?[0-9]+' | awk '{ v = $3 < 0 ? -$3 : $3; if (v > m) m = v } END { print m + 0 }') px"; echo "RESULT $n $x: seam gap: $(echo "$f" | grep -c ', seam GAP') of $(echo "$f" | grep -c .), short of end: $(echo "$f" | grep -c ', SHORT OF END') of $(echo "$f" | grep -c .)"; }
+  done
+  echo "RESULT $n: lowest free $low GiB, $([ $ok = 1 ] && echo valid || echo "NOT VALID")"
+  # the logs of two wrong runs of each build
+  for x in released change; do BADONLY=1 node logs.cjs "$OUT"/r-$x-*.txt | awk '/^LOG /{ n++ } n <= 2'; done
+}
 OVER=0
 for n in "$@"; do
   echo "GROUP $n $(date -u +%T)"
   [[ $n == plain-* ]] && { plain "$n"; continue; }
   [[ $n == diag-* ]] && { diag "$n"; continue; }
+  [[ $n == stall-* ]] && { stall "$n"; continue; }
   if [[ $n == halt-* ]]; then
     halt "$n"
     [[ $n =~ ^halt-(real|mid-[0-9]) ]] && cat "$OUT"/r-change-*.txt | grep -q '^  done BAD' && { echo "STOP: a wrong run of the change in $n"; exit 6; }

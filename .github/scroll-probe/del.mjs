@@ -143,7 +143,14 @@ async function open(
   port,
   w,
   h,
-  { total = 150, delay = 0, holdImages = false, serveAfter = false } = {},
+  {
+    total = 150,
+    delay = 0,
+    holdImages = false,
+    serveAfter = false,
+    // A row served sixteen lines tall.
+    tall = null,
+  } = {},
 ) {
   const context = await browser.newContext({
     viewport: { width: w, height: h },
@@ -171,11 +178,36 @@ async function open(
       );
       if (ends === marked)
         console.log("  ERROR no END mark in the served list");
-      await route.fulfill({ response, body: ends });
+      // STALL groups: each scroll end virtua reports, in either build.
+      let body = ends;
+      if (process.env.STALL !== undefined) {
+        body = ends
+          .replace(
+            /onScrollEnd:\s*\(\)\s*=>\s*\{/,
+            'onScrollEnd: () => { window.__mark?.("REST");',
+          )
+          .replace(
+            /onScrollEnd:\s*handleRest\b/,
+            'onScrollEnd: () => { window.__mark?.("REST"); handleRest(); }',
+          );
+        if (body === ends)
+          console.log("  ERROR no REST mark in the served list");
+      }
+      await route.fulfill({ response, body });
     },
   );
   const range = (a, b) =>
-    Array.from({ length: b - a }, (_, i) => message(a + i, total));
+    Array.from({ length: b - a }, (_, i) => {
+      const m = message(a + i, total);
+      return m.id === tall
+        ? {
+            ...m,
+            content: Array.from({ length: 16 }, (_, k) => `tall ${k}`).join(
+              "\n",
+            ),
+          }
+        : m;
+    });
   const net = {
     newer: 0,
     holdNewer: false,
@@ -2139,6 +2171,440 @@ cases.E = async (browser, w, h, i) => {
     text: `gap ${gap}: ${first}/${second}`,
   };
 };
+// At the end, h-125 goes and the far reply at the bottom is clicked; just after the jump's ask, older rows load
+// (older) or its target goes (gone). STALL ms of the main thread are blocked, 30 ms after the click; 0: none.
+// The ask is early where virtua ended no scroll between the delete and it, the component test's own measure.
+// MID frames: the rows change that many frames after the first smooth write following the ask, not after the ask.
+// above (MID only): a tall row above the view goes. Each MID run then gets one wheel notch up, for what virtua set aside,
+// and a jump to the newest message.
+// Quiet: 600 ms with the same place and height, not before 1.5 s; 8 s at most.
+const settled = (page) =>
+  page.evaluate(
+    () =>
+      new Promise((done) => {
+        const t0 = performance.now();
+        let since = t0,
+          was = "";
+        const tick = () => {
+          const l = document.querySelector("[data-message-scroller]");
+          const now = performance.now();
+          const is = `${l.scrollTop} ${l.scrollHeight}`;
+          if (is !== was) [was, since] = [is, now];
+          if (now - t0 > 1500 && now - since > 600) done(true);
+          else if (now - t0 > 8000) done(false);
+          else requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      }),
+  );
+// One notch of 100 px up with the pointer over the list: how far the row under the middle of the view then moved.
+// The list's own request for older rows stays unanswered (net.hold).
+const notched = async (page) => {
+  const look = (id) =>
+    page.evaluate((id) => {
+      const l = document.querySelector("[data-message-scroller]");
+      const box = l.getBoundingClientRect();
+      const rows = [...l.querySelectorAll("[data-row-id]")]
+        .map((el) => ({ id: el.dataset.rowId, r: el.getBoundingClientRect() }))
+        .sort((a, b) => a.r.top - b.r.top);
+      const view = rows.filter(
+        ({ r }) => r.bottom > box.top + 1 && r.top < box.bottom - 1,
+      );
+      const middle = box.top + box.height / 2;
+      const row = id
+        ? rows.find((x) => x.id === id)
+        : (view.find(({ r }) => r.bottom > middle) ?? view[0]);
+      return {
+        id: row?.id,
+        y: row ? row.r.top - box.top : null,
+        first: view[0]?.id,
+        st: l.scrollTop,
+        at: [box.left + box.width / 2, middle],
+      };
+    }, id);
+  const before = await look();
+  await page.mouse.move(...before.at);
+  await page.evaluate(() => window.__mark("notch"));
+  await page.mouse.wheel(0, -100);
+  const quiet = await settled(page);
+  const after = await look(before.id);
+  const writes = await page.evaluate(() =>
+    window.__f
+      .slice(window.__f.findLastIndex((x) => / notch$/.test(x)) + 1)
+      .filter((x) => /^\d+ (scrollTo|scrollBy|set) /.test(x))
+      .map((x) => x.split(" <- ")[0].replace(/^\d+ /, "")),
+  );
+  const moved =
+    after.y === null || before.y === null ? null : after.y - before.y;
+  const scrolled = after.st - before.st;
+  // Should have moved 100 down. A row no longer drawn is judged by scrollTop.
+  const off = Math.round((moved ?? -scrolled) - 100);
+  return [
+    `notch off ${off} px`,
+    ...(Math.abs(off) > 40 ? ["notch JUMP"] : []),
+    moved === null
+      ? `row ${before.id} left the drawn range (judged by scrollTop), first in view ${before.first} -> ${after.first}`
+      : `row ${before.id} moved ${Math.round(moved)} of 100`,
+    `scrollTop ${Math.round(scrolled)}`,
+    `script writes after the notch: ${writes.join("; ") || "none"}`,
+    ...(quiet ? [] : ["NOT QUIET after the notch"]),
+  ].join(", ");
+};
+// The rows as drawn: the largest hole and overlap between neighbours on screen, and the hole left above the first
+// or below the last row. Rows lie back to back, so more than the list shows at rest is wrong.
+const seams = (page) =>
+  page.evaluate(() => {
+    const l = document.querySelector("[data-message-scroller]");
+    const box = l.getBoundingClientRect();
+    const items = [...l.querySelectorAll("[data-row-id]")]
+      .map((row) => ({
+        id: row.dataset.rowId,
+        r: row.parentElement.getBoundingClientRect(),
+      }))
+      .sort((a, b) => a.r.top - b.r.top);
+    const shown = items.filter(
+      ({ r }) => r.bottom > box.top + 1 && r.top < box.bottom - 1,
+    );
+    let hole = shown.length
+        ? Math.max(
+            0,
+            shown[0].r.top - box.top,
+            box.bottom - shown.at(-1).r.bottom,
+          )
+        : box.height,
+      overlap = 0;
+    for (let i = 1; i < items.length; i++) {
+      const a = items[i - 1].r,
+        b = items[i].r;
+      if (
+        Math.max(a.bottom, b.top) < box.top ||
+        Math.min(a.bottom, b.top) > box.bottom
+      )
+        continue;
+      hole = Math.max(hole, b.top - a.bottom);
+      overlap = Math.max(overlap, a.bottom - b.top);
+    }
+    const last = items.at(-1);
+    return {
+      hole: Math.round(hole),
+      overlap: Math.round(overlap),
+      last: last?.id,
+      under: last ? Math.round(box.bottom - last.r.bottom) : null,
+    };
+  });
+// To the newest message: the app's button, or, where it does not show (a list with all its newer rows), the call it ends
+// in on the list, found through React.
+const toNewest = async (page) => {
+  const by = await page.evaluate(() => {
+    const button = [...document.querySelectorAll("button")].find((b) =>
+      b.textContent.includes("Jump to present"),
+    );
+    if (button) {
+      button.click();
+      return "its button";
+    }
+    const l = document.querySelector("[data-message-scroller]");
+    const key = Object.keys(l).find((k) => k.startsWith("__reactFiber$"));
+    for (let f = l[key]; f; f = f.return) {
+      const handle = (f.ref ?? f.memoizedProps?.ref)?.current;
+      if (handle?.scrollToBottom) {
+        handle.scrollToBottom("auto");
+        return 'scrollToBottom("auto")';
+      }
+    }
+    return null;
+  });
+  if (by === null) console.log("  ERROR no way to the newest message");
+  const quiet = await settled(page);
+  const fromEnd = await page.evaluate(() => {
+    const l = document.querySelector("[data-message-scroller]");
+    return Math.round(l.scrollHeight - l.scrollTop - l.clientHeight);
+  });
+  return { by, fromEnd, quiet, ...(await seams(page)) };
+};
+// virtua keeps a size it has measured: the reader goes to the first row once, with real wheel turns, and back to the
+// end. The row's height as drawn there, or null where it never was.
+const travelled = async (page, id) => {
+  const box = await page.locator("[data-message-scroller]").boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  let height = null;
+  for (let i = 0; i < 6 && height === null; i++) {
+    await page.mouse.wheel(0, -100000);
+    await settled(page);
+    height = await page.evaluate((id) => {
+      const l = document.querySelector("[data-message-scroller]");
+      const row = l.querySelector(`[data-row-id="${id}"]`);
+      return l.scrollTop < 1 && row
+        ? Math.round(row.getBoundingClientRect().height)
+        : null;
+    }, id);
+  }
+  for (let i = 0; i < 6; i++) {
+    await page.mouse.wheel(0, 100000);
+    await settled(page);
+    const left = await page.evaluate(() => {
+      const l = document.querySelector("[data-message-scroller]");
+      return l.scrollHeight - l.scrollTop - l.clientHeight;
+    });
+    if (left <= 1) break;
+  }
+  return height;
+};
+const stalled = async (browser, w, h, what) => {
+  const gone = what === "gone";
+  // h-110 is seven lines tall, between the target and the view.
+  const cut = what === "above" ? "h-110" : null;
+  const stall = Number(process.env.STALL || 0);
+  const mid = process.env.MID ? Math.max(2, Number(process.env.MID)) : 0;
+  // above: the first loaded row is tall, for the height virtua sets aside at the delete is that row's.
+  const { context, page, net } = await open(browser, PORT, w, h, {
+    tall: cut ? "h-100" : null,
+  });
+  await store(page, reply(150, 104, "Jump here please"));
+  await wait(900);
+  // The list's own request for older rows is never answered: they come from here, at one moment.
+  net.hold = true;
+  await record(page);
+  if (process.env.HOLDLOG) await watchHold(page);
+  const first = cut ? await travelled(page, "h-100") : null;
+  const start = mid ? await seams(page) : null;
+  const action =
+    gone || cut
+      ? { type: "DELETE_MESSAGE", id: cut ?? hid(104) }
+      : {
+          type: "PREPEND_MESSAGES",
+          channelId: "ch-general",
+          messages: Array.from({ length: 40 }, (_, k) => message(60 + k, 1e6)),
+          hasMoreBefore: true,
+        };
+  const quote = await page
+    .locator("#message-h-150")
+    .getByText("Jump here please")
+    .elementHandle();
+  await page.evaluate(
+    async ([quote, stall, mid, cut, action]) => {
+      const { useChatStore } = await import("/src/stores/chat-store.ts");
+      const t = (window.__t = { asks: [], rests: [], smooth: [] });
+      const mark = window.__mark;
+      const land = () => {
+        t.landed = performance.now();
+        window.__mark(`LAND ${action.type}`);
+        useChatStore.getState().dispatch(action);
+      };
+      const l = document.querySelector("[data-message-scroller]");
+      const fromEnd = () => l.scrollHeight - l.scrollTop - l.clientHeight;
+      // Mid-glide: the last write is the smooth one, the list moved in the last frame, and it is not there yet.
+      const inGlide = (frames, before) => {
+        const st = l.scrollTop;
+        if (frames > 1)
+          return requestAnimationFrame(() => inGlide(frames - 1, st));
+        const to = Math.min(
+          Math.max(t.dest, 0),
+          l.scrollHeight - l.clientHeight,
+        );
+        const row = document.getElementById("message-h-104");
+        t.at = {
+          write: t.write.split(" <- ")[0],
+          moved: Math.round((st - before) * 10) / 10,
+          left: Math.round(to - st),
+          fromEnd: Math.round(fromEnd()),
+          target: row
+            ? Math.round(
+                row.getBoundingClientRect().top -
+                  l.getBoundingClientRect().top +
+                  row.offsetHeight / 2 -
+                  l.clientHeight / 2,
+              )
+            : null,
+        };
+        t.mid =
+          /^scrollTo \S+ smooth/.test(t.write) &&
+          Math.abs(st - before) >= 0.5 &&
+          Math.abs(to - st) > 1;
+        if (cut) {
+          const item = l.querySelector(`[data-row-id="${cut}"]`);
+          const top = l.getBoundingClientRect().top;
+          const first = [...l.querySelectorAll("[data-row-id]")]
+            .filter((el) => el.getBoundingClientRect().bottom > top + 1)
+            .map((el) => el.dataset.rowId)
+            .sort()[0];
+          t.cut = {
+            height: item
+              ? Math.round(item.getBoundingClientRect().height)
+              : null,
+            above: item
+              ? item.getBoundingClientRect().bottom <= top + 1
+              : cut < first,
+          };
+        }
+        land();
+      };
+      window.__mark = (x) => {
+        const now = performance.now();
+        if (x === "REST" && t.deleted !== undefined) t.rests.push(now);
+        if (t.click !== undefined) {
+          if (/^(scrollTo|scrollBy|set) /.test(x)) t.write = x;
+          if (/^scrollTo \S+ smooth/.test(x)) {
+            t.smooth.push(now);
+            const first = t.dest === undefined && t.asks.length > 0;
+            if (t.asks.length) t.dest = Number(x.split(" ")[1]);
+            if (mid && first) requestAnimationFrame(() => inGlide(mid));
+          }
+          if (x === "HOLD 200 ms over") t.fallback = now;
+          // Without MID the change of the rows comes in the task after the first ask.
+          if (x.startsWith("ASK ") && t.asks.push(now) === 1 && !mid)
+            setTimeout(land, 0);
+        }
+        mark(x);
+      };
+      const block = () => {
+        t.stall = [performance.now()];
+        window.__mark("stall begins");
+        while (performance.now() - t.stall[0] < stall);
+        t.stall.push(performance.now());
+        window.__mark("stall ends");
+      };
+      t.deleted = performance.now();
+      // above skips it: a removal above the view would drop the measured size of the tall first row.
+      if (!cut) {
+        window.__mark("delete h-125");
+        useChatStore
+          .getState()
+          .dispatch({ type: "DELETE_MESSAGE", id: "h-125" });
+      }
+      await new Promise((r) => setTimeout(r, 0));
+      if (!quote.isConnected) window.__mark("THE QUOTE IS NOT IN THE DOM");
+      if (stall) setTimeout(block, 30);
+      if (mid) t.began = Math.round(fromEnd());
+      t.click = performance.now();
+      window.__mark("click");
+      quote.dispatchEvent(
+        new MouseEvent("click", {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+        }),
+      );
+    },
+    [quote, stall, mid, cut, action],
+  );
+  const quiet = await settled(page);
+  const t = await page.evaluate(() => {
+    const l = document.querySelector("[data-message-scroller]");
+    const box = l.getBoundingClientRect();
+    const view = [...l.querySelectorAll('[id^="message-"]')]
+      .filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.bottom > box.top + 1 && r.top < box.bottom - 1;
+      })
+      .map((el) => el.id.slice(8))
+      .sort();
+    const target = document.getElementById("message-h-104");
+    return {
+      ...window.__t,
+      st: Math.round(l.scrollTop),
+      sh: l.scrollHeight,
+      fromEnd: Math.round(l.scrollHeight - l.scrollTop - l.clientHeight),
+      view: view.length
+        ? `${view[0]}..${view.at(-1)} (${view.length})`
+        : "NO MESSAGE ROW",
+      off: target
+        ? Math.round(
+            target.getBoundingClientRect().top -
+              box.top +
+              target.offsetHeight / 2 -
+              l.clientHeight / 2,
+          )
+        : "gone",
+    };
+  });
+  // After the result above is taken: none of this changes it. Seams before and after the notch, then to the newest.
+  let more = null;
+  if (mid) {
+    const before = await seams(page);
+    const notch = await notched(page);
+    const after = await seams(page);
+    const newest = await toNewest(page);
+    const gap = [before, after].some(
+      (s) => s.hole > start.hole + 1 || s.overlap > start.overlap + 1,
+    );
+    more = [
+      notch,
+      `seams at start/before/after the notch: hole ${start.hole}/${before.hole}/${after.hole}, overlap ${start.overlap}/${before.overlap}/${after.overlap}${gap ? ", seam GAP" : ""}`,
+      `to newest by ${newest.by}: ${newest.fromEnd} from end, last row ${newest.last} ends ${newest.under} px above the bottom (${start.under} at start)${newest.fromEnd > 1 ? ", SHORT OF END" : ""}${newest.quiet ? "" : ", NOT QUIET at the newest"}`,
+    ].join(", ");
+  }
+  const log = process.env.ALLLOG ? await page.evaluate(() => window.__f) : null;
+  await context.close();
+  const at = (x) => (x === undefined ? "never" : Math.round(x - t.click));
+  const ask = t.asks[0];
+  const early =
+    ask !== undefined &&
+    (!stall || t.stall?.[0] < ask) &&
+    !t.rests.some((x) => x < ask);
+  const bad =
+    ask === undefined ||
+    (gone ? t.fromEnd > 1 : t.off === "gone" || Math.abs(t.off) > 40);
+  const text = [
+    `stall ${t.stall ? t.stall.map(at).join("..") : "none"}`,
+    `click 0, asks ${t.asks.length} at ${t.asks.map(at).join(",") || "never"}`,
+    `${early ? "EARLY" : "not early"} (scroll ends ${t.rests.map(at).join(",") || "none"}, 200 ms fallback ${process.env.HOLDLOG ? at(t.fallback) : "-"})`,
+    `smooth written ${t.smooth.map(at).join(",") || "never"}`,
+    `${gone ? "target went" : cut ? "row above went" : "rows landed"} ${at(t.landed)}`,
+    `final ${t.st} of ${t.sh}`,
+    gone ? `from end ${t.fromEnd}` : `target off ${t.off}`,
+    `in view ${t.view}`,
+    ...(mid
+      ? [
+          `${t.mid ? "MID-GLIDE" : "not mid-glide"} (${t.at ? `last write ${t.at.write}, moved ${t.at.moved} in a frame, ${t.at.left} px left` : "no change made"})`,
+          `began ${t.began} from end`,
+          ...(gone && t.at
+            ? [
+                `when it went: ${t.at.fromEnd} from end, ${t.at.target ?? `${t.at.left} (by the write, row not drawn)`} from the target`,
+              ]
+            : []),
+          ...(cut && t.cut
+            ? [
+                `${cut} ${t.cut.height === null ? "not drawn" : `${t.cut.height} px`}, ${t.cut.above ? "above the view" : "NOT above the view"}`,
+              ]
+            : []),
+          ...(cut
+            ? [
+                first === null
+                  ? "h-100 never drawn at the top: its size is the estimate"
+                  : `h-100 ${first} px, measured (drawn at the top before the click)`,
+              ]
+            : []),
+          more,
+        ]
+      : []),
+    ...(quiet ? [] : ["NOT QUIET"]),
+  ].join(", ");
+  // gone is about a reader who began at the end; all newer rows are loaded here by construction.
+  const empty =
+    ask !== undefined &&
+    (mid
+      ? !t.mid ||
+        ((gone || cut !== null) && t.began > 1) ||
+        (cut !== null && (first === null || !t.cut?.above))
+      : stall > 0 && !early);
+  return { bad, text, log, empty };
+};
+// A run that shows nothing (a stall whose ask was not early, a change that was not mid-glide) is VOID: run again,
+// 3 times at most.
+const repeated = (what) => async (browser, w, h) => {
+  for (let voids = 0; ; voids++) {
+    const r = await stalled(browser, w, h, what);
+    if (!r.empty)
+      return { ...r, text: voids ? `${r.text} [after ${voids} void]` : r.text };
+    if (voids === 3)
+      return { bad: false, text: `VOID ${r.text} [after 3 void]`, log: r.log };
+    console.log(`  void ${what} ${engineName} ${process.env.BUILD}: ${r.text}`);
+  }
+};
+cases.older = repeated("older");
+cases.gone = repeated("gone");
+cases.above = repeated("above");
 const PAR = Number(process.env.PAR || 1);
 let engineName = "";
 for (const engine of ENGINES) {
