@@ -101,6 +101,7 @@ halts() {
   node logs.cjs "$OUT"/r-change-*.txt
 }
 halt() {
+  local x
   case $1 in
     # the page's own halt, nothing exchanged
     halt-real-*) halts "$1" 12 real:B real:B ;;
@@ -108,7 +109,11 @@ halt() {
     halt-mid-try) halts "$1" 12 mid-now:Bmid:HALT=now mid-v1:Bmid:HALT=v1 ;;
     halt-mid-*) halts "$1" 12 mid:Bmid mid:Bmid ;;
     # size reports 50 ms late, the delete 120 ms after the click: before the jump has scrolled at all
-    halt-ro-*) RUNS=12 halts "$1" 1 real:B old:B:HALT=old real:B old:B:HALT=old ;;
+    halt-ro-*)
+      # three halts, 12 runs each, every job with another one first
+      case $(( ${1##*-} % 3 )) in 0) x="now old glide" ;; 1) x="old glide now" ;; *) x="glide now old" ;; esac
+      # shellcheck disable=SC2046
+      halts "$1" 1 $(for x in $x $x; do echo "$x:B:HALT=$x"; done) ;;
     # a page zoomed out to half
     halt-zoom-*) halts "$1" 30 zoom-v1:B:HALT=v1:DSF=0.5 zoom-now:B:HALT=now:DSF=0.5 zoom-v1s:B:HALT=v1s:DSF=0.5 zoom-v1:B:HALT=v1:DSF=0.5 zoom-v1s:B:HALT=v1s:DSF=0.5 ;;
     *-swap) halts "$1" 36 v2:B:HALT=v2 now:B:HALT=now v1:B:HALT=v1 v2:B:HALT=v2 now:B:HALT=now v1:B:HALT=v1 ;;

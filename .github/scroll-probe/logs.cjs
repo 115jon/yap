@@ -1,4 +1,4 @@
-// The logs of all wrong runs, and of two good runs of delay 400 with the HOLD lines. From just before the click.
+// The logs of all wrong runs, and of two good runs of each kind of round with the HOLD lines. From just before the click.
 const fs = require("fs");
 const runs = process.argv.slice(2).flatMap((file) =>
   fs
@@ -23,7 +23,12 @@ const good = runs.filter(
     /after (120|400)/.test(run.head) &&
     run.lines.some((line) => line.includes("HOLD")),
 );
-for (const run of [...runs.filter((one) => one.bad), ...good.slice(0, 2)]) {
+const kind = (run) => run.head.split(" ")[0].replace(/-?\d*\.txt$/, "");
+const two = good.filter(
+  (run, i) =>
+    good.slice(0, i).filter((one) => kind(one) === kind(run)).length < 2,
+);
+for (const run of [...runs.filter((one) => one.bad), ...two]) {
   console.log(`LOG ${run.head}`);
   for (const line of run.lines.slice(0, 260))
     console.log(`  ${line.replaceAll(/\/[^ ]*\//g, "").slice(0, 260)}`);

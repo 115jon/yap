@@ -564,6 +564,7 @@ const record = (page) =>
 // and hold-place are wrapped while it runs; no chat file differs. Reads no layout of its own.
 // HALT=v1 or v2: the page's halt writes a place 1 px off, v1 then the place it had, v2 leaves that to the held row.
 // v1s is v1 with a step of at least one pixel of the screen; old writes the place the list already has.
+// glide is the page's own halt while a glide is known, else old.
 // Upwards, at the top downwards; in a list too short to scroll it writes nothing. HALT=now: as it is.
 const watchHold = (page) =>
   page.evaluate(async (variant) => {
@@ -586,8 +587,10 @@ const watchHold = (page) =>
         const running = this.jump;
         const atEnd = this.atEnd.current;
         const top = s.scrollTop;
-        if (variant === "now") real.call(this);
-        else if (variant === "old") s.scrollTo({ top, behavior: "instant" });
+        if (variant === "now" || (variant === "glide" && this.glide))
+          real.call(this);
+        else if (variant === "old" || variant === "glide")
+          s.scrollTo({ top, behavior: "instant" });
         else if (s.scrollHeight - s.clientHeight >= 1) {
           const step =
             variant === "v1s" ? Math.max(1, 1 / window.devicePixelRatio) : 1;
@@ -614,6 +617,8 @@ const watchHold = (page) =>
       "halt",
       "stopJump",
       "settle",
+      "rested",
+      "scrolled",
       "watchGlide",
       "input",
       "keep",
