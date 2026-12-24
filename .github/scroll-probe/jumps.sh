@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# Far jumps on one build of the list, with a trace of each case's first try that lands off. CI only: it moves the
+# released checkout to the group's commit.
+# usage: jumps.sh <change checkout> <released checkout> <group>...
+# group: jumps-<chromium|firefox>-<commit>[:<case>,<case>...]  (5 tries a case)
+#        again-<chromium|firefox>-<commit>                      (the second delete, 3 tries a case)
+#   <commit> is one of the table below; the cases are JUMPS in list-returns.mjs.
+# Prints TRY per try, TRACE for a case's first try off by more than 50 px, SUMMARY per case, PAGEERROR once.
+# Exits 1 where a case is short of tries or a build is not the one asked for.
+set -u
+[ "${CI:-}" = true ] || { echo "CI only"; exit 1; }
+RELEASED=$2; shift 2
+cd "$(dirname "$0")" || exit 1
+SCRIPTS=$PWD
+LOCK=4ac2fa547f05c681a79e17a790000494235af4c7
+OUT=$(mktemp -d)
+SERVER=
+down() {
+  [ -n "$SERVER" ] && kill -- -"$SERVER" 2>/dev/null; SERVER=
+  for _ in $(seq 40); do curl -s -o /dev/null --max-time 2 http://127.0.0.1:5241/ || return 0; sleep 0.5; done
+  echo "the server did not stop"; exit 3
+}
+trap down EXIT
+
+# commit: full id, chat tree, list and hold blobs, and which of three strings its served code has
+build() {
+  case $1 in
+    25cc80d42) FULL=25cc80d42ed1e93dd49dd6761df129f4a8620d8a TREE=c13cc492a9333bc7c5c2b753762abf1fad3f0444
+      VML=e6231d612c37ea8070a560115a5b6d3857b225ae HOLD=dd550294f795c3875badef12d2b735a07d126a1c MARKS=nnn ;;
+    936c04d95) FULL=936c04d958159112e36e32847c145351231f3fa5 TREE=e00a67db7275988c355e80bcf0603f34cd1f10af
+      VML=53880a2afa903132061d336b564511001b5cf0e8 HOLD=d81983d44884a72773e5bdd480e22e717cbf5049 MARKS=nyn ;;
+    dc4ebb533) FULL=dc4ebb533853e9cdf333d38f057260833234f0ca TREE=0d29d2371b7b66e6b170fe5de3b994977b10da0e
+      VML=d76c44d5256b74620b76ee85e8c173eb76404a03 HOLD=2128f51f4e93ed62fb27eb6f8719e7c11bb26a43 MARKS=nyy ;;
+    610e01cdb) FULL=610e01cdb932afc173e356a3f753d31e5f853416 TREE=ac81c397a40b0471d233b0bb5c66b569bdaf801e
+      VML=f7160a29ac596f95bcf1a4d3879230b5d75cb998 HOLD=1031019ea1a84dd2f8b42e285dc24450e2ea4615 MARKS=yyy ;;
+    *) echo "no build $1 in the table"; return 1 ;;
+  esac
+}
+checkout() {
+  local r=$RELEASED
+  git -C "$r" fetch -q --no-tags --depth=1 origin "$FULL" || return 1
+  git -C "$r" checkout -q -f --detach "$FULL" || return 1
+  git -C "$r" apply "$SCRIPTS/page.patch" || return 1
+  [ "$(git -C "$r" rev-parse HEAD)" = "$FULL" ] &&
+    [ "$(git -C "$r" rev-parse HEAD:src/components/chat)" = "$TREE" ] &&
+    [ "$(git -C "$r" rev-parse HEAD:pnpm-lock.yaml)" = "$LOCK" ] &&
+    [ "$(git -C "$r" hash-object src/components/chat/VirtualMessageList.tsx)" = "$VML" ] &&
+    [ "$(git -C "$r" hash-object src/components/chat/list-hold.ts)" = "$HOLD" ] &&
+    [ -z "$(git -C "$r" status --porcelain src/components/chat)" ]
+}
+has() { grep -qF "$1" "$2" && printf y || printf n; }
+up() {
+  setsid bash -c "cd '$RELEASED' && exec env CI=true RALPH_AUTH=dev node node_modules/vite/bin/vite.js dev --host 127.0.0.1 --port 5241 --strictPort" > "$OUT/dev.log" 2>&1 &
+  SERVER=$!
+  for _ in $(seq 90); do curl -sf -o /dev/null --max-time 60 "http://127.0.0.1:5241/ui-fixtures?surface=shell-chat&theme=light" && break; sleep 1; done
+  curl -sf --max-time 30 -o "$OUT/hold.js" http://127.0.0.1:5241/src/components/chat/list-hold.ts &&
+    curl -sf --max-time 30 -o "$OUT/list.js" http://127.0.0.1:5241/src/components/chat/VirtualMessageList.tsx ||
+    { echo "no server"; return 1; }
+  got=$(has 'keepRow(' "$OUT/hold.js")$(has 'meant(' "$OUT/hold.js")$(has 'useHeldPage' "$OUT/list.js")
+  [ "$got" = "$MARKS" ] || { echo "the served build has $got, not $MARKS"; return 1; }
+}
+
+rc=0
+for group in "$@"; do
+  echo "GROUP $group $(date -u +%T)"
+  rest=${group#*-}
+  cases=
+  case $rest in *:*) cases=${rest#*:}; rest=${rest%%:*} ;; esac
+  engine=${rest%-*}
+  sha=${rest##*-}
+  case $engine in chromium|firefox) ;; *) echo "unknown group $group"; exit 1 ;; esac
+  case $group in
+    jumps-*) runs=5; : "${cases:=d448,d436,d494,d540,d552,d540-small,d540-delete,d540-older,u345,u356}" ;;
+    again-*) runs=3; : "${cases:=again,block,u345-delete}" ;;
+    *) echo "unknown group $group"; exit 1 ;;
+  esac
+  build "$sha" || exit 1
+  down
+  checkout || { echo "the checkout is not $sha"; exit 1; }
+  up || exit 1
+  # one short run to warm the server up; not counted
+  PORT=5241 BUILD=warm SIZE=900x700 CASES=u345 timeout 180 node list-returns.mjs jumps 1 chromium > /dev/null 2>&1 || true
+  echo "served $FULL chat files $TREE marks $MARKS"
+  env PORT=5241 BUILD="$sha" SIZE=900x700 CASES="$cases" \
+    timeout 540 node list-returns.mjs jumps $runs "$engine" > "$OUT/raw.txt" 2>&1
+  run=$?
+  echo "run: exit $run"
+  [ $run = 0 ] || rc=1
+  grep -E '^(TRY|TRACE|SUMMARY|PAGEERROR) ' "$OUT/raw.txt" | cut -c1-300
+  grep -m3 'Error' "$OUT/raw.txt" | grep -vE '^(TRY|TRACE|SUMMARY|PAGEERROR) ' | cut -c1-200 | sed -E 's#[a-z]+://[^ )]+#<address>#g; s#(/[[:alnum:]_.@-]+){2,}#<path>#g'
+done
+echo "DONE $(date -u +%T)"
+exit $rc

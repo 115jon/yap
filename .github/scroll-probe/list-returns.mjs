@@ -1920,17 +1920,17 @@ const changeAndAsk = async ({
   return { drawn, shifted };
 };
 
-/** True once neither the position nor the height has changed for 1.5 s. */
-const quiet = async (page) => {
+/** True once neither the position nor the height has changed for `need` ms. */
+const quiet = async (page, need = 1500) => {
   let last = null,
     still = 0;
-  for (let t = 0; t < 8000 && still < 1500; t += 100) {
+  for (let t = 0; t < 8000 && still < need; t += 100) {
     await wait(100);
     const now = await list(page, (l) => `${l.scrollTop} ${l.scrollHeight}`);
     still = now === last ? still + 100 : 0;
     last = now;
   }
-  return still >= 1500;
+  return still >= need;
 };
 
 const landing = (page, target) =>
@@ -2073,6 +2073,280 @@ async function stopsDrawing(browser) {
   return seen;
 }
 
+// Far jumps on one build (mode `jumps`, jumps.sh): where each lands, and for a case's first try that lands off, what
+// wrote the position and which rows grew. The list asks for a picture of no known size only as its row mounts.
+const JUMPS = {
+  // The reader rests at `from` (a share of the list's height) and jumps to row `to`.
+  d448: { from: 0.3, to: 448 }, // near, a picture of no known size 4 rows above the target
+  d436: { from: 0.3, to: 436 }, // near, none near above
+  d494: { from: 0.3, to: 494 }, // middle, one 4 rows above
+  d540: { from: 0.3, to: 540 }, // far, one 4 rows above
+  d552: { from: 0.3, to: 552 }, // far, none near above
+  // The same jump with those pictures 2 px in size.
+  "d540-small": { from: 0.3, to: 540, small: true },
+  "d540-delete": { from: 0.3, to: 540, change: "delete" },
+  "d540-older": { from: 0.3, to: 540, change: "older" },
+  u345: { from: 0.75, to: 345 }, // the way up, none near above
+  u356: { from: 0.75, to: 356 }, // the way up, one 4 rows above
+  // A second delete while the jump waits, and a blocked main thread.
+  again: {
+    from: 0.75,
+    to: 345,
+    change: "delete",
+    blocked: true,
+    again: true,
+  },
+  block: { from: 0.75, to: 345, change: "delete", blocked: true },
+  "u345-delete": { from: 0.75, to: 345, change: "delete" },
+};
+
+/** Put into the page before the jump. Reading the layout here can move a frame's work earlier. */
+const TRACE = async (target) => {
+  const l = document.querySelector("[data-message-scroller]");
+  const { ListHold } = await import("/src/components/chat/list-hold.ts");
+  const t = (window.__tr = {
+    lines: [],
+    frame: 0,
+    writes: 0,
+    heights: new Map(),
+    grew: [],
+    on: true,
+  });
+  const r = Math.round;
+  const at = () => `top ${r(l.scrollTop)} h ${l.scrollHeight}`;
+  // The target's centre from the view's, as the try's `off`; "-" while not drawn.
+  const place = () => {
+    const row = l.querySelector(`[data-row-id="${target}"]`);
+    if (!row) return "-";
+    const box = row.parentElement.getBoundingClientRect();
+    const height =
+      l.clientHeight - parseFloat(getComputedStyle(l).paddingBottom);
+    return r(
+      box.top + box.height / 2 - l.getBoundingClientRect().top - height / 2,
+    );
+  };
+  const say = (text) => {
+    if (t.on && t.lines.length < 600)
+      t.lines.push(`f${t.frame} ${text}`.slice(0, 200));
+  };
+  // "file:function" of the served code on the stack, nearest first; the probe's own frames have no address.
+  const frame = (line) => {
+    const m = line.match(
+      /^\s*(?:at (?:async )?(?:(.*?) \()?|([^@]*)@)\w+:\/\/[^/]+\/(?:[^?\s):]*\/)?([^/?\s):]+)(?:\?[^:\s)]*)?:\d+:\d+/,
+    );
+    return m && `${m[3]}:${m[1] || m[2] || "?"}`;
+  };
+  const who = () =>
+    (new Error().stack || "")
+      .split("\n")
+      .map(frame)
+      .filter(Boolean)
+      .slice(0, 4)
+      .join("<");
+  Error.stackTraceLimit = 30;
+  for (const kind of ["scrollTo", "scrollBy"]) {
+    const real = Element.prototype[kind];
+    Element.prototype[kind] = function (...a) {
+      if (this !== l) return real.apply(this, a);
+      const smooth = a[0]?.behavior === "smooth";
+      const before = at();
+      const out = real.apply(this, a);
+      if (smooth) t.writes++;
+      say(
+        `${kind}${smooth ? " smooth" : ""} ${r(a[0]?.top ?? a[1])} at ${before} > ${r(l.scrollTop)} by ${who()}`,
+      );
+      return out;
+    };
+  }
+  const scrollTop = Object.getOwnPropertyDescriptor(
+    Element.prototype,
+    "scrollTop",
+  );
+  Object.defineProperty(l, "scrollTop", {
+    configurable: true,
+    get: () => scrollTop.get.call(l),
+    set: (value) => {
+      const before = at();
+      scrollTop.set.call(l, value);
+      say(`scrollTop= ${r(value)} at ${before} by ${who()}`);
+    },
+  });
+  // When the list's jump starts and ends, and by which of its methods.
+  for (const name of Object.getOwnPropertyNames(ListHold.prototype)) {
+    const real = Object.getOwnPropertyDescriptor(
+      ListHold.prototype,
+      name,
+    ).value;
+    if (name === "constructor" || typeof real !== "function") continue;
+    ListHold.prototype[name] = function (...a) {
+      const had = !!this.jump;
+      if (["aimed", "askAgain", "halt"].includes(name)) say(`hold.${name}`);
+      const out = real.apply(this, a);
+      if (!had && this.jump) say(`jump started in ${name}`);
+      if (had && !this.jump)
+        say(`jump ended in ${name} ${at()} tgt ${place()}`);
+      return out;
+    };
+  }
+  l.addEventListener("scrollend", () =>
+    say(`scrollend ${at()} tgt ${place()}`),
+  );
+  document.addEventListener(
+    "load",
+    (e) => {
+      const row = e.target.closest?.("[data-row-id]");
+      if (row && e.target.src?.includes("nodim-"))
+        say(`picture loaded in ${row.dataset.rowId}`);
+    },
+    true,
+  );
+  // Rows holding a picture of no known size, and each change of their height.
+  const rows = (quietly) => {
+    if (!t.on) return;
+    for (const img of l.querySelectorAll('img[src*="nodim-"]')) {
+      const row = img.closest("[data-row-id]");
+      if (!row) continue;
+      const id = row.dataset.rowId;
+      const h = r(row.parentElement.getBoundingClientRect().height);
+      const was = t.heights.get(id);
+      t.heights.set(id, h);
+      if (quietly || was === h) continue;
+      if (was === undefined) {
+        say(`row ${id} mounted h ${h}`);
+        continue;
+      }
+      say(`row ${id} grew ${was}>${h}`);
+      t.grew.push({ id, by: h - was, after: t.writes > 0 });
+    }
+  };
+  rows(true);
+  // Also as rows are put in: their height before the picture is there.
+  new MutationObserver(() => rows()).observe(l, {
+    childList: true,
+    subtree: true,
+  });
+  let height = l.scrollHeight,
+    drawn = false,
+    top = l.scrollTop;
+  const tick = () => {
+    if (!t.on) return;
+    t.frame++;
+    rows();
+    const tgt = place();
+    // A line where the height changed, the target first showed, or every 8th frame of a moving list.
+    if (
+      l.scrollHeight !== height ||
+      (tgt !== "-") !== drawn ||
+      (t.frame % 8 === 0 && l.scrollTop !== top)
+    )
+      say(`${at()} tgt ${tgt}`);
+    height = l.scrollHeight;
+    drawn = tgt !== "-";
+    top = l.scrollTop;
+    requestAnimationFrame(tick);
+  };
+  say(`before ${at()} tgt ${place()} view ${l.clientHeight}`);
+  requestAnimationFrame(tick);
+};
+
+/** Ask for the jump as the app does, with no change of rows. */
+const askOnly = (target) => {
+  window.dispatchEvent(
+    new CustomEvent("jump-to-message", {
+      detail: { channelId: "ch-general", messageId: target },
+    }),
+  );
+};
+
+async function jumpTry(browser, { from, to, small, change, blocked, again }) {
+  const { context, page, errors } = await open(
+    browser,
+    PORT,
+    SIZE[0],
+    SIZE[1],
+    { total: 600, initial: 300, watch: true },
+  );
+  if (small)
+    await page.route(/\/scroll-img\/nodim-/, (route) =>
+      route.fulfill({ body: grey(2, 2), contentType: "image/png" }),
+    );
+  await list(
+    page,
+    (l, from) => {
+      l.scrollTop = l.scrollHeight * from;
+    },
+    from,
+  );
+  await wait(800);
+  const target = hid(to);
+  await page.evaluate(TRACE, target);
+  if (!change) await page.evaluate(askOnly, target);
+  else
+    await page.evaluate(changeAndAsk, {
+      target,
+      older:
+        change === "older"
+          ? Array.from({ length: 50 }, (_, i) => message(250 + i, 600))
+          : null,
+      again: !!again,
+      blocked: !!blocked,
+      forced: false,
+      hidden: false,
+    });
+  const rested = await quiet(page, 1000);
+  const out = await list(
+    page,
+    (l, target) => {
+      const t = window.__tr;
+      t.on = false;
+      const row = l.querySelector(`[data-row-id="${target}"]`);
+      const box = row?.parentElement.getBoundingClientRect();
+      const view = l.getBoundingClientRect();
+      const height =
+        l.clientHeight - parseFloat(getComputedStyle(l).paddingBottom);
+      return {
+        off: box
+          ? Math.round(
+              (box.top + box.height / 2 - view.top - height / 2) * 10,
+            ) / 10
+          : "gone",
+        inview:
+          box && box.bottom > view.top && box.top < view.top + l.clientHeight
+            ? "yes"
+            : "no",
+        writes: t.writes,
+        // Growth of rows above the target; "a" after the first smooth write, "b" before it.
+        grew:
+          t.grew
+            .filter((g) => g.id < target)
+            .slice(-6)
+            .map((g) => `${g.id}+${g.by}${g.after ? "a" : "b"}`)
+            .join(",") || "-",
+        trace: t.lines,
+      };
+    },
+    target,
+  );
+  await context.close();
+  return {
+    target,
+    ...out,
+    rested: rested ? "yes" : "no",
+    ...(errors.length && {
+      pageerrors: errors.length,
+      pageerror: errors[0],
+    }),
+  };
+}
+
+/** An error's text without addresses or paths. */
+const scrub = (text) =>
+  String(text)
+    .replace(/\b\w+:\/\/[^\s'")]+/g, "<address>")
+    .replace(/(?:[A-Za-z]:)?(?:[\\/][\w.@-]+){2,}/g, "<path>")
+    .replace(/\s+/g, " ")
+    .slice(0, 120);
+
 for (const engine of ENGINES) {
   const browser = await (engine === "firefox" ? firefox : chromium).launch({
     headless: true,
@@ -2126,6 +2400,41 @@ for (const engine of ENGINES) {
             `TRY ${tag} ${name} ${i} ${blocked ? (forced ? "forced" : "blocked") : "control"}: ${fields(got)}`,
           );
         }
+    }
+  }
+  if (MODE === "jumps") {
+    let told = false;
+    for (const name of (process.env.CASES || "d540").split(",")) {
+      const offs = [];
+      let traced = false;
+      for (let i = 1; i <= RUNS; i++) {
+        const got = await guard(
+          JUMPS[name]
+            ? jumpTry(browser, JUMPS[name])
+            : Promise.reject(new Error("unknown case")),
+        );
+        for (const c of browser.contexts()) await c.close().catch(() => {});
+        const { trace, pageerror, ...out } = got;
+        console.log(`TRY ${tag} ${name} ${i}: ${fields(out)}`);
+        if (pageerror && !told) {
+          told = true;
+          console.log(`PAGEERROR ${tag}: ${scrub(pageerror)}`);
+        }
+        if (got.error) continue;
+        offs.push(out.off);
+        if (traced || (out.off !== "gone" && Math.abs(out.off) <= 50)) continue;
+        traced = true;
+        const kept =
+          trace.length > 160
+            ? [...trace.slice(0, 100), "...", ...trace.slice(-60)]
+            : trace;
+        for (const line of kept) console.log(`TRACE ${name} ${i} ${line}`);
+      }
+      const right = offs.filter((o) => o !== "gone" && Math.abs(o) <= 50);
+      console.log(
+        `SUMMARY ${tag} ${name}: tries ${offs.length}/${RUNS}, right ${right.length}, off ${offs.join(",") || "-"}`,
+      );
+      if (offs.length < RUNS) process.exitCode = 1;
     }
   }
   if (MODE === "points")

@@ -86,6 +86,7 @@ jobs:
           if [[ $1 == stop-* ]]; then script=stop.sh; fi
           if [[ $1 == saved-* ]]; then script=saved.sh; fi
           if [[ $1 == noframe-* ]]; then script=noframe.sh; fi
+          if [[ $1 == jumps-* || $1 == again-* ]]; then script=jumps.sh; fi
           if [[ $1 == row-* ]]; then script=row.sh; fi
           if [[ $1 == row-*-older-* ]]; then script=older.sh; fi
           bash "$RUNNER_TEMP/scripts/.github/scroll-probe/$script" "$PWD" "$RUNNER_TEMP/released" "$@"
