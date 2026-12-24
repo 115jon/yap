@@ -207,6 +207,7 @@ async function open(
     if (url.searchParams.has("after")) {
       if (!serveAfter) return;
       const start = 30 + 50 * net.newer++;
+      if (net.gate) await net.gate;
       const end = Math.min(total, start + 50);
       if (delay) await wait(delay);
       return route.fulfill({
@@ -1364,12 +1365,40 @@ const POINTS = {
         lateVisit = i + 1;
         net.newer = 0;
       }
+      // The newer page waits until the saved row rests at the end of its page.
+      let openGate;
+      if (kind === "endnew") net.gate = new Promise((r) => (openGate = r));
       const askedBefore = around;
       await show("ch-general");
       await page
         .locator(`#message-${id}`)
         .waitFor({ state: "attached", timeout: 8000 })
         .catch(() => {});
+      if (openGate) {
+        const place = () =>
+          page.evaluate((id) => {
+            const el = document.getElementById(`message-${id}`);
+            return el ? Math.round(el.getBoundingClientRect().top) : null;
+          }, id);
+        let last = null;
+        for (let n = 0, same = 0; n < 60 && same < 8; n++) {
+          await wait(100);
+          const y = await place();
+          same = y !== null && y === last ? same + 1 : 0;
+          last = y;
+        }
+        openGate();
+        await page
+          .waitForFunction(
+            async () =>
+              (await import("/src/stores/chat-store.ts")).useChatStore
+                .getState()
+                .messages.some((m) => m.id === "h-030"),
+            null,
+            { timeout: 8000 },
+          )
+          .catch(() => {});
+      }
       await wait(1200);
       const rest = await page.evaluate(
         ([id, over]) => {
