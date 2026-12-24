@@ -3763,7 +3763,7 @@ const pressQuote = async ({ page, sent }, row, to, point, touch) => {
   const after = await read();
   return {
     good: went && before === after && !sent.length && !bar.includes("NOT"),
-    text: `${bar}${went ? "jumped" : "NO JUMP"}; reactions before [${before}] after [${after}]${sent.length ? `; sent ${sent.join(", ")}` : ""}`,
+    text: `${bar}${went ? "jumped" : "NO JUMP"}; reactions before [${before}] after [${after}]; ${sent.length} reaction requests${sent.length ? `: ${sent.join(", ")}` : ""}`,
   };
 };
 
@@ -4070,19 +4070,59 @@ const hoverTop = async (browser, what, say) => {
   }
 };
 
-const hoverPicture = async (browser, theme, w, h) => {
+// How much of a row's own words its bar lies on, letter by letter.
+const wordsUnder = (page, n) =>
+  page.evaluate(
+    ([row, bar, text]) => {
+      const b = document.querySelector(bar).getBoundingClientRect();
+      const walk = document.createTreeWalker(
+        document.querySelector(row),
+        NodeFilter.SHOW_TEXT,
+      );
+      const letters = [];
+      while (walk.nextNode()) {
+        const t = walk.currentNode;
+        const own = t.data.trim();
+        if (!own || !(text.includes(own) || own.includes("127.0.0.1")))
+          continue;
+        if (t.parentElement.closest('[role="toolbar"]')) continue;
+        for (let i = 0; i < t.data.length; i++) {
+          const range = document.createRange();
+          range.setStart(t, i);
+          range.setEnd(t, i + 1);
+          const c = range.getBoundingClientRect();
+          if (!c.width || !t.data[i].trim()) continue;
+          const x = Math.min(c.right, b.right) - Math.max(c.left, b.left);
+          const y = Math.min(c.bottom, b.bottom) - Math.max(c.top, b.top);
+          letters.push({
+            top: Math.round(c.top),
+            high: Math.round(c.height),
+            under: x > c.width / 2 && y > 0 ? Math.round(y) : 0,
+          });
+        }
+      }
+      const first = Math.min(...letters.map((l) => l.top));
+      const line = letters.filter((l) => l.top - first < 4);
+      const under = line.filter((l) => l.under);
+      return `${new Set(letters.map((l) => l.top)).size} line(s), ${letters.length} letters; first line ${line.length}, of them ${under.length} partly under the bar, by ${Math.max(0, ...under.map((l) => l.under))} of ${line[0]?.high} px; other lines ${letters.filter((l) => l.under).length - under.length}`;
+    },
+    [rowAt(n), barAt(n), HOVER_ROWS[n].text],
+  );
+
+const hoverPicture = async (browser, theme, w, h, n, what, say) => {
   const side = process.env.BUILD === "released" ? "before" : "after";
   const at = await hoverPage(browser, w, h, { touch: false, theme });
   const { context, page } = at;
   try {
     await homeAgain(page);
-    await restOn(page, 146);
+    await restOn(page, n);
     await wait(300);
-    await says(page, `hover ${theme} ${w}x${h}`);
+    say(`${what}: ${await wordsUnder(page, n)}`);
+    await says(page, `hover ${what} ${theme} ${w}x${h}`);
     const scroller = await boxOf(page, "[data-message-scroller]");
-    const row = await boxOf(page, rowAt(146));
+    const row = await boxOf(page, rowAt(n));
     await page.screenshot({
-      path: `${process.env.SHOTS}/hover-${side}-${theme}-${w}x${h}.png`,
+      path: `${process.env.SHOTS}/hover-${side}-${what}-${theme}-${w}x${h}.png`,
       clip: {
         x: scroller.x,
         y: row.y - 40,
@@ -4126,9 +4166,13 @@ cases.HOVER = async (browser) => {
         [900, 700],
         [390, 844],
       ])
-        await run(`picture ${theme} ${w}x${h}`, () =>
-          hoverPicture(browser, theme, w, h),
-        );
+        for (const [n, what] of [
+          [146, "long"],
+          [147, "own"],
+        ])
+          await run(`picture ${theme} ${w}x${h}`, (_, s) =>
+            hoverPicture(browser, theme, w, h, n, what, s),
+          );
   return {
     bad: wrong.length > 0,
     text: wrong.length

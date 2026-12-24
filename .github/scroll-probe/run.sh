@@ -306,7 +306,7 @@ rows() {
   return $rc
 }
 # hoverbar: the hover bar over a reply quote, released beside the change: what of a quote it takes, real presses and
-# taps, its end buttons, the row below, and 4 pictures a build from Chromium, the only thing left in $CLIPS/hoverbar.
+# taps, its end buttons, the row below, and 8 pictures a build from Chromium, the only thing left in $CLIPS/hoverbar.
 # The released build must show the fault and the change must not.
 hoverbar() {
   local x e rc=0 MARK='const quoted' MARKED=MessageItem.tsx
@@ -321,7 +321,7 @@ hoverbar() {
     ! grep -q ': ERROR ' "$OUT/hover.txt" || rc=1
     if [ $x = change ]; then grep -q '^  done ok' "$OUT/hover.txt" || rc=6; else grep -q '^  done BAD' "$OUT/hover.txt" || rc=1; fi
   done; done
-  [ "$(ls "$CLIPS/hoverbar" | grep -c '\.png$')" = 8 ] || { echo "STOP: not 8 pictures"; [ $rc = 6 ] || rc=1; }
+  [ "$(ls "$CLIPS/hoverbar" | grep -c '\.png$')" = 16 ] || { echo "STOP: not 16 pictures"; [ $rc = 6 ] || rc=1; }
   return $rc
 }
 OVER=0
