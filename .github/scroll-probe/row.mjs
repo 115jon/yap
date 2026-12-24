@@ -483,15 +483,24 @@ const act = async (c, input, at) => {
   if (input.startsWith("pw-")) return c.page.mouse.wheel(0, 100 * way);
   if (input.startsWith("x-")) return xdo("click", way > 0 ? "5" : "4");
   if (input.startsWith("key-")) return xdo("key", way > 0 ? "Next" : "Prior");
-  if (input.startsWith("touch-"))
-    return c.cdp.send("Input.synthesizeScrollGesture", {
-      x: Math.round(at.x),
-      y: Math.round(at.y),
-      yDistance: -200 * way,
-      gestureSourceType: "touch",
-      preventFling: true,
-      speed: 1000,
-    });
+  if (input.startsWith("touch-")) {
+    const touch = (type, dy) =>
+      c.cdp.send("Input.dispatchTouchEvent", {
+        type,
+        touchPoints:
+          type === "touchEnd"
+            ? []
+            : [{ x: Math.round(at.x), y: Math.round(at.y) + dy }],
+      });
+    await touch("touchStart", 0);
+    for (let k = 1; k <= 10; k++) {
+      await touch("touchMove", -20 * way * k);
+      await wait(16);
+    }
+    // Lifted at rest, so that nothing is thrown.
+    await wait(150);
+    return touch("touchEnd", 0);
+  }
   return xdo("click", "1");
 };
 
@@ -503,6 +512,15 @@ const step = (a, b) => {
     .map((id) => a[2][id] - b[2][id])
     .sort((x, y) => x - y);
   return d.length ? d[Math.floor(d.length / 2)] : b[1] - a[1];
+};
+// Where rows are being measured, those in view grow too and push the ones under them: only the row at the
+// top of the view tells what the reader was moved.
+const topStep = (a, b) => {
+  const ids = Object.keys(a[2]).filter((id) => id in b[2]);
+  const above = ids.filter((id) => a[2][id] <= 1);
+  if (!above.length) return step(a, b);
+  const id = above.reduce((x, y) => (a[2][x] > a[2][y] ? x : y));
+  return a[2][id] - b[2][id];
 };
 const sum = (a) => a.reduce((x, y) => x + y, 0);
 const median = (a) => [...a].sort((x, y) => x - y)[Math.floor(a.length / 2)];
@@ -640,7 +658,7 @@ const one = async (browser, { input, into, run, rest }) => {
  * so no glide frame can be left over. Chromium applies it before them, together with the glide's own step:
  * `fit` tells the two apart by the glide's pace, and `clear` says by how many px.
  */
-const judge = (r, sent, off, { input, into, rest = 0 }) => {
+const judge = (r, sent, off, { input, into, rest = 0, by = step }) => {
   const early = ENGINE === "chromium" && input.startsWith("pw-");
   let n = r.n ?? r.f.findIndex((f) => f[0] >= sent);
   // At rest the last frame before the wheel was sent; in a glide two frames before it was heard.
@@ -648,7 +666,7 @@ const judge = (r, sent, off, { input, into, rest = 0 }) => {
   if (n < 4) n = 4;
   const from = early ? r.f[n - 1] : (r.input ?? r.f[n - 1]);
   const seq = [from, ...r.f.slice(n)];
-  const steps = seq.slice(1).map((f, i) => step(seq[i], f));
+  const steps = seq.slice(1).map((f, i) => by(seq[i], f));
   const glide = into === "still" ? null : r.glide;
   const dir = glide ? Math.sign(glide.to - glide.from) : 0;
   const before = [step(r.f[n - 3], r.f[n - 2]), step(r.f[n - 2], r.f[n - 1])];
@@ -729,7 +747,7 @@ const measured = async (browser, { input, into, run }) => {
   process.env.RO = "100";
   const c = await setUp(browser, input);
   const { page, context } = c;
-  const delay = [40, 80, 120, 160][run % 4];
+  const delay = 50 + 10 * (run % 8);
   try {
     await wait(900);
     const { at, origin } = await places(page, input);
@@ -756,7 +774,7 @@ const measured = async (browser, { input, into, run }) => {
     await act(c, input, at);
     await wait(2600);
     const r = await page.evaluate(() => window.__r);
-    const res = judge(r, sent, null, { input, into: "still" });
+    const res = judge(r, sent, null, { input, into: "still", by: topStep });
     // Whether virtua wrote a position or a distance while the reader was at it.
     res.wrote = await page.evaluate(
       (mark) =>
@@ -879,7 +897,9 @@ for (const input of INPUTS) {
     }
   }
   const seen = [];
-  for (let k = 0; k < RUNS; k++) {
+  // The turn has to fall into one frame of the correction: more runs, 10 ms apart.
+  const runs = INTO.startsWith("measure-") ? 2 * RUNS : RUNS;
+  for (let k = 0; k < runs; k++) {
     const cell = { input, into: INTO, run: k, rest };
     const f = INTO.startsWith("measure-") ? measured : one;
     const r = await tried(() => f(browser, cell));
@@ -895,7 +915,7 @@ for (const input of INPUTS) {
   }
   const of = (v) => seen.filter((s) => s.v === v).length;
   console.log(
-    `CELL ${SIDE} ${ENGINE} ${INTO} ${input}: pass ${seen.filter((s) => s.pass).length}/${seen.length} of ${RUNS}, ran on ${of("RAN ON")}, lost ${of("LOST")}, short ${of("SHORT")} [${seen.map((s) => s.v).join(", ")}]`,
+    `CELL ${SIDE} ${ENGINE} ${INTO} ${input}: pass ${seen.filter((s) => s.pass).length}/${seen.length} of ${runs}, ran on ${of("RAN ON")}, lost ${of("LOST")}, short ${of("SHORT")} [${seen.map((s) => s.v).join(", ")}]`,
   );
 }
 await browser.close();
