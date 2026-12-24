@@ -93,7 +93,6 @@ export class ListHold<Options = unknown> {
   onJumpStopped: (jump: Jump<Options>) => void = () => {};
   /** Asks the virtualizer once more for a smooth scroll that never started. */
   onAskAgain: (jump: Jump<Options>) => void = () => {};
-
   /** The position virtua works from, which it adds a correction to. */
   offset: () => number | undefined = () => undefined;
 
@@ -213,12 +212,29 @@ export class ListHold<Options = unknown> {
         target.removeEventListener(type, listener as EventListener, options),
       );
     };
-    listen(scroller, "wheel", () => this.input());
+    listen(scroller, "wheel", (event) => {
+      // Read before any delta: Firefox says that a mouse wheel counts in lines
+      // only to a listener that asks for the mode first.
+      const steps = event.deltaMode !== WheelEvent.DOM_DELTA_PIXEL;
+      // Sideways and zoom do not scroll the list.
+      if (event.deltaY === 0 || event.ctrlKey) return;
+      // Under a wheel counted in lines the browser ends a glide itself, and a
+      // position written then drops the turn. One in pages is taken for the same.
+      this.input(!steps);
+    });
     listen(scroller, "touchstart", () => this.input());
-    // Only the scrollbar is the scroller itself. A press on a row is the
-    // reader's too: what it opens is not to be pushed out of view.
+    // A press on the list itself may be on its scrollbar, which lies beside the
+    // content or, as an overlay, over it. Under a glide only one beside it is
+    // taken for that: the rows take no presses while the list scrolls, so one
+    // inside is a row's. It is the reader's too: what it opens is not to be
+    // pushed out of view.
     listen(scroller, "pointerdown", (event) => {
-      if (event.target === scroller) this.input();
+      const bar =
+        event.target === scroller &&
+        (!this.glide ||
+          event.offsetX < 0 ||
+          event.offsetX >= scroller.clientWidth);
+      if (bar) this.input();
       else this.place = null;
     });
     listen(window, "keydown", (event) => {
@@ -531,7 +547,15 @@ export class ListHold<Options = unknown> {
   }
 
   /** A wheel, key, finger or the scrollbar: theirs, even before it moves. */
-  private input() {
+  private input(halts = true) {
+    // A glide can run on under input. Halted first, while it is still known, so
+    // that what it moved is not taken for the reader's.
+    if (this.glide) {
+      if (halts) this.halt();
+      // A glide to the newest message is no jump's: it counts the reader as at
+      // the end before it is there, and no jump's end takes that back.
+      if (!this.jump) this.atEnd.current = this.atTheEnd();
+    }
     this.place = null;
     this.seek = null;
     this.sought = false;

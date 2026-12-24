@@ -1110,6 +1110,23 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
       },
     );
 
+    it("jump: stopped in its glide, jumping to the present arrives", async () => {
+      await atEnd(401);
+      smoothly = { late: 0 };
+      quickFrames();
+      await jump("j100");
+      for (let i = 0; i < 40 && !glide; i++) await frames(1);
+      expect(glide).not.toBeNull();
+      // A wheel that has moved nothing yet: the browser lets the glide run on.
+      await move(0, () => fireEvent.wheel(list, { deltaY: -60 }));
+      expect(glide).toBeNull();
+      await act(async () => handle.current?.scrollToBottom("smooth"));
+      for (let i = 0; i < 20 && !glide; i++) await frames(1);
+      expect(glide).not.toBeNull();
+      await settle();
+      expect(fromEnd()).toBe(0);
+    });
+
     it("jump: leaves the reader where they are when the target goes", async () => {
       const rows = await atEnd();
       await jump();

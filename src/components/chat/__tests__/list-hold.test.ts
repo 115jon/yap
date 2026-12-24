@@ -588,3 +588,394 @@ describe("virtua's correction while the reader acts", () => {
     expect(list.at()).toBe(4450);
   });
 });
+
+/**
+ * A list 400px high over 5000px of rows with a glide under way, as the browsers
+ * were measured: a smooth scroll moves 100px a frame, a position written ends
+ * it, and a turn of the wheel still to be drawn outlasts that write. A wheel
+ * that counts in lines is Firefox's mouse: the browser ends the glide itself,
+ * and a position written then drops the turn.
+ */
+function gliding(
+  from: number,
+  to: number,
+  { jump = true, grid = 0, under = 2 } = {},
+) {
+  const snap = (top: number) => (grid ? Math.round(top / grid) * grid : top);
+  const clamp = (top: number) => snap(Math.max(0, Math.min(height - 400, top)));
+  let height = 5000;
+  let at = from;
+  let heard = from;
+  let target: number | null = null;
+  let waiting = 0;
+  let lines = false;
+  let instant = 0;
+
+  const scroller = document.createElement("div");
+  const row = document.createElement("div");
+  scroller.appendChild(row);
+  Object.defineProperties(scroller, {
+    scrollTop: {
+      get: () => at,
+      set: (value: number) => {
+        at = clamp(value);
+        target = null;
+      },
+    },
+    scrollHeight: { get: () => height },
+    clientHeight: { value: 400 },
+    clientWidth: { value: 600 },
+  });
+  scroller.scrollBy = ((options: ScrollToOptions) => {
+    at = clamp(at + (options.top ?? 0));
+  }) as typeof scroller.scrollBy;
+  scroller.scrollTo = ((options: ScrollToOptions) => {
+    if (options.behavior === "smooth") {
+      target = options.top ?? null;
+      return;
+    }
+    instant++;
+    target = null;
+    if (lines) waiting = 0;
+    at = clamp(options.top ?? at);
+  }) as typeof scroller.scrollTo;
+
+  const atEnd = { current: false };
+  const touching = { current: false };
+  const hold = new ListHold(atEnd, touching);
+  const stopped = vi.fn();
+  hold.onJumpStopped = stopped;
+  hold.offset = () => heard;
+  const detach = hold.attach(scroller, null);
+
+  const frames = (count: number, { heardOf = true } = {}) => {
+    for (let i = 0; i < count; i++) {
+      const before = at;
+      at = clamp(at + waiting);
+      waiting = 0;
+      if (target !== null) {
+        at = snap(at + Math.max(-100, Math.min(100, target - at)));
+        if (Math.abs(at - target) < 1) target = null;
+      }
+      if (at !== before && heardOf) {
+        heard = at;
+        scroller.dispatchEvent(new Event("scroll"));
+        hold.scrolled();
+      }
+    }
+  };
+
+  if (jump) hold.startJump("a", {}, true);
+  scroller.scrollTo({ top: to, behavior: "smooth" });
+  if (jump) hold.aimed();
+  frames(under);
+
+  return {
+    hold,
+    scroller,
+    row,
+    atEnd,
+    touching,
+    stopped,
+    frames,
+    detach,
+    at: () => at,
+    /** Positions written so far. */
+    instant: () => instant,
+    /** A turn of the wheel: in `scrollTop` already, or still to be drawn. */
+    wheel(
+      deltaY: number,
+      { drawn = false, inLines = false, inPages = false } = {},
+    ) {
+      const event = new WheelEvent("wheel", {
+        deltaY,
+        deltaMode: inPages ? WheelEvent.DOM_DELTA_PAGE : 0,
+      });
+      if (inLines) countInLines(event, deltaY);
+      if (inLines || inPages) {
+        lines = true;
+        target = null;
+      }
+      if (drawn) at = clamp(at + deltaY);
+      else waiting = deltaY;
+      scroller.dispatchEvent(event);
+    },
+    /** Rows above measure `by` taller and virtua writes it, as at either end. */
+    virtua(by: number) {
+      height += by;
+      scroller.scrollTo({ top: heard + by, behavior: "instant" });
+    },
+  };
+}
+
+const LINES = { inLines: true };
+const PAGES = { inPages: true };
+
+/**
+ * Firefox gives a mouse wheel's deltas in lines only to a listener that reads
+ * `deltaMode` before any of them: after that the same event says pixels.
+ */
+function countInLines(event: WheelEvent, deltaY: number) {
+  let delta = false;
+  const read = (value: number) => () => {
+    delta = true;
+    return value;
+  };
+  Object.defineProperties(event, {
+    deltaX: { get: read(0) },
+    deltaY: { get: read(deltaY) },
+    deltaZ: { get: read(0) },
+    deltaMode: {
+      get: () =>
+        delta ? WheelEvent.DOM_DELTA_PIXEL : WheelEvent.DOM_DELTA_LINE,
+    },
+  });
+}
+
+/** A press `offsetX` from the left of the target's content, which jsdom omits. */
+function press(target: Element, offsetX: number) {
+  const event = new Event("pointerdown", { bubbles: true });
+  Object.defineProperty(event, "offsetX", { value: offsetX });
+  target.dispatchEvent(event);
+}
+
+describe("the reader's input into a glide", () => {
+  let list: ReturnType<typeof gliding>;
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    list.detach();
+    vi.useRealTimers();
+  });
+
+  it.each([
+    [
+      "a wheel",
+      () => {
+        list.scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -100 }));
+      },
+    ],
+    [
+      "a scrolling key",
+      () => {
+        document.body.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "PageUp", bubbles: true }),
+        );
+      },
+    ],
+    [
+      "a finger",
+      () => {
+        list.scroller.dispatchEvent(new Event("touchstart"));
+      },
+    ],
+    ["the scrollbar", () => press(list.scroller, 600)],
+    ["a scrollbar on the left", () => press(list.scroller, -8)],
+  ])("ends the glide at %s", (_, input) => {
+    list = gliding(3000, 100);
+
+    input();
+    list.frames(5);
+
+    expect(list.at()).toBe(2800);
+  });
+
+  it.each([
+    ["with the glide", -40, false, 2760],
+    ["against the glide", 40, false, 2840],
+    ["against the glide, in scrollTop already", 40, true, 2840],
+  ])("keeps a turn %s", (_, turn, drawn, expected) => {
+    list = gliding(3000, 100);
+
+    list.wheel(turn, { drawn });
+    list.frames(5);
+
+    expect(list.at()).toBe(expected);
+  });
+
+  it("halts once, however long the wheel turns", () => {
+    list = gliding(3000, 100);
+
+    for (let i = 0; i < 3; i++) {
+      list.wheel(-40);
+      list.frames(1);
+    }
+
+    // There and back.
+    expect(list.instant()).toBe(2);
+    expect(list.at()).toBe(2680);
+  });
+
+  it.each<[string, () => void, number]>([
+    ["a wheel up", () => list.wheel(-100), 3100],
+    ["a wheel down", () => list.wheel(100), 3300],
+    ["a wheel up counted in lines", () => list.wheel(-100, LINES), 3100],
+    ["a wheel up counted in pages", () => list.wheel(-100, PAGES), 3100],
+    [
+      "a finger",
+      () => list.scroller.dispatchEvent(new Event("touchstart")),
+      3200,
+    ],
+    ["the scrollbar", () => press(list.scroller, 600), 3200],
+  ])("ends a glide to the newest message at %s", (_, input, expected) => {
+    list = gliding(3000, 4600, { jump: false });
+    // The jump to the newest message says so before it gets there.
+    list.atEnd.current = true;
+
+    input();
+    list.frames(5);
+    expect(list.at()).toBe(expected);
+
+    // Nor does the list go there once it is quiet.
+    vi.advanceTimersByTime(2000);
+    expect(list.at()).toBe(expected);
+    expect(list.atEnd.current).toBe(false);
+  });
+
+  it("takes nothing of the glide for the reader's as it halts it", () => {
+    list = gliding(3000, 100);
+    // A frame the list has not heard of yet.
+    list.frames(1, { heardOf: false });
+    const look = vi.spyOn(list.hold, "look");
+
+    list.scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -100 }));
+
+    expect(look).toHaveBeenCalled();
+    expect(look).not.toHaveReturnedWith(true);
+  });
+
+  it("ends an earlier jump's glide under a jump not started", () => {
+    list = gliding(3000, 100);
+    list.hold.startJump("b", {}, true);
+
+    list.wheel(-100);
+    list.frames(5);
+
+    expect(list.at()).toBe(2700);
+  });
+
+  it.each([false, true])(
+    "writes nothing under a wheel counted in lines (turn drawn: %s)",
+    (drawn) => {
+      list = gliding(3000, 100);
+
+      list.wheel(-100, { drawn, inLines: true });
+      list.frames(5);
+
+      expect(list.instant()).toBe(0);
+      expect(list.at()).toBe(2700);
+      expect(list.stopped).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("writes nothing where nothing glides", () => {
+    list = gliding(3000, 2800);
+    // Arrived, and quiet long enough for the glide to be over.
+    vi.advanceTimersByTime(2000);
+
+    list.wheel(-100);
+    list.frames(2);
+
+    expect(list.instant()).toBe(0);
+  });
+
+  it("writes nothing under a wheel counted in pages", () => {
+    list = gliding(3000, 100);
+
+    list.wheel(-100, { inPages: true });
+    list.frames(5);
+
+    expect(list.instant()).toBe(0);
+    expect(list.at()).toBe(2700);
+    expect(list.stopped).toHaveBeenCalledTimes(1);
+  });
+
+  it.each<[string, WheelEventInit]>([
+    ["a turn sideways", { deltaX: 100 }],
+    ["a zoom", { deltaY: -100, ctrlKey: true }],
+  ])("takes %s for no input", (_, init) => {
+    list = gliding(3000, 100);
+
+    list.scroller.dispatchEvent(new WheelEvent("wheel", init));
+
+    // Nothing written, and the jump goes on.
+    expect(list.instant()).toBe(0);
+    expect(list.stopped).not.toHaveBeenCalled();
+    // The glide is still known: a turn later in it halts it.
+    list.frames(1);
+    list.wheel(-40);
+    list.frames(5);
+    expect(list.instant()).toBe(2);
+    expect(list.at()).toBe(2660);
+  });
+
+  it("calls the halted jump off once, away from the end", () => {
+    list = gliding(3000, 100);
+
+    list.wheel(-100);
+    list.frames(5);
+
+    expect(list.stopped).toHaveBeenCalledTimes(1);
+    expect(list.atEnd.current).toBe(false);
+  });
+
+  it.each<[string, () => void]>([
+    // What is left of a row's own content says nothing of the scrollbar.
+    ["a row", () => press(list.row, 700)],
+    // A list that is scrolling gives its rows no presses.
+    ["a row that takes none", () => press(list.scroller, 599)],
+    ["the left edge of one", () => press(list.scroller, 0)],
+  ])("leaves the glide at a press on %s", (_, input) => {
+    list = gliding(3000, 100);
+
+    input();
+    list.frames(5);
+
+    expect(list.at()).toBe(2300);
+    expect(list.instant()).toBe(0);
+    expect(list.stopped).not.toHaveBeenCalled();
+  });
+
+  // An overlay scrollbar lies inside the content, so at rest a press there may
+  // be on it: the drag that follows is not to be pulled back.
+  it("takes that press for input where nothing glides", () => {
+    list = gliding(4600, 4600, { jump: false });
+    vi.advanceTimersByTime(2000);
+    list.atEnd.current = true;
+
+    press(list.scroller, 300);
+    list.scroller.scrollTop = 4592;
+    list.hold.scrolled();
+    // Rows are measured while the reader is still at it.
+    list.hold.hold();
+
+    expect(list.at()).toBe(4592);
+  });
+
+  it("keeps the turn through virtua's correction at the end", () => {
+    // At the end, the glide up not drawn yet.
+    list = gliding(4600, 100, { under: 0 });
+
+    list.wheel(-100, { drawn: true });
+    list.virtua(316);
+    list.frames(5);
+
+    expect(list.at()).toBe(4816);
+  });
+
+  it("does not move the reader by halting on a scaled display", () => {
+    // 175%: a position lands on a multiple of 4/7 px, so the 1 px of a halt
+    // comes back as more.
+    list = gliding(2800, 100, { jump: false, grid: 4 / 7 });
+    list.touching.current = true;
+    // A frame the list has not heard of yet.
+    list.frames(1, { heardOf: false });
+    const before = list.at();
+
+    list.scroller.dispatchEvent(new Event("touchstart"));
+    list.frames(5);
+
+    expect(Math.abs(list.at() - before)).toBeLessThan(1);
+  });
+});

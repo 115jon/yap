@@ -705,6 +705,19 @@ describe("VirtualMessageList holding the reader", () => {
     expect(scroller.scrollTop).toBe(462);
   });
 
+  it.each<[string, WheelEventInit]>([
+    ["sideways", { deltaX: 100 }],
+    ["that zooms", { deltaY: -100, ctrlKey: true }],
+  ])("still holds a row after a wheel %s", async (_, init) => {
+    const { scroller, update, measured } = await renderAt(500);
+
+    await update({ messages: without(1) });
+    fireEvent.wheel(scroller, init);
+    await measured({ above: 62 });
+
+    expect(scroller.scrollTop).toBe(462);
+  });
+
   it("measures virtua's correction from the position virtua works from", async () => {
     const { scroller } = await renderAt(500);
     fireEvent.touchStart(scroller);
@@ -720,7 +733,7 @@ describe("VirtualMessageList holding the reader", () => {
     const { scroller, update, measured, readerAt } = await renderAt(500);
 
     await update({ messages: without(1) });
-    fireEvent.wheel(scroller);
+    fireEvent.wheel(scroller, { deltaY: -100 });
     readerAt(200);
     // Far enough that the row is not rendered; one between changes height.
     virtuaCallbacks.isMounted = (index) => index !== 4;
@@ -729,7 +742,7 @@ describe("VirtualMessageList holding the reader", () => {
     await act(() => new Promise((resolve) => setTimeout(resolve, 400)));
     virtuaCallbacks.isMounted = undefined;
     await update({ messages: without(1) });
-    fireEvent.wheel(scroller);
+    fireEvent.wheel(scroller, { deltaY: -100 });
     readerAt(400);
     await act(() => new Promise((resolve) => setTimeout(resolve, 400)));
     await measured({ above: 62 });
@@ -815,7 +828,7 @@ describe("VirtualMessageList holding the reader", () => {
     };
     /** A turn of the wheel that moves the list, and its scroll event. */
     const wheel = () => {
-      fireEvent.wheel(list.scroller);
+      fireEvent.wheel(list.scroller, { deltaY: -100 });
       list.scroller.scrollTop -= 100;
       list.hold.scrolled();
     };
@@ -844,7 +857,7 @@ describe("VirtualMessageList holding the reader", () => {
   it("drops them while input moves nothing, and no longer", async () => {
     const { scroller, lands, detach } = seeking();
 
-    fireEvent.wheel(scroller);
+    fireEvent.wheel(scroller, { deltaY: -100 });
     expect(lands(900)).toBe(false);
 
     await vi.advanceTimersByTimeAsync(200);
@@ -1433,7 +1446,10 @@ describe("VirtualMessageList holding the reader", () => {
   });
 
   it.each([
-    ["a wheel", (scroller: Element) => fireEvent.wheel(scroller)],
+    [
+      "a wheel",
+      (scroller: Element) => fireEvent.wheel(scroller, { deltaY: -100 }),
+    ],
     ["a finger", (scroller: Element) => fireEvent.touchStart(scroller)],
     ["the scrollbar", (scroller: Element) => fireEvent.pointerDown(scroller)],
     ["a scroll key", () => fireEvent.keyDown(document.body, { key: "PageUp" })],
