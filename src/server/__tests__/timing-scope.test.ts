@@ -126,10 +126,10 @@ describe("overlapping spans", () => {
         throw new Error("boom");
       }),
     ).rejects.toThrow("boom");
-    await sleep(5);
 
     const { kvMs } = timing.fields() as { kvMs: number };
-    expect(kvMs).toBeLessThan(5); // closed at the throw, not still running
+    await sleep(5);
+    expect(timing.fields()).toMatchObject({ kvMs }); // closed, not still running
   });
 });
 
