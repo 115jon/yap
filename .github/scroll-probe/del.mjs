@@ -4799,7 +4799,12 @@ const lostThenPresent = async (browser, w, h, tall, note, say) => {
       );
       if (bottom >= (h * 2) / 3) throw new Error("the composer is not tall");
     }
-    await page.locator(quoteAt(13)).scrollIntoViewIfNeeded();
+    // Only rows near the view are in the page, so the list is taken there step by step.
+    for (let i = 0; i < 40 && !(await page.locator(quoteAt(13)).count()); i++) {
+      await list(page, (l) => (l.scrollTop += 150));
+      await wait(150);
+    }
+    await page.locator(quoteAt(13)).scrollIntoViewIfNeeded({ timeout: 5000 });
     await wait(1200);
     const before = await places(page);
     const top = await topOf(page);
