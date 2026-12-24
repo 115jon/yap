@@ -71,11 +71,13 @@ jobs:
           # the change is that same commit with one patch
           git apply "$RUNNER_TEMP/scripts/.github/scroll-probe/change.patch"
           test "$(git hash-object src/components/chat/ChatArea.tsx)" = 55003fd06e44b27f877007faa871a377d88751f3
-          test "$(git hash-object src/components/chat/ChatJumpToPresent.tsx)" = 40916efdc4e832c2c790d795b141230ef9a2107e
+          test "$(git hash-object src/components/chat/ChatJumpToPresent.tsx)" = a4fb5bc48ce97b42c490a3f2e25dc2b3131beab1
           test "$(git hash-object src/components/chat/ChatLoadFailed.tsx)" = bebd36074a4cb42fc6f6dd919c34a735d55d53f3
-          test "$(git hash-object src/components/chat/useChatArea.ts)" = 1a94853044ba0b296a4fe0a122fa93362c65c4af
+          test "$(git hash-object src/components/chat/jumpToast.ts)" = e02619f6026469be32e5e32e938ff8f8bf2913ec
+          test "$(git hash-object src/components/chat/useChatArea.ts)" = 3241cf292dbf5c440b689e96e6a094ea1cd1abfc
           test "$(git hash-object src/components/chat/useFocusLostRef.ts)" = b4759d72ed2b2309712488cde43547c4d05307c5
-          test "$(git status --porcelain -uall src/components/chat | wc -l)" = 8
+          test "$(git hash-object src/components/ui/toast.tsx)" = 9f3ee16c438ee7615acdddef942f8a75a639a310
+          test "$(git status --porcelain -uall src/components/chat src/components/ui | wc -l)" = 13
       - name: Run the groups
         env:
           GROUPS_TO_RUN: ${{ matrix.groups }}

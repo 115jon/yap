@@ -95,7 +95,7 @@ index e41255f0b..55003fd06 100644
              </div>
            </div>
 diff --git a/src/components/chat/ChatJumpToPresent.tsx b/src/components/chat/ChatJumpToPresent.tsx
-index 45428e2d4..40916efdc 100644
+index 45428e2d4..a4fb5bc48 100644
 --- a/src/components/chat/ChatJumpToPresent.tsx
 +++ b/src/components/chat/ChatJumpToPresent.tsx
 @@ -1,12 +1,15 @@
@@ -114,7 +114,7 @@ index 45428e2d4..40916efdc 100644
  }
  
  /**
-@@ -17,10 +20,13 @@ export function ChatJumpToPresent({
+@@ -17,10 +20,14 @@ export function ChatJumpToPresent({
    isDetached,
    onJumpToPresent,
    raised,
@@ -125,6 +125,7 @@ index 45428e2d4..40916efdc 100644
    return (
      <div
 +      ref={watchFocus}
++      data-toast-avoid=""
        className={cn(
          "absolute left-1/2 z-30 -translate-x-1/2 transition-[opacity,translate] duration-(--dur-3) ease-out starting:translate-y-(--motion-shift) starting:opacity-0",
          raised ? "bottom-12" : "bottom-2",
@@ -168,7 +169,7 @@ index 96c68ed87..bebd36074 100644
              Couldn't load messages.
            </span>
 diff --git a/src/components/chat/__tests__/ChatArea.load-failed.dom.test.tsx b/src/components/chat/__tests__/ChatArea.load-failed.dom.test.tsx
-index b166867ca..a50c08638 100644
+index b166867ca..284dd7e2a 100644
 --- a/src/components/chat/__tests__/ChatArea.load-failed.dom.test.tsx
 +++ b/src/components/chat/__tests__/ChatArea.load-failed.dom.test.tsx
 @@ -1,13 +1,14 @@
@@ -187,7 +188,7 @@ index b166867ca..a50c08638 100644
  
  const { apiGet } = vi.hoisted(() => ({ apiGet: vi.fn() }));
  vi.mock("@/lib/api-client", async (importOriginal) => ({
-@@ -20,12 +21,21 @@ vi.mock("@/lib/api-client", async (importOriginal) => ({
+@@ -20,20 +21,38 @@ vi.mock("@/lib/api-client", async (importOriginal) => ({
  // The list, reduced to what this file asks of it.
  type List = {
    endSpace?: boolean;
@@ -211,7 +212,13 @@ index b166867ca..a50c08638 100644
        <p>End space: {endSpace ? "yes" : "no"}</p>
        <button type="button" onClick={() => onJump("m-old")}>
          Jump to a reply
-@@ -33,7 +43,10 @@ vi.mock("../VirtualMessageList", () => ({
+       </button>
++      <button type="button" onClick={() => onJump("m-gone")}>
++        Jump to a lost reply
++      </button>
++      <button type="button" onClick={() => onJump("m-new")}>
++        Jump to a loaded reply
++      </button>
        <button type="button" onClick={() => onLoadAfter?.()}>
          Scroll to the end
        </button>
@@ -223,15 +230,18 @@ index b166867ca..a50c08638 100644
    ),
  }));
  vi.mock("../MessageInput", () => ({
-@@ -42,6 +55,7 @@ vi.mock("../MessageInput", () => ({
+@@ -42,8 +61,10 @@ vi.mock("../MessageInput", () => ({
  }));
  vi.mock("../ChatHeader", () => ({ ChatHeader: () => null }));
  
-+import { toast } from "@/components/ui/toast";
++import { toast, Toaster } from "@/components/ui/toast";
  import { useChatStore } from "@/stores/chat-store";
  import ChatArea from "../ChatArea";
++import { clearJumpToast } from "../jumpToast";
  import { modRoles, seedServer } from "./member-removal-fixture";
-@@ -68,6 +82,151 @@ const row = () =>
+ 
+ const initialState = useChatStore.getState();
+@@ -68,6 +89,151 @@ const row = () =>
  const jumpBox = () =>
    screen.getByRole("button", { name: "Jump to present" }).parentElement;
  
@@ -383,6 +393,116 @@ index b166867ca..a50c08638 100644
  describe("chat: a failed load of newer messages", () => {
    it("lies on the bottom edge, with the list and the jump clear of it", async () => {
      let newerAnswers = false;
+@@ -118,3 +284,109 @@ describe("chat: a failed load of newer messages", () => {
+     ).toBeNull();
+   });
+ });
++
++describe("chat: the toast of a failed jump", () => {
++  afterEach(() => {
++    clearJumpToast();
++    toast.dismiss();
++  });
++
++  const said = "Couldn't jump to that message.";
++  const page = (id: string, minute: number) => ({
++    messages: [message(id, minute)],
++    hasMoreBefore: true,
++    hasMoreAfter: true,
++  });
++  const click = (name: string) =>
++    fireEvent.click(screen.getByRole("button", { name }));
++  const gone = () => waitFor(() => expect(screen.queryByText(said)).toBeNull());
++
++  type Answer = (url: string) => Promise<ReturnType<typeof page>>;
++
++  /** The chat of c-1 at its newest message, with a toaster beside it. */
++  async function opened(
++    around: Answer,
++    messages: Answer = async () => page("m-new", 2),
++  ) {
++    apiGet.mockImplementation((url: string) => {
++      if (url.includes("around=")) return around(url);
++      if (url.includes("/messages?")) return messages(url);
++      return new Promise(() => {});
++    });
++    seedServer(modRoles);
++    useChatStore.setState({ activeChannelId: "c-1" });
++    const chat = (channelId: string, jumpToMessageId?: string) => (
++      <>
++        <ChatArea
++          channelId={channelId}
++          channelName="general"
++          serverId="s-1"
++          showMembers={false}
++          onMenuClick={vi.fn()}
++          jumpToMessageId={jumpToMessageId}
++          onJumped={vi.fn()}
++        />
++        <Toaster />
++      </>
++    );
++    const view = render(chat("c-1"));
++    await waitFor(() =>
++      expect(useChatStore.getState().messages).toHaveLength(1),
++    );
++    return { view, chat };
++  }
++
++  const offline = () => Promise.reject(new Error("offline"));
++  const unanswered = () => new Promise<never>(() => {});
++
++  it("goes as the reader asks for another jump", async () => {
++    let answer: Answer = offline;
++    await opened((url) => answer(url));
++
++    click("Jump to a reply");
++    await screen.findByText(said);
++    answer = unanswered;
++    click("Jump to a lost reply");
++
++    await gone();
++  });
++
++  it("goes with a jump within the loaded messages", async () => {
++    await opened(offline);
++
++    click("Jump to a reply");
++    await screen.findByText(said);
++    click("Jump to a loaded reply");
++
++    await gone();
++  });
++
++  it("goes with a jump to the present", async () => {
++    await opened((url) =>
++      url.includes("m-old") ? Promise.resolve(page("m-old", 1)) : offline(),
++    );
++    click("Jump to a reply");
++    await screen.findByRole("button", { name: "Jump to present" });
++    click("Jump to a lost reply");
++    await screen.findByText(said);
++
++    click("Jump to present");
++
++    await gone();
++  });
++
++  it("goes with a jump from another channel", async () => {
++    // The target is among the newest there, so nothing else is asked for.
++    const { view, chat } = await opened(offline, async (url) =>
++      url.includes("c-2") ? page("m-far", 3) : page("m-new", 2),
++    );
++    click("Jump to a reply");
++    await screen.findByText(said);
++
++    act(() => useChatStore.setState({ activeChannelId: "c-2" }));
++    view.rerender(chat("c-2", "m-far"));
++
++    await screen.findByText("Opens at: m-far");
++    await gone();
++  });
++});
 diff --git a/src/components/chat/__tests__/ChatLoadFailed.test.tsx b/src/components/chat/__tests__/ChatLoadFailed.test.tsx
 index 64ddccdd9..848d1041e 100644
 --- a/src/components/chat/__tests__/ChatLoadFailed.test.tsx
@@ -482,8 +602,111 @@ index 64ddccdd9..848d1041e 100644
 +    expect(second).not.toHaveBeenCalled();
 +  });
  });
+diff --git a/src/components/chat/__tests__/jumpToast.dom.test.tsx b/src/components/chat/__tests__/jumpToast.dom.test.tsx
+new file mode 100644
+index 000000000..6c7b7a048
+--- /dev/null
++++ b/src/components/chat/__tests__/jumpToast.dom.test.tsx
+@@ -0,0 +1,97 @@
++// @vitest-environment jsdom
++// The real toaster: what a dismissal does to the next toast is the library's.
++
++import {
++  cleanup,
++  fireEvent,
++  render,
++  screen,
++  waitFor,
++} from "@testing-library/react";
++import { afterEach, describe, expect, it } from "vitest";
++
++import { toast, Toaster } from "@/components/ui/toast";
++
++import { clearJumpToast, sayJumpFailed } from "../jumpToast";
++
++afterEach(() => {
++  clearJumpToast();
++  toast.dismiss();
++  cleanup();
++});
++
++/** The toasts in the list that carry `text`. */
++const shown = (text: string) =>
++  [...document.querySelectorAll("[data-sonner-toast]")].filter((node) =>
++    node.textContent!.includes(text),
++  ).length;
++
++/** Waits until no toast is on its way out. */
++const settled = (gone: string) =>
++  waitFor(() => {
++    expect(shown(gone)).toBe(0);
++    expect(document.querySelector('[data-removed="true"]')).toBeNull();
++  });
++
++const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
++
++describe("the toast of a failed jump", () => {
++  it.each([0, 60, 150, 1000])(
++    "is on screen once when the next jump fails %i ms later",
++    async (gap) => {
++      render(<Toaster />);
++      sayJumpFailed("first failure");
++      await screen.findByText("first failure");
++
++      clearJumpToast();
++      await sleep(gap);
++      sayJumpFailed("second failure");
++
++      await screen.findByText("second failure");
++      await settled("first failure");
++      expect(shown("second failure")).toBe(1);
++    },
++  );
++
++  it("takes the place of the one before it", async () => {
++    render(<Toaster />);
++    sayJumpFailed("first failure");
++    await screen.findByText("first failure");
++
++    sayJumpFailed("second failure");
++
++    await screen.findByText("second failure");
++    await settled("first failure");
++    expect(shown("second failure")).toBe(1);
++  });
++
++  it("leaves the other toasts alone", async () => {
++    render(<Toaster />);
++    toast.info("something else");
++    await screen.findByText("something else");
++
++    // Nothing is remembered yet.
++    clearJumpToast();
++    sayJumpFailed("a failure");
++    await screen.findByText("a failure");
++    clearJumpToast();
++    // Nor after it is forgotten.
++    clearJumpToast();
++
++    await settled("a failure");
++    expect(shown("something else")).toBe(1);
++  });
++
++  it("is not brought back by a jump after the reader closed it", async () => {
++    render(<Toaster />);
++    sayJumpFailed("a failure");
++    await screen.findByText("a failure");
++    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
++    await settled("a failure");
++
++    clearJumpToast();
++    await sleep(100);
++
++    expect(document.querySelectorAll("[data-sonner-toast]")).toHaveLength(0);
++  });
++});
 diff --git a/src/components/chat/__tests__/useChatArea.lifecycle.test.tsx b/src/components/chat/__tests__/useChatArea.lifecycle.test.tsx
-index ac18f940d..66598bd15 100644
+index ac18f940d..e3ca5b882 100644
 --- a/src/components/chat/__tests__/useChatArea.lifecycle.test.tsx
 +++ b/src/components/chat/__tests__/useChatArea.lifecycle.test.tsx
 @@ -54,9 +54,15 @@ const mocks = vi.hoisted(() => {
@@ -520,7 +743,7 @@ index ac18f940d..66598bd15 100644
 +      mocks.actions.loadMessagesAround.mockResolvedValueOnce(failed);
 +      await act(() => hook.result.current.handleJumpToMessage("msg-far"));
 +      expect(mocks.toastError.mock.calls).toEqual([
-+        ["Couldn't jump to that message.", { id: "jump-failed" }],
++        ["Couldn't jump to that message."],
 +      ]);
 +    });
 +
@@ -614,7 +837,7 @@ index ac18f940d..66598bd15 100644
 +      mocks.loadMessages.mockResolvedValueOnce(failed);
 +      await act(() => hook.result.current.handleJumpToPresent());
 +      expect(mocks.toastError.mock.calls).toEqual([
-+        ["Couldn't load the newest messages.", { id: "jump-failed" }],
++        ["Couldn't load the newest messages."],
 +      ]);
 +    });
 +
@@ -676,7 +899,7 @@ index ac18f940d..66598bd15 100644
 +      mocks.actions.loadMessagesAround.mockResolvedValueOnce(answer);
 +      await openedByJump();
 +      expect(mocks.toastError.mock.calls).toEqual([
-+        ["Couldn't jump to that message.", { id: "jump-failed" }],
++        ["Couldn't jump to that message."],
 +      ]);
 +    });
 +
@@ -716,29 +939,112 @@ index ac18f940d..66598bd15 100644
      it("shows its row until a load of older history gets through", async () => {
        const hook = opened();
        mocks.loadMessages.mockResolvedValueOnce(failed);
+diff --git a/src/components/chat/floating/__tests__/FloatingSurface.dom.test.tsx b/src/components/chat/floating/__tests__/FloatingSurface.dom.test.tsx
+index e384d58c0..0482e373e 100644
+--- a/src/components/chat/floating/__tests__/FloatingSurface.dom.test.tsx
++++ b/src/components/chat/floating/__tests__/FloatingSurface.dom.test.tsx
+@@ -19,6 +19,7 @@ import {
+   vi,
+ } from "vitest";
+ 
++import { ChatJumpToPresent } from "../../ChatJumpToPresent";
+ import { FloatingSurface } from "../FloatingSurface";
+ 
+ const viewport = vi.hoisted(() => ({ phone: false }));
+@@ -257,6 +258,23 @@ describe("FloatingSurface on a phone", () => {
+     await placedAt(root, 78, 844 - (844 - 760 + 8) - 56);
+   });
+ 
++  it("stays put under the jump to present button", async () => {
++    render(<ChatJumpToPresent isDetached onJumpToPresent={() => {}} />);
++    screen.getByRole("button", {
++      name: "Jump to present",
++    }).parentElement!.getBoundingClientRect = () =>
++      ({
++        top: 780,
++        bottom: 812,
++        left: 125,
++        right: 265,
++        width: 140,
++        height: 32,
++      }) as DOMRect;
++    const root = renderPlayer();
++    await placedAt(root, 78, 776);
++  });
++
+   it("taps open a sheet; its controls don't", async () => {
+     const onPlay = vi.fn();
+     const user = userEvent.setup();
+diff --git a/src/components/chat/jumpToast.ts b/src/components/chat/jumpToast.ts
+new file mode 100644
+index 000000000..e02619f60
+--- /dev/null
++++ b/src/components/chat/jumpToast.ts
+@@ -0,0 +1,19 @@
++import { toast } from "@/components/ui/toast";
++
++// Module state, not a hook's: the toast outlives a remount of the chat.
++let shown: string | number | undefined;
++
++/** Takes the last failed jump's toast away. */
++export function clearJumpToast() {
++  // Without an id, `dismiss` closes every toast.
++  if (shown === undefined) return;
++  toast.dismiss(shown);
++  shown = undefined;
++}
++
++export function sayJumpFailed(text: string) {
++  clearJumpToast();
++  // A new id each time. A repeat under an id just dismissed is merged into the
++  // toast that is still leaving, and removed with it.
++  shown = toast.error(text);
++}
 diff --git a/src/components/chat/useChatArea.ts b/src/components/chat/useChatArea.ts
-index 5a778ca9b..1a9485304 100644
+index 5a778ca9b..3241cf292 100644
 --- a/src/components/chat/useChatArea.ts
 +++ b/src/components/chat/useChatArea.ts
-@@ -646,6 +646,11 @@ export function useChatArea({
+@@ -31,6 +31,7 @@ import {
+ import { flushSync } from "react-dom";
+ import { useShallow } from "zustand/shallow";
+ import type { BanTarget } from "./BanMemberDialog";
++import { clearJumpToast, sayJumpFailed } from "./jumpToast";
+ import type { KickTarget } from "./KickMemberDialog";
+ import { canRemoveMember } from "./removable-member";
+ import type { VirtualMessageListHandle } from "./VirtualMessageList";
+@@ -621,6 +622,7 @@ export function useChatArea({
+   }, [channelId, hasMore, loading, state.messages, loadMessages]);
+ 
+   const handleJumpToPresent = useCallback(async () => {
++    clearJumpToast();
+     if (!channelId) return;
+     placeHoldRef.current = null;
+     const owner = ++loadingOwnerRef.current;
+@@ -646,6 +648,9 @@ export function useChatArea({
      if (result.stale || result.failed) {
        fetchingPresentRef.current = false;
        setLocalState({ loading: false });
 +      if (result.failed && !result.stale) {
-+        toast.error("Couldn't load the newest messages.", {
-+          id: "jump-failed",
-+        });
++        sayJumpFailed("Couldn't load the newest messages.");
 +      }
        return;
      }
      const msgs = result.messages;
-@@ -913,8 +918,21 @@ export function useChatArea({
+@@ -867,6 +872,7 @@ export function useChatArea({
+ 
+   const handleJumpToMessage = useCallback(
+     async (messageId: string, options?: { closePins?: boolean }) => {
++      clearJumpToast();
+       if (options?.closePins !== false) {
+         setLocalState({ showPins: false });
+       }
+@@ -913,8 +919,21 @@ export function useChatArea({
        if (stale || failed) {
          fetchingJumpRef.current = false;
          setLocalState({ loading: false });
 +        // One that something newer overtook has nothing to tell.
 +        if (failed && !stale) {
-+          toast.error("Couldn't jump to that message.", { id: "jump-failed" });
++          sayJumpFailed("Couldn't jump to that message.");
 +        }
          // So the reader's arrival at it is taken now.
          if (atEndWhileFetchingRef.current) handleAtBottomRef.current(true);
@@ -754,7 +1060,7 @@ index 5a778ca9b..1a9485304 100644
          return;
        }
        // The reader is at another place, however the channel opened.
-@@ -953,6 +971,7 @@ export function useChatArea({
+@@ -953,6 +972,7 @@ export function useChatArea({
      },
      [
        channelId,
@@ -762,7 +1068,15 @@ index 5a778ca9b..1a9485304 100644
        state.messages,
        loadMessagesAround,
        dispatch,
-@@ -1060,6 +1079,15 @@ export function useChatArea({
+@@ -1044,6 +1064,7 @@ export function useChatArea({
+       });
+ 
+       if (internalPendingJumpRef.current) {
++        clearJumpToast();
+         const msgId = internalPendingJumpRef.current;
+         pendingInitialJumpRef.current = msgId;
+ 
+@@ -1060,6 +1081,13 @@ export function useChatArea({
                .messages.some((m) => m.id === msgId);
  
              if (!loadedTarget) {
@@ -771,9 +1085,7 @@ index 5a778ca9b..1a9485304 100644
 +                !stale &&
 +                useChatStore.getState().activeChannelId === channelId
 +              ) {
-+                toast.error("Couldn't jump to that message.", {
-+                  id: "jump-failed",
-+                });
++                sayJumpFailed("Couldn't jump to that message.");
 +              }
                pendingInitialJumpRef.current = null;
                internalPendingJumpRef.current = null;
@@ -804,3 +1116,143 @@ index 000000000..b4759d72e
 +    [onFocusLost],
 +  );
 +}
+diff --git a/src/components/ui/__tests__/toast.dom.test.tsx b/src/components/ui/__tests__/toast.dom.test.tsx
+index 7b4c61375..47a6a559c 100644
+--- a/src/components/ui/__tests__/toast.dom.test.tsx
++++ b/src/components/ui/__tests__/toast.dom.test.tsx
+@@ -7,7 +7,7 @@ import {
+   screen,
+   waitFor,
+ } from "@testing-library/react";
+-import { afterEach, describe, expect, it, vi } from "vitest";
++import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+ 
+ const custom = vi.hoisted(() => vi.fn());
+ 
+@@ -28,6 +28,7 @@ import {
+   measureToastClearance,
+   toast,
+ } from "../toast";
++import { ChatJumpToPresent } from "@/components/chat/ChatJumpToPresent";
+ 
+ afterEach(() => {
+   act(() => {
+@@ -103,6 +104,72 @@ describe("toast", () => {
+     composer.remove();
+   });
+ 
++  /** Puts `el` at these heights, as a box 140px wide. */
++  function placeAt(el: Element, top: number, bottom: number) {
++    el.getBoundingClientRect = () =>
++      ({
++        top,
++        bottom,
++        left: 125,
++        right: 265,
++        width: 140,
++        height: bottom - top,
++      }) as DOMRect;
++  }
++
++  function marked(attribute: string, top: number, bottom: number) {
++    const el = document.createElement("div");
++    el.setAttribute(attribute, "");
++    placeAt(el, top, bottom);
++    document.body.appendChild(el);
++    onTestFinished(() => {
++      el.remove();
++    });
++  }
++
++  /** The real button's box, placed at these heights. */
++  function jumpButton(top: number, bottom: number) {
++    const view = render(
++      <ChatJumpToPresent isDetached onJumpToPresent={() => {}} />,
++    );
++    const box = screen.getByRole("button", {
++      name: "Jump to present",
++    }).parentElement!;
++    placeAt(box, top, bottom);
++    return { box, ...view };
++  }
++
++  it("measures clearance above the jump to present button", () => {
++    const vh = window.innerHeight;
++    marked("data-floating-avoid", vh - 72, vh);
++    expect(measureToastClearance()).toBe(72);
++
++    const { box, unmount } = jumpButton(vh - 112, vh - 80);
++    expect(box).toHaveAttribute("data-toast-avoid", "");
++    expect(measureToastClearance()).toBe(112);
++
++    unmount();
++    expect(measureToastClearance()).toBe(72);
++  });
++
++  it("measures clearance above that button however high it sits", () => {
++    const vh = window.innerHeight;
++    const composer = vh / 2;
++    marked("data-floating-avoid", composer, vh);
++
++    jumpButton(composer - 40, composer - 8);
++
++    expect(composer - 8).toBeLessThan(vh * (2 / 3));
++    expect(measureToastClearance()).toBe(vh - (composer - 40));
++  });
++
++  it("leaves other marked chrome above the bottom third alone", () => {
++    const vh = window.innerHeight;
++    marked("data-floating-avoid", vh / 2 - 40, vh / 2);
++
++    expect(measureToastClearance()).toBe(0);
++  });
++
+   it("copyToClipboard confirms success and reports a blocked clipboard", async () => {
+     render(<Toaster />);
+     const writeText = vi.fn().mockResolvedValueOnce(undefined);
+diff --git a/src/components/ui/toast.tsx b/src/components/ui/toast.tsx
+index ff265eaf6..9f3ee16c4 100644
+--- a/src/components/ui/toast.tsx
++++ b/src/components/ui/toast.tsx
+@@ -14,8 +14,9 @@
+  *
+  * Placement: bottom-centre below md, bottom-right from md. Either way the
+  * stack sits above whatever marks itself `data-floating-avoid` (composer, tab
+- * bar, voice dock), measured when a toast is shown, and above the home
+- * indicator.
++ * bar, voice dock) or `data-toast-avoid` (a control the toast must not cover
++ * and the floating player need not move for), measured when a toast is shown,
++ * and above the home indicator.
+  */
+ 
+ import * as React from "react";
+@@ -202,20 +203,23 @@ const GAP_PX = 12;
+ 
+ /**
+  * Height from the viewport's bottom edge to the top of the highest visible
+- * `data-floating-avoid` element that touches the bottom third of the screen.
+- * Written to a CSS variable the toaster's offset reads, so the stack never
+- * covers the composer or tab bar.
++ * element the stack must not cover: a `data-floating-avoid` one that touches
++ * the bottom third of the screen, or a `data-toast-avoid` one at any height.
++ * Written to a CSS variable the toaster's offset reads.
+  */
+ export function measureToastClearance(): number {
+   if (typeof document === "undefined") return 0;
+   const vh = window.innerHeight;
+   let clearance = 0;
+   document
+-    .querySelectorAll<HTMLElement>("[data-floating-avoid]")
++    .querySelectorAll<HTMLElement>("[data-floating-avoid], [data-toast-avoid]")
+     .forEach((el) => {
+       const rect = el.getBoundingClientRect();
+-      if (rect.width === 0 || rect.height === 0) return;
+-      if (rect.bottom < vh * (2 / 3) || rect.top >= vh) return;
++      if (rect.width === 0 || rect.height === 0 || rect.top >= vh) return;
++      // Over a tall composer or an open keyboard such a control sits higher
++      // than the bottom third, and the stack would still land on it.
++      const high = rect.bottom < vh * (2 / 3);
++      if (high && !el.hasAttribute("data-toast-avoid")) return;
+       clearance = Math.max(clearance, vh - rect.top);
+     });
+   document.documentElement.style.setProperty(CLEARANCE_VAR, `${clearance}px`);

@@ -306,7 +306,7 @@ rows() {
   return $rc
 }
 # hoverbar-chromium, hoverbar-firefox: the hover bar over a reply quote, released beside the change: what of a quote it takes, real presses and
-# taps, its end buttons, the row below, and 8 pictures a build from Chromium, the only thing left in $CLIPS/hoverbar.
+# taps, its end buttons, the row below, and 9 pictures a build from Chromium, the only thing left in $CLIPS/hoverbar.
 # The released build must show the fault and the change must not.
 hoverbar() {
   local x e rc=0 MARK='const quoted' MARKED=MessageItem.tsx
@@ -321,13 +321,13 @@ hoverbar() {
     ! grep -q ': ERROR ' "$OUT/hover.txt" || rc=1
     if [ $x = change ]; then grep -q '^  done ok' "$OUT/hover.txt" || rc=6; else grep -q '^  done BAD' "$OUT/hover.txt" || rc=1; fi
   done; done
-  [ $1 = firefox ] || [ "$(ls "$CLIPS/hoverbar" | grep -c '\.png$')" = 16 ] || { echo "STOP: not 16 pictures"; [ $rc = 6 ] || rc=1; }
+  [ $1 = firefox ] || [ "$(ls "$CLIPS/hoverbar" | grep -c '\.png$')" = 18 ] || { echo "STOP: not 18 pictures"; [ $rc = 6 ] || rc=1; }
   return $rc
 }
 # jumpf-chromium, jumpf-firefox: a jump that fails, "Try again" and "Jump to present", released beside the change: what
-# is said, what moves and where the focus goes, and 8 pictures a build from Chromium, the only thing left in $CLIPS/jumpf.
+# is said, what moves and where the focus goes, and 9 pictures a build from Chromium, the only thing left in $CLIPS/jumpf.
 jumpf() {
-  local x e=$1 rc=0 MARK='jump-failed' MARKED=useChatArea.ts
+  local x e=$1 rc=0 MARK='data-toast-avoid' MARKED=ChatJumpToPresent.tsx
   mkdir -p "$CLIPS/jumpf" || return 1
   for x in released change; do
     up $x $e || return 1
@@ -339,7 +339,7 @@ jumpf() {
     ! grep -q ': ERROR ' "$OUT/jumpf.txt" || rc=1
     if [ $x = change ]; then grep -q '^  done ok' "$OUT/jumpf.txt" || rc=6; else grep -q '^  done BAD' "$OUT/jumpf.txt" || rc=1; fi
   done
-  [ $e = firefox ] || [ "$(ls "$CLIPS/jumpf" | grep -c '\.png$')" = 16 ] || { echo "STOP: not 16 pictures"; [ $rc = 6 ] || rc=1; }
+  [ $e = firefox ] || [ "$(ls "$CLIPS/jumpf" | grep -c '\.png$')" = 18 ] || { echo "STOP: not 18 pictures"; [ $rc = 6 ] || rc=1; }
   return $rc
 }
 OVER=0

@@ -104,6 +104,15 @@ const message = (i, total) => {
         reply_to_id: undefined,
       },
     });
+  // Case JUMPF: a reply near h-005 to a message that is not loaded there.
+  if (i === 13 && CASES.includes("JUMPF")) {
+    m.reply_to_id = "h-120";
+    m.reply_to = {
+      ...m.reply_to,
+      id: "h-120",
+      content: "Message number 120.",
+    };
+  }
   // Case Bmid: a reply in the middle of the list, to jump from.
   if (i === 135 && CASES.includes("Bmid"))
     Object.assign(m, {
@@ -322,6 +331,7 @@ async function open(
     post: null,
     posted: null,
     gate,
+    failing: null,
     answer: null,
     // How often each kind of load was asked for.
     asks: {},
@@ -367,6 +377,8 @@ async function open(
       ["around", "after", "before"].find((k) => url.searchParams.has(k)) ??
       "newest";
     net.asks[kind] = (net.asks[kind] || 0) + 1;
+    // Fails at once.
+    if (net.failing === kind) return route.abort("failed");
     if (net.gate === kind && !(await new Promise((r) => (net.answer = r))))
       return route.abort("failed");
     if (url.searchParams.has("after")) {
@@ -4318,6 +4330,21 @@ const failPicture = async (page, name) => {
   });
 };
 
+// How far the toast is above "Jump to present".
+const clearOfButton = async (page, what, note, say) => {
+  if (!(await presentButton(page).isVisible())) return;
+  const box = await presentButton(page).boundingBox();
+  const card = await page
+    .locator('[data-sonner-toast][data-removed="false"]')
+    .first()
+    .boundingBox({ timeout: 1000 })
+    .catch(() => null);
+  const gap = card && Math.round(box.y - (card.y + card.height));
+  say(
+    `${what}: ${card ? `toast ${gap} px above the button` : "no toast beside the button"}`,
+  );
+  note(!card || gap >= 0, `${what}: the toast covers the button`);
+};
 // The reader's jumps that fail.
 const jumpFails = async (at, tag, note, say) => {
   const { page, net } = at;
@@ -4332,6 +4359,7 @@ const jumpFails = async (at, tag, note, say) => {
     );
     note(told(seen) === `"${words}"`, `${what}: said`);
     note(by === 0, `${what}: moved`);
+    await clearOfButton(page, what, note, say);
   };
   await twice(
     "a jump in the channel",
@@ -4343,7 +4371,9 @@ const jumpFails = async (at, tag, note, say) => {
   await jumpAway(page);
   await must(page, hid(5));
   await wait(1500);
-  say(`then the same jump gets there: still says ${told(await toasts(page))}`);
+  const left = await toasts(page);
+  say(`then the same jump gets there: says ${told(left)}`);
+  note(!left.length, "the same jump gets there: a toast is left");
   await twice(
     "Jump to present",
     "newest",
@@ -4355,8 +4385,153 @@ const jumpFails = async (at, tag, note, say) => {
   await must(page, hid(149));
   await wait(1500);
   say(
-    `then Jump to present gets there: ${await fromBottom(page)} px from the end, still says ${told(await toasts(page))}`,
+    `then Jump to present gets there: ${await fromBottom(page)} px from the end, says ${told(await toasts(page))}`,
   );
+};
+// What the toasts look like in every frame until it is stopped, one entry a change.
+const watchToasts = async (page) => {
+  await page.evaluate(() => {
+    const log = (window.__toasts = []);
+    const from = performance.now();
+    const names = new Map();
+    const look = () => {
+      if (window.__toasts !== log) return;
+      const on = [...document.querySelectorAll("[data-sonner-toast]")].flatMap(
+        (t) => {
+          if (!names.has(t)) names.set(t, "ABCDEFGHIJ"[names.size] ?? "?");
+          const o = Number(getComputedStyle(t).opacity);
+          const r = t.getBoundingClientRect();
+          return o > 0.05
+            ? [
+                {
+                  who: names.get(t),
+                  leaving: t.dataset.removed === "true",
+                  y: Math.round(r.bottom),
+                },
+              ]
+            : [];
+        },
+      );
+      const at = Math.round(performance.now() - from);
+      const key = JSON.stringify(on);
+      if (log.at(-1)?.key !== key) log.push({ key, at, on });
+      requestAnimationFrame(look);
+    };
+    look();
+  });
+  return async () => {
+    const log = await page.evaluate(() => {
+      const log = window.__toasts;
+      window.__toasts = null;
+      return log;
+    });
+    // The new toast's way to its place: up as it comes in, and never away from it again.
+    const last = log.at(-1).on.at(-1)?.who;
+    const way = log.flatMap((e) =>
+      e.on.filter((t) => t.who === last).map((t) => ({ at: e.at, y: t.y })),
+    );
+    const turns = way
+      .slice(1)
+      .map((p, i) => p.y - way[i].y)
+      .filter((d) => d !== 0);
+    const rest = way.at(-1)?.y;
+    return {
+      on: log.at(-1).on.length,
+      fresh: new Set(log.flatMap((e) => e.on.map((t) => t.who))).size > 1,
+      both: log.reduce(
+        (sum, e, i) =>
+          sum + (e.on.length > 1 ? (log[i + 1]?.at ?? e.at) - e.at : 0),
+        0,
+      ),
+      jumped: turns.some((d) => d > 0) && turns.some((d) => d < 0),
+      text: `${log
+        .filter(
+          (e, i) =>
+            i === 0 ||
+            e.on.map((t) => t.who + t.leaving).join() !==
+              log[i - 1].on.map((t) => t.who + t.leaving).join(),
+        )
+        .map(
+          (e) =>
+            `${e.at} ms ${e.on.map((t) => `${t.who}${t.leaving ? " leaving" : ""} at ${t.y}`).join(" + ") || "none"}`,
+        )
+        .join(
+          ", ",
+        )}; ${last ?? "none"} rests at ${rest}, its steps ${turns.slice(0, 12).join(" ") || "none"}`,
+    };
+  };
+};
+// The same jump again after it failed: its old toast goes, a new failure is seen as new, and arriving leaves none.
+const jumpAgain = async (browser, w, h, what, note, say) => {
+  const { page, net, context } = await open(browser, PORT, w, h, {
+    serveAfter: true,
+    touch: false,
+  });
+  try {
+    const present = what === "Jump to present";
+    const kind = present ? "newest" : "around";
+    const words = present ? SAID.present : SAID.target;
+    if (present) {
+      await jumpAway(page);
+      await must(page, hid(5));
+      await wait(1500);
+    }
+    const act = () => (present ? presentButton(page).click() : jumpAway(page));
+    net.failing = kind;
+    await act();
+    await wait(1500);
+    const once = async (label, press) => {
+      const stop = await watchToasts(page);
+      await press();
+      await wait(1800);
+      const seen = await stop();
+      const now = await toasts(page);
+      say(
+        `${what}, ${label}: ${seen.text}; both for ${seen.both} ms; then says ${told(now)}`,
+      );
+      note(
+        told(now) === `"${words}"` && seen.on === 1,
+        `${what}, ${label}: said once`,
+      );
+      note(seen.fresh, `${what}, ${label}: not seen as new`);
+      note(!seen.jumped, `${what}, ${label}: the new one jumps`);
+    };
+    await once("fails again at once", act);
+    await once("fails again after 1 s", async () => {
+      net.failing = null;
+      net.gate = kind;
+      net.answer = null;
+      await act();
+      await until(() => net.answer, "not asked");
+      await wait(1000);
+      net.gate = null;
+      net.answer(false);
+      net.failing = kind;
+    });
+    // Two presses in a row, each failing at once. The toast need not leave the screen here, only be there after it.
+    const stop = await watchToasts(page);
+    await act();
+    await act();
+    await wait(1800);
+    const seen = await stop();
+    const two = await toasts(page);
+    say(
+      `${what}, two quick presses that fail: ${seen.text}; both for ${seen.both} ms; then says ${told(two)}`,
+    );
+    note(
+      told(two) === `"${words}"` && seen.on === 1,
+      `${what}, two quick presses`,
+    );
+    net.failing = null;
+    await act();
+    await must(page, hid(present ? 149 : 5));
+    await wait(1800);
+    const left = await toasts(page);
+    say(`${what}, gets there at last: says ${told(left)}`);
+    note(!left.length, `${what}, gets there: a toast is left`);
+  } finally {
+    await context.close();
+  }
 };
 // From another channel, with unread messages in the one it goes to.
 const jumpFromOther = async (browser, w, h, good, note, say) => {
@@ -4595,6 +4770,72 @@ const presentByKey = async (browser, w, h, note, say) => {
   }
 };
 
+// A jump to a message fails, then "Jump to present" twice, with real clicks beside the toast, then it gets there. Tall:
+// over a composer with a reply and many lines, which puts the button above the bottom third of the page.
+const lostThenPresent = async (browser, w, h, tall, note, say) => {
+  const { page, net, context } = await open(browser, PORT, w, h, {
+    serveAfter: true,
+    touch: false,
+  });
+  const name = tall ? "tall composer" : "a message, then the present";
+  try {
+    await jumpAway(page);
+    await must(page, hid(5));
+    await wait(1500);
+    if (tall) {
+      await page.locator(rowAt(5)).hover({ position: { x: 90, y: 10 } });
+      await page
+        .locator(barAt(5))
+        .getByRole("button", { name: "Reply", exact: true })
+        .click();
+      await page
+        .locator("textarea")
+        .fill(Array.from({ length: 12 }, (_, i) => `item ${i + 1}`).join("\n"));
+      await wait(800);
+      const box = await presentButton(page).boundingBox();
+      const bottom = Math.round(box.y + box.height);
+      say(
+        `${name}: the button ends at ${bottom} of ${h}, bottom third from ${Math.round((h * 2) / 3)}`,
+      );
+      if (bottom >= (h * 2) / 3) throw new Error("the composer is not tall");
+    }
+    await page.locator(quoteAt(13)).scrollIntoViewIfNeeded();
+    await wait(1200);
+    const before = await places(page);
+    const top = await topOf(page);
+    const still = async (what, words) => {
+      const seen = await toasts(page);
+      const by = movedBy(before, await places(page));
+      const scrolled = (await topOf(page)) - top;
+      say(
+        `${name}, ${what}: says ${told(seen)}; rows in view moved ${by} px, scrollTop by ${scrolled}`,
+      );
+      note(told(seen) === `"${words}"`, `${name}, ${what}: said`);
+      note(by === 0 && scrolled === 0, `${name}, ${what}: moved`);
+      await clearOfButton(page, `${name}, ${what}`, note, say);
+    };
+    await answered(page, net, "around", false, () =>
+      page.locator(quoteAt(13)).click({ position: { x: 25, y: 6 } }),
+    );
+    await still("the message fails", SAID.target);
+    const press = () => presentButton(page).click({ timeout: 5000 });
+    for (const time of ["first", "second"]) {
+      await answered(page, net, "newest", false, press);
+      await still(`the present fails, ${time} time`, SAID.present);
+    }
+    if (tall) await failPicture(page, `tall-light-${w}x${h}`);
+    await press();
+    await must(page, hid(149));
+    await wait(1500);
+    const left = await toasts(page);
+    say(
+      `${name}, the present gets there: ${await fromBottom(page)} px from the end, says ${told(left)}`,
+    );
+    note(!left.length, `${name}, gets there: a toast is left`);
+  } finally {
+    await context.close();
+  }
+};
 cases.JUMPF = async (browser) => {
   const wrong = [];
   const jobs = [];
@@ -4651,6 +4892,13 @@ cases.JUMPF = async (browser) => {
   }
   add("900x700", (n, s) => presentByHand(browser, 900, 700, "mouse", n, s));
   add("390x844", (n, s) => presentByHand(browser, 390, 844, "tap", n, s));
+  for (const what of ["a jump in the channel", "Jump to present"]) {
+    add("900x700", (n, s) => jumpAgain(browser, 900, 700, what, n, s));
+    add("390x844", (n, s) => jumpAgain(browser, 390, 844, what, n, s));
+  }
+  add("900x700", (n, s) => lostThenPresent(browser, 900, 700, false, n, s));
+  for (const tall of [false, true])
+    add("390x844", (n, s) => lostThenPresent(browser, 390, 844, tall, n, s));
   for (const job of jobs) await job();
   return {
     bad: wrong.length > 0,
