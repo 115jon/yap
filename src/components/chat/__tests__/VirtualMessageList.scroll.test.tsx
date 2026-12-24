@@ -264,6 +264,28 @@ describe("VirtualMessageList at rest", () => {
     expect(onScrollRangeChange).toHaveBeenCalledTimes(1);
   });
 
+  // A load that fails changes nothing the list shows, so nothing here may ask
+  // again until the reader moves.
+  it("asks once while it rests at the top and nothing comes", async () => {
+    const { onLoadMore, scroller, view } = await renderList();
+
+    scrollTo(0);
+    await wait(150);
+    for (const loading of [true, false]) {
+      view.rerender(
+        <VirtualMessageList {...listProps({ onLoadMore, loading })} />,
+      );
+    }
+    await virtuaScrollEnd();
+    await wait(10_000);
+    expect(onLoadMore).toHaveBeenCalledTimes(1);
+    expect(scroller).not.toHaveClass("is-scrolling");
+
+    scrollTo(20);
+    await wait(150);
+    expect(onLoadMore).toHaveBeenCalledTimes(2);
+  });
+
   it("fetches newer history at rest too", async () => {
     const onLoadAfter = vi.fn();
     await renderList({ hasMore: false, isDetached: true, onLoadAfter });

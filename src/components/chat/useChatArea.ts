@@ -28,6 +28,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 import { useShallow } from "zustand/shallow";
 import type { BanTarget } from "./BanMemberDialog";
 import type { KickTarget } from "./KickMemberDialog";
@@ -132,6 +133,10 @@ export function useChatArea({
       unreadSeparatorId: null as string | null,
       unreadCount: 0,
       unreadSince: null as string | null,
+      /** Which loads have failed, for the "Try again" row at that edge. */
+      olderLoad: null as "failed" | "retrying" | null,
+      newerLoad: null as "failed" | "retrying" | null,
+      openLoad: null as "failed" | "retrying" | null,
     },
   );
 
@@ -286,16 +291,31 @@ export function useChatArea({
   );
 
   /**
-   * True while a target older than the loaded messages is fetched. The list is
-   * at its end only until then, so what it reports is not the reader's: nothing
-   * is saved or marked read, and a pending jump stays pending.
+   * True while a target older than the loaded messages is fetched, and after a
+   * channel's first load failed. What the list shows then is not the reader's
+   * place: nothing is saved or marked read, and a pending jump stays pending.
    */
   const fetchingTargetRef = useRef(false);
   /** Whether the reader is still at that end. */
   const atEndWhileFetchingRef = useRef(true);
+  /** The channel's first load failed; it opens again once messages are in. */
+  const openFailedRef = useRef(false);
+  /**
+   * The latest request that set `loading`. Requests overlap: only that one may
+   * clear it, or the two refs below.
+   */
+  const loadingOwnerRef = useRef(0);
+  /** A jump to a message is fetching. */
+  const fetchingJumpRef = useRef(false);
+  /** A jump to the present is fetching: the list is still where it was. */
+  const fetchingPresentRef = useRef(false);
+  /** Newer messages are being asked for, by the list or by "Try again". */
+  const loadingNewerRef = useRef(false);
+  /** A jump has taken the reader somewhere since the channel was opened. */
+  const jumpedSinceOpenRef = useRef(false);
 
   const handleInitialScrollSettled = useCallback(() => {
-    if (fetchingTargetRef.current) return;
+    if (fetchingTargetRef.current || fetchingJumpRef.current) return;
     const targetMessageId = internalPendingJumpRef.current ?? anchorScrollId;
     if (!targetMessageId || targetMessageId === "BOTTOM") return;
     markNotificationsForMessage(targetMessageId);
@@ -346,7 +366,8 @@ export function useChatArea({
         isAtBottomRef.current &&
         channelId &&
         !isDetached &&
-        !fetchingTargetRef.current
+        !fetchingTargetRef.current &&
+        !fetchingJumpRef.current
       ) {
         if (hasUnreadMessages()) markChannelRead(channelId);
         setLocalState({ unreadCount: 0, unreadSince: null });
@@ -463,7 +484,7 @@ export function useChatArea({
       if (isUnmountingRef.current) return;
 
       isAtBottomRef.current = isAtBottom;
-      if (fetchingTargetRef.current) {
+      if (fetchingTargetRef.current || fetchingJumpRef.current) {
         atEndWhileFetchingRef.current = isAtBottom;
         return;
       }
@@ -515,11 +536,15 @@ export function useChatArea({
     },
     [channelId, isDetached, markReadAtEnd, dispatch],
   );
+  const handleAtBottomRef = useRef(handleAtBottom);
+  useEffect(() => {
+    handleAtBottomRef.current = handleAtBottom;
+  }, [handleAtBottom]);
 
   const handleScrollRangeChange = useCallback(
     (startIndex: number) => {
       // A row number of the list that the fetch is about to replace.
-      if (fetchingTargetRef.current) return;
+      if (fetchingTargetRef.current || fetchingJumpRef.current) return;
       lastStartIndexRef.current = startIndex;
 
       if (isUnmountingRef.current) return;
@@ -559,44 +584,85 @@ export function useChatArea({
   );
 
   const handleLoadMore = useCallback(async () => {
-    if (!channelId || !hasMore || loading) return;
+    // There is nothing to page back from until the channel has opened.
+    if (!channelId || !hasMore || loading || openFailedRef.current) return;
+    if (fetchingJumpRef.current || fetchingPresentRef.current) return;
     const oldest = state.messages[0];
     if (!oldest) return;
-    setLocalState({ loading: true });
+    const owner = ++loadingOwnerRef.current;
+    setLocalState((s: any) => ({
+      loading: true,
+      olderLoad: s.olderLoad && "retrying",
+    }));
     const requestController = channelRequestControllerRef.current;
     const older = await loadMessages(channelId, messageHistoryCursor(oldest), {
       signal: requestController?.signal,
     });
     if (
       requestController?.signal.aborted ||
-      older.stale ||
-      useChatStore.getState().activeChannelId !== channelId
+      useChatStore.getState().activeChannelId !== channelId ||
+      owner !== loadingOwnerRef.current
     )
       return;
-    setLocalState({ hasMore: older.hasMoreBefore });
-    setLocalState({ loading: false });
+    // Neither says anything of what is older: it is asked for again the next
+    // time the reader gets there.
+    if (older.stale || older.failed) {
+      setLocalState((s: any) => ({
+        loading: false,
+        olderLoad: older.stale ? s.olderLoad && "failed" : "failed",
+      }));
+      return;
+    }
+    setLocalState({
+      hasMore: older.hasMoreBefore,
+      loading: false,
+      olderLoad: null,
+    });
   }, [channelId, hasMore, loading, state.messages, loadMessages]);
 
   const handleJumpToPresent = useCallback(async () => {
     if (!channelId) return;
     placeHoldRef.current = null;
-    setLocalState({ loading: true });
-    setLocalState({ anchorScrollId: null });
-    setLocalState({ isDetached: false });
-    setLocalState({ hasMoreAfterAnchor: false });
+    const owner = ++loadingOwnerRef.current;
+    // A retry this takes over from will not report back.
+    setLocalState((s: any) => ({
+      loading: true,
+      olderLoad: s.olderLoad && "failed",
+      newerLoad: s.newerLoad && "failed",
+    }));
     const requestController = channelRequestControllerRef.current;
+    fetchingJumpRef.current = false;
+    fetchingPresentRef.current = true;
     const result = await loadMessages(channelId, undefined, {
       signal: requestController?.signal,
     });
     if (
       requestController?.signal.aborted ||
-      result.stale ||
-      useChatStore.getState().activeChannelId !== channelId
+      useChatStore.getState().activeChannelId !== channelId ||
+      owner !== loadingOwnerRef.current
     )
       return;
+    // Nothing came: the reader stays away from the present, with the button.
+    if (result.stale || result.failed) {
+      fetchingPresentRef.current = false;
+      setLocalState({ loading: false });
+      return;
+    }
     const msgs = result.messages;
-    setLocalState({ hasMore: result.hasMoreBefore });
-    setLocalState({ loading: false });
+    // At once: until the list is told it is at the present, the rows it has
+    // could ask for newer ones.
+    flushSync(() =>
+      setLocalState({
+        anchorScrollId: null,
+        isDetached: false,
+        hasMoreAfterAnchor: false,
+        hasMore: result.hasMoreBefore,
+        loading: false,
+        olderLoad: null,
+        newerLoad: null,
+      }),
+    );
+    fetchingPresentRef.current = false;
 
     markChannelRead(channelId);
     // Save the actual last message ID so reload resumes from this exact point
@@ -628,23 +694,32 @@ export function useChatArea({
   }, [channelId, markChannelRead]);
 
   const handleLoadAfter = useCallback(async () => {
-    if (!channelId || !isDetached) return;
+    // Its request would overtake the one a jump is waiting for.
+    if (fetchingJumpRef.current || fetchingPresentRef.current) return;
+    if (!channelId || !isDetached || loadingNewerRef.current) return;
     const newest = state.messages[state.messages.length - 1];
     if (!newest) return;
     const requestController = channelRequestControllerRef.current;
+    loadingNewerRef.current = true;
+    setLocalState((s: any) => ({
+      newerLoad: s.newerLoad && "retrying",
+    }));
     const afterResult = await loadMessagesAfter(
       channelId,
       messageHistoryCursor(newest),
       { signal: requestController?.signal },
     );
-    if (
-      requestController?.signal.aborted ||
-      afterResult.stale ||
-      useChatStore.getState().activeChannelId !== channelId
-    )
+    if (requestController?.signal.aborted) return;
+    loadingNewerRef.current = false;
+    if (useChatStore.getState().activeChannelId !== channelId) return;
+    if (afterResult.stale || afterResult.failed) {
+      setLocalState((s: any) => ({
+        newerLoad: afterResult.stale ? s.newerLoad && "failed" : "failed",
+      }));
       return;
+    }
     const { hasMoreAfter } = afterResult;
-    setLocalState({ hasMoreAfterAnchor: hasMoreAfter });
+    setLocalState({ hasMoreAfterAnchor: hasMoreAfter, newerLoad: null });
     if (!hasMoreAfter) {
       // User has reached the present — exit detached mode.
       // This hides the "Jump to present" button and enables normal behavior.
@@ -806,39 +881,71 @@ export function useChatArea({
       }
 
       if (!channelId) return;
-      setLocalState({ loading: true });
+      const owner = ++loadingOwnerRef.current;
+      setLocalState((s: any) => ({
+        loading: true,
+        olderLoad: s.olderLoad && "failed",
+        newerLoad: s.newerLoad && "failed",
+      }));
       pendingScrollId.current = messageId;
       const requestController = channelRequestControllerRef.current;
+      // The list has the new rows before it is told where to go among them:
+      // what it reports until then is not the reader's place.
+      fetchingPresentRef.current = false;
+      // From here an arrival at the end goes unheard. A fetch already under
+      // way keeps what it has heard.
+      if (!fetchingTargetRef.current && !fetchingJumpRef.current) {
+        atEndWhileFetchingRef.current = false;
+      }
+      fetchingJumpRef.current = true;
 
-      // Set align to center so the jumped message is centered visually,
-      // matching the reload restore behavior.
-      setLocalState({
-        anchorScrollId: messageId,
-        openedChannelId: channelId,
-        initialScrollAlign: "center",
-        initialScrollBehavior: "auto",
-        highlightAnchor: true,
-      });
-      const { hasMoreBefore, hasMoreAfter } = await loadMessagesAround(
-        channelId,
-        messageId,
-        { signal: requestController?.signal },
-      );
+      const { hasMoreBefore, hasMoreAfter, stale, failed } =
+        await loadMessagesAround(channelId, messageId, {
+          signal: requestController?.signal,
+        });
       if (
         requestController?.signal.aborted ||
-        useChatStore.getState().activeChannelId !== channelId
+        useChatStore.getState().activeChannelId !== channelId ||
+        owner !== loadingOwnerRef.current
       )
         return;
+      // Nothing was replaced: the list, and what is stored of it, stay.
+      if (stale || failed) {
+        fetchingJumpRef.current = false;
+        setLocalState({ loading: false });
+        // So the reader's arrival at it is taken now.
+        if (atEndWhileFetchingRef.current) handleAtBottomRef.current(true);
+        return;
+      }
+      // The reader is at another place, however the channel opened.
+      fetchingTargetRef.current = false;
+      openFailedRef.current = false;
+      jumpedSinceOpenRef.current = true;
       debugChatScroll("jump loaded around target", {
         channelId,
         messageId,
         hasMoreBefore,
         hasMoreAfter,
       });
-      setLocalState({ hasMore: hasMoreBefore });
-      setLocalState({ hasMoreAfterAnchor: hasMoreAfter });
-      setLocalState({ isDetached: true });
-      setLocalState({ loading: false });
+      // Set align to center so the jumped message is centered visually,
+      // matching the reload restore behavior.
+      flushSync(() =>
+        setLocalState({
+          anchorScrollId: messageId,
+          openedChannelId: channelId,
+          initialScrollAlign: "center",
+          initialScrollBehavior: "auto",
+          highlightAnchor: true,
+          hasMore: hasMoreBefore,
+          hasMoreAfterAnchor: hasMoreAfter,
+          isDetached: true,
+          loading: false,
+          olderLoad: null,
+          newerLoad: null,
+          openLoad: null,
+        }),
+      );
+      fetchingJumpRef.current = false;
       markNotificationsForMessage(messageId);
       // Save the jump anchor so it survives reload
       dispatch({ type: "SET_SCROLL_POSITION", channelId, messageId });
@@ -881,9 +988,17 @@ export function useChatArea({
       initialScrollBehavior: "auto",
       highlightAnchor: false,
       restoresSavedPlace: false,
+      olderLoad: null,
+      newerLoad: null,
+      openLoad: null,
     });
     pendingScrollId.current = null;
     fetchingTargetRef.current = false;
+    fetchingJumpRef.current = false;
+    fetchingPresentRef.current = false;
+    loadingNewerRef.current = false;
+    openFailedRef.current = false;
+    jumpedSinceOpenRef.current = false;
     debugChatScroll("init channel", {
       channelId,
       hasCachedMessages,
@@ -1160,7 +1275,30 @@ export function useChatArea({
         signal: requestController.signal,
       }).then((result) => {
         if (requestController.signal.aborted) return;
-        applyLoadedMessages(result);
+        if (!result.failed) {
+          applyLoadedMessages(result);
+          return;
+        }
+        if (
+          isUnmountingRef.current ||
+          useChatStore.getState().activeChannelId !== channelId ||
+          jumpedSinceOpenRef.current
+        )
+          return;
+        // Not an empty channel: it opens with no rows, or with what arrives
+        // live, and `hasMore` stays.
+        openFailedRef.current = true;
+        fetchingTargetRef.current = true;
+        setLocalState({
+          loading: false,
+          openedChannelId: channelId,
+          anchorScrollId: "BOTTOM",
+          // No row where the messages are already in: the effect below opens
+          // the channel on them.
+          openLoad: useChatStore.getState().messagesLoadedByChannelId[channelId]
+            ? null
+            : "failed",
+        });
       });
     }
     prevChannelRef.current = channelId;
@@ -1177,6 +1315,28 @@ export function useChatArea({
     initChannel();
   }, [initChannel]);
 
+  // A reconnect or "Try again" loads the channel: that makes the opening good.
+  // Not over a jump that is fetching; `loading` runs this again once it ends.
+  useEffect(() => {
+    if (!openFailedRef.current || fetchingJumpRef.current) return;
+    if (currentChannelMessagesLoaded) initChannel();
+  }, [currentChannelMessagesLoaded, loading, initChannel]);
+
+  const handleRetryOpening = useCallback(async () => {
+    if (!channelId || !openFailedRef.current) return;
+    if (localState.openLoad === "retrying" || fetchingJumpRef.current) return;
+    const requestController = channelRequestControllerRef.current;
+    setLocalState({ openLoad: "retrying" });
+    const result = await loadMessages(channelId, undefined, {
+      signal: requestController?.signal,
+    });
+    if (requestController?.signal.aborted) return;
+    // Messages that came in open the channel above, which takes the row away.
+    if (result.failed || result.stale) {
+      setLocalState((s: any) => ({ openLoad: s.openLoad && "failed" }));
+    }
+  }, [channelId, localState.openLoad, loadMessages]);
+
   // Clear unread banner if showing while at bottom + focused.
   // Covers the case where initChannel computes unreads but the user
   // lands at the bottom — no scroll event fires to clear it.
@@ -1187,7 +1347,8 @@ export function useChatArea({
       !isDocumentHiddenRef.current &&
       channelId &&
       !isDetached &&
-      !fetchingTargetRef.current
+      !fetchingTargetRef.current &&
+      !fetchingJumpRef.current
     ) {
       if (hasUnreadMessages()) markChannelRead(channelId);
       setLocalState({ unreadCount: 0, unreadSince: null });
@@ -1441,5 +1602,6 @@ export function useChatArea({
     unreadSince,
     handleInitialScrollSettled,
     handleMessageVisible,
+    handleRetryOpening,
   };
 }

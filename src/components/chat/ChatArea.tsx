@@ -43,6 +43,7 @@ interface Props {
 import { ChatHeader } from "./ChatHeader";
 import { ColumnConnectionSlot } from "./ConnectionBanner";
 import { ChatJumpToPresent } from "./ChatJumpToPresent";
+import { ChatLoadFailed } from "./ChatLoadFailed";
 import { ChatTypingIndicator } from "./ChatTypingIndicator";
 import { ChatWelcomeContent } from "./ChatWelcomeContent";
 import { DmBlockedComposer } from "./DmBlockedComposer";
@@ -117,6 +118,7 @@ export default function ChatArea({
     handleLoadMore,
     handleJumpToPresent,
     handleLoadAfter,
+    handleRetryOpening,
     handleSend,
     handleTyping,
     handleTogglePins,
@@ -365,14 +367,21 @@ export default function ChatArea({
             <div className="relative flex min-h-0 flex-1 flex-col">
               {/* Overlays the list's top edge (and its sticky day label), so
                 the column never jumps when unread state changes. */}
-              {unreadCount > 0 && unreadSince && (
-                <UnreadBanner
-                  count={unreadCount}
-                  since={unreadSince}
-                  onMarkAsRead={handleMarkAsRead}
-                  className="absolute inset-x-0 top-0"
+              <div className="absolute inset-x-0 top-0 z-20 flex flex-col">
+                {unreadCount > 0 && unreadSince && (
+                  <UnreadBanner
+                    count={unreadCount}
+                    since={unreadSince}
+                    onMarkAsRead={handleMarkAsRead}
+                  />
+                )}
+                <ChatLoadFailed
+                  state={localState.openLoad ?? localState.olderLoad}
+                  onRetry={
+                    localState.openLoad ? handleRetryOpening : handleLoadMore
+                  }
                 />
-              )}
+              </div>
               <VirtualMessageList
                 ref={virtualListRef}
                 messages={state.messages}
@@ -411,6 +420,11 @@ export default function ChatArea({
                 onAtBottom={handleAtBottom}
                 onScrollRangeChange={handleScrollRangeChange}
                 onMessageVisible={handleMessageVisible}
+              />
+              <ChatLoadFailed
+                state={isDetached ? localState.newerLoad : null}
+                onRetry={handleLoadAfter}
+                className="absolute inset-x-0 bottom-12 z-30"
               />
               {/* Inside the list's box, so the composer's height never
                 covers it. */}
