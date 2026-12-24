@@ -43,6 +43,7 @@ interface Props {
 import { ChatHeader } from "./ChatHeader";
 import { ColumnConnectionSlot } from "./ConnectionBanner";
 import { ChatJumpToPresent } from "./ChatJumpToPresent";
+import { ChatLoadFailed } from "./ChatLoadFailed";
 import { ChatTypingIndicator } from "./ChatTypingIndicator";
 import { ChatWelcomeContent } from "./ChatWelcomeContent";
 import { DmBlockedComposer } from "./DmBlockedComposer";
@@ -117,6 +118,7 @@ export default function ChatArea({
     handleLoadMore,
     handleJumpToPresent,
     handleLoadAfter,
+    handleRetryOpening,
     handleSend,
     handleTyping,
     handleTogglePins,
@@ -291,6 +293,9 @@ export default function ChatArea({
     return <EmptyChatArea onMenuClick={onMenuClick} />;
   }
 
+  // A failed load of newer messages: its row lies over the list's bottom edge.
+  const failedNewer = isDetached ? localState.newerLoad : null;
+
   return (
     <div
       className="flex flex-1 flex-col min-h-0 min-w-0 relative bg-ply-0 chat-area-container"
@@ -365,14 +370,21 @@ export default function ChatArea({
             <div className="relative flex min-h-0 flex-1 flex-col">
               {/* Overlays the list's top edge (and its sticky day label), so
                 the column never jumps when unread state changes. */}
-              {unreadCount > 0 && unreadSince && (
-                <UnreadBanner
-                  count={unreadCount}
-                  since={unreadSince}
-                  onMarkAsRead={handleMarkAsRead}
-                  className="absolute inset-x-0 top-0"
+              <div className="absolute inset-x-0 top-0 z-20 flex flex-col">
+                {unreadCount > 0 && unreadSince && (
+                  <UnreadBanner
+                    count={unreadCount}
+                    since={unreadSince}
+                    onMarkAsRead={handleMarkAsRead}
+                  />
+                )}
+                <ChatLoadFailed
+                  state={localState.openLoad ?? localState.olderLoad}
+                  onRetry={
+                    localState.openLoad ? handleRetryOpening : handleLoadMore
+                  }
                 />
-              )}
+              </div>
               <VirtualMessageList
                 ref={virtualListRef}
                 messages={state.messages}
@@ -382,6 +394,7 @@ export default function ChatArea({
                 hasMore={hasMore}
                 loading={loading}
                 isDetached={isDetached}
+                endSpace={!!failedNewer}
                 initialScrollMessageId={anchorScrollId}
                 awaitingTarget={localState.openedChannelId !== channelId}
                 initialScrollAlign={localState.initialScrollAlign || "center"}
@@ -412,11 +425,17 @@ export default function ChatArea({
                 onScrollRangeChange={handleScrollRangeChange}
                 onMessageVisible={handleMessageVisible}
               />
+              <ChatLoadFailed
+                state={failedNewer}
+                onRetry={handleLoadAfter}
+                className="absolute inset-x-0 bottom-0 z-30"
+              />
               {/* Inside the list's box, so the composer's height never
                 covers it. */}
               <ChatJumpToPresent
                 isDetached={isDetached}
                 onJumpToPresent={handleJumpToPresent}
+                raised={!!failedNewer}
               />
             </div>
           </div>

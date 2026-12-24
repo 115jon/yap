@@ -85,7 +85,13 @@ vi.mock("@/stores/useSoundSettingsStore", () => ({
 
 describe("useChatArea lifecycle", () => {
   beforeEach(() => {
-    mocks.loadMessages.mockClear();
+    // Also drops an answer a failed test left queued. `mockClear` keeps it,
+    // and a later test that got one that never settles would hang.
+    mocks.loadMessages.mockReset().mockResolvedValue({
+      messages: [],
+      hasMoreBefore: false,
+      hasMoreAfter: false,
+    });
     mocks.actions.refreshMessageEmbeds.mockClear();
     mocks.state.notifications = [];
     mocks.state.messagesByChannelId = {};
@@ -435,6 +441,379 @@ describe("useChatArea lifecycle", () => {
     expect(mocks.loadMessages).toHaveBeenCalledTimes(
       loadCountAfterInitialMount,
     );
+  });
+
+  describe("a load that fails", () => {
+    const failed = {
+      messages: [],
+      hasMoreBefore: false,
+      hasMoreAfter: false,
+      failed: true,
+    };
+
+    beforeEach(() => {
+      mocks.actions.loadMessagesAfter.mockReset();
+    });
+
+    /** A channel open on its cached messages, older history still to come. */
+    function opened() {
+      const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      onTestFinished(() => focus.mockRestore());
+      mocks.state.messages = [newest] as never[];
+      mocks.state.messagesByChannelId = { "channel-1": [newest] };
+      mocks.state.messagesLoadedByChannelId = { "channel-1": true };
+      const hook = openOn("channel-1");
+      mocks.actions.dispatch.mockClear();
+      mocks.actions.markChannelRead.mockClear();
+      return hook;
+    }
+
+    /** Away from the present: a jump to a message that had to be fetched. */
+    async function detached() {
+      const hook = opened();
+      mocks.actions.loadMessagesAround.mockImplementationOnce(async () => {
+        mocks.state.messages = [older] as never[];
+        return { hasMoreBefore: true, hasMoreAfter: true };
+      });
+      await act(() => hook.result.current.handleJumpToMessage("msg-1"));
+      expect(hook.result.current.localState).toMatchObject({
+        anchorScrollId: "msg-1",
+        isDetached: true,
+        hasMoreAfterAnchor: true,
+      });
+      mocks.actions.dispatch.mockClear();
+      mocks.actions.markChannelRead.mockClear();
+      return hook;
+    }
+
+    it("leaves older history to be asked for again", async () => {
+      const hook = opened();
+      mocks.loadMessages.mockResolvedValueOnce(failed);
+      await act(() => hook.result.current.handleLoadMore());
+      expect(hook.result.current.localState).toMatchObject({
+        hasMore: true,
+        loading: false,
+      });
+      // Nothing asks again by itself.
+      expect(mocks.loadMessages).toHaveBeenCalledTimes(1);
+
+      await act(() => hook.result.current.handleLoadMore());
+      expect(mocks.loadMessages).toHaveBeenCalledTimes(2);
+    });
+
+    it("does not take the reader for one at the present", async () => {
+      const hook = await detached();
+      mocks.actions.loadMessagesAfter.mockResolvedValueOnce({
+        hasMoreAfter: false,
+        failed: true,
+      });
+      await act(() => hook.result.current.handleLoadAfter());
+      expect(hook.result.current.localState).toMatchObject({
+        isDetached: true,
+        hasMoreAfterAnchor: true,
+      });
+    });
+
+    it("to the present changes nothing and marks nothing read", async () => {
+      const hook = await detached();
+      const before = hook.result.current.localState;
+      mocks.loadMessages.mockResolvedValueOnce(failed);
+      await act(() => hook.result.current.handleJumpToPresent());
+      expect(hook.result.current.localState).toEqual(before);
+      expect(writes()).toEqual([]);
+
+      // The next try gets through.
+      await act(() => hook.result.current.handleJumpToPresent());
+      expect(hook.result.current.localState.isDetached).toBe(false);
+    });
+
+    it("to a message changes nothing", async () => {
+      const hook = opened();
+      const before = hook.result.current.localState;
+      mocks.actions.loadMessagesAround.mockResolvedValueOnce(failed);
+      await act(() => hook.result.current.handleJumpToMessage("msg-far"));
+      expect(hook.result.current.localState).toEqual(before);
+      expect(mocks.actions.dispatch).not.toHaveBeenCalled();
+    });
+
+    it("that a newer one overtook leaves its target alone", async () => {
+      const hook = opened();
+      const before = hook.result.current.localState;
+      mocks.actions.loadMessagesAround.mockResolvedValueOnce({
+        hasMoreBefore: true,
+        hasMoreAfter: true,
+        stale: true,
+      });
+      await act(() => hook.result.current.handleJumpToMessage("msg-far"));
+      expect(hook.result.current.localState).toEqual(before);
+    });
+
+    it("to a message takes no report from the list while it loads", async () => {
+      const hook = opened();
+      mocks.actions.loadMessagesAround.mockImplementationOnce(async () => {
+        // The list follows the end of the rows it has just been given.
+        hook.result.current.handleAtBottom(true);
+        return { hasMoreBefore: true, hasMoreAfter: true };
+      });
+      await act(() => hook.result.current.handleJumpToMessage("msg-far"));
+      expect(mocks.actions.markChannelRead).not.toHaveBeenCalled();
+      expect(mocks.actions.dispatch).not.toHaveBeenCalledWith(
+        expect.objectContaining({ messageId: "BOTTOM" }),
+      );
+    });
+
+    /** Holds each answer from a mocked loader until the test gives it. */
+    function held(loader: ReturnType<typeof vi.fn>) {
+      const answers: Array<(value: unknown) => void> = [];
+      loader.mockImplementation(
+        () => new Promise((resolve) => answers.push(resolve)),
+      );
+      return answers;
+    }
+
+    const overtaken = { ...failed, failed: undefined, stale: true };
+
+    // The reader arrives at the end during one jump, and a second takes over.
+    it.each([
+      ["fails", failed],
+      ["is overtaken by a reload", overtaken],
+    ])("takes up an arrival at the end when the jump %s", async (_, answer) => {
+      const hook = opened();
+      const answers = held(mocks.actions.loadMessagesAround);
+      act(() => void hook.result.current.handleJumpToMessage("msg-far"));
+      act(() => hook.result.current.handleAtBottom(true));
+      act(() => void hook.result.current.handleJumpToMessage("msg-further"));
+      await act(async () => answers[0](overtaken));
+      expect(writes()).toEqual([]);
+
+      await act(async () => answers[1](answer));
+      expect(mocks.actions.markChannelRead).toHaveBeenCalledWith("channel-1");
+      expect(mocks.actions.dispatch).toHaveBeenCalledWith({
+        type: "SET_SCROLL_POSITION",
+        channelId: "channel-1",
+        messageId: "BOTTOM",
+      });
+    });
+
+    it("shows its row until a load of older history gets through", async () => {
+      const hook = opened();
+      mocks.loadMessages.mockResolvedValueOnce(failed);
+      await act(() => hook.result.current.handleLoadMore());
+      expect(hook.result.current.localState.olderLoad).toBe("failed");
+
+      mocks.loadMessages.mockResolvedValueOnce(failed);
+      await act(() => hook.result.current.handleLoadMore());
+      expect(hook.result.current.localState.olderLoad).toBe("failed");
+
+      await act(() => hook.result.current.handleLoadMore());
+      expect(hook.result.current.localState.olderLoad).toBeNull();
+    });
+
+    it("sends one retry for older history at a time", async () => {
+      const hook = opened();
+      mocks.loadMessages.mockResolvedValueOnce(failed);
+      await act(() => hook.result.current.handleLoadMore());
+      mocks.loadMessages.mockReturnValueOnce(new Promise(() => {}));
+      act(() => void hook.result.current.handleLoadMore());
+      expect(hook.result.current.localState.olderLoad).toBe("retrying");
+      act(() => void hook.result.current.handleLoadMore());
+      expect(mocks.loadMessages).toHaveBeenCalledTimes(2);
+    });
+
+    it("has a row for newer messages, with one retry at a time", async () => {
+      const hook = await detached();
+      mocks.actions.loadMessagesAfter.mockResolvedValueOnce({
+        hasMoreAfter: false,
+        failed: true,
+      });
+      await act(() => hook.result.current.handleLoadAfter());
+      expect(hook.result.current.localState.newerLoad).toBe("failed");
+
+      const answers = held(mocks.actions.loadMessagesAfter);
+      act(() => void hook.result.current.handleLoadAfter());
+      expect(hook.result.current.localState.newerLoad).toBe("retrying");
+      act(() => void hook.result.current.handleLoadAfter());
+      expect(answers).toHaveLength(1);
+
+      await act(async () => answers[0]({ hasMoreAfter: true }));
+      expect(hook.result.current.localState.newerLoad).toBeNull();
+    });
+
+    it("asks for no newer messages while the present is fetched", async () => {
+      const hook = await detached();
+      mocks.loadMessages.mockReturnValueOnce(new Promise(() => {}));
+      act(() => void hook.result.current.handleJumpToPresent());
+      await act(() => hook.result.current.handleLoadAfter());
+      expect(mocks.actions.loadMessagesAfter).not.toHaveBeenCalled();
+    });
+
+    it("overtaken by a reload does not leave older history loading", async () => {
+      const hook = opened();
+      mocks.loadMessages.mockResolvedValueOnce(overtaken);
+      await act(() => hook.result.current.handleLoadMore());
+      expect(hook.result.current.localState).toMatchObject({
+        hasMore: true,
+        loading: false,
+        olderLoad: null,
+      });
+    });
+
+    it("overtaken by a reload does not leave the present loading", async () => {
+      const hook = await detached();
+      mocks.loadMessages.mockResolvedValueOnce(overtaken);
+      await act(() => hook.result.current.handleJumpToPresent());
+      expect(hook.result.current.localState).toMatchObject({
+        isDetached: true,
+        loading: false,
+      });
+    });
+
+    it("leaves the place to be saved after two overlapping jumps", async () => {
+      const hook = opened();
+      const answers = held(mocks.actions.loadMessagesAround);
+      act(() => void hook.result.current.handleJumpToMessage("msg-far"));
+      act(() => void hook.result.current.handleJumpToMessage("msg-further"));
+      await act(async () => answers[0](overtaken));
+      // The second one is still loading.
+      expect(hook.result.current.localState.loading).toBe(true);
+      await act(async () => answers[1](failed));
+      expect(hook.result.current.localState.loading).toBe(false);
+
+      act(() => {
+        hook.result.current.handleScrollRangeChange(0);
+        hook.result.current.handleAtBottom(false);
+      });
+      expect(mocks.actions.dispatch).toHaveBeenCalledWith({
+        type: "SET_SCROLL_POSITION",
+        channelId: "channel-1",
+        messageId: "msg-9",
+      });
+    });
+
+    /** A channel never loaded, whose first load fails, in a focused window. */
+    async function unloaded() {
+      const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      onTestFinished(() => focus.mockRestore());
+      mocks.loadMessages.mockResolvedValueOnce(failed);
+      const hook = openOn("channel-1");
+      await waitFor(() => {
+        expect(hook.result.current.localState.openedChannelId).toBe(
+          "channel-1",
+        );
+      });
+      return hook;
+    }
+
+    it("at opening is not an empty channel, and reads nothing", async () => {
+      const hook = await unloaded();
+      expect(hook.result.current.localState).toMatchObject({
+        hasMore: true,
+        loading: false,
+      });
+      expect(writes()).toEqual([]);
+    });
+
+    it("at opening saves and reads nothing the list reports", async () => {
+      const hook = await unloaded();
+      // Messages that arrive live are not the history that failed to load.
+      vi.mocked(document.hasFocus).mockReturnValue(false);
+      act(() => void window.dispatchEvent(new Event("blur")));
+      mocks.state.messages = [newest] as never[];
+      await act(async () => hook.rerender({ channelId: "channel-1" }));
+      vi.mocked(document.hasFocus).mockReturnValue(true);
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+        hook.result.current.handleScrollRangeChange(0);
+        hook.result.current.handleAtBottom(false);
+        hook.result.current.handleAtBottom(true);
+      });
+      expect(writes()).toEqual([]);
+    });
+
+    it("at opening is made good when the messages arrive", async () => {
+      mocks.state.scrollPositions = { "channel-1": "msg-1" };
+      const hook = await unloaded();
+      mocks.state.messages = [older, newest] as never[];
+      mocks.state.messagesByChannelId = { "channel-1": [older, newest] };
+      mocks.state.messagesLoadedByChannelId = { "channel-1": true };
+      await act(async () => hook.rerender({ channelId: "channel-1" }));
+      expect(hook.result.current.localState).toMatchObject({
+        openedChannelId: "channel-1",
+        anchorScrollId: "msg-1",
+        initialScrollAlign: "start",
+        openLoad: null,
+      });
+    });
+
+    it("at opening, overtaken by a reload that got through, leaves no row", async () => {
+      mocks.state.scrollPositions = { "channel-1": "msg-1" };
+      const answers = held(mocks.loadMessages);
+      onTestFinished(() => {
+        mocks.loadMessages.mockReset().mockResolvedValue({
+          messages: [],
+          hasMoreBefore: false,
+          hasMoreAfter: false,
+        });
+      });
+      /** `openLoad` at every render: the row must not even flash. */
+      const rows: unknown[] = [];
+      const hook = renderHook(
+        (props) => {
+          const area = useChatArea(props);
+          rows.push(area.localState.openLoad);
+          return area;
+        },
+        { initialProps: { channelId: "channel-1" } },
+      );
+      // The reload after a reconnect brings the messages first.
+      mocks.state.messages = [older, newest] as never[];
+      mocks.state.messagesByChannelId = { "channel-1": [older, newest] };
+      mocks.state.messagesLoadedByChannelId = { "channel-1": true };
+      await act(async () => hook.rerender({ channelId: "channel-1" }));
+      await act(async () => answers[0]({ ...failed, stale: true }));
+      expect(hook.result.current.localState).toMatchObject({
+        openedChannelId: "channel-1",
+        anchorScrollId: "msg-1",
+        loading: false,
+      });
+      expect(rows).not.toContain("failed");
+      expect(answers).toHaveLength(1);
+    });
+
+    it("at opening can be tried again, one at a time", async () => {
+      const hook = await unloaded();
+      expect(hook.result.current.localState.openLoad).toBe("failed");
+      mocks.loadMessages.mockResolvedValueOnce(failed);
+      await act(() => hook.result.current.handleRetryOpening());
+      expect(hook.result.current.localState.openLoad).toBe("failed");
+
+      mocks.loadMessages.mockClear();
+      mocks.loadMessages.mockReturnValueOnce(new Promise(() => {}));
+      act(() => void hook.result.current.handleRetryOpening());
+      expect(hook.result.current.localState.openLoad).toBe("retrying");
+      act(() => void hook.result.current.handleRetryOpening());
+      expect(mocks.loadMessages).toHaveBeenCalledTimes(1);
+    });
+
+    it("at opening is still made good after two overlapping jumps", async () => {
+      const hook = await unloaded();
+      const answers = held(mocks.actions.loadMessagesAround);
+      act(() => void hook.result.current.handleJumpToMessage("msg-far"));
+      act(() => void hook.result.current.handleJumpToMessage("msg-further"));
+      await act(async () => answers[0](overtaken));
+      await act(async () => answers[1](failed));
+      act(() => {
+        hook.result.current.handleScrollRangeChange(0);
+        hook.result.current.handleAtBottom(true);
+      });
+      expect(writes()).toEqual([]);
+
+      mocks.state.messages = [older, newest] as never[];
+      mocks.state.messagesByChannelId = { "channel-1": [older, newest] };
+      mocks.state.messagesLoadedByChannelId = { "channel-1": true };
+      await act(async () => hook.rerender({ channelId: "channel-1" }));
+      expect(hook.result.current.localState.openLoad).toBeNull();
+    });
   });
 
   /**
