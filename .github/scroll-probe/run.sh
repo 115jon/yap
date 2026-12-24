@@ -137,8 +137,27 @@ full() {
   ! cat "$OUT"/r-change*.txt | grep -q '^  done BAD' || return 6
   [ $ok = 1 ]
 }
+# plain-<engine>-<RO|CPU|BUSY|NONE>-<part>: a jump with no delete, both builds in turn. It gives a rate and never stops.
+plain() {
+  local n=$1 e w part set ok=1 k order low x
+  IFS=- read -r _ e w part <<< "$n"
+  case $w in RO) set="RO=50" ;; CPU) set="CPU=4" ;; BUSY) set="BUSY=30" ;; NONE) set="NONE=0" ;; *) echo "unknown group $n"; exit 1 ;; esac
+  order="released change"; [ $((part % 2)) = 0 ] && order="change released"
+  rm -f "$OUT"/r-*; free > "$OUT/mem"
+  (while sleep 3; do free >> "$OUT/mem"; done) & SAMPLER=$!
+  for k in 1 2; do for x in $order; do
+    round "$OUT/r-$x-$k.txt" $x $e B 6 900x700 120 $set NODEL=1 $([ $x = change ] && echo HOLDLOG=1)
+  done; done
+  kill $SAMPLER 2>/dev/null; SAMPLER=""
+  low=$(sort -n "$OUT/mem" | head -1); awk -v l="$low" 'BEGIN { exit !(l >= 8) }' || ok=0
+  grep -q 'delete nothing' "$OUT"/r-change-1.txt || { ok=0; echo "  NO MARK"; }
+  for x in released change; do echo "RESULT $n $x: $(cat "$OUT"/r-$x-*.txt | grep -c '^  done BAD')/12 bad, never moved $(cat "$OUT"/r-$x-*.txt | grep '^  done BAD' | grep -c 'NEVER MOVED')"; done
+  echo "RESULT $n: lowest free $low GiB, $([ $ok = 1 ] && echo valid || echo "NOT VALID")"
+  node logs.cjs "$OUT"/r-change-*.txt
+}
 for n in "$@"; do
   echo "GROUP $n $(date -u +%T)"
+  [[ $n == plain-* ]] && { plain "$n"; continue; }
   [[ $n == diag-* ]] && { diag "$n"; continue; }
   if [[ $n == halt-* ]]; then
     halt "$n"

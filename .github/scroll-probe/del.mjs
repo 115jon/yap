@@ -782,7 +782,7 @@ const cases = {
       .getByText(mid ? "Jump far up" : "Jump here please")
       .elementHandle();
     await page.evaluate(
-      async ([quote, delay, id, deleteFirst, after]) => {
+      async ([quote, delay, id, deleteFirst, after, keepAll]) => {
         const { useChatStore } = await import("/src/stores/chat-store.ts");
         const click = () => {
           if (!quote.isConnected) window.__mark("THE QUOTE IS NOT IN THE DOM");
@@ -795,7 +795,9 @@ const cases = {
           );
         };
         const remove = () => {
-          window.__mark("delete " + id);
+          window.__mark("delete " + (keepAll ? "nothing" : id));
+          // NODEL=1: the same click with no delete at all.
+          if (keepAll) return;
           useChatStore.getState().dispatch({ type: "DELETE_MESSAGE", id });
         };
         const [one, two] = deleteFirst ? [remove, click] : [click, remove];
@@ -804,7 +806,14 @@ const cases = {
         await new Promise((r) => setTimeout(r, after ?? delay));
         two();
       },
-      [quote, delay, hid(mid ? 148 : 125), this_name === "F", after],
+      [
+        quote,
+        delay,
+        hid(mid ? 148 : 125),
+        this_name === "F",
+        after,
+        !!process.env.NODEL,
+      ],
     );
     await wait(2500);
     const off = await list(
