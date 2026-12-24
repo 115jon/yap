@@ -47,6 +47,8 @@ export interface Jump<Options> {
   again: boolean;
   /** The reader was at the end when it, or the jump it replaced, began. */
   fromEnd: boolean;
+  /** To a saved place, fetched: see `keepRow`. */
+  saved: boolean;
 }
 
 /** A key the browser would scroll this list with. */
@@ -99,6 +101,8 @@ export class ListHold<Options = unknown> {
   offset: () => number | undefined = () => undefined;
 
   private scroller: HTMLElement | null = null;
+  /** The place held since a jump to a saved one settled. */
+  private saved: Place | null = null;
   /** Where a script, or the last look, left the list. */
   private known = 0;
   private glide: { up: boolean } | null = null;
@@ -130,6 +134,11 @@ export class ListHold<Options = unknown> {
     readonly atEnd: RefObject<boolean>,
     private readonly touching: RefObject<boolean>,
   ) {}
+
+  /** True while a saved place's row is kept. */
+  get keepingSaved() {
+    return this.place !== null && this.place === this.saved;
+  }
 
   /** A wheel, key, finger or the scrollbar is moving the list. */
   get moving() {
@@ -273,7 +282,16 @@ export class ListHold<Options = unknown> {
    * away from a reader at the end of what was loaded, who does not go with it.
    */
   setFollow(follow: boolean) {
-    if (follow && !this.follow) this.atEnd.current &&= this.atTheEnd();
+    if (follow && !this.follow) {
+      const there = this.atTheEnd();
+      this.atEnd.current &&= there;
+      // Nothing came with it: the kept row is at the end of everything after
+      // all, and the reader there follows what is sent next.
+      if (there && this.keepingSaved) {
+        this.atEnd.current = true;
+        this.place = null;
+      }
+    }
     this.follow = follow;
   }
 
@@ -405,7 +423,7 @@ export class ListHold<Options = unknown> {
     this.expire();
   }
 
-  startJump(id: string, options: Options, smooth: boolean) {
+  startJump(id: string, options: Options, smooth: boolean, saved = false) {
     this.stopWaiting();
     // By position too: a list opening at a message still has the flag set.
     const fromEnd =
@@ -431,6 +449,7 @@ export class ListHold<Options = unknown> {
       glided: false,
       again,
       fromEnd,
+      saved,
     };
   }
 
@@ -656,9 +675,27 @@ export class ListHold<Options = unknown> {
       this.jump = null;
       // A jump that lands at the end leaves the reader at the end.
       this.atEnd.current = this.atTheEnd();
+      // At the end of only what is loaded nothing else holds the place, and
+      // what loads late above it would push it out of the reader's view.
+      if (jump.saved && !this.follow) this.keepRow(jump.id);
       this.onJumpEnded();
     }
     this.rested();
+  }
+
+  /**
+   * Hold a row where it stands now, until the reader acts. Not where it was
+   * saved: near the end of a page it cannot always get back there.
+   */
+  private keepRow(id: string) {
+    const scroller = this.scroller;
+    const row = scroller && findRow(scroller, id);
+    if (!scroller || !row) return;
+    // At the end, the next hold would drop the row for the end.
+    this.atEnd.current = false;
+    this.seek = null;
+    const y = boxOf(row).top - scroller.getBoundingClientRect().top;
+    this.place = this.saved = { id, y };
   }
 
   /** virtua, or `halt`, moved the list. */

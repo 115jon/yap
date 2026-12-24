@@ -58,6 +58,8 @@ interface JumpOptions {
   highlightMessageId: string;
   onSettled?: () => void;
   offset?: number;
+  /** The target is a saved place that had to be fetched. */
+  saved?: boolean;
 }
 
 const HISTORY_FETCH_PX = 800;
@@ -743,9 +745,15 @@ const VirtualMessageList = memo(
             highlightMessageId,
             onSettled,
             offset,
+            saved,
           } = options;
           const runId = ++scrollRunIdRef.current;
-          hold.startJump(highlightMessageId, options, behavior === "smooth");
+          hold.startJump(
+            highlightMessageId,
+            options,
+            behavior === "smooth",
+            saved,
+          );
           heldPage.jumpStarted();
           const totalAttempts = preserveAnimation
             ? 3
@@ -995,6 +1003,8 @@ const VirtualMessageList = memo(
               restoresSavedPlace && initialScrollAlign === "start"
                 ? 1
                 : undefined,
+            // A later jump can find the restore flag still set, but it centres.
+            saved: restoresSavedPlace && initialScrollAlign === "start",
             onSettled: () => {
               initialScrollDoneRef.current = true;
               finishInitialRestore();
@@ -1220,7 +1230,8 @@ const VirtualMessageList = memo(
           if (
             onScrollRangeChange &&
             canLoadMoreRef.current &&
-            !restoreInProgress
+            !restoreInProgress &&
+            !hold.keepingSaved
           ) {
             const topChildIndex = virtualizerRef.current.findItemIndex(offset);
             const startIndex = Math.max(0, topChildIndex);
@@ -1274,6 +1285,9 @@ const VirtualMessageList = memo(
           onScrollRangeChange &&
           canLoadMoreRef.current &&
           !restoreInProgress &&
+          // A kept row moves only to stay put: the row now on top is not one
+          // the reader went to, and is not to replace their saved place.
+          !hold.keepingSaved &&
           lastReportedStartIdRef.current != null
         ) {
           onScrollRangeChange(lastReportedStartIdRef.current);
