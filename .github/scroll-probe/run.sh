@@ -21,8 +21,8 @@ up() { # side engine
   setsid bash -c "cd '$dir' && exec env CI=true RALPH_AUTH=dev node node_modules/vite/bin/vite.js dev --host 127.0.0.1 --port 5241 --strictPort" > "$OUT/dev.log" 2>&1 &
   SERVER=$!
   for i in $(seq 90); do curl -sf -o /dev/null --max-time 60 "http://127.0.0.1:5241/ui-fixtures?surface=shell-chat&theme=light" && break; sleep 1; done
-  # the page really comes from the side asked for: only the change has list-hold's "stale"
-  got=$(curl -s --max-time 30 http://127.0.0.1:5241/src/components/chat/list-hold.ts | grep -c 'stale(' )
+  # the page really comes from the side asked for: only the change has list-hold's "askAgain"
+  got=$(curl -s --max-time 30 http://127.0.0.1:5241/src/components/chat/list-hold.ts | grep -c 'askAgain(' )
   [ "$([ "$got" -gt 0 ] && echo 1 || echo 0)" = $want ] || { echo "  WRONG BUILD served for $1 (marker $got)"; return 1; }
   # one run to warm the server up; not counted
   for i in 1 2 3; do PORT=5241 BUILD=warm LIST=1 timeout 120 node del.mjs B 1 "$2" > "$OUT/warm.txt" 2>&1; grep -q '^  run ' "$OUT/warm.txt" && ! grep -q '^  ERROR' "$OUT/warm.txt" && return 0; done
@@ -163,7 +163,8 @@ plain() {
   grep -q 'delete nothing' "$OUT"/r-change-1.txt || { ok=0; echo "  NO MARK"; }
   for x in released change; do node first.cjs $x "$OUT"/r-$x-*.txt; echo "RESULT $n $x: $(cat "$OUT"/r-$x-*.txt | grep -c '^  done BAD')/12 bad, never moved $(cat "$OUT"/r-$x-*.txt | grep '^  done BAD' | grep -c 'NEVER MOVED')"; done
   echo "RESULT $n: lowest free $low GiB, $([ $ok = 1 ] && echo valid || echo "NOT VALID")"
-  node logs.cjs "$OUT"/r-change-*.txt
+  # three logs are enough where all runs go wrong
+  node logs.cjs "$OUT"/r-change-*.txt | awk '/^LOG /{ n++ } n <= 3'
 }
 OVER=0
 for n in "$@"; do

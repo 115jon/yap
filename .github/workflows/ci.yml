@@ -68,6 +68,10 @@ jobs:
           test "$(git rev-parse HEAD)" = "$CHANGE"
           test "$(git rev-parse HEAD:src/components/chat)" = d5862ec4284357f9efd2d843c00c4e5262a0effc
           test "$(git -C "$RUNNER_TEMP/released" rev-parse HEAD:src/components/chat)" = ecda8adcd74c841a3ac62ba880fe1ebe6ad87769
+      - name: Put the change under test on top
+        run: |
+          git apply --index "$RUNNER_TEMP/scripts/.github/scroll-probe/again.patch"
+          test "$(git rev-parse "$(git write-tree)":src/components/chat)" = f95dbe61b03b406eeb87fb39a56749a7f0321368
       - name: Run the groups
         env:
           GROUPS_TO_RUN: ${{ matrix.groups }}
