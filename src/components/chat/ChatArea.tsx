@@ -383,12 +383,14 @@ export default function ChatArea({
                 loading={loading}
                 isDetached={isDetached}
                 initialScrollMessageId={anchorScrollId}
+                awaitingTarget={localState.openedChannelId !== channelId}
                 initialScrollAlign={localState.initialScrollAlign || "center"}
                 initialScrollBehavior={
                   localState.initialScrollBehavior || "auto"
                 }
                 highlightInitialScroll={highlightAnchor}
                 restoreInProgress={restoreInProgress}
+                restoresSavedPlace={localState.restoresSavedPlace}
                 onInitialScrollSettled={() => {
                   handleInitialScrollSettled();
                   setLocalState({ restoreInProgress: false });

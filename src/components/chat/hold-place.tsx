@@ -1,40 +1,37 @@
 import { Component, type RefObject } from "react";
 import type { VirtualizerHandle } from "virtua";
-import { tellVirtua } from "./tell-virtua";
+import {
+  boxOf,
+  findRow,
+  type Jump,
+  type ListHold,
+  type Place,
+} from "./list-hold";
 
-/** Where the reader is: at the end, or a row and how far below the top it is. */
-type Place = "bottom" | { id: string; y: number };
-
-interface Props {
+interface Props<Options> {
   /** Message id to row index. */
   rows: ReadonlyMap<string, number>;
   /** Which list the rows belong to; places do not carry from one to another. */
   list: string;
   scrollerRef: RefObject<HTMLElement | null>;
   virtualizerRef: RefObject<VirtualizerHandle | null>;
-  /** True while the reader is at the end. */
-  atBottomRef: RefObject<boolean>;
+  /** How far down the scroller the first row starts. */
+  startMargin: number;
+  hold: ListHold<Options>;
   /** False while the list is still finding its first position. */
   readyRef: RefObject<boolean>;
   /** Set when this commit's position is held here. */
   heldRef: RefObject<boolean>;
+  /** Start a jump over again, toward its target's new row. */
+  onReaim: (jump: Jump<Options>) => void;
 }
 
-function findRow(scroller: HTMLElement, id: string) {
-  return Array.from(
-    scroller.querySelectorAll<HTMLElement>("[data-row-id]"),
-  ).find((row) => row.dataset.rowId === id);
-}
+type Before = "bottom" | Place | null;
 
 /**
- * The box the reader sees: the message inside its row, so a day divider or the
- * gap a new header adds above it does not count.
+ * The row the reader is looking at, of those that stay: the first that starts in
+ * view, or the one that takes the top row's place when that row goes.
  */
-function boxOf(row: HTMLElement) {
-  const message = row.querySelector(`[id="message-${row.dataset.rowId}"]`);
-  return (message ?? row).getBoundingClientRect();
-}
-
 function readPlace(
   scroller: HTMLElement,
   remaining: ReadonlyMap<string, number>,
@@ -73,81 +70,76 @@ function readPlace(
 
 /**
  * Holds the reader when rows are removed. virtua keeps row sizes by index, so
- * a removal moves what is on screen; this puts a row back where it really was.
+ * a removal moves what is on screen; `ListHold` puts it back, and keeps it
+ * there while virtua measures.
  * A class for `getSnapshotBeforeUpdate`, the one look at the old DOM.
  * Render it after the virtualizer, so virtua has done its part first.
  */
-export class HoldPlace extends Component<Props> {
-  private observer: ResizeObserver | undefined;
-
-  getSnapshotBeforeUpdate(previous: Props): Place | null {
-    const { rows, list, scrollerRef, atBottomRef, readyRef, heldRef } =
-      this.props;
+export class HoldPlace<Options> extends Component<Props<Options>> {
+  getSnapshotBeforeUpdate(previous: Props<Options>): Before {
+    const { rows, list, scrollerRef, hold, readyRef, heldRef } = this.props;
     heldRef.current = false;
     const scroller = scrollerRef.current;
     if (
       !scroller ||
-      !readyRef.current ||
       previous.list !== list ||
       previous.rows === rows ||
       [...previous.rows.keys()].every((id) => rows.has(id))
     ) {
       return null;
     }
-    return atBottomRef.current ? "bottom" : readPlace(scroller, rows);
+    // A move the reader made since the last scroll event counts first.
+    hold.look();
+    // The held row went: a scroll toward it has nothing to bring back.
+    if (hold.place && !rows.has(hold.place.id)) hold.release();
+    if (!hold.jump) {
+      if (!readyRef.current) return null;
+      // Under a reader who is moving, only what they see is kept: a jump to
+      // the end would undo their scroll before it has started.
+      if (hold.atEnd.current && !hold.moving) return "bottom";
+      // A row already held is the reader's place, wherever it is just now:
+      // what is on screen may still be waiting for rows to be measured.
+      const held = hold.place;
+      if (held && rows.has(held.id) && findRow(scroller, held.id)) return held;
+    }
+    return readPlace(scroller, rows);
   }
 
-  componentDidUpdate(_: Props, __: unknown, place: Place | null) {
-    if (!place) return;
-    const scroller = this.props.scrollerRef.current;
-    if (!scroller) return;
-    this.props.heldRef.current = true;
-    this.observer?.disconnect();
-    this.observer = undefined;
-    this.restore(scroller, place);
+  componentDidUpdate(_: Props<Options>, __: unknown, before: Before) {
+    if (!before) return;
+    const { rows, hold, heldRef, onReaim } = this.props;
+    heldRef.current = true;
+    const jump = hold.jump;
+    if (jump) hold.halt();
 
-    // virtua measures the moved rows before the paint and they shift again.
-    // An observer made now is called after virtua's.
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
-      observer.disconnect();
-      this.restore(scroller, place);
+    if (before === "bottom") {
+      hold.toEnd();
+    } else {
+      hold.keep(before, () => this.seek(before));
+    }
+
+    // One the halt found over already is not started again.
+    if (!jump || hold.jump !== jump) return;
+    if (rows.has(jump.id)) onReaim(jump);
+    // The target itself went: the reader stays where they are.
+    else hold.stopJump();
+  }
+
+  /** Ask the virtualizer to render a held row that dropped out. */
+  private seek({ id, y }: Place) {
+    const index = this.props.rows.get(id);
+    if (index === undefined) return;
+    this.props.virtualizerRef.current?.scrollToIndex(index, {
+      align: "start",
+      offset: -y,
     });
-    observer.observe(scroller);
-    this.observer = observer;
-  }
-
-  componentWillUnmount() {
-    this.observer?.disconnect();
-  }
-
-  private restore(scroller: HTMLElement, place: Place) {
-    if (place === "bottom") {
-      // virtua's own scroll to the end follows rows that are measured later.
-      this.props.virtualizerRef.current?.scrollToIndex(
-        this.props.rows.size - 1,
-        { align: "end" },
-      );
-      tellVirtua(scroller);
-      return;
-    }
-    const row = findRow(scroller, place.id);
-    if (!row) {
-      const index = this.props.rows.get(place.id);
-      if (index === undefined) return;
-      this.props.virtualizerRef.current?.scrollToIndex(index, {
-        align: "start",
-        offset: -place.y,
-      });
-      tellVirtua(scroller);
-      return;
-    }
-    const moved =
-      boxOf(row).top - scroller.getBoundingClientRect().top - place.y;
-    if (Math.abs(moved) < 1) return;
-    const before = scroller.scrollTop;
-    scroller.scrollTop += moved;
-    if (scroller.scrollTop !== before) tellVirtua(scroller);
+    // Where virtua points that scroll, worked out as it does at each write: by
+    // row number, even once that is another row's.
+    return () => {
+      const { virtualizerRef, startMargin, rows } = this.props;
+      const row = virtualizerRef.current?.getItemOffset(index) ?? Number.NaN;
+      return { top: -y + startMargin + row, moved: rows.get(id) !== index };
+    };
   }
 
   render() {

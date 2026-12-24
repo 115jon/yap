@@ -1,0 +1,1418 @@
+// @vitest-environment jsdom
+
+// The real virtualizer, with just enough layout for it to scroll and measure.
+import { act, fireEvent, render } from "@testing-library/react";
+import { createRef } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Message } from "@/lib/types";
+
+import { HoldPlace } from "../hold-place";
+import { ListHold } from "../list-hold";
+import VirtualMessageList, {
+  type VirtualMessageListHandle,
+} from "../VirtualMessageList";
+
+// The list and virtua are real. A row's inside is not what is tested here, and
+// drawing it makes these tests many times slower.
+vi.mock("../MessageItem", () => ({
+  default: ({ message }: { message: { id: string } }) => (
+    <div id={`message-${message.id}`} />
+  ),
+}));
+
+/** What virtua was told and said, in order. */
+const told = vi.hoisted(() => [] as string[]);
+/** When each smooth scroll was asked for. */
+const smoothAt = vi.hoisted(() => [] as number[]);
+
+// virtua's own list, noting when it is given rows with `shift` and when it
+// ends a scroll.
+vi.mock("virtua", async (original) => {
+  const actual = await original<typeof import("virtua")>();
+  const { Children, createElement, forwardRef, useCallback, useLayoutEffect } =
+    await import("react");
+  type Handle = import("virtua").VirtualizerHandle;
+  const patched = new WeakSet<Handle>();
+  /** How many rows virtua was last given. */
+  let rows = 0;
+  return {
+    ...actual,
+    Virtualizer: forwardRef<
+      unknown,
+      React.ComponentProps<typeof actual.Virtualizer>
+    >(function Noted(props, ref) {
+      const noting = useCallback(
+        (handle: Handle | null) => {
+          if (handle && !patched.has(handle)) {
+            patched.add(handle);
+            const scrollToIndex = handle.scrollToIndex;
+            handle.scrollToIndex = (index, options) => {
+              if (options?.smooth) {
+                told.push("smooth");
+                smoothAt.push(performance.now());
+              }
+              scrollToIndex(index, options);
+            };
+          }
+          if (typeof ref === "function") ref(handle);
+          else if (ref) ref.current = handle;
+        },
+        [ref],
+      );
+      const count = props.data?.length ?? Children.count(props.children);
+      useLayoutEffect(() => {
+        if (count === rows) return;
+        rows = count;
+        if (props.shift) told.push("shift");
+      });
+      return createElement(actual.Virtualizer, {
+        ...props,
+        ref: noting as never,
+        onScrollEnd: () => {
+          told.push("end");
+          props.onScrollEnd?.();
+        },
+      });
+    }),
+  };
+});
+
+/** The rows that have been drawn, by number. */
+const drawn = new Set<number>();
+
+const VIEW = 400;
+/** Where in the list the reader is taken before rows go. */
+const MIDDLE = 15000;
+
+const channel = (prefix: string, length: number): Message[] =>
+  Array.from({ length }, (_, i) => ({
+    id: `${prefix}${i}`,
+    channel_id: `channel-${prefix}`,
+    author_id: "user-1",
+    content: "hello",
+    is_pinned: false,
+    created_at: "2026-01-01T00:00:00.000Z",
+  }));
+
+const messages = channel("m", 1000);
+
+/** What virtua guesses for a row, read off the list before any is measured. */
+let guess = 0;
+/** A row's height, by the number in its message id. */
+let heightFor: (n: number) => number;
+
+const isList = (element: Element) =>
+  element.hasAttribute("data-message-scroller");
+
+function rowHeight(element: Element) {
+  const row =
+    element.closest("[data-row-id]") ?? element.querySelector("[data-row-id]");
+  const id = row?.getAttribute("data-row-id");
+  if (!id) return guess;
+  const n = Number(id.replace(/\D/g, ""));
+  drawn.add(n);
+  return heightFor(n);
+}
+
+/** How many elements the next frame measures. */
+let measuring: () => number = () => Number.POSITIVE_INFINITY;
+
+/** Elements a `ResizeObserver` has yet to report, as a browser would. */
+const unmeasured = new Map<FakeResizeObserver, Set<Element>>();
+
+class FakeResizeObserver {
+  constructor(private readonly callback: ResizeObserverCallback) {
+    unmeasured.set(this, new Set());
+  }
+  private readonly watched = new Set<Element>();
+  observe(element: Element) {
+    this.watched.add(element);
+    unmeasured.get(this)?.add(element);
+  }
+  /** As a browser does when an element it watches changes height. */
+  measureAgain(row: Element) {
+    for (const element of this.watched) {
+      if (element.contains(row) && !isList(element)) {
+        unmeasured.get(this)?.add(element);
+      }
+    }
+  }
+  unobserve(element: Element) {
+    this.watched.delete(element);
+    unmeasured.get(this)?.delete(element);
+  }
+  disconnect() {
+    unmeasured.get(this)?.clear();
+  }
+  deliver(limit = Number.POSITIVE_INFINITY) {
+    const due = unmeasured.get(this);
+    if (!due?.size || !limit) return;
+    const now = [...due].slice(0, limit);
+    for (const target of now) due.delete(target);
+    const entries = now.flatMap((target) => {
+      if (!target.isConnected) return [];
+      const height = isList(target) ? VIEW : rowHeight(target);
+      return { target, contentRect: { width: 600, height } };
+    });
+    this.callback(entries as ResizeObserverEntry[], this as never);
+  }
+}
+
+const tops = new WeakMap<Element, number>();
+/** Every position `scrollTo` was given, as asked. */
+const asked: number[] = [];
+
+/**
+ * A smooth scroll as a browser that runs it off the main thread does it, once
+ * switched on: it first moves `late` ms after it is written, a write of where
+ * the list already reads does not stop it, and `scrollBy` moves where it ends
+ * only once it has started.
+ * Off, a smooth scroll arrives at once.
+ */
+let smoothly: { late: number } | null = null;
+let glide: { to: number; from: number } | null = null;
+
+/** The height virtua gives its rows' container. */
+function heightOf(list: Element) {
+  const rows = list.querySelector<HTMLElement>('[style*="contain"]');
+  return Math.max(VIEW, Number.parseFloat(rows?.style.height ?? "") || 0);
+}
+
+function moveGlide(list: Element) {
+  if (!glide || performance.now() < glide.from) return;
+  const left = glide.to - (tops.get(list) ?? 0);
+  if (Math.abs(left) <= 200) {
+    setTop(list, glide.to);
+    glide = null;
+  } else setTop(list, (tops.get(list) ?? 0) + Math.sign(left) * 200);
+}
+
+function setTop(element: Element, top: number) {
+  const end = Math.max(0, heightOf(element) - VIEW);
+  tops.set(element, Math.min(Math.max(top, 0), end));
+}
+
+/** Where virtua put the box this element is in. */
+function rowTop(element: Element) {
+  for (let box: Element | null = element; box; box = box.parentElement) {
+    const top = (box as HTMLElement).style?.top;
+    if (top) return Number.parseFloat(top);
+  }
+  return 0;
+}
+
+function stubLayout() {
+  const proto = HTMLElement.prototype;
+  const names: string[] = [];
+  const define = (name: string, descriptor: PropertyDescriptor) => {
+    names.push(name);
+    Object.defineProperty(proto, name, { configurable: true, ...descriptor });
+  };
+  define("scrollTop", {
+    get(this: HTMLElement) {
+      return tops.get(this) ?? 0;
+    },
+    set(this: HTMLElement, top: number) {
+      if (top !== this.scrollTop) glide = null;
+      setTop(this, top);
+    },
+  });
+  define("scrollHeight", {
+    get(this: HTMLElement) {
+      return isList(this) ? heightOf(this) : 0;
+    },
+  });
+  define("clientHeight", {
+    get(this: HTMLElement) {
+      return isList(this) ? VIEW : 0;
+    },
+  });
+  define("offsetParent", {
+    get(this: HTMLElement) {
+      return this.parentElement;
+    },
+  });
+  define("scrollTo", {
+    writable: true,
+    value(this: HTMLElement, { top, behavior }: ScrollToOptions) {
+      if (top === undefined) return;
+      asked.push(top);
+      if (smoothly && behavior === "smooth") {
+        glide = { to: top, from: performance.now() + smoothly.late };
+        return;
+      }
+      if (glide && top === this.scrollTop) return;
+      glide = null;
+      setTop(this, top);
+    },
+  });
+  define("scrollBy", {
+    writable: true,
+    value(this: HTMLElement, { top }: ScrollToOptions) {
+      if (glide && performance.now() >= glide.from) glide.to += top ?? 0;
+      setTop(this, this.scrollTop + (top ?? 0));
+    },
+  });
+  define("getBoundingClientRect", {
+    writable: true,
+    value(this: HTMLElement) {
+      const list = this.closest("[data-message-scroller]");
+      if (!list) return new DOMRect(0, 0, 600, 0);
+      if (list === this) return new DOMRect(0, 0, 600, VIEW);
+      const top = rowTop(this) - list.scrollTop;
+      return new DOMRect(0, top, 600, rowHeight(this));
+    },
+  });
+  return () => {
+    for (const name of names) {
+      delete (proto as unknown as Record<string, unknown>)[name];
+    }
+  };
+}
+
+const SLOW = { timeout: 30_000 };
+
+describe("VirtualMessageList bringing a held row back", SLOW, () => {
+  let restore: () => void;
+  let view: ReturnType<typeof render>;
+  let list: HTMLElement;
+  let heard = 0;
+  let seek: ReturnType<typeof vi.spyOn>;
+  /** Keeps scroll events from virtua. */
+  const deaf = (event: Event) => event.stopPropagation();
+
+  const handle = createRef<VirtualMessageListHandle>();
+
+  const listOf = (
+    rows: Message[],
+    more: Partial<React.ComponentProps<typeof VirtualMessageList>> = {},
+  ) => (
+    <VirtualMessageList
+      ref={handle}
+      messages={rows}
+      canPin={false}
+      hasMore
+      loading={false}
+      onLoadMore={() => {}}
+      onReply={() => {}}
+      onPin={() => {}}
+      onUnpin={() => {}}
+      onJump={() => {}}
+      {...more}
+    />
+  );
+
+  /**
+   * One frame: the scroll event, then what is new gets measured. On the real
+   * clock: virtua keeps the `setTimeout` it was loaded with.
+   */
+  async function frames(count: number) {
+    for (let i = 0; i < count; i++) {
+      await act(async () => {
+        moveGlide(list);
+        if (list.scrollTop !== heard) {
+          heard = list.scrollTop;
+          fireEvent.scroll(list);
+        }
+        const limit = measuring();
+        for (const observer of unmeasured.keys()) observer.deliver(limit);
+        await new Promise((resolve) => setTimeout(resolve, 16));
+      });
+    }
+  }
+
+  /**
+   * Frames until nothing has been measured or moved for `quiet` ms. The usual
+   * 200 is longer than virtua's 150, after which it has ended a scroll.
+   */
+  async function settle(quiet = 200) {
+    let since = performance.now();
+    while (performance.now() - since < quiet) {
+      const top = list.scrollTop;
+      const due = [...unmeasured.values()].some((rows) => rows.size > 0);
+      await frames(1);
+      if (due || list.scrollTop !== top) since = performance.now();
+    }
+  }
+
+  async function move(by: number, input: () => void) {
+    await act(async () => {
+      input();
+      list.scrollTop += by;
+    });
+  }
+
+  const wheel = (by: number) =>
+    move(by, () => fireEvent.wheel(list, { deltaY: by }));
+
+  const yOf = (id: string) =>
+    list.querySelector(`[id="message-${id}"]`)?.getBoundingClientRect().top;
+
+  const fromEnd = () => heightOf(list) - VIEW - list.scrollTop;
+
+  /** A reader in the middle loses the rows that keep theirs rendered. */
+  async function removeAround(
+    gone = (i: number, at: number) =>
+      i === at - 100 || (i >= at + 15 && i < at + 115),
+    atRemoval = () => {},
+  ) {
+    view = render(listOf(messages));
+    list = view.container.querySelector(
+      "[data-message-scroller]",
+    ) as HTMLElement;
+    guess = heightOf(list) / messages.length;
+    await settle();
+    // The reader has been to the start, so the rows there are measured.
+    await wheel(-list.scrollTop);
+    // virtua has no scroll of its own to end here: only the rows are waited for.
+    await settle(50);
+    await wheel(MIDDLE - list.scrollTop);
+    await settle();
+    // The reader's row, as the hold picks it: the first that starts in view,
+    // or the one that fills it.
+    const shown = messages
+      .map((message) => message.id)
+      .filter((each) => {
+        const top = yOf(each) ?? VIEW;
+        return top < VIEW && top + heightFor(Number(each.slice(1))) > 0;
+      });
+    const id =
+      shown.find((each) => (yOf(each) as number) >= 0) ?? (shown[0] as string);
+    const y = yOf(id) as number;
+    const at = Number(id.slice(1));
+    // Far enough from both ends for every row to be removed to exist.
+    expect(at).toBeGreaterThan(100);
+    expect(at + 115).toBeLessThan(messages.length);
+    const rows = messages.filter((_, i) => !gone(i, at));
+    let left = false;
+    const watch = new MutationObserver((records) => {
+      left ||= records.some((record) =>
+        [...record.removedNodes].some(
+          (node) =>
+            node instanceof Element &&
+            node.querySelector(`[id="message-${id}"]`),
+        ),
+      );
+    });
+    watch.observe(list, { childList: true, subtree: true });
+    seek.mockClear();
+    atRemoval();
+    view.rerender(listOf(rows));
+    await act(async () => {});
+    watch.disconnect();
+    return { id, y, rows, leftThePage: left };
+  }
+
+  describe("a delete before a jump's scroll is asked for", () => {
+    const tall = (n: number) => 60 + (n % 5) * 30;
+    const without = (rows: Message[], id: string) =>
+      rows.filter((m) => m.id !== id);
+    /** At the end of a page, the rows there drawn. */
+    async function atEnd(length = 151) {
+      const rows = channel("j", length);
+      guess = 40;
+      heightFor = tall;
+      drawn.clear();
+      view = render(listOf(rows));
+      list = view.container.querySelector(
+        "[data-message-scroller]",
+      ) as HTMLElement;
+      await settle(400);
+      return rows;
+    }
+    const jump = (id = "j104") =>
+      act(async () => {
+        told.push("asked");
+        handle.current?.scrollToMessageId(id);
+      });
+    /** How far the target's middle ends from the view's. */
+    const off = (id = "j104") => {
+      const y = yOf(id);
+      return y === undefined
+        ? "not drawn"
+        : Math.round(y + tall(Number(id.slice(1))) / 2 - VIEW / 2);
+    };
+    /** Frames as short as a browser's, so a jump asks for its scroll in time. */
+    const quickFrames = () =>
+      vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) =>
+        window.setTimeout(() => frame(performance.now()), 1),
+      );
+    /** The jump was asked for after `shift`, no scroll ended between. */
+    const inWindow = () => {
+      const from = told.indexOf("shift");
+      const to = told.indexOf("asked", from);
+      return from >= 0 && to > from && !told.slice(from, to).includes("end");
+    };
+    const smooths = () => told.filter((each) => each === "smooth").length;
+    /** Real time, with no frame: no scroll event, so no scroll ends. */
+    const pause = (ms: number) =>
+      act(() => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+    /** A jump asked for after a delete, still waiting. */
+    async function waiting() {
+      const rows = await atEnd();
+      quickFrames();
+      view.rerender(listOf(without(rows, "j125")));
+      told.length = 0;
+      await jump();
+      await pause(60);
+      expect(smooths()).toBe(0);
+      return rows;
+    }
+
+    /** For each write through the hold's `scrollTo` that moved nothing. */
+    function stillWrites() {
+      type Watched = {
+        known: number;
+        jump: unknown;
+        scripted(from: number, to: ScrollToOptions, relative: boolean): void;
+      };
+      const hold = ListHold.prototype as unknown as Watched;
+      const scripted = hold.scripted;
+      const writes: { jumping: boolean; known: boolean }[] = [];
+      vi.spyOn(hold, "scripted").mockImplementation(function (
+        this: Watched,
+        from,
+        to,
+        relative,
+      ) {
+        scripted.call(this, from, to, relative);
+        if (relative || to.top !== from) return;
+        writes.push({
+          jumping: Boolean(this.jump),
+          known: this.known === from,
+        });
+      });
+      return writes;
+    }
+
+    /** Arrives, and after that no frame moves it again. */
+    async function arrives(id = "j104") {
+      let there = false;
+      for (let i = 0; i < 80; i++) {
+        await frames(1);
+        if (there) expect(off(id)).toBe(0);
+        else there = off(id) === 0;
+      }
+      expect(off(id)).toBe(0);
+    }
+
+    it("jump: control arrives", async () => {
+      await atEnd();
+      await jump();
+      await arrives();
+    });
+
+    it("jump: arrives", async () => {
+      const rows = await atEnd();
+      await jump();
+      await frames(1);
+      const seen = yOf("j149") as number;
+      view.rerender(listOf(without(rows, "j125")));
+      await frames(1);
+      // The row in view holds until the jump moves.
+      expect(yOf("j149")).toBeCloseTo(seen, 0);
+      await arrives();
+    });
+
+    it("jump: asked right after a delete arrives", async () => {
+      const rows = await atEnd();
+      const seen = yOf("j149") as number;
+      view.rerender(listOf(without(rows, "j125")));
+      await jump();
+      await frames(1);
+      expect(yOf("j149")).toBeCloseTo(seen, 0);
+      await arrives();
+    });
+
+    it("jump: waits for the delete's scroll to end", async () => {
+      const rows = await atEnd();
+      quickFrames();
+      view.rerender(listOf(without(rows, "j125")));
+      told.length = 0;
+      await jump();
+      await arrives();
+      expect(told.indexOf("end")).toBeGreaterThanOrEqual(0);
+      expect(told.indexOf("smooth")).toBeGreaterThan(told.indexOf("end"));
+      expect(smooths()).toBe(1);
+    });
+
+    it("jump: a late-starting scroll arrives", async () => {
+      await atEnd();
+      smoothly = { late: 250 };
+      quickFrames();
+      await jump();
+      await arrives();
+    });
+
+    it("jump: a row measured after the delete's scroll has ended, before the scroll moves, arrives", async () => {
+      const rows = await atEnd();
+      smoothly = { late: 250 };
+      quickFrames();
+      view.rerender(listOf(without(rows, "j125")));
+      await frames(1);
+      told.length = 0;
+      await jump();
+      for (let i = 0; i < 40; i++) {
+        if (told.includes("smooth") && told.includes("end")) break;
+        await frames(1);
+      }
+      // A drawn row above the view grows, as one with a late image does.
+      const row = list.querySelector("[data-row-id]") as Element;
+      expect(row.getBoundingClientRect().top).toBeLessThan(0);
+      const grown = Number(row.getAttribute("data-row-id")?.replace(/\D/g, ""));
+      heightFor = (n) => tall(n) + (n === grown ? 316 : 0);
+      for (const observer of unmeasured.keys()) observer.measureAgain(row);
+      await arrives();
+    });
+
+    it("jump: a delete under way, where a write does not stop the scroll, arrives", async () => {
+      const rows = await atEnd();
+      smoothly = { late: 0 };
+      quickFrames();
+      await jump();
+      for (let i = 0; i < 40 && fromEnd() < 600; i++) await frames(1);
+      expect(glide).not.toBeNull();
+      view.rerender(listOf(without(rows, "j125")));
+      await arrives();
+    });
+
+    it("jump: goes 200 ms later where no scroll ends", async () => {
+      const rows = await atEnd();
+      quickFrames();
+      view.rerender(listOf(without(rows, "j125")));
+      told.length = 0;
+      await jump();
+      const writes = stillWrites();
+      const asked = performance.now();
+      // A scroll event in every frame: virtua never finds its scroll over.
+      for (let i = 0; i < 40 && !smooths(); i++) {
+        await act(async () => {
+          fireEvent.scroll(list);
+        });
+        await frames(1);
+      }
+      expect(smooths()).toBe(1);
+      expect(performance.now() - asked).toBeGreaterThan(150);
+      expect(told).not.toContain("end");
+      // Ending `shift` mode is then a write to where the list is: the hold
+      // notes the position, and the jump goes on.
+      expect(writes).toContainEqual({ jumping: true, known: true });
+      await arrives();
+    });
+
+    it.each([
+      ["a wheel step", () => wheel(-60)],
+      [
+        "PageUp",
+        () => move(-60, () => fireEvent.keyDown(list, { key: "PageUp" })),
+      ],
+      ["a finger", () => move(-60, () => fireEvent.touchStart(list))],
+      ["the scrollbar", () => move(-60, () => fireEvent.pointerDown(list))],
+    ])("jump: still waiting, ends at %s", async (_, input) => {
+      await waiting();
+      await input();
+      await settle(700);
+      expect(smooths()).toBe(0);
+      expect(fromEnd()).toBeCloseTo(60, 0);
+    });
+
+    it("jump: still waiting, older rows load, arrives at the same message", async () => {
+      const rows = await waiting();
+      const older = channel("j", 40).map((m, i) => ({
+        ...m,
+        id: `j${1000 + i}`,
+      }));
+      view.rerender(listOf([...older, ...without(rows, "j125")]));
+      await arrives();
+    });
+
+    it("jump: still waiting, gives way to a second one", async () => {
+      await waiting();
+      await jump("j40");
+      await arrives("j40");
+      expect(smooths()).toBe(1);
+    });
+
+    it("jump: still waiting, is dropped when the target goes", async () => {
+      const rows = await waiting();
+      view.rerender(listOf(without(without(rows, "j125"), "j104")));
+      await settle(700);
+      expect(smooths()).toBe(0);
+      expect(fromEnd()).toBeLessThan(1);
+    });
+
+    it("jump: still waiting, is dropped with its channel", async () => {
+      await waiting();
+      view.rerender(listOf(channel("n", 151)));
+      list = view.container.querySelector(
+        "[data-message-scroller]",
+      ) as HTMLElement;
+      await settle(700);
+      expect(smooths()).toBe(0);
+      expect(fromEnd()).toBeLessThan(1);
+    });
+
+    // virtua drops a smooth scroll it has waited 150 ms to measure the rows for.
+    it("jump: its rows measured too late for the first ask, arrives", async () => {
+      const rows = await atEnd(401);
+      quickFrames();
+      view.rerender(listOf(without(rows, "j375")));
+      await frames(1);
+      told.length = 0;
+      smoothAt.length = 0;
+      await jump("j200");
+      for (let i = 0; i < 40 && !smooths(); i++) await frames(1);
+      // No frame, so nothing is measured, until it is asked for again.
+      for (let i = 0; i < 100 && smooths() < 2; i++) await pause(10);
+      expect(smooths()).toBe(2);
+      expect(smoothAt[1] - smoothAt[0]).toBeGreaterThanOrEqual(250);
+      expect(fromEnd()).toBeLessThan(1);
+      await arrives("j200");
+      expect(smooths()).toBe(2);
+    });
+
+    it("jump: asked 50 ms after a delete arrives", async () => {
+      const rows = await atEnd(401);
+      // Nothing on the way to the target has been drawn.
+      expect([...drawn].filter((n) => n >= 150 && n <= 300)).toEqual([]);
+      quickFrames();
+      told.length = 0;
+      view.rerender(listOf(without(rows, "j375")));
+      await frames(1);
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 34));
+      });
+      await jump("j200");
+      await arrives("j200");
+      // Otherwise this proves nothing: the request came after `shift`.
+      expect(inWindow()).toBe(true);
+    });
+
+    it("jump: asked after older rows load above arrives", async () => {
+      const rows = await atEnd();
+      const older = channel("k", 50).map((m) => ({
+        ...m,
+        channel_id: rows[0].channel_id,
+      }));
+      quickFrames();
+      told.length = 0;
+      view.rerender(listOf([...older, ...rows]));
+      await frames(1);
+      await jump();
+      await arrives();
+      // Otherwise this proves nothing: the request came after `shift`.
+      expect(inWindow()).toBe(true);
+    });
+
+    // A guard, not proof: it passes without `endShift` too. A scroll of the
+    // delete's own ends before the row grows, so virtua has left by then the
+    // mode `endShift` put it in.
+    it("jump: guard, given up after a delete moves the reader as one without", async () => {
+      const run = async (remove: boolean) => {
+        const rows = await atEnd();
+        await wheel(-2000);
+        await settle(400);
+        measuring = () => 0;
+        if (remove) {
+          view.rerender(listOf(without(rows, "j110")));
+        }
+        await jump("j40");
+        // Long enough without a measured row for virtua to give up the scroll,
+        // and the one asked for again.
+        await frames(50);
+        const gaveUp = off("j40") !== 0;
+        const ids = channel("j", 151).map((m) => m.id);
+        const height = (id: string) => heightFor(Number(id.slice(1)));
+        const top = ids.find((id) => {
+          const y = yOf(id);
+          return y !== undefined && y < 0 && y + height(id) > 0;
+        }) as string;
+        const below = `j${Number(top.slice(1)) + 1}`;
+        /** Where the row below went, each place in turn, from `expected`. */
+        const places = async (expected: number) => {
+          const seen: number[] = [];
+          for (let i = 0; i < 25; i++) {
+            await frames(1);
+            const by = Math.round((yOf(below) ?? Number.NaN) - expected);
+            if (seen.at(-1) !== by) seen.push(by);
+          }
+          return seen;
+        };
+        let was = yOf(below) as number;
+        measuring = () => Number.POSITIVE_INFINITY;
+        const measured = await places(was);
+        was = yOf(below) as number;
+        const before = heightFor;
+        heightFor = (n) =>
+          n === Number(top.slice(1)) ? before(n) + 100 : before(n);
+        await act(async () => {
+          const row = list.querySelector(`[data-row-id="${top}"]`) as Element;
+          for (const observer of unmeasured.keys()) observer.measureAgain(row);
+        });
+        const grown = await places(was);
+        was = yOf(below) as number;
+        await wheel(-60);
+        const scrolled = await places(was + 60);
+        view.unmount();
+        unmeasured.clear();
+        heard = 0;
+        return { gaveUp, measured, grown, scrolled };
+      };
+      const ordinary = await run(false);
+      const removed = await run(true);
+      expect([ordinary.gaveUp, removed.gaveUp]).toEqual([true, true]);
+      const far = (seen: number[]) => Math.max(...seen.map(Math.abs));
+      expect(far(removed.measured)).toBeLessThanOrEqual(far(ordinary.measured));
+      expect(far(removed.grown)).toBeLessThanOrEqual(far(ordinary.grown));
+      expect(far(removed.scrolled)).toBeLessThanOrEqual(far(ordinary.scrolled));
+    });
+
+    it.each([
+      ["a wheel step", () => wheel(-60)],
+      [
+        "PageUp",
+        () => move(-60, () => fireEvent.keyDown(list, { key: "PageUp" })),
+      ],
+    ])("jump: ends at %s", async (_, input) => {
+      const rows = await atEnd();
+      await jump();
+      await frames(1);
+      view.rerender(listOf(without(rows, "j125")));
+      await input();
+      await settle(700);
+      expect(fromEnd()).toBeCloseTo(60, 0);
+    });
+
+    it("jump: a second one during the first one's glide arrives", async () => {
+      await atEnd();
+      smoothly = { late: 0 };
+      quickFrames();
+      await jump("j70");
+      for (let i = 0; i < 40 && fromEnd() < 600; i++) await frames(1);
+      expect(glide).not.toBeNull();
+      await jump("j50");
+      await arrives("j50");
+    });
+
+    /** The first row that starts in view. */
+    const reading = () =>
+      [...list.querySelectorAll<HTMLElement>("[data-row-id]")].find(
+        (row) => row.getBoundingClientRect().top >= 0,
+      )?.dataset.rowId as string;
+
+    /** A smooth jump virtua has been asked for and cannot start yet. */
+    async function unstarted(id = "j200") {
+      quickFrames();
+      measuring = () => 0;
+      told.length = 0;
+      await jump(id);
+      for (let i = 0; i < 40 && !smooths(); i++) await frames(1);
+      expect(smooths()).toBe(1);
+      expect(asked.length).toBe(0);
+    }
+    const measure = () => {
+      measuring = () => Number.POSITIVE_INFINITY;
+    };
+
+    it("jump: stopped by the wheel before it starts, the wheel alone moves", async () => {
+      await atEnd(401);
+      const id = reading();
+      const y = yOf(id) as number;
+      asked.length = 0;
+      await unstarted();
+      await wheel(-60);
+      measure();
+      await settle(700);
+      expect(fromEnd()).toBeCloseTo(60, 0);
+      expect(yOf(id)).toBeCloseTo(y + 60, 0);
+    });
+
+    it("jump: stopped by a tap before it starts, the reader stays", async () => {
+      await atEnd(401);
+      await wheel(-2000);
+      await settle(400);
+      const id = reading();
+      const y = yOf(id) as number;
+      asked.length = 0;
+      await unstarted("j100");
+      await move(0, () => {
+        fireEvent.touchStart(list);
+        fireEvent.touchEnd(list);
+      });
+      measure();
+      await settle(700);
+      expect(yOf(id)).toBeCloseTo(y, 0);
+    });
+
+    /**
+     * A reader in the middle, every row as tall as virtua guesses, so that
+     * measuring corrects nothing and scrolls nothing.
+     */
+    async function amid() {
+      const rows = channel("j", 401);
+      view = render(listOf(rows));
+      list = view.container.querySelector(
+        "[data-message-scroller]",
+      ) as HTMLElement;
+      guess = heightOf(list) / rows.length;
+      heightFor = () => guess;
+      await settle(400);
+      await wheel(-2000);
+      await settle(400);
+    }
+
+    // virtua may be left in the mode of the scroll it did not make, where a row
+    // between the reader and that target moves the reader as it grows.
+    it.each([
+      ["measured just after", async () => {}, 1],
+      ["measured too late for virtua", () => pause(400), 0],
+    ])(
+      "jump: stopped by a tap, its rows %s, a row that then grows leaves the reader",
+      async (_, wait, writes) => {
+        await amid();
+        const written: ScrollToOptions[] = [];
+        const write = list.scrollTo.bind(list);
+        list.scrollTo = ((to: ScrollToOptions) => {
+          written.push(to);
+          write(to);
+        }) as typeof list.scrollTo;
+        asked.length = 0;
+        await unstarted("j100");
+        const top = list.scrollTop;
+        await move(0, () => {
+          fireEvent.touchStart(list);
+          fireEvent.touchEnd(list);
+        });
+        await wait();
+        measure();
+        await settle(700);
+        // virtua's write came, or did not, and nothing moved the list.
+        expect
+          .soft(written.filter((to) => to.behavior === "smooth"))
+          .toHaveLength(writes);
+        expect.soft(asked).toEqual([]);
+        expect.soft(list.scrollTop).toBe(top);
+        const id = reading();
+        const y = yOf(id) as number;
+        // The nearest row wholly above the view.
+        const above = [...list.querySelectorAll<HTMLElement>("[data-row-id]")]
+          .filter((row) => row.getBoundingClientRect().bottom <= 0)
+          .at(-1) as HTMLElement;
+        const grown = Number(above.dataset.rowId?.replace(/\D/g, ""));
+        const height = heightOf(list);
+        heightFor = (n) => guess + (n === grown ? 100 : 0);
+        for (const observer of unmeasured.keys()) observer.measureAgain(above);
+        await settle();
+        expect.soft(heightOf(list)).toBe(height + 100);
+        expect(yOf(id)).toBeCloseTo(y, 0);
+      },
+    );
+
+    it("jump: after one stopped before it starts, jumping to the present arrives", async () => {
+      await atEnd(401);
+      await wheel(-2000);
+      await settle(400);
+      asked.length = 0;
+      await unstarted("j100");
+      await wheel(-60);
+      smoothly = { late: 0 };
+      await act(async () => handle.current?.scrollToBottom("smooth"));
+      measure();
+      for (let i = 0; i < 20 && !glide; i++) await frames(1);
+      // The smooth scroll reached the list, and was not taken for the jump's.
+      expect(glide).not.toBeNull();
+      for (let i = 0; i < 60 && fromEnd() >= 1; i++) await frames(1);
+      expect(fromEnd()).toBeLessThan(1);
+    });
+
+    it("jump: after one stopped before it starts, a second ask still arrives", async () => {
+      await atEnd(401);
+      asked.length = 0;
+      await unstarted("j100");
+      await wheel(-60);
+      // The move is heard before the next click.
+      await frames(1);
+      told.length = 0;
+      await jump("j200");
+      for (let i = 0; i < 40 && !smooths(); i++) await frames(1);
+      // No frame, so nothing is measured: the first ask is dropped.
+      await pause(200);
+      measure();
+      await arrives("j200");
+      expect(smooths()).toBe(2);
+    });
+
+    it.each([3, 5])(
+      "jump: an opening one, wheeled in frame %i, moves by the wheel alone",
+      async (frame) => {
+        const rows = channel("j", 401);
+        guess = 40;
+        heightFor = tall;
+        quickFrames();
+        view = render(
+          listOf(rows, {
+            initialScrollMessageId: "j200",
+            initialScrollAlign: "start",
+          }),
+        );
+        list = view.container.querySelector(
+          "[data-message-scroller]",
+        ) as HTMLElement;
+        await frames(frame);
+        const id = reading();
+        const y = yOf(id) as number;
+        await wheel(-100);
+        await settle(700);
+        expect(yOf(id)).toBeCloseTo(y + 100, 0);
+      },
+    );
+
+    it("jump: leaves the reader where they are when the target goes", async () => {
+      const rows = await atEnd();
+      await jump();
+      await frames(1);
+      const seen = yOf("j149") as number;
+      view.rerender(listOf(without(rows, "j104")));
+      await settle(700);
+      expect(yOf("j149")).toBeCloseTo(seen, 0);
+    });
+  });
+
+  beforeEach(() => {
+    // Whatever a failed test left behind.
+    measuring = () => Number.POSITIVE_INFINITY;
+    told.length = 0;
+    smoothly = null;
+    glide = null;
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+    restore = stubLayout();
+    // virtua drops row sizes from the start when rows go from above. Tall rows
+    // there make that miss by enough to lose the reader's row; the rows around
+    // the reader are as tall as guessed, so measuring them moves nothing.
+    heightFor = (n) => (n < 40 ? 10 * guess : guess);
+    heard = 0;
+    seek = vi.spyOn(
+      HoldPlace.prototype as unknown as { seek: (place: unknown) => void },
+      "seek",
+    );
+  });
+
+  afterEach(() => {
+    document.removeEventListener("scroll", deaf, true);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    restore();
+    unmeasured.clear();
+  });
+
+  describe("the end of the list", () => {
+    const tall = (n: number) => 60 + (n % 5) * 30;
+    const all = channel("j", 151);
+    const loaded = all.slice(0, 101);
+    const detached = {
+      isDetached: true,
+      initialScrollMessageId: "j50",
+      onLoadAfter: () => {},
+    };
+    const attached = { initialScrollMessageId: "j50" };
+
+    async function show(rows: Message[], more = {}) {
+      guess = 40;
+      heightFor = tall;
+      view = render(listOf(rows, more));
+      list = view.container.querySelector(
+        "[data-message-scroller]",
+      ) as HTMLElement;
+      await settle(400);
+    }
+    /** At the end of what is loaded, newer messages still to come. */
+    async function atLoadedEnd() {
+      await show(loaded, detached);
+      for (let i = 0; i < 40 && fromEnd() >= 1; i++) {
+        await wheel(400);
+        await frames(1);
+      }
+      await settle();
+      expect(fromEnd()).toBeLessThan(1);
+    }
+    /** The last page is stored, and then, or with it, the list is attached. */
+    async function lastPage(together: boolean) {
+      if (!together) {
+        await act(async () => view.rerender(listOf(all, detached)));
+      }
+      await act(async () => view.rerender(listOf(all, attached)));
+    }
+    /** The last row gets 100 px shorter, and the browser clamps the list. */
+    async function shrink(id: string) {
+      const n = Number(id.slice(1));
+      heightFor = (each) => tall(each) - (each === n ? 100 : 0);
+      const row = list.querySelector(`[data-row-id="${id}"]`) as Element;
+      for (const observer of unmeasured.keys()) observer.measureAgain(row);
+      await frames(2);
+      await act(async () => {
+        const top = list.scrollTop;
+        list.scrollTop = top;
+      });
+      await settle();
+      expect(fromEnd()).toBeLessThan(1);
+    }
+
+    const inputs = [
+      ["a wheel", () => wheel(100), () => {}],
+      [
+        "a finger",
+        () => move(0, () => fireEvent.touchStart(list)),
+        () => fireEvent.touchEnd(list),
+      ],
+    ] as const;
+
+    it.each(
+      inputs.flatMap(([name, down, up]) => [
+        [name, "after its rows", false, down, up] as const,
+        [name, "with its rows", true, down, up] as const,
+      ]),
+    )(
+      "%s at the loaded end: the last page, attached %s, leaves the reader",
+      async (_, __, together, down, up) => {
+        await atLoadedEnd();
+        const y = yOf("j100") as number;
+        await down();
+        await lastPage(together);
+        await act(async () => {
+          up();
+        });
+        await settle(700);
+        expect(yOf("j100")).toBeCloseTo(y, 0);
+      },
+    );
+
+    it("a further page under a turning wheel is not reported as the end", async () => {
+      const bottoms: boolean[] = [];
+      const props = {
+        ...detached,
+        onAtBottom: (at: boolean) => bottoms.push(at),
+      };
+      await show(loaded, props);
+      for (let i = 0; i < 40 && fromEnd() >= 1; i++) {
+        await wheel(400);
+        await frames(1);
+      }
+      await settle();
+      expect(bottoms.at(-1)).toBe(true);
+      await wheel(100);
+      await act(async () => view.rerender(listOf(all.slice(0, 121), props)));
+      await frames(1);
+      await wheel(200);
+      await frames(2);
+      expect(fromEnd()).toBeGreaterThan(VIEW);
+      expect(bottoms.at(-1)).toBe(false);
+    });
+
+    it("jumping to the present from an older window opens at the end", async () => {
+      await show(loaded, detached);
+      await act(async () =>
+        view.rerender(listOf(all, { initialScrollMessageId: "BOTTOM" })),
+      );
+      list = view.container.querySelector(
+        "[data-message-scroller]",
+      ) as HTMLElement;
+      await settle(700);
+      expect(fromEnd()).toBeLessThan(1);
+    });
+
+    it("after a remount while detached, the last page leaves the reader", async () => {
+      await show(loaded, detached);
+      await act(async () =>
+        view.rerender(
+          listOf(loaded, { ...detached, initialScrollMessageId: "j60" }),
+        ),
+      );
+      list = view.container.querySelector(
+        "[data-message-scroller]",
+      ) as HTMLElement;
+      await settle(400);
+      for (let i = 0; i < 40 && fromEnd() >= 1; i++) {
+        await wheel(400);
+        await frames(1);
+      }
+      await settle();
+      const y = yOf("j100") as number;
+      await wheel(100);
+      await act(async () =>
+        view.rerender(
+          listOf(all, { ...detached, initialScrollMessageId: "j60" }),
+        ),
+      );
+      await act(async () =>
+        view.rerender(listOf(all, { initialScrollMessageId: "j60" })),
+      );
+      await settle(700);
+      expect(yOf("j100")).toBeCloseTo(y, 0);
+    });
+
+    it("a row that shrinks to the end has new messages followed again", async () => {
+      await show(all);
+      await wheel(-60);
+      await settle(400);
+      expect(fromEnd()).toBeCloseTo(60, 0);
+      await shrink("j149");
+      await act(async () =>
+        view.rerender(
+          listOf([...all, { ...all[0], id: "j151", author_id: "user-2" }]),
+        ),
+      );
+      await settle(400);
+      expect(fromEnd()).toBeLessThan(1);
+    });
+
+    it.each([
+      ["after its rows", false],
+      ["with its rows", true],
+    ])(
+      "clamped to the loaded end, the last page, attached %s, leaves the reader",
+      async (_, together) => {
+        await atLoadedEnd();
+        await wheel(-60);
+        await settle(400);
+        await shrink("j99");
+        const y = yOf("j100") as number;
+        await lastPage(together);
+        await settle(700);
+        expect(yOf("j100")).toBeCloseTo(y, 0);
+      },
+    );
+  });
+
+  it("keeps the reader on their row", async () => {
+    const held = await removeAround();
+    // The row had dropped out, so it had to be brought back.
+    expect(held.leftThePage).toBe(true);
+    await settle();
+    expect(yOf(held.id)).toBeCloseTo(held.y, 0);
+  });
+
+  it.each([
+    ["a wheel up", -100, () => fireEvent.wheel(list, { deltaY: -100 })],
+    ["a wheel down", 100, () => fireEvent.wheel(list, { deltaY: 100 })],
+    ["a finger", -100, () => fireEvent.touchStart(list)],
+    [
+      "a scroll key",
+      -300,
+      () => fireEvent.keyDown(document.body, { key: "PageUp" }),
+    ],
+    ["the scrollbar", -300, () => fireEvent.pointerDown(list)],
+  ])("leaves %s right afterwards alone", async (_, by, input) => {
+    const held = await removeAround();
+    expect(seek).toHaveBeenCalled();
+    await move(by, input);
+    seek.mockClear();
+    asked.length = 0;
+    await settle();
+    expect(asked).toEqual([]);
+    expect(yOf(held.id)).toBeCloseTo(held.y - by, 0);
+    expect(seek).not.toHaveBeenCalled();
+  });
+
+  it("keeps a press on a row, with no scroll, where it is", async () => {
+    const held = await removeAround();
+    await move(0, () =>
+      fireEvent.pointerDown(list.querySelector("[data-row-id]") as HTMLElement),
+    );
+    await settle();
+    expect(yOf(held.id)).toBeCloseTo(held.y, 0);
+  });
+
+  /** The first row that starts `from` px down the view, or lower. */
+  const top = (from = 0) =>
+    [...list.querySelectorAll<HTMLElement>("[data-row-id]")].find(
+      (row) => row.getBoundingClientRect().top >= from,
+    )?.dataset.rowId as string;
+
+  /** Five turns of the wheel, each moving what is read by just that much. */
+  async function wheelThrough(by: number) {
+    for (let turn = 0; turn < 5; turn++) {
+      // A row that is still in view afterwards.
+      const id = top(Math.max(0, by));
+      const y = yOf(id) as number;
+      await wheel(by);
+      await frames(3);
+      expect(yOf(id)).toBeCloseTo(y - by, 0);
+    }
+  }
+
+  // The first frame after the removal measures what it shows; virtua's scroll
+  // is pending for 150 ms from there.
+  it.each([
+    ["up", "at once", -300, 1],
+    ["down", "at once", 300, 1],
+    ["up", "once it has ended", -300, 0],
+    ["down", "once it has ended", 300, 0],
+  ])(
+    "moves by the wheel alone over unmeasured rows, wheeled %s %s",
+    async (_, __, by, wait) => {
+      heightFor = (n) =>
+        n < 40 ? 10 * guess : n % 3 === 0 ? 3 * guess : guess;
+      await removeAround();
+      await (wait ? frames(wait) : settle());
+      await wheelThrough(by);
+    },
+  );
+
+  it("keeps the row through a second removal straight after the first", async () => {
+    const held = await removeAround();
+    await frames(1);
+    const at = Number(held.id.slice(1));
+    view.rerender(listOf(held.rows.filter((row) => row.id !== `m${at - 60}`)));
+    await settle();
+    expect(yOf(held.id)).toBeCloseTo(held.y, 0);
+  });
+
+  it.each([
+    ["still rendered", (i: number, at: number) => i === at - 60],
+    [
+      "no longer rendered",
+      // With one above, virtua takes all of these for rows gone from above.
+      (i: number, at: number) =>
+        i === at - 60 || (i >= at + 130 && i < at + 230),
+    ],
+  ])(
+    "holds the reader's row, %s, through a removal after a wheel",
+    async (which, gone) => {
+      const held = await removeAround();
+      await wheel(-100);
+      await frames(2);
+      const id = top();
+      const y = yOf(id) as number;
+      const at = Number(id.slice(1));
+      seek.mockClear();
+      view.rerender(
+        listOf(held.rows.filter((row) => !gone(Number(row.id.slice(1)), at))),
+      );
+      await settle();
+      expect(yOf(id)).toBeCloseTo(y, 0);
+      if (which === "no longer rendered") expect(seek).toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["a wheel", -100, () => fireEvent.wheel(list, { deltaY: -100 })],
+    [
+      "a press on a row, with no scroll",
+      0,
+      () =>
+        fireEvent.pointerDown(
+          list.querySelector("[data-row-id]") as HTMLElement,
+        ),
+    ],
+  ])("goes on as before after %s ended a scroll", async (_, by, input) => {
+    const held = await removeAround();
+    await move(by, input);
+    await settle();
+    const y = held.y - by;
+
+    // A second delete above.
+    const at = Number(held.id.slice(1));
+    view.rerender(listOf(held.rows.filter((row) => row.id !== `m${at - 60}`)));
+    await settle();
+    expect(yOf(held.id)).toBeCloseTo(y, 0);
+
+    // A rendered row above the view turns out taller.
+    const above = [...list.querySelectorAll<HTMLElement>("[data-row-id]")]
+      .filter((row) => rowTop(row) + guess <= list.scrollTop)
+      .at(-1) as HTMLElement;
+    const number = Number(above.dataset.rowId?.slice(1));
+    const before = heightFor;
+    heightFor = (n) => (n === number ? 3 * guess : before(n));
+    for (const observer of unmeasured.keys()) observer.measureAgain(above);
+    await settle();
+    expect(yOf(held.id)).toBeCloseTo(y, 0);
+  });
+
+  /** The reader is so near the end that the row cannot go back where it was. */
+  async function cutShort() {
+    const held = await removeAround((i, at) => i === at - 100 || i >= at + 15);
+    // virtua asked for more than there is.
+    expect(Math.max(...asked)).toBeGreaterThan(list.scrollTop);
+    expect(fromEnd()).toBeLessThan(1);
+    return { ...held, from: yOf(held.id) as number };
+  }
+
+  it("leaves a wheel alone after a scroll the end cut short", async () => {
+    const held = await cutShort();
+    await wheel(-100);
+    asked.length = 0;
+    await settle();
+    expect(asked).toEqual([]);
+    expect(yOf(held.id)).toBeCloseTo(held.from + 100, 0);
+  });
+
+  it("jumps to the latest after a scroll the end cut short", async () => {
+    await cutShort();
+    await wheel(-200);
+    await act(async () => handle.current?.scrollToBottom("auto"));
+    await settle();
+    expect(fromEnd()).toBeLessThan(1);
+  });
+
+  it("renders the row when row sizes are far from the estimate", async () => {
+    heightFor = (n) => (n % 9 === 0 ? 900 : 8);
+    const held = await removeAround();
+    expect(held.leftThePage).toBe(true);
+    await settle();
+    expect(yOf(held.id)).toBeCloseTo(held.y, 0);
+  });
+
+  /** The row has been scrolled to and virtua has not heard of it. */
+  async function beforeItIsRendered() {
+    const held = await removeAround(undefined, () =>
+      document.addEventListener("scroll", deaf, true),
+    );
+    expect(seek).toHaveBeenCalled();
+    expect(yOf(held.id)).toBeUndefined();
+    seek.mockClear();
+    return {
+      ...held,
+      hear: () => document.removeEventListener("scroll", deaf, true),
+    };
+  }
+
+  it("does not go after a held row that is deleted before it is rendered", async () => {
+    const held = await beforeItIsRendered();
+    view.rerender(listOf(held.rows.filter((row) => row.id !== held.id)));
+    asked.length = 0;
+    held.hear();
+    await settle();
+    expect(asked).toEqual([]);
+    const rest = list.scrollTop;
+    await frames(10);
+    expect(list.scrollTop).toBe(rest);
+    expect(seek).not.toHaveBeenCalledWith(
+      expect.objectContaining({ id: held.id }),
+    );
+  });
+
+  it("does not carry a held row into another channel before it is rendered", async () => {
+    const held = await beforeItIsRendered();
+    view.rerender(listOf(channel("n", 300)));
+    list = view.container.querySelector(
+      "[data-message-scroller]",
+    ) as HTMLElement;
+    held.hear();
+    await settle();
+    expect(fromEnd()).toBeLessThan(1);
+    expect(seek).not.toHaveBeenCalled();
+  });
+
+  it("is not at the end after a scroll the end cut short", async () => {
+    heightFor = () => 300;
+    const held = await removeAround((i, at) => i === at - 100 || i >= at + 15);
+    expect(held.leftThePage).toBe(true);
+    // As far as the list went when the row was asked for.
+    await settle();
+    expect(yOf(held.id)).toBeCloseTo(held.y, 0);
+    expect(fromEnd()).toBeGreaterThan(VIEW);
+    view.rerender(listOf([...held.rows, { ...messages[0], id: "m1000" }]));
+    await settle();
+    expect(yOf(held.id)).toBeCloseTo(held.y, 0);
+  });
+});
