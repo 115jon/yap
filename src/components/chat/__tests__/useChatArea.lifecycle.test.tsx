@@ -174,7 +174,7 @@ describe("useChatArea lifecycle", () => {
   function listReports(hook: ReturnType<typeof openOnOlder>["hook"]) {
     act(() => {
       hook.result.current.handleInitialScrollSettled();
-      hook.result.current.handleScrollRangeChange(0);
+      hook.result.current.handleScrollRangeChange("msg-9");
       hook.result.current.handleAtBottom(false);
       hook.result.current.handleAtBottom(true);
     });
@@ -252,7 +252,7 @@ describe("useChatArea lifecycle", () => {
 
       // A real scroll saves as usual.
       act(() => {
-        hook.result.current.handleScrollRangeChange(0);
+        hook.result.current.handleScrollRangeChange("msg-9");
         hook.result.current.handleAtBottom(false);
       });
       expect(writes()).toContainEqual([
@@ -878,7 +878,7 @@ describe("useChatArea lifecycle", () => {
       expect(hook.result.current.localState.loading).toBe(false);
 
       act(() => {
-        hook.result.current.handleScrollRangeChange(0);
+        hook.result.current.handleScrollRangeChange(newest.id);
         hook.result.current.handleAtBottom(false);
       });
       expect(mocks.actions.dispatch).toHaveBeenCalledWith({
@@ -921,7 +921,7 @@ describe("useChatArea lifecycle", () => {
       vi.mocked(document.hasFocus).mockReturnValue(true);
       act(() => {
         window.dispatchEvent(new Event("focus"));
-        hook.result.current.handleScrollRangeChange(0);
+        hook.result.current.handleScrollRangeChange(newest.id);
         hook.result.current.handleAtBottom(false);
         hook.result.current.handleAtBottom(true);
       });
@@ -1001,7 +1001,7 @@ describe("useChatArea lifecycle", () => {
       await act(async () => answers[0](overtaken));
       await act(async () => answers[1](failed));
       act(() => {
-        hook.result.current.handleScrollRangeChange(0);
+        hook.result.current.handleScrollRangeChange(newest.id);
         hook.result.current.handleAtBottom(true);
       });
       expect(writes()).toEqual([]);
@@ -1077,9 +1077,9 @@ describe("useChatArea lifecycle", () => {
       return hook;
     }
     /** The list at rest with this row at its top, past the delay of a save. */
-    const report = (hook: Hook, index: number) =>
+    const report = (hook: Hook, id: string) =>
       act(() => {
-        hook.result.current.handleScrollRangeChange(index);
+        hook.result.current.handleScrollRangeChange(id);
         vi.advanceTimersByTime(200);
       });
     const stored = () =>
@@ -1091,15 +1091,15 @@ describe("useChatArea lifecycle", () => {
       "keeps it, by id, until another top row is reported (%s)",
       async (path) => {
         const hook = await restore(path);
-        report(hook, 0);
-        report(hook, 0);
-        // Older rows arrive above: the same row, one number further down.
+        report(hook, "msg-0");
+        report(hook, "msg-0");
+        // Older rows arrive above: the same row is still the top one.
         mocks.state.messages = [row("msg-older"), ...rows] as never[];
-        report(hook, 1);
+        report(hook, "msg-0");
         expect(stored()).toEqual([]);
 
-        report(hook, 3);
-        report(hook, 1);
+        report(hook, "msg-2");
+        report(hook, "msg-0");
         expect(stored()).toEqual(["msg-2", "msg-0"]);
       },
     );
@@ -1132,7 +1132,7 @@ describe("useChatArea lifecycle", () => {
 
     it("is not stored when the list leaves the end again on that row", async () => {
       const hook = await restore("cached");
-      report(hook, 0);
+      report(hook, "msg-0");
       act(() => hook.result.current.handleAtBottom(false));
       expect(stored()).toEqual([]);
     });
@@ -1141,7 +1141,7 @@ describe("useChatArea lifecycle", () => {
       const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
       onTestFinished(() => focus.mockRestore());
       const hook = await restore("cached");
-      report(hook, 0);
+      report(hook, "msg-0");
       mocks.actions.markChannelRead.mockClear();
       act(() => hook.result.current.handleAtBottom(true));
       expect(mocks.actions.markChannelRead).toHaveBeenCalledWith("channel-1");
@@ -1155,7 +1155,7 @@ describe("useChatArea lifecycle", () => {
       mocks.state.activeChannelId = "channel-2";
       mocks.state.messages = [row("msg-8")] as never[];
       hook.rerender({ channelId: "channel-2" });
-      report(hook, 0);
+      report(hook, "msg-8");
       expect(stored()).toEqual(["msg-8"]);
     });
 
@@ -1169,7 +1169,7 @@ describe("useChatArea lifecycle", () => {
         await hook.result.current[jump](id as string);
       });
       mocks.actions.dispatch.mockClear();
-      report(hook, 2);
+      report(hook, "msg-2");
       expect(stored()).toEqual(["msg-2"]);
     });
 
@@ -1179,18 +1179,18 @@ describe("useChatArea lifecycle", () => {
     ])("is not held after a %s fetch", async (_, fetch) => {
       const hook = await restore("fetched", fetch);
       if ("found" in fetch) mocks.state.messages = rows as never[];
-      report(hook, 0);
+      report(hook, "msg-0");
       expect(stored()).toEqual(["msg-0"]);
     });
 
     it("counts the first row from the restored list, not from the fetch", async () => {
       const hook = await restore("fetched", {
         during: (opening: Hook) =>
-          opening.result.current.handleScrollRangeChange(0),
+          opening.result.current.handleScrollRangeChange("msg-9"),
       });
-      report(hook, 0);
+      report(hook, "msg-0");
       expect(stored()).toEqual([]);
-      report(hook, 1);
+      report(hook, "msg-1");
       expect(stored()).toEqual(["msg-1"]);
     });
 
@@ -1199,16 +1199,26 @@ describe("useChatArea lifecycle", () => {
       async (input) => {
         const hook = await restore("cached");
         window.dispatchEvent(new Event(input));
-        report(hook, 2);
+        report(hook, "msg-2");
         expect(stored()).toEqual(["msg-2"]);
       },
     );
 
+    // The list reports what it showed, a commit behind a removal.
+    it("is not replaced by a row the store has lost", async () => {
+      const hook = await restore("cached");
+      report(hook, "msg-0");
+      report(hook, "msg-2");
+      report(hook, "msg-gone");
+      act(() => hook.result.current.handleAtBottom(false));
+      expect(stored()).toEqual(["msg-2"]);
+    });
+
     it("stays kept through input once the restored list has reported", async () => {
       const hook = await restore("cached");
-      report(hook, 0);
+      report(hook, "msg-0");
       window.dispatchEvent(new Event("wheel"));
-      report(hook, 0);
+      report(hook, "msg-0");
       expect(stored()).toEqual([]);
     });
   });

@@ -91,6 +91,8 @@ export class ListHold<Options = unknown> {
   follow = true;
   /** Called when a jump ends before it has arrived. */
   onJumpStopped: (jump: Jump<Options>) => void = () => {};
+  /** Called at every end of a jump, arrived or not; not for `reset`. */
+  onJumpEnded: () => void = () => {};
   /** Asks the virtualizer once more for a smooth scroll that never started. */
   onAskAgain: (jump: Jump<Options>) => void = () => {};
   /** The position virtua works from, which it adds a correction to. */
@@ -447,6 +449,7 @@ export class ListHold<Options = unknown> {
     this.glide = null;
     this.atEnd.current = this.atTheEnd();
     this.onJumpStopped(jump);
+    this.onJumpEnded();
   }
 
   /** Halt a smooth scroll where it is, to start another or none. */
@@ -653,6 +656,7 @@ export class ListHold<Options = unknown> {
       this.jump = null;
       // A jump that lands at the end leaves the reader at the end.
       this.atEnd.current = this.atTheEnd();
+      this.onJumpEnded();
     }
     this.rested();
   }
