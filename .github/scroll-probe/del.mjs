@@ -4912,6 +4912,121 @@ cases.JUMPF = async (browser) => {
       : "every check as expected",
   };
 };
+// Why a row now and then comes without its bar: a mouse goes from a row with a header up into the row above, over the
+// header's time or beside it. Printed: which element the pointer was on last, whether it is still in the page at the
+// next pointerover, what was taken out and put in meanwhile, and whether the bar comes. Changes nothing.
+const barWay = async (browser, w, h, say) => {
+  const { page, context } = await hoverPage(browser, w, h, { touch: false });
+  try {
+    await page.evaluate(() => {
+      const kind = (el) =>
+        !el
+          ? "null"
+          : el.nodeType !== 1
+            ? "text"
+            : `${el.closest?.('[id^="message-"]')?.id.slice(8) ?? "-"} ${el.closest?.("time") ? "time " : ""}${el.tagName}`;
+      window.__swap = [];
+      let last = null;
+      let label = "";
+      let outs = 0;
+      new MutationObserver((list) => {
+        for (const m of list)
+          for (const n of m.removedNodes)
+            if (last && n.contains(last))
+              window.__swap.push(
+                `the ${n.nodeName} under the pointer was taken out of ${m.target.nodeName}, put in there: ${
+                  list
+                    .filter((x) => x.target === m.target)
+                    .flatMap((x) => [...x.addedNodes].map((a) => a.nodeName))
+                    .join(" ") || "nothing"
+                }`,
+              );
+      }).observe(document.body, { childList: true, subtree: true });
+      window.addEventListener("pointerout", () => outs++, true);
+      window.addEventListener(
+        "pointerover",
+        (e) => {
+          window.__swap.push(
+            `over ${kind(e.target)}, before that ${last ? label : "nothing"}${last ? (last.isConnected ? " (in the page)" : " (GONE)") : ""}, ${outs ? "told of leaving it" : "NOT told of leaving it"}, comes from ${kind(e.relatedTarget)}`,
+          );
+          last = e.target;
+          label = kind(last);
+          outs = 0;
+        },
+        true,
+      );
+    });
+    const go = async (n, how) => {
+      const above = n - 1;
+      await page.mouse.move(2, 2);
+      await wait(500);
+      await list(
+        page,
+        (l, sel) => {
+          l.scrollTop +=
+            document.querySelector(sel).getBoundingClientRect().top -
+            l.getBoundingClientRect().top -
+            250;
+        },
+        rowAt(n),
+      );
+      await wait(700);
+      const time = await boxOf(page, `${rowAt(n)} time`);
+      const row = await boxOf(page, rowAt(above));
+      const from =
+        how === "beside the time"
+          ? { x: time.x + time.width + 60, y: time.y + time.height / 2 }
+          : { x: time.x + time.width / 2, y: time.y + time.height / 2 };
+      await page.evaluate(() => (window.__swap.length = 0));
+      await page.mouse.move(from.x, from.y);
+      await wait(120);
+      await page.mouse.move(from.x, row.y + row.height - 8);
+      const shown = await barShown(page, above);
+      await page.mouse.move(from.x + 4, row.y + row.height - 9);
+      const later = await barShown(page, above);
+      await wait(400);
+      const kept = await page.locator(barAt(n)).count();
+      const seen = await page.evaluate(() => window.__swap.splice(0));
+      say(
+        `${how}, h-${n} to h-${above}: bar ${shown ? "shown" : "MISSING"}, after 4 px more ${later ? "shown" : "MISSING"}; h-${n}'s own bar ${kept ? "STAYS mounted" : "gone"} | ${seen.join("; ")}`,
+      );
+      return `${how}: ${shown ? "shown" : "MISSING"}`;
+    };
+    const found = [];
+    for (const n of [141, 135, 132, 129]) {
+      if (!(await page.locator(rowAt(n)).count())) {
+        await list(page, (l) => (l.scrollTop -= 700));
+        await wait(900);
+      }
+      found.push(await go(n, "beside the time"));
+      found.push(await go(n, "over the time"));
+      found.push(await go(n, "over the time again"));
+    }
+    return found;
+  } finally {
+    await context.close();
+  }
+};
+cases.BARCAUSE = async (browser) => {
+  const all = [];
+  for (const [w, h] of [
+    [900, 700],
+    [390, 844],
+  ])
+    all.push(
+      ...(await barWay(browser, w, h, (line) =>
+        console.log(`  barcause ${engineName} ${w}x${h}: ${line}`),
+      )),
+    );
+  const sum = {};
+  for (const x of all) sum[x] = (sum[x] ?? 0) + 1;
+  return {
+    bad: false,
+    text: Object.entries(sum)
+      .map(([k, v]) => `${k} ${v}`)
+      .join(", "),
+  };
+};
 const PAR = Number(process.env.PAR || 1);
 let engineName = "";
 for (const engine of ENGINES) {

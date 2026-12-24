@@ -342,6 +342,16 @@ jumpf() {
   [ $e = firefox ] || [ "$(ls "$CLIPS/jumpf" | grep -c '\.png$')" = 18 ] || { echo "STOP: not 18 pictures"; [ $rc = 6 ] || rc=1; }
   return $rc
 }
+# barcause-chromium, barcause-firefox: why a row comes without its bar, on the released build only. Never fails for it.
+barcause() {
+  local e=$1 MARK='data-toast-avoid' MARKED=ChatJumpToPresent.tsx
+  up released $e || return 1
+  env SOURCES="$CHANGE" LIST=1 PORT=5241 BUILD=released timeout 400 node del.mjs BARCAUSE 1 $e > "$OUT/barcause.txt" 2>&1
+  down
+  grep -E '^  (barcause|done|ERROR)' "$OUT/barcause.txt" | cut -c1-1200
+  grep -q '^  done ok' "$OUT/barcause.txt" || { echo "STOP: no result"; grep -E 'Error' "$OUT/barcause.txt" | head -5 | cut -c1-200; return 1; }
+  echo "RESULT barcause $e: $(grep '^  done ' "$OUT/barcause.txt" | cut -d: -f2-)"
+}
 OVER=0
 for n in "$@"; do
   echo "GROUP $n $(date -u +%T)"
@@ -350,6 +360,7 @@ for n in "$@"; do
   [[ $n == stall-* ]] && { stall "$n"; continue; }
   [[ $n == clips ]] && { clips || exit $?; continue; }
   [[ $n == rows ]] && { rows || exit $?; continue; }
+  [[ $n == barcause-* ]] && { barcause "${n#barcause-}" || exit $?; continue; }
   [[ $n == jumpf-* ]] && { jumpf "${n#jumpf-}" || exit $?; continue; }
   [[ $n == hoverbar-* ]] && { hoverbar "${n#hoverbar-}" || exit $?; continue; }
   if [[ $n == halt-* ]]; then
