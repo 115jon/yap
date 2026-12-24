@@ -2765,6 +2765,7 @@ cases.wheel = repeated("wheel");
 // Clips for the pull request. Everything the page says must come from the app's own source, the fixture page or the
 // messages made here, and every link must stay on the page's host. What does not is told by its place, never its words.
 let known = null;
+let emoji = null;
 const says = async (page, step) => {
   if (!known) {
     const files = (dir) =>
@@ -2787,6 +2788,11 @@ const says = async (page, step) => {
         .join("\n")
         .match(/[\p{L}\p{N}]+/gu),
     );
+    // Where the app takes emoji pictures from. The request is stopped like any
+    // other that leaves the page, so the clip shows none.
+    emoji = fs
+      .readFileSync(`${process.env.SOURCES}/src/lib/emoji.ts`, "utf8")
+      .match(/STYLE_BASE_URL = `([^`$]+)\$/)[1];
   }
   const found = await page.evaluate(() => {
     const out = [];
@@ -2816,7 +2822,12 @@ const says = async (page, step) => {
     if (own.test(words)) return true;
     if (where.startsWith("LINK "))
       return !(
-        words.startsWith(`${found[1]}/`) || /^(data:image\/|blob:)/.test(words)
+        words.startsWith(`${found[1]}/`) ||
+        /^(data:image\/|blob:)/.test(words) ||
+        (words.startsWith(emoji) &&
+          /^[\d.]+\/img\/twitter\/64\/[\da-f-]+\.png$/.test(
+            words.slice(emoji.length),
+          ))
       );
     // Labels are put together from several texts, so each word is looked up, as a whole word.
     return (words.match(/[\p{L}\p{N}]+/gu) ?? []).some(
