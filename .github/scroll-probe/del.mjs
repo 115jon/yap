@@ -5150,8 +5150,8 @@ const THINGS = {
   name: (n) => `${rowAt(n)} button.font-display-tuned`,
   quote: quoteAt,
   link: linkAt,
-  image: (n) => `${rowAt(n)} img[src*="scroll-img"]`,
-  reaction: (n) => `${rowAt(n)} button:has-text("\u{1F389}")`,
+  image: (n) => `${rowAt(n)} button[aria-label="Open sketch.png"]`,
+  reaction: (n) => `${rowAt(n)} button[aria-label*=" reaction, "]`,
   "edited mark": (n) => `${rowAt(n)} span[title^="Edited"]`,
 };
 // One first hover over a thing in the row, then straight to the row above.
@@ -5244,9 +5244,12 @@ const barTime = async (browser, sweep) => {
           await barShown(swept.page, n);
           const names = await swept.page.evaluate(
             (s) =>
-              [...document.querySelectorAll(`${s} button`)].map(
-                (b) => b.getAttribute("aria-label") ?? b.textContent.trim(),
-              ),
+              // Without the set for Shift, which has no box.
+              [...document.querySelectorAll(`${s} button`)]
+                .filter((b) => b.getBoundingClientRect().width > 0)
+                .map(
+                  (b) => b.getAttribute("aria-label") ?? b.textContent.trim(),
+                ),
             barAt(n),
           );
           if (names.length < 3)
@@ -5257,7 +5260,7 @@ const barTime = async (browser, sweep) => {
                 swept.page,
                 n,
                 `bar button ${name}`,
-                `${barAt(n)} button >> nth=${k}`,
+                `${barAt(n)} button:visible >> nth=${k}`,
                 gap,
                 note,
                 say,
