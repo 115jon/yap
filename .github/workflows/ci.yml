@@ -94,11 +94,11 @@ jobs:
           if-no-files-found: error
           retention-days: 90
       - name: Keep the pictures
-        if: always() && matrix.groups == 'jumpf-chromium'
+        if: always() && matrix.groups == 'bararmed-chromium'
         # actions/upload-artifact v4.6.2
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: failed-jump
-          path: ${{ runner.temp }}/clips/jumpf/*.png
+          name: message-time
+          path: ${{ runner.temp }}/clips/bararmed/*.png
           if-no-files-found: error
           retention-days: 90

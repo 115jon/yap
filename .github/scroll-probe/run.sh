@@ -358,9 +358,10 @@ bartime() {
   local x c=$1 e=$2 rc=0 MARK='absolute inset-0' MARKED=MessageItem.tsx
   for x in released change; do
     up $x $e || return 1
+    [ $c = BARARMED ] && mkdir -p "$CLIPS/bararmed" && export SHOTS="$CLIPS/bararmed"
     env SOURCES="$CHANGE" LIST=1 PORT=5241 BUILD=$x timeout 1100 node del.mjs $c 1 $e > "$OUT/bartime.txt" 2>&1
     down
-    grep -E '^  (bartime|done|ERROR)' "$OUT/bartime.txt" | cut -c1-900
+    grep -E '^  (bartime|says|done|ERROR)' "$OUT/bartime.txt" | cut -c1-900
     grep -q '^  done ' "$OUT/bartime.txt" || { echo "STOP: no result for $x $e"; grep -E 'Error' "$OUT/bartime.txt" | head -5 | cut -c1-200; return 1; }
     echo "RESULT $c $x $e: $(grep '^  done ' "$OUT/bartime.txt" | cut -d: -f2- | cut -c1-6000)"
     ! grep -q 'ERROR' "$OUT/bartime.txt" || rc=1
@@ -377,6 +378,7 @@ for n in "$@"; do
   [[ $n == clips ]] && { clips || exit $?; continue; }
   [[ $n == rows ]] && { rows || exit $?; continue; }
   [[ $n == bartime-* ]] && { bartime BARTIME "${n#bartime-}" || exit $?; continue; }
+  [[ $n == bararmed-* ]] && { bartime BARARMED "${n#bararmed-}" || exit $?; continue; }
   [[ $n == barsweep-* ]] && { bartime BARSWEEP "${n#barsweep-}" || exit $?; continue; }
   [[ $n == barcause-* ]] && { barcause "${n#barcause-}" || exit $?; continue; }
   [[ $n == jumpf-* ]] && { jumpf "${n#jumpf-}" || exit $?; continue; }

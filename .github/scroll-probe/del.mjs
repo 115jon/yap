@@ -5279,6 +5279,192 @@ const barTime = async (browser, sweep) => {
       .join(", ")}`,
   };
 };
+// A row's bar over its own time once that was hovered, and such a time under the day label: what lies on top.
+const armedPicture = async (page, name) => {
+  if (engineName !== "chromium" || !process.env.SHOTS) return;
+  await says(page, name);
+  await page.screenshot({
+    path: `${process.env.SHOTS}/time-${process.env.BUILD === "released" ? "before" : "after"}-${name}.png`,
+  });
+};
+const armTime = async (page, n) => {
+  const b = await boxOf(page, `${rowAt(n)} time[aria-label]`);
+  const at = { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  await page.mouse.move(at.x, at.y);
+  for (let i = 0; i < 20; i++) {
+    await wait(50);
+    await page.mouse.move(at.x + (i % 3), at.y);
+  }
+  await wait(400);
+  return page.locator(DATE_TIP).count();
+};
+const barOverTime = async (at, n, tag, note, say) => {
+  const { page, sent } = at;
+  await bringTo(page, n);
+  const tip = await armTime(page, n);
+  if (n === 138) await armedPicture(page, `tooltip-${tag}`);
+  const r = await boxOf(page, rowAt(n));
+  await page.mouse.move(r.x + 34, r.y + r.height + 40);
+  await wait(500);
+  await page.mouse.move(r.x + 34, r.y + r.height - 8, { steps: 4 });
+  if (!(await barShown(page, n))) {
+    say(`h-${n}: NO BAR`);
+    return note(false, `h-${n}: no bar`);
+  }
+  if (n === 138) await armedPicture(page, `bar-${tag}`);
+  const seen = await page.evaluate(
+    ([bar, time]) => {
+      const t = document.querySelector(time).getBoundingClientRect();
+      return [...document.querySelectorAll(`${bar} button`)].map((b) => {
+        const r = b.getBoundingClientRect();
+        const over =
+          Math.min(r.bottom, t.bottom) - Math.max(r.top, t.top) > 0
+            ? Math.max(0, Math.min(r.right, t.right) - Math.max(r.left, t.left))
+            : 0;
+        const x = r.left + r.width / 2;
+        const y = r.top + r.height / 2;
+        const hit = (px, py) => b.contains(document.elementFromPoint(px, py));
+        return {
+          name: b.getAttribute("aria-label") ?? b.textContent.trim(),
+          over: Math.round(over),
+          ok:
+            hit(x, y) &&
+            (!over ||
+              hit(
+                (Math.max(r.left, t.left) + Math.min(r.right, t.right)) / 2,
+                (Math.max(r.top, t.top) + Math.min(r.bottom, t.bottom)) / 2,
+              )),
+        };
+      });
+    },
+    [barAt(n), `${rowAt(n)} time[aria-label]`],
+  );
+  say(
+    `h-${n}: tooltip ${tip ? "opened" : "DID NOT OPEN"}; ${seen.map((b) => `"${b.name}" ${b.ok ? "on top" : "NOT ON TOP"}${b.over ? `, over ${b.over} px of the time` : ""}`).join("; ")}`,
+  );
+  note(tip, `h-${n}: tooltip`);
+  note(
+    seen.length > 2 && seen.every((b) => b.ok),
+    `h-${n}: a button is covered`,
+  );
+  const over = seen.findIndex((b) => b.over > 4);
+  if (over < 0) return false;
+  // Pressed where it lies over the time. What it sends is answered here and goes nowhere.
+  const point = await page.evaluate(
+    ([bar, time, i]) => {
+      const t = document.querySelector(time).getBoundingClientRect();
+      const buttons = [...document.querySelectorAll(`${bar} button`)];
+      const r = buttons[i].getBoundingClientRect();
+      return {
+        x: (Math.max(r.left, t.left) + Math.min(r.right, t.right)) / 2,
+        y: (Math.max(r.top, t.top) + Math.min(r.bottom, t.bottom)) / 2,
+      };
+    },
+    [barAt(n), `${rowAt(n)} time[aria-label]`, over],
+  );
+  const state = () =>
+    page.evaluate(
+      () => document.querySelectorAll('[role="menu"], [role="dialog"]').length,
+    );
+  sent.length = 0;
+  const before = [await reactionsOf(page, n), await state()];
+  await page.mouse.move(point.x, point.y, { steps: 6 });
+  await wait(200);
+  await page.mouse.down();
+  await page.mouse.up();
+  await wait(700);
+  const after = [await reactionsOf(page, n), await state()];
+  const works =
+    sent.length === 1 || after[1] > before[1] || before[0] !== after[0];
+  say(
+    `h-${n}: a press on "${seen[over].name}" over the time: ${works ? "works" : "DOES NOTHING"} (${sent.length ? sent.join(", ") : "no reaction request"}; reactions ${before[0]} -> ${after[0]}; menus ${before[1]} -> ${after[1]})`,
+  );
+  note(works, `h-${n}: press`);
+  await page.keyboard.press("Escape");
+  await wait(400);
+  return true;
+};
+const underLabel = async (page, n, note, say) => {
+  const label = '[data-message-scroller] ~ [data-visible="true"]';
+  const time = `${rowAt(n)} time[aria-label]`;
+  // The time's middle to the label's.
+  const under = async () => {
+    await page.mouse.move(2, 2);
+    for (let i = 0; i < 3; i++) {
+      await list(
+        page,
+        (l, [t, d]) => {
+          const day = document.querySelector(d)?.getBoundingClientRect();
+          const r = document.querySelector(t).getBoundingClientRect();
+          l.scrollTop +=
+            r.top +
+            r.height / 2 -
+            (day
+              ? day.top + day.height / 2
+              : l.getBoundingClientRect().top + 14);
+        },
+        [time, label],
+      );
+      await wait(900);
+    }
+    const b = await boxOf(page, label);
+    const t = await boxOf(page, time);
+    const lies = t.y >= b.y - 1 && t.y + t.height <= b.y + b.height + 1;
+    const shot = await page.screenshot({
+      clip: { x: b.x, y: b.y, width: b.width, height: b.height },
+    });
+    const top = await list(page, (l) => l.scrollTop);
+    const on = await page.evaluate(
+      ([x, y]) => {
+        const el = document.elementFromPoint(x, y);
+        return el?.closest("time") ? "the time" : "not the time";
+      },
+      [t.x + t.width / 2, t.y + t.height / 2],
+    );
+    return { lies, shot, top, on, place: `${t.y - b.y}` };
+  };
+  await bringTo(page, n);
+  const plain = await under();
+  await bringTo(page, n);
+  await armTime(page, n);
+  const armed = await under();
+  const same = plain.shot.equals(armed.shot);
+  say(
+    `h-${n} under the day label: ${plain.lies && armed.lies ? "lies under it" : "NOT UNDER IT"}, ${plain.place} and ${armed.place} px below its top; the label's picture before and after the first hover is ${same ? "the same" : "NOT THE SAME"}; the pointer would be on ${plain.on}, then ${armed.on}`,
+  );
+  note(plain.lies && armed.lies, `h-${n}: not under the label`);
+  note(same && plain.on === armed.on, `h-${n}: label`);
+};
+cases.BARARMED = async (browser) => {
+  const wrong = [];
+  let over = 0;
+  for (const [w, h] of [
+    [390, 844],
+    [900, 700],
+  ]) {
+    const say = (line) =>
+      console.log(`  bartime ${engineName} ${w}x${h}: ${line}`);
+    const note = (good, what) => {
+      if (!good) wrong.push(`${w}x${h} ${what}`);
+    };
+    const at = await hoverPage(browser, w, h, { touch: false });
+    try {
+      for (const n of [138, 135, 132])
+        if (await barOverTime(at, n, w, note, say)) over++;
+      for (const n of [129, 126]) await underLabel(at.page, n, note, say);
+      for (const e of at.errors) say(`page error ${e}`);
+    } finally {
+      await at.context.close();
+    }
+  }
+  if (!over) wrong.push("NOT SET UP: no bar lies over a time");
+  return {
+    bad: wrong.length > 0,
+    text: wrong.length
+      ? `${wrong.length} wrong: ${wrong.join("; ")}`
+      : `every check as expected, ${over} bars over a time`,
+  };
+};
 cases.BARTIME = (browser) => barTime(browser, false);
 cases.BARSWEEP = (browser) => barTime(browser, true);
 const PAR = Number(process.env.PAR || 1);
