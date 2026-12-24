@@ -7,7 +7,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 const custom = vi.hoisted(() => vi.fn());
 
@@ -28,6 +28,7 @@ import {
   measureToastClearance,
   toast,
 } from "../toast";
+import { ChatJumpToPresent } from "@/components/chat/ChatJumpToPresent";
 
 afterEach(() => {
   act(() => {
@@ -101,6 +102,72 @@ describe("toast", () => {
       document.documentElement.style.getPropertyValue("--rm-toast-clearance"),
     ).toBe("72px");
     composer.remove();
+  });
+
+  /** Puts `el` at these heights, as a box 140px wide. */
+  function placeAt(el: Element, top: number, bottom: number) {
+    el.getBoundingClientRect = () =>
+      ({
+        top,
+        bottom,
+        left: 125,
+        right: 265,
+        width: 140,
+        height: bottom - top,
+      }) as DOMRect;
+  }
+
+  function marked(attribute: string, top: number, bottom: number) {
+    const el = document.createElement("div");
+    el.setAttribute(attribute, "");
+    placeAt(el, top, bottom);
+    document.body.appendChild(el);
+    onTestFinished(() => {
+      el.remove();
+    });
+  }
+
+  /** The real button's box, placed at these heights. */
+  function jumpButton(top: number, bottom: number) {
+    const view = render(
+      <ChatJumpToPresent isDetached onJumpToPresent={() => {}} />,
+    );
+    const box = screen.getByRole("button", {
+      name: "Jump to present",
+    }).parentElement!;
+    placeAt(box, top, bottom);
+    return { box, ...view };
+  }
+
+  it("measures clearance above the jump to present button", () => {
+    const vh = window.innerHeight;
+    marked("data-floating-avoid", vh - 72, vh);
+    expect(measureToastClearance()).toBe(72);
+
+    const { box, unmount } = jumpButton(vh - 112, vh - 80);
+    expect(box).toHaveAttribute("data-toast-avoid", "");
+    expect(measureToastClearance()).toBe(112);
+
+    unmount();
+    expect(measureToastClearance()).toBe(72);
+  });
+
+  it("measures clearance above that button however high it sits", () => {
+    const vh = window.innerHeight;
+    const composer = vh / 2;
+    marked("data-floating-avoid", composer, vh);
+
+    jumpButton(composer - 40, composer - 8);
+
+    expect(composer - 8).toBeLessThan(vh * (2 / 3));
+    expect(measureToastClearance()).toBe(vh - (composer - 40));
+  });
+
+  it("leaves other marked chrome above the bottom third alone", () => {
+    const vh = window.innerHeight;
+    marked("data-floating-avoid", vh / 2 - 40, vh / 2);
+
+    expect(measureToastClearance()).toBe(0);
   });
 
   it("copyToClipboard confirms success and reports a blocked clipboard", async () => {

@@ -14,8 +14,9 @@
  *
  * Placement: bottom-centre below md, bottom-right from md. Either way the
  * stack sits above whatever marks itself `data-floating-avoid` (composer, tab
- * bar, voice dock), measured when a toast is shown, and above the home
- * indicator.
+ * bar, voice dock) or `data-toast-avoid` (a control the toast must not cover
+ * and the floating player need not move for), measured when a toast is shown,
+ * and above the home indicator.
  */
 
 import * as React from "react";
@@ -202,20 +203,23 @@ const GAP_PX = 12;
 
 /**
  * Height from the viewport's bottom edge to the top of the highest visible
- * `data-floating-avoid` element that touches the bottom third of the screen.
- * Written to a CSS variable the toaster's offset reads, so the stack never
- * covers the composer or tab bar.
+ * element the stack must not cover: a `data-floating-avoid` one that touches
+ * the bottom third of the screen, or a `data-toast-avoid` one at any height.
+ * Written to a CSS variable the toaster's offset reads.
  */
 export function measureToastClearance(): number {
   if (typeof document === "undefined") return 0;
   const vh = window.innerHeight;
   let clearance = 0;
   document
-    .querySelectorAll<HTMLElement>("[data-floating-avoid]")
+    .querySelectorAll<HTMLElement>("[data-floating-avoid], [data-toast-avoid]")
     .forEach((el) => {
       const rect = el.getBoundingClientRect();
-      if (rect.width === 0 || rect.height === 0) return;
-      if (rect.bottom < vh * (2 / 3) || rect.top >= vh) return;
+      if (rect.width === 0 || rect.height === 0 || rect.top >= vh) return;
+      // Over a tall composer or an open keyboard such a control sits higher
+      // than the bottom third, and the stack would still land on it.
+      const high = rect.bottom < vh * (2 / 3);
+      if (high && !el.hasAttribute("data-toast-avoid")) return;
       clearance = Math.max(clearance, vh - rect.top);
     });
   document.documentElement.style.setProperty(CLEARANCE_VAR, `${clearance}px`);

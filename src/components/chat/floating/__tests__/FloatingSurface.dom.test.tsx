@@ -19,6 +19,7 @@ import {
   vi,
 } from "vitest";
 
+import { ChatJumpToPresent } from "../../ChatJumpToPresent";
 import { FloatingSurface } from "../FloatingSurface";
 
 const viewport = vi.hoisted(() => ({ phone: false }));
@@ -255,6 +256,23 @@ describe("FloatingSurface on a phone", () => {
     document.body.appendChild(composer);
     const root = renderPlayer();
     await placedAt(root, 78, 844 - (844 - 760 + 8) - 56);
+  });
+
+  it("stays put under the jump to present button", async () => {
+    render(<ChatJumpToPresent isDetached onJumpToPresent={() => {}} />);
+    screen.getByRole("button", {
+      name: "Jump to present",
+    }).parentElement!.getBoundingClientRect = () =>
+      ({
+        top: 780,
+        bottom: 812,
+        left: 125,
+        right: 265,
+        width: 140,
+        height: 32,
+      }) as DOMRect;
+    const root = renderPlayer();
+    await placedAt(root, 78, 776);
   });
 
   it("taps open a sheet; its controls don't", async () => {

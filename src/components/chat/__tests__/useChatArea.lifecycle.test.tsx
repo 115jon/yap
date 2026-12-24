@@ -54,8 +54,14 @@ const mocks = vi.hoisted(() => {
     { getState: () => state },
   );
 
-  return { state, actions, loadMessages, useChatStore };
+  const toastError = vi.fn();
+
+  return { state, actions, loadMessages, useChatStore, toastError };
 });
+
+vi.mock("@/components/ui/toast", () => ({
+  toast: { error: mocks.toastError },
+}));
 
 vi.mock("@/stores/chat-store", () => ({
   useChatStore: mocks.useChatStore,
@@ -103,6 +109,7 @@ describe("useChatArea lifecycle", () => {
     mocks.state.activeChannelId = "channel-1";
     mocks.actions.dispatch.mockClear();
     mocks.actions.markChannelRead.mockClear();
+    mocks.toastError.mockClear();
     mocks.actions.loadMessagesAround.mockReset().mockResolvedValue({
       hasMoreBefore: false,
       hasMoreAfter: false,
@@ -536,6 +543,93 @@ describe("useChatArea lifecycle", () => {
       expect(mocks.actions.dispatch).not.toHaveBeenCalled();
     });
 
+    it("to a message says so", async () => {
+      const hook = opened();
+      mocks.actions.loadMessagesAround.mockResolvedValueOnce(failed);
+      await act(() => hook.result.current.handleJumpToMessage("msg-far"));
+      expect(mocks.toastError.mock.calls).toEqual([
+        ["Couldn't jump to that message."],
+      ]);
+    });
+
+    it.each([
+      ["a reload overtook", { ...failed, failed: undefined, stale: true }],
+      ["failed after a reload overtook it", { ...failed, stale: true }],
+    ])("says nothing of a jump that %s", async (_, answer) => {
+      const hook = opened();
+      mocks.actions.loadMessagesAround.mockResolvedValueOnce(answer);
+      await act(() => hook.result.current.handleJumpToMessage("msg-far"));
+      expect(mocks.toastError).not.toHaveBeenCalled();
+    });
+
+    it("says nothing of a jump that a second jump overtook", async () => {
+      const hook = opened();
+      const answers = held(mocks.actions.loadMessagesAround);
+      act(() => void hook.result.current.handleJumpToMessage("msg-far"));
+      act(() => void hook.result.current.handleJumpToMessage("msg-further"));
+      await act(async () => answers[0](failed));
+      expect(mocks.toastError).not.toHaveBeenCalled();
+    });
+
+    it("says nothing of a jump the reader left the channel during", async () => {
+      const hook = opened();
+      const answers = held(mocks.actions.loadMessagesAround);
+      act(() => void hook.result.current.handleJumpToMessage("msg-far"));
+      mocks.state.activeChannelId = "channel-2";
+      await act(async () => hook.rerender({ channelId: "channel-2" }));
+      await act(async () => answers[0](failed));
+      expect(mocks.toastError).not.toHaveBeenCalled();
+    });
+
+    it("reads what came unseen when the window returns mid-jump", async () => {
+      const hook = opened();
+      const answers = held(mocks.actions.loadMessagesAround);
+      act(() => void hook.result.current.handleJumpToMessage("msg-far"));
+      arriveUnseen(hook);
+      windowReturns();
+      await act(async () => answers[0](failed));
+      expect(hook.result.current.localState.unreadCount).toBe(0);
+      expect(mocks.actions.markChannelRead).toHaveBeenCalledWith("channel-1");
+    });
+
+    it("to a message away from the present reads nothing", async () => {
+      const hook = await detached();
+      mocks.actions.loadMessagesAround.mockResolvedValueOnce(failed);
+      await act(() => hook.result.current.handleJumpToMessage("msg-far"));
+      expect(writes()).toEqual([]);
+    });
+
+    it("to a message keeps a place a failed opening kept", async () => {
+      const { hook, answer } = openOnOlder("saved place");
+      await answer(false);
+      // The store has the channel read now.
+      mocks.state.readStates = { "channel-1": newest.created_at };
+      await act(async () => hook.rerender({ channelId: "channel-1" }));
+      mocks.actions.dispatch.mockClear();
+      mocks.actions.markChannelRead.mockClear();
+      mocks.actions.loadMessagesAround.mockResolvedValueOnce(failed);
+      await act(() => hook.result.current.handleJumpToMessage("msg-far"));
+      expect(writes()).toEqual([]);
+    });
+
+    it("to a message reads nothing of a channel that never loaded", async () => {
+      const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      onTestFinished(() => focus.mockRestore());
+      const openings = held(mocks.loadMessages);
+      const jumps = held(mocks.actions.loadMessagesAround);
+      const hook = openOn("channel-1");
+      // Asked for while the channel is still opening: no report of the list's
+      // end is heard from here on.
+      act(() => void hook.result.current.handleJumpToMessage("msg-far"));
+      await act(async () => openings[0](failed));
+      expect(hook.result.current.localState.openLoad).toBe("failed");
+      // What arrives live is not the history that failed to load.
+      mocks.state.messages = [newest] as never[];
+      await act(async () => hook.rerender({ channelId: "channel-1" }));
+      await act(async () => jumps[0](failed));
+      expect(writes()).toEqual([]);
+    });
+
     it("that a newer one overtook leaves its target alone", async () => {
       const hook = opened();
       const before = hook.result.current.localState;
@@ -593,6 +687,110 @@ describe("useChatArea lifecycle", () => {
         channelId: "channel-1",
         messageId: "BOTTOM",
       });
+    });
+
+    it("to the present says so", async () => {
+      const hook = await detached();
+      mocks.loadMessages.mockResolvedValueOnce(failed);
+      await act(() => hook.result.current.handleJumpToPresent());
+      expect(mocks.toastError.mock.calls).toEqual([
+        ["Couldn't load the newest messages."],
+      ]);
+    });
+
+    it.each([
+      ["a reload overtook", { ...failed, failed: undefined, stale: true }],
+      ["failed after a reload overtook it", { ...failed, stale: true }],
+    ])("says nothing of a jump to the present that %s", async (_, answer) => {
+      const hook = await detached();
+      mocks.loadMessages.mockResolvedValueOnce(answer);
+      await act(() => hook.result.current.handleJumpToPresent());
+      expect(mocks.toastError).not.toHaveBeenCalled();
+    });
+
+    it("says nothing of a jump to the present that a jump overtook", async () => {
+      const hook = await detached();
+      const presents = held(mocks.loadMessages);
+      held(mocks.actions.loadMessagesAround);
+      act(() => void hook.result.current.handleJumpToPresent());
+      act(() => void hook.result.current.handleJumpToMessage("msg-far"));
+      await act(async () => presents[0](failed));
+      expect(mocks.toastError).not.toHaveBeenCalled();
+    });
+
+    it("says nothing of a jump to the present the reader left behind", async () => {
+      const hook = await detached();
+      const presents = held(mocks.loadMessages);
+      act(() => void hook.result.current.handleJumpToPresent());
+      mocks.state.activeChannelId = "channel-2";
+      await act(async () => hook.rerender({ channelId: "channel-2" }));
+      await act(async () => presents[0](failed));
+      expect(mocks.toastError).not.toHaveBeenCalled();
+    });
+
+    const withoutTarget = { hasMoreBefore: false, hasMoreAfter: false };
+
+    /** Opened by a jump from elsewhere, to a message that is not loaded. */
+    async function openedByJump() {
+      const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      onTestFinished(() => focus.mockRestore());
+      mocks.state.messages = [newest] as never[];
+      mocks.state.messagesByChannelId = { "channel-1": [newest] };
+      mocks.state.messagesLoadedByChannelId = { "channel-1": true };
+      const onJumped = vi.fn();
+      const hook = renderHook(() =>
+        useChatArea({
+          channelId: "channel-1",
+          jumpToMessageId: "msg-1",
+          onJumped,
+        }),
+      );
+      await act(async () => {});
+      return hook;
+    }
+
+    it.each([
+      ["fails", failed],
+      ["is answered without its target", withoutTarget],
+    ])("says so, once, when a jump from elsewhere %s", async (_, answer) => {
+      mocks.actions.loadMessagesAround.mockResolvedValueOnce(answer);
+      await openedByJump();
+      expect(mocks.toastError.mock.calls).toEqual([
+        ["Couldn't jump to that message."],
+      ]);
+    });
+
+    it.each([
+      ["was overtaken", { ...withoutTarget, stale: true }],
+      ["failed after being overtaken", { ...failed, stale: true }],
+    ])("says nothing when a jump from elsewhere %s", async (_, answer) => {
+      mocks.actions.loadMessagesAround.mockResolvedValueOnce(answer);
+      await openedByJump();
+      expect(mocks.toastError).not.toHaveBeenCalled();
+    });
+
+    it("says nothing of a jump from elsewhere the store has left", async () => {
+      const answers = held(mocks.actions.loadMessagesAround);
+      await openedByJump();
+      mocks.state.activeChannelId = "channel-2";
+      await act(async () => answers[0](failed));
+      expect(mocks.toastError).not.toHaveBeenCalled();
+    });
+
+    it("says nothing when a jump from elsewhere arrives", async () => {
+      mocks.actions.loadMessagesAround.mockImplementationOnce(async () => {
+        mocks.state.messages = [older] as never[];
+        return { hasMoreBefore: false, hasMoreAfter: true };
+      });
+      const hook = await openedByJump();
+      expect(hook.result.current.localState.anchorScrollId).toBe("msg-1");
+      expect(mocks.toastError).not.toHaveBeenCalled();
+    });
+
+    it("says nothing of a restored place that cannot be fetched", async () => {
+      const { answer } = openOnOlder("saved place");
+      await answer(false);
+      expect(mocks.toastError).not.toHaveBeenCalled();
     });
 
     it("shows its row until a load of older history gets through", async () => {
