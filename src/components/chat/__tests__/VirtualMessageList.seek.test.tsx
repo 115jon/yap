@@ -33,6 +33,8 @@ vi.mock("../MessageItem", async (original) => {
 const told = vi.hoisted(() => [] as string[]);
 /** When each smooth scroll was asked for. */
 const smoothAt = vi.hoisted(() => [] as number[]);
+/** Done as a smooth scroll is asked for, ahead of every timer. */
+const onAsk = vi.hoisted(() => ({ run: null as (() => void) | null }));
 /** Every position virtua's own `scrollTo` was asked for. */
 const stoodAt = vi.hoisted(() => [] as number[]);
 
@@ -63,6 +65,8 @@ vi.mock("virtua", async (original) => {
                 smoothAt.push(performance.now());
               }
               scrollToIndex(index, options);
+              // Queued behind virtua's own first step for this ask.
+              if (options?.smooth) queueMicrotask(() => onAsk.run?.());
             };
             const scrollTo = handle.scrollTo;
             handle.scrollTo = (offset) => {
@@ -135,6 +139,8 @@ let measuring: () => number = () => Number.POSITIVE_INFINITY;
 
 /** Elements a `ResizeObserver` has yet to report, as a browser would. */
 const unmeasured = new Map<FakeResizeObserver, Set<Element>>();
+/** Elements are reported as they are watched, with no frame to wait for. */
+let eager = false;
 
 class FakeResizeObserver {
   constructor(private readonly callback: ResizeObserverCallback) {
@@ -144,6 +150,7 @@ class FakeResizeObserver {
   observe(element: Element) {
     this.watched.add(element);
     unmeasured.get(this)?.add(element);
+    if (eager) queueMicrotask(() => act(() => this.deliver()));
   }
   /** As a browser does when an element it watches changes height. */
   measureAgain(row: Element) {
@@ -345,16 +352,21 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
   async function frames(count: number) {
     for (let i = 0; i < count; i++) {
       await act(async () => {
-        moveGlide(list);
-        if (list.scrollTop !== heard) {
-          heard = list.scrollTop;
-          fireEvent.scroll(list);
-        }
-        const limit = measuring();
-        for (const observer of unmeasured.keys()) observer.deliver(limit);
+        frame();
         await new Promise((resolve) => setTimeout(resolve, 16));
       });
     }
+  }
+
+  /** What a frame does, with no time passing. */
+  function frame() {
+    moveGlide(list);
+    if (list.scrollTop !== heard) {
+      heard = list.scrollTop;
+      fireEvent.scroll(list);
+    }
+    const limit = measuring();
+    for (const observer of unmeasured.keys()) observer.deliver(limit);
   }
 
   /**
@@ -488,16 +500,75 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
     /** Real time, with no frame: no scroll event, so no scroll ends. */
     const pause = (ms: number) =>
       act(() => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-    /** A jump asked for after a delete, still waiting. */
+    /** Real time, with no frame, until `done`. */
+    async function until(done: () => boolean) {
+      for (let i = 0; i < 100 && !done(); i++) await pause(10);
+      expect(done()).toBe(true);
+    }
+    /**
+     * The 200 ms the list gives virtua to end a scroll before it asks for a
+     * jump's anyway, kept back until the test lets them pass.
+     */
+    function holdFallback() {
+      const held: (() => void)[] = [];
+      const real = window.setTimeout.bind(window);
+      vi.stubGlobal("setTimeout", (run: () => void, ms?: number) => {
+        if (ms !== 200) return real(run, ms);
+        held.push(run);
+        return 0;
+      });
+      const lapse = () =>
+        act(async () => {
+          for (const run of held) run();
+        });
+      return { held, lapse };
+    }
+    /** The hold's second ask for a scroll that has not started, kept back. */
+    function holdRetry() {
+      type Hold = { jump: { aimed: boolean } | null; askAgain(): boolean };
+      const hold = ListHold.prototype as unknown as Hold;
+      const askAgain = hold.askAgain;
+      let kept: (() => boolean) | undefined;
+      const spy = vi.spyOn(hold, "askAgain").mockImplementation(function (
+        this: Hold,
+      ) {
+        if (!this.jump?.aimed) return false;
+        kept = () => askAgain.call(this);
+        return true;
+      });
+      return {
+        due: () => kept !== undefined,
+        release: () =>
+          act(async () => {
+            spy.mockRestore();
+            kept?.();
+          }),
+      };
+    }
+    const measure = () => {
+      measuring = () => Number.POSITIVE_INFINITY;
+    };
+    /** Measured now, and what is drawn from here on as it is drawn. */
+    const measureAtOnce = () => {
+      measure();
+      eager = true;
+      queueMicrotask(() => {
+        for (const observer of unmeasured.keys()) {
+          act(() => observer.deliver());
+        }
+      });
+    };
+    /** A jump asked for after a delete, waiting for that scroll to end. */
     async function waiting() {
       const rows = await atEnd();
       quickFrames();
+      const fallback = holdFallback();
       view.rerender(listOf(without(rows, "j125")));
       told.length = 0;
       await jump();
-      await pause(60);
+      await until(() => fallback.held.length === 1);
       expect(smooths()).toBe(0);
-      return rows;
+      return { rows, ...fallback };
     }
 
     /** For each write through the hold's `scrollTo` that moved nothing. */
@@ -529,12 +600,15 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
     /** Arrives, and after that no frame moves it again. */
     async function arrives(id = "j104") {
       let there = false;
+      const seen = () =>
+        `asked ${asked.slice(-4).map(Math.round)}, at ${list.scrollTop} of ` +
+        `${heightOf(list)}, virtua ${told.slice(-12)}`;
       for (let i = 0; i < 80; i++) {
         await frames(1);
-        if (there) expect(off(id)).toBe(0);
+        if (there) expect(off(id), seen()).toBe(0);
         else there = off(id) === 0;
       }
-      expect(off(id)).toBe(0);
+      expect(off(id), seen()).toBe(0);
     }
 
     /** A jump from the end, under way and well short of its target. */
@@ -702,6 +776,8 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
     it("jump: waits for the delete's scroll to end", async () => {
       const rows = await atEnd();
       quickFrames();
+      // Held for good: only the end of the delete's scroll can start the jump.
+      holdFallback();
       view.rerender(listOf(without(rows, "j125")));
       told.length = 0;
       await jump();
@@ -754,20 +830,18 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
     it("jump: goes 200 ms later where no scroll ends", async () => {
       const rows = await atEnd();
       quickFrames();
+      const { held, lapse } = holdFallback();
       view.rerender(listOf(without(rows, "j125")));
       told.length = 0;
       await jump();
       const writes = stillWrites();
-      const asked = performance.now();
-      // A scroll event in every frame: virtua never finds its scroll over.
-      for (let i = 0; i < 40 && !smooths(); i++) {
-        await act(async () => {
-          fireEvent.scroll(list);
-        });
-        await frames(1);
-      }
+      // It waits those 200 ms: nothing is asked for before they have passed.
+      await until(() => held.length === 1);
+      expect(smooths()).toBe(0);
+      // virtua has a scroll it has not ended as they pass.
+      fireEvent.scroll(list);
+      await lapse();
       expect(smooths()).toBe(1);
-      expect(performance.now() - asked).toBeGreaterThan(150);
       expect(told).not.toContain("end");
       // Ending `shift` mode is then a write to where the list is: the hold
       // notes the position, and the jump goes on.
@@ -776,52 +850,74 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
     });
 
     it.each([
-      ["a wheel step", () => wheel(-60)],
+      ["a wheel step", 60, () => wheel(-60)],
       [
         "PageUp",
+        60,
         () => move(-60, () => fireEvent.keyDown(list, { key: "PageUp" })),
       ],
-      ["a finger", () => move(-60, () => fireEvent.touchStart(list))],
-      ["the scrollbar", () => move(-60, () => fireEvent.pointerDown(list))],
-    ])("jump: still waiting, ends at %s", async (_, input) => {
-      await waiting();
+      ["a finger", 60, () => move(-60, () => fireEvent.touchStart(list))],
+      ["the scrollbar", 60, () => move(-60, () => fireEvent.pointerDown(list))],
+      [
+        "a tap that moves nothing",
+        0,
+        () =>
+          move(0, () => {
+            fireEvent.touchStart(list);
+            fireEvent.touchEnd(list);
+          }),
+      ],
+    ])("jump: still waiting, ends at %s", async (_, by, input) => {
+      const { lapse } = await waiting();
       await input();
+      await lapse();
       await settle(700);
       expect(smooths()).toBe(0);
-      expect(fromEnd()).toBeCloseTo(60, 0);
+      expect(fromEnd()).toBeCloseTo(by, 0);
     });
 
     it("jump: still waiting, older rows load, arrives at the same message", async () => {
-      const rows = await waiting();
+      const { rows, lapse } = await waiting();
       const older = channel("j", 40).map((m, i) => ({
         ...m,
         id: `j${1000 + i}`,
       }));
       view.rerender(listOf([...older, ...without(rows, "j125")]));
+      // virtua has heard of the delete's scroll by then, and not ended it.
+      act(() => frame());
+      await lapse();
       await arrives();
     });
 
     it("jump: still waiting, gives way to a second one", async () => {
-      await waiting();
+      const { held, lapse } = await waiting();
       await jump("j40");
+      await until(() => held.length === 2);
+      act(() => frame());
+      // virtua gives a scroll up after 150 ms with nothing measured, and the
+      // hold would then ask a second time.
+      measureAtOnce();
+      await lapse();
       await arrives("j40");
       expect(smooths()).toBe(1);
     });
 
     it("jump: still waiting, is dropped when the target goes", async () => {
-      const rows = await waiting();
+      const { rows, lapse } = await waiting();
       view.rerender(listOf(without(without(rows, "j125"), "j104")));
+      await lapse();
       await settle(700);
       expect(smooths()).toBe(0);
       expect(fromEnd()).toBeLessThan(1);
     });
 
     it("jump: still waiting, is dropped with its channel", async () => {
-      await waiting();
+      const { lapse } = await waiting();
       view.rerender(listOf(channel("n", 151)));
       list = view.container.querySelector(
         "[data-message-scroller]",
       ) as HTMLElement;
+      await lapse();
       await settle(700);
       expect(smooths()).toBe(0);
       expect(fromEnd()).toBeLessThan(1);
@@ -835,28 +931,36 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
       await frames(1);
       told.length = 0;
       smoothAt.length = 0;
+      let stood = Number.NaN;
+      onAsk.run = () => {
+        if (smooths() < 2) return;
+        onAsk.run = null;
+        // Nothing has moved as it is asked for again. virtua gives that ask
+        // 150 ms too, so from here the rows are not left for a frame.
+        stood = fromEnd();
+        measureAtOnce();
+      };
       await jump("j200");
       for (let i = 0; i < 40 && !smooths(); i++) await frames(1);
       // No frame, so nothing is measured, until it is asked for again.
-      for (let i = 0; i < 100 && smooths() < 2; i++) await pause(10);
+      await until(() => smooths() >= 2);
       expect(smooths()).toBe(2);
       expect(smoothAt[1] - smoothAt[0]).toBeGreaterThanOrEqual(250);
-      expect(fromEnd()).toBeLessThan(1);
+      expect(stood).toBeLessThan(1);
       await arrives("j200");
       expect(smooths()).toBe(2);
     });
 
-    it("jump: asked 50 ms after a delete arrives", async () => {
+    it("jump: asked a frame after a delete arrives", async () => {
       const rows = await atEnd(401);
       // Nothing on the way to the target has been drawn.
       expect([...drawn].filter((n) => n >= 150 && n <= 300)).toEqual([]);
       quickFrames();
       told.length = 0;
       view.rerender(listOf(without(rows, "j375")));
-      await frames(1);
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 34));
-      });
+      // The delete's scroll is heard, and the jump asked with no timer between:
+      // virtua cannot have ended that scroll.
+      act(() => frame());
       await jump("j200");
       await arrives("j200");
       // Otherwise this proves nothing: the request came after `shift`.
@@ -872,7 +976,8 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
       quickFrames();
       told.length = 0;
       view.rerender(listOf([...older, ...rows]));
-      await frames(1);
+      // As "asked a frame after a delete": no timer between.
+      act(() => frame());
       await jump();
       await arrives();
       // Otherwise this proves nothing: the request came after `shift`.
@@ -975,28 +1080,47 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
         (row) => row.getBoundingClientRect().top >= 0,
       )?.dataset.rowId as string;
 
-    /** A smooth jump virtua has been asked for and cannot start yet. */
-    async function unstarted(id = "j200") {
+    /** As `wheel` and a tap, with nothing to wait for. */
+    const turn = (by: number) => {
+      fireEvent.wheel(list, { deltaY: by });
+      list.scrollTop += by;
+    };
+    const tap = () => {
+      fireEvent.touchStart(list);
+      fireEvent.touchEnd(list);
+    };
+
+    /**
+     * A smooth jump virtua has been asked for and cannot start yet. `then` is
+     * done as it is asked for, ahead of every timer: virtua gives such a scroll
+     * up after 150 ms, and the hold asks for it again after 300.
+     */
+    async function unstarted(then: () => void, id = "j200") {
       quickFrames();
       measuring = () => 0;
       told.length = 0;
+      let done = false;
+      onAsk.run = () => {
+        onAsk.run = null;
+        then();
+        done = true;
+      };
       await jump(id);
-      for (let i = 0; i < 40 && !smooths(); i++) await frames(1);
+      for (let i = 0; i < 40 && !done; i++) await frames(1);
+      expect(done).toBe(true);
       expect(smooths()).toBe(1);
       expect(asked.length).toBe(0);
     }
-    const measure = () => {
-      measuring = () => Number.POSITIVE_INFINITY;
-    };
 
     it("jump: stopped by the wheel before it starts, the wheel alone moves", async () => {
       await atEnd(401);
       const id = reading();
       const y = yOf(id) as number;
       asked.length = 0;
-      await unstarted();
-      await wheel(-60);
-      measure();
+      await unstarted(() => {
+        turn(-60);
+        measureAtOnce();
+      });
       await settle(700);
       expect(fromEnd()).toBeCloseTo(60, 0);
       expect(yOf(id)).toBeCloseTo(y + 60, 0);
@@ -1009,12 +1133,10 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
       const id = reading();
       const y = yOf(id) as number;
       asked.length = 0;
-      await unstarted("j100");
-      await move(0, () => {
-        fireEvent.touchStart(list);
-        fireEvent.touchEnd(list);
-      });
-      measure();
+      await unstarted(() => {
+        tap();
+        measureAtOnce();
+      }, "j100");
       await settle(700);
       expect(yOf(id)).toBeCloseTo(y, 0);
     });
@@ -1039,11 +1161,11 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
     // virtua may be left in the mode of the scroll it did not make, where a row
     // between the reader and that target moves the reader as it grows.
     it.each([
-      ["measured just after", async () => {}, 1],
-      ["measured too late for virtua", () => pause(400), 0],
+      ["measured just after", measureAtOnce, async () => {}, 1],
+      ["measured too late for virtua", () => {}, () => pause(400), 0],
     ])(
       "jump: stopped by a tap, its rows %s, a row that then grows leaves the reader",
-      async (_, wait, writes) => {
+      async (_, atOnce, wait, writes) => {
         await amid();
         const written: ScrollToOptions[] = [];
         const write = list.scrollTo.bind(list);
@@ -1052,12 +1174,11 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
           write(to);
         }) as typeof list.scrollTo;
         asked.length = 0;
-        await unstarted("j100");
         const top = list.scrollTop;
-        await move(0, () => {
-          fireEvent.touchStart(list);
-          fireEvent.touchEnd(list);
-        });
+        await unstarted(() => {
+          tap();
+          atOnce();
+        }, "j100");
         await wait();
         measure();
         await settle(700);
@@ -1088,8 +1209,7 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
       await wheel(-2000);
       await settle(400);
       asked.length = 0;
-      await unstarted("j100");
-      await wheel(-60);
+      await unstarted(() => turn(-60), "j100");
       smoothly = { late: 0 };
       await act(async () => handle.current?.scrollToBottom("smooth"));
       measure();
@@ -1103,16 +1223,18 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
     it("jump: after one stopped before it starts, a second ask still arrives", async () => {
       await atEnd(401);
       asked.length = 0;
-      await unstarted("j100");
-      await wheel(-60);
+      await unstarted(() => turn(-60), "j100");
       // The move is heard before the next click.
       await frames(1);
+      const retry = holdRetry();
       told.length = 0;
       await jump("j200");
       for (let i = 0; i < 40 && !smooths(); i++) await frames(1);
-      // No frame, so nothing is measured: the first ask is dropped.
-      await pause(200);
-      measure();
+      // No frame, so nothing is measured. The hold asks again after 300 ms, so
+      // by then virtua, which waits 150, has dropped the first ask.
+      await until(retry.due);
+      measureAtOnce();
+      await retry.release();
       await arrives("j200");
       expect(smooths()).toBe(2);
     });
@@ -1455,6 +1577,8 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
   beforeEach(() => {
     // Whatever a failed test left behind.
     measuring = () => Number.POSITIVE_INFINITY;
+    eager = false;
+    onAsk.run = null;
     told.length = 0;
     smoothly = null;
     glide = null;
