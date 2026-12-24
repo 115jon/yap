@@ -324,6 +324,24 @@ hoverbar() {
   [ $1 = firefox ] || [ "$(ls "$CLIPS/hoverbar" | grep -c '\.png$')" = 16 ] || { echo "STOP: not 16 pictures"; [ $rc = 6 ] || rc=1; }
   return $rc
 }
+# jumpf-chromium, jumpf-firefox: a jump that fails, "Try again" and "Jump to present", released beside the change: what
+# is said, what moves and where the focus goes, and 8 pictures a build from Chromium, the only thing left in $CLIPS/jumpf.
+jumpf() {
+  local x e=$1 rc=0 MARK='jump-failed' MARKED=useChatArea.ts
+  mkdir -p "$CLIPS/jumpf" || return 1
+  for x in released change; do
+    up $x $e || return 1
+    env SHOTS="$CLIPS/jumpf" SOURCES="$CHANGE" LIST=1 PORT=5241 BUILD=$x timeout 780 node del.mjs JUMPF 1 $e > "$OUT/jumpf.txt" 2>&1
+    down
+    grep -E '^  (jumpf|says|done|ERROR)' "$OUT/jumpf.txt" | cut -c1-900
+    grep -q '^  done ' "$OUT/jumpf.txt" || { echo "STOP: no result for $x $e"; grep -E 'Error' "$OUT/jumpf.txt" | head -5 | cut -c1-200; return 1; }
+    echo "RESULT jumpf $x $e: $(grep '^  done ' "$OUT/jumpf.txt" | cut -d: -f2- | cut -c1-2500)"
+    ! grep -q ': ERROR ' "$OUT/jumpf.txt" || rc=1
+    if [ $x = change ]; then grep -q '^  done ok' "$OUT/jumpf.txt" || rc=6; else grep -q '^  done BAD' "$OUT/jumpf.txt" || rc=1; fi
+  done
+  [ $e = firefox ] || [ "$(ls "$CLIPS/jumpf" | grep -c '\.png$')" = 16 ] || { echo "STOP: not 16 pictures"; [ $rc = 6 ] || rc=1; }
+  return $rc
+}
 OVER=0
 for n in "$@"; do
   echo "GROUP $n $(date -u +%T)"
@@ -332,6 +350,7 @@ for n in "$@"; do
   [[ $n == stall-* ]] && { stall "$n"; continue; }
   [[ $n == clips ]] && { clips || exit $?; continue; }
   [[ $n == rows ]] && { rows || exit $?; continue; }
+  [[ $n == jumpf-* ]] && { jumpf "${n#jumpf-}" || exit $?; continue; }
   [[ $n == hoverbar-* ]] && { hoverbar "${n#hoverbar-}" || exit $?; continue; }
   if [[ $n == halt-* ]]; then
     halt "$n"

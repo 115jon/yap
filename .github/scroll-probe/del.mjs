@@ -211,6 +211,8 @@ async function open(
     ready = `#message-${hid(total - 1)}`,
     // Touch by default on a narrow page.
     touch = w < 768,
+    // The message the channel is opened at, as from a notification.
+    jump = null,
   } = {},
 ) {
   const context = await browser.newContext({
@@ -415,6 +417,7 @@ async function open(
     await route.fulfill({ body: png, contentType: "image/png" });
   });
   await page.addInitScript(() => localStorage.setItem("paged", "1"));
+  await page.addInitScript((id) => (window.__jump = id), jump);
   // Slowed measurement: every size report arrives RO ms late, in the order the observers were made.
   const late = Number(process.env.RO || 0);
   if (late)
@@ -4225,6 +4228,430 @@ cases.HOVER = async (browser) => {
           await run(`picture ${theme} ${w}x${h}`, (_, s) =>
             hoverPicture(browser, theme, w, h, n, what, s),
           );
+  return {
+    bad: wrong.length > 0,
+    text: wrong.length
+      ? `${wrong.length} wrong: ${wrong.join("; ")}`
+      : "every check as expected",
+  };
+};
+// A jump that fails, "Try again" and "Jump to present", released beside the change: what is said and how often, what
+// moves, what the unread state is, and where the focus goes. Bad is what the change is meant to put right or must keep.
+const SAID = {
+  target: "Couldn't jump to that message.",
+  present: "Couldn't load the newest messages.",
+};
+const toasts = (page) =>
+  page.evaluate(() =>
+    [...document.querySelectorAll("[data-sonner-toast]")]
+      .filter(
+        (t) => t.dataset.removed !== "true" && t.dataset.visible !== "false",
+      )
+      .map((t) => t.innerText.trim().split("\n")[0]),
+  );
+const told = (seen) =>
+  seen.length ? seen.map((t) => `"${t}"`).join(" + ") : "nothing";
+// Does something that asks for messages of that kind, and lets the answer be good or not come.
+const answered = async (page, net, kind, good, act) => {
+  net.gate = kind;
+  net.answer = null;
+  await act();
+  await until(() => net.answer, `no request for ${kind}`);
+  await wait(400);
+  net.gate = null;
+  const answer = net.answer;
+  net.answer = null;
+  answer(good);
+  await wait(1500);
+};
+const topOf = (page) => list(page, (l) => Math.round(l.scrollTop));
+const jumpAway = async (page) => {
+  await page.locator(quoteAt(149)).click({ position: { x: 25, y: 6 } });
+};
+const presentButton = (page) =>
+  page.getByRole("button", { name: "Jump to present" });
+const retryButton = (page) => page.getByRole("button", { name: "Try again" });
+const listFocus = (page) =>
+  list(page, (l) => {
+    const s = getComputedStyle(l);
+    return `tabindex ${l.getAttribute("tabindex") ?? "none"}, outline ${s.outlineStyle === "none" || s.outlineWidth === "0px" ? "none" : `${s.outlineWidth} ${s.outlineStyle}`}`;
+  });
+// The focus is in the list: arrows scroll it, it keeps it when the window goes and comes back, Tab goes on inside, and
+// then the list can no longer be focused.
+const keyboardGoesOn = async (page, key, tag, note, say) => {
+  const at = await focused(page);
+  say(`${tag}: focus ${at}; list ${await listFocus(page)}`);
+  note(at === "the list", `${tag}: focus`);
+  const from = await topOf(page);
+  for (let i = 0; i < 3; i++) await page.keyboard.press(key);
+  await wait(700);
+  const by = (await topOf(page)) - from;
+  say(`${tag}: three times ${key} scrolled ${by} px`);
+  note(key === "ArrowUp" ? by < 0 : by > 0, `${tag}: arrows`);
+  // Headless pages keep the window's focus, so its loss is told to the list as a browser tells it.
+  const away = await list(page, async (l) => {
+    if (document.activeElement !== l) return "not in the list";
+    l.dispatchEvent(new FocusEvent("blur"));
+    await new Promise((r) => setTimeout(r, 50));
+    return `focus ${document.activeElement === l ? "still in the list" : "LOST"}, tabindex ${l.getAttribute("tabindex") ?? "none"}`;
+  });
+  say(`${tag}: the window goes and comes back (made up): ${away}`);
+  note(away === "focus still in the list, tabindex -1", `${tag}: window`);
+  await page.keyboard.press("Tab");
+  await wait(200);
+  const next = await page.evaluate(() => {
+    const el = document.activeElement;
+    const l = document.querySelector("[data-message-scroller]");
+    return `${el === document.body ? "the page body" : `${el.tagName} "${(el.getAttribute("aria-label") ?? el.textContent).trim().slice(0, 40)}"`}, ${el !== l && l.contains(el) ? "in the list" : "not in the list"}`;
+  });
+  const left = await list(page, (l) => l.getAttribute("tabindex") ?? "none");
+  say(`${tag}: Tab goes to ${next}; list's tabindex then ${left}`);
+  note(left === "none", `${tag}: tabindex stays`);
+};
+const failPicture = async (page, name) => {
+  if (engineName !== "chromium" || !process.env.SHOTS) return;
+  await page.mouse.move(2, 2);
+  await wait(400);
+  await says(page, name);
+  await page.screenshot({
+    path: `${process.env.SHOTS}/jump-${process.env.BUILD === "released" ? "before" : "after"}-${name}.png`,
+  });
+};
+
+// The reader's jumps that fail.
+const jumpFails = async (at, tag, note, say) => {
+  const { page, net } = at;
+  const twice = async (what, kind, act, words) => {
+    const before = await places(page);
+    const top = await topOf(page);
+    for (let i = 0; i < 2; i++) await answered(page, net, kind, false, act);
+    const seen = await toasts(page);
+    const by = movedBy(before, await places(page));
+    say(
+      `${what} fails twice: says ${told(seen)}; rows in view moved ${by} px, scrollTop by ${(await topOf(page)) - top}`,
+    );
+    note(told(seen) === `"${words}"`, `${what}: said`);
+    note(by === 0, `${what}: moved`);
+  };
+  await twice(
+    "a jump in the channel",
+    "around",
+    () => jumpAway(page),
+    SAID.target,
+  );
+  await failPicture(page, `target-${tag}`);
+  await jumpAway(page);
+  await must(page, hid(5));
+  await wait(1500);
+  say(`then the same jump gets there: still says ${told(await toasts(page))}`);
+  await twice(
+    "Jump to present",
+    "newest",
+    () => presentButton(page).click(),
+    SAID.present,
+  );
+  await failPicture(page, `present-${tag}`);
+  await presentButton(page).click();
+  await must(page, hid(149));
+  await wait(1500);
+  say(
+    `then Jump to present gets there: ${await fromBottom(page)} px from the end, still says ${told(await toasts(page))}`,
+  );
+};
+// From another channel, with unread messages in the one it goes to.
+const jumpFromOther = async (browser, w, h, good, note, say) => {
+  const at = await open(browser, PORT, w, h, {
+    serveAfter: true,
+    touch: false,
+    readAt: "2026-10-21T12:04:30Z",
+    ready: "[data-message-scroller]",
+  });
+  const { page, net, context } = at;
+  try {
+    const reads = [];
+    page.on("request", (r) => {
+      if (r.method() !== "GET" && /read/.test(new URL(r.url()).pathname))
+        reads.push(r.method());
+    });
+    await store(page, { type: "SET_ACTIVE_CHANNEL", channelId: "ch-random" });
+    await page
+      .locator('[id^="message-r-"]')
+      .first()
+      .waitFor({ state: "attached", timeout: 8000 });
+    await wait(900);
+    reads.length = 0;
+    await page.evaluate((id) => (window.__jump = id), hid(5));
+    await answered(page, net, "around", good, () =>
+      store(page, { type: "SET_ACTIVE_CHANNEL", channelId: "ch-general" }),
+    );
+    await wait(1000);
+    const seen = await toasts(page);
+    const end = await fromBottom(page);
+    const there = await page.locator(rowAt(5)).count();
+    const state = await page.evaluate(async () => {
+      const s = (
+        await import("/src/stores/chat-store.ts")
+      ).useChatStore.getState();
+      const last = s.messages.at(-1);
+      const read = s.readStates["ch-general"];
+      return `newest loaded ${last?.id}, ${read && last && Date.parse(read) >= Date.parse(last.created_at) ? "read to the end" : "not read to the end"}, saved place ${s.scrollPositions["ch-general"] ?? "none"}, jump ${window.__jump === null ? "taken" : "still pending"}`;
+    });
+    const banner = await page
+      .getByRole("button", { name: "Mark as read" })
+      .count();
+    say(
+      `from another channel, ${good ? "gets there" : "fails"}: says ${told(seen)}; ${end} px from the end, h-005 ${there ? "shown" : "not shown"}; ${state}; unread banner ${banner ? "shown" : "none"}; ${reads.length} read requests`,
+    );
+    if (good) {
+      note(!seen.length && there, "from another channel, good");
+    } else {
+      note(told(seen) === `"${SAID.target}"`, "from another channel: said");
+      note(end <= 1 && !there, "from another channel: place");
+    }
+  } finally {
+    await context.close();
+  }
+};
+// The opening itself fails while a jump waits for it: the row speaks, and "Try again" goes on to the target.
+const openingFails = async (browser, w, h, note, say) => {
+  const at = await open(browser, PORT, w, h, {
+    serveAfter: true,
+    touch: false,
+    gate: "newest",
+    ready: false,
+    jump: hid(5),
+  });
+  const { page, net, context } = at;
+  try {
+    await until(() => net.answer, "the opening was not asked for");
+    await wait(800);
+    net.answer(false);
+    await wait(1500);
+    const row = await page.getByText(ROW_TEXT, { exact: true }).count();
+    const first = await toasts(page);
+    net.gate = null;
+    await retryButton(page).click();
+    await must(page, hid(5));
+    await wait(1500);
+    const after = await toasts(page);
+    say(
+      `opening fails with a jump waiting: row ${row ? "shown" : "NOT shown"}, says ${told(first)}; Try again: h-005 there, row ${(await page.getByText(ROW_TEXT, { exact: true }).count()) ? "STILL THERE" : "gone"}, says ${told(after)}`,
+    );
+    note(row === 1 && !first.length && !after.length, "opening with a jump");
+  } finally {
+    await context.close();
+  }
+};
+// To a failed load at an edge: "before" from the end, "after" from a jump far up.
+const toFailedEdge = async (page, net, kind) => {
+  if (kind === "after") {
+    await jumpAway(page);
+    await must(page, hid(5));
+    await wait(1500);
+  }
+  net.answer = null;
+  net.gate = kind;
+  for (let i = 0; i < 60 && !net.answer; i++)
+    await wheel(page, kind === "after" ? 500 : -500, 150);
+  await until(() => net.answer, `no request for ${kind}`);
+  await wait(500);
+  const answer = net.answer;
+  net.answer = null;
+  answer(false);
+  await retryButton(page).waitFor();
+  await wait(1000);
+};
+const edgeRetry = async (browser, w, h, kind, how, note, say) => {
+  const at = await open(browser, PORT, w, h, {
+    serveAfter: true,
+    touch: how === "tap",
+  });
+  const { page, net, context, errors } = at;
+  const tag = `Try again, ${kind === "after" ? "newer" : "older"}, by ${how}`;
+  try {
+    await toFailedEdge(page, net, kind);
+    const act = async () => {
+      if (how === "keyboard") return page.keyboard.press("Enter");
+      if (how === "tap") return retryButton(page).tap();
+      return retryButton(page).click();
+    };
+    if (how === "keyboard") {
+      await retryButton(page).focus();
+      let during = "";
+      await answered(page, net, kind, false, async () => {
+        await act();
+        await wait(300);
+        during = await focused(page);
+      });
+      const after = await focused(page);
+      say(
+        `${tag}: fails again: focus while it tries ${during}, after ${after}`,
+      );
+      note(
+        during.startsWith("a button") && after === 'a button, "Try again"',
+        `${tag}: focus kept`,
+      );
+    }
+    let before;
+    await answered(page, net, kind, true, async () => {
+      await act();
+      await wait(300);
+      before = await places(page);
+    });
+    await page
+      .getByText(ROW_TEXT, { exact: true })
+      .waitFor({ state: "detached", timeout: 20_000 });
+    await wait(800);
+    const now = await places(page);
+    // At the top, the first row's day label and header may change with what came above it.
+    if (kind === "before") delete before[Object.keys(before)[0]];
+    const by = movedBy(before, now);
+    say(
+      `${tag}: gets through: rows in view moved ${by} px; says ${told(await toasts(page))}`,
+    );
+    note(by === 0, `${tag}: moved`);
+    if (how === "keyboard")
+      await keyboardGoesOn(
+        page,
+        kind === "after" ? "ArrowDown" : "ArrowUp",
+        tag,
+        note,
+        say,
+      );
+    else {
+      const to = await focused(page);
+      if (how === "mouse") await page.keyboard.press("Shift");
+      await wait(200);
+      const look = await listFocus(page);
+      say(
+        `${tag}: focus ${to}; list ${look}${how === "mouse" ? " after a key" : ""}`,
+      );
+      note(
+        to === "the list" && look.endsWith("outline none"),
+        `${tag}: focus, no ring`,
+      );
+    }
+    if (errors.length) say(`page errors: ${errors.length}, first ${errors[0]}`);
+  } finally {
+    await context.close();
+  }
+};
+const presentByHand = async (browser, w, h, how, note, say) => {
+  const { page, context } = await open(browser, PORT, w, h, {
+    serveAfter: true,
+    touch: how === "tap",
+  });
+  try {
+    await jumpAway(page);
+    await must(page, hid(5));
+    await wait(1500);
+    if (how === "tap") await presentButton(page).tap();
+    else await presentButton(page).click();
+    await must(page, hid(149));
+    await wait(1500);
+    const to = await focused(page);
+    if (how === "mouse") await page.keyboard.press("Shift");
+    await wait(200);
+    const look = await listFocus(page);
+    const end = await fromBottom(page);
+    say(
+      `Jump to present by ${how}: ${end} px from the end, focus ${to}; list ${look}`,
+    );
+    note(
+      end <= 1 && look.endsWith("outline none") && !/TEXTAREA|INPUT/.test(to),
+      `Jump to present by ${how}`,
+    );
+  } finally {
+    await context.close();
+  }
+};
+const presentByKey = async (browser, w, h, note, say) => {
+  const { page, context } = await open(browser, PORT, w, h, {
+    serveAfter: true,
+    touch: false,
+  });
+  try {
+    await jumpAway(page);
+    await must(page, hid(5));
+    await wait(1500);
+    await presentButton(page).focus();
+    await page.keyboard.press("Enter");
+    await must(page, hid(149));
+    await wait(1500);
+    const end = await fromBottom(page);
+    say(
+      `Jump to present by keyboard: ${end} px from the end, button ${(await presentButton(page).count()) ? "STILL THERE" : "gone"}`,
+    );
+    note(end <= 1, "Jump to present by keyboard: place");
+    await keyboardGoesOn(
+      page,
+      "ArrowUp",
+      "Jump to present by keyboard",
+      note,
+      say,
+    );
+  } finally {
+    await context.close();
+  }
+};
+
+cases.JUMPF = async (browser) => {
+  const wrong = [];
+  const jobs = [];
+  const add = (tag, fn) =>
+    jobs.push(async () => {
+      const note = (good, what) => {
+        if (!good) wrong.push(`${tag} ${what}`);
+      };
+      const say = (line) =>
+        console.log(
+          `  jumpf ${process.env.BUILD} ${engineName} ${tag}: ${line}`,
+        );
+      try {
+        await fn(note, say);
+      } catch (e) {
+        say(`ERROR ${String(e.message).split("\n")[0].slice(0, 200)}`);
+        wrong.push(`${tag} (error)`);
+      }
+    });
+  for (const [w, h] of [
+    [900, 700],
+    [390, 844],
+  ])
+    for (const theme of ["light", "dark"])
+      add(`${theme} ${w}x${h}`, async (n, s) => {
+        const at = await open(browser, PORT, w, h, {
+          theme,
+          serveAfter: true,
+          touch: false,
+        });
+        try {
+          await jumpFails(at, `${theme}-${w}x${h}`, n, s);
+          if (at.errors.length)
+            s(`page errors: ${at.errors.length}, first ${at.errors[0]}`);
+        } finally {
+          await at.context.close();
+        }
+      });
+  for (const [w, h] of [
+    [900, 700],
+    [390, 844],
+  ]) {
+    const size = `${w}x${h}`;
+    add(size, (n, s) => jumpFromOther(browser, w, h, false, n, s));
+    add(size, (n, s) => openingFails(browser, w, h, n, s));
+    add(size, (n, s) => presentByKey(browser, w, h, n, s));
+    for (const kind of ["before", "after"])
+      add(size, (n, s) => edgeRetry(browser, w, h, kind, "keyboard", n, s));
+  }
+  add("900x700", (n, s) => jumpFromOther(browser, 900, 700, true, n, s));
+  for (const kind of ["before", "after"]) {
+    add("900x700", (n, s) => edgeRetry(browser, 900, 700, kind, "mouse", n, s));
+    add("390x844", (n, s) => edgeRetry(browser, 390, 844, kind, "tap", n, s));
+  }
+  add("900x700", (n, s) => presentByHand(browser, 900, 700, "mouse", n, s));
+  add("390x844", (n, s) => presentByHand(browser, 390, 844, "tap", n, s));
+  for (const job of jobs) await job();
   return {
     bad: wrong.length > 0,
     text: wrong.length

@@ -1,5 +1,5 @@
 diff --git a/src/components/dev/UiFixtures.tsx b/src/components/dev/UiFixtures.tsx
-index 4bdc1219a..34a741ed4 100644
+index 4bdc121..5353908 100644
 --- a/src/components/dev/UiFixtures.tsx
 +++ b/src/components/dev/UiFixtures.tsx
 @@ -698,6 +698,7 @@ function seedStore(surface: string) {
@@ -21,8 +21,19 @@ index 4bdc1219a..34a741ed4 100644
    const channelName =
      surface === "shell-empty" ? "brand-new" : dm ? "Ada Lovelace" : "general";
    return (
+@@ -929,6 +931,10 @@ function Shell({ surface }: { surface: string }) {
+             serverId={dm ? undefined : "s-1"}
+             dmUsername={dm ? "ada" : undefined}
+             onCall={dm ? () => {} : undefined}
++            jumpToMessageId={(window as { __jump?: string | null }).__jump ?? null}
++            onJumped={() => {
++              (window as { __jump?: string | null }).__jump = null;
++            }}
+           />
+         </div>
+       </div>
 diff --git a/src/lib/api-client.ts b/src/lib/api-client.ts
-index f347ac7ce..bfa8853f8 100644
+index f347ac7..bfa8853 100644
 --- a/src/lib/api-client.ts
 +++ b/src/lib/api-client.ts
 @@ -189,6 +189,7 @@ async function apiFetchWith<T>(
