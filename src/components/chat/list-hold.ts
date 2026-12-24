@@ -43,6 +43,8 @@ export interface Jump<Options> {
   aimed: boolean;
   /** A smooth scroll toward it has started. */
   glided: boolean;
+  /** Its scroll has been asked for once more. */
+  again: boolean;
 }
 
 /** A key the browser would scroll this list with. */
@@ -87,6 +89,8 @@ export class ListHold<Options = unknown> {
   follow = true;
   /** Called when a jump ends before it has arrived. */
   onJumpStopped: (jump: Jump<Options>) => void = () => {};
+  /** Asks the virtualizer once more for a smooth scroll that never started. */
+  onAskAgain: (jump: Jump<Options>) => void = () => {};
 
   private scroller: HTMLElement | null = null;
   /** Where a script, or the last look, left the list. */
@@ -353,10 +357,13 @@ export class ListHold<Options = unknown> {
     this.forget();
     // The same jump aimed again: what the list still moves is its own glide,
     // until the new scroll or until the list is quiet.
-    if (this.jump?.options === options) this.wait();
+    const same = this.jump?.options === options ? this.jump : null;
+    if (same) this.wait();
     else this.glide = null;
     this.busy = false;
-    this.jump = { id, options, smooth, aimed: false, glided: false };
+    // One more ask for a jump, however often it is started over.
+    const again = same?.again ?? false;
+    this.jump = { id, options, smooth, aimed: false, glided: false, again };
   }
 
   /** The last scroll of the jump has been asked for. */
@@ -461,8 +468,24 @@ export class ListHold<Options = unknown> {
       this.busy = false;
       this.touched = false;
       if (this.jump?.aimed && this.jump.glided) this.watchGlide();
-      else this.settle();
+      else if (!this.askAgain()) this.settle();
     }, quiet);
+  }
+
+  /**
+   * virtua drops a smooth scroll, and does not say, when the rows it needs are
+   * not measured within 150 ms. They are measured later all the same, so a jump
+   * that has not started is asked for once more. False where it is not.
+   */
+  private askAgain() {
+    const jump = this.jump;
+    if (!jump?.aimed || !this.unstarted || jump.again) return false;
+    // A move of the reader's not heard of yet ends the jump instead.
+    if (this.look()) return false;
+    jump.again = true;
+    this.onAskAgain(jump);
+    this.wait();
+    return true;
   }
 
   private stopWaiting() {

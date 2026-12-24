@@ -643,6 +643,23 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
       expect(fromEnd()).toBeLessThan(1);
     });
 
+    // virtua drops a smooth scroll it has waited 150 ms to measure the rows for.
+    it("jump: its rows measured too late for the first ask, arrives", async () => {
+      const rows = await atEnd(401);
+      quickFrames();
+      view.rerender(listOf(without(rows, "j375")));
+      await frames(1);
+      told.length = 0;
+      await jump("j200");
+      for (let i = 0; i < 40 && !smooths(); i++) await frames(1);
+      // No frame, so nothing is measured.
+      await pause(200);
+      expect(smooths()).toBe(1);
+      expect(fromEnd()).toBeLessThan(1);
+      await arrives("j200");
+      expect(smooths()).toBe(2);
+    });
+
     it("jump: asked 50 ms after a delete arrives", async () => {
       const rows = await atEnd(401);
       // Nothing on the way to the target has been drawn.
@@ -689,8 +706,9 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
           view.rerender(listOf(without(rows, "j110")));
         }
         await jump("j40");
-        // Long enough without a measured row for virtua to give the scroll up.
-        await frames(20);
+        // Long enough without a measured row for virtua to give up the scroll,
+        // and the one asked for again.
+        await frames(50);
         const gaveUp = off("j40") !== 0;
         const ids = channel("j", 151).map((m) => m.id);
         const height = (id: string) => heightFor(Number(id.slice(1)));

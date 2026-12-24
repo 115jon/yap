@@ -821,7 +821,19 @@ const VirtualMessageList = memo(
           // ended it.
           queueMicrotask(() => jump.options.onSettled?.());
         };
-      }, [hold]);
+        // Only the scroll: the highlight and `onSettled` had their turn at the
+        // first ask.
+        hold.onAskAgain = ({ id, options }) => {
+          const index = indexMapRef.current.get(id);
+          if (index === undefined) return;
+          endShift();
+          virtualizerRef.current?.scrollToIndex(index, {
+            align: options.align,
+            smooth: true,
+            offset: options.offset,
+          });
+        };
+      }, [endShift, hold]);
 
       // ── Stick-to-bottom: auto-scroll when items change ─────────────────────
       // ListHeader is Virtualizer child index 0, so the last message is at
