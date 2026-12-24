@@ -73,4 +73,8 @@ jobs:
           GROUPS_TO_RUN: ${{ matrix.groups }}
         run: |
           # shellcheck disable=SC2086
-          bash "$RUNNER_TEMP/scripts/.github/scroll-probe/run.sh" "$PWD" "$RUNNER_TEMP/released" $GROUPS_TO_RUN
+          set -- $GROUPS_TO_RUN
+          # a job's groups are all of one script: list2.sh has a-*, F-* and returns
+          script=run.sh
+          if [[ $1 =~ ^(a-|F-|returns$) ]]; then script=list2.sh; fi
+          bash "$RUNNER_TEMP/scripts/.github/scroll-probe/$script" "$PWD" "$RUNNER_TEMP/released" "$@"
