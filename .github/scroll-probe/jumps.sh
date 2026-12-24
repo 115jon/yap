@@ -4,8 +4,10 @@
 # usage: jumps.sh <change checkout> <released checkout> <group>...
 # group: jumps-<chromium|firefox>-<commit>[:<case>,<case>...]  (5 tries a case)
 #        again-<chromium|firefox>-<commit>                      (the second delete, 3 tries a case)
+#        edge-<chromium|firefox>-<commit>                       (1 to 4 rows under a picture, at once and late, 3 tries)
 #   <commit> is one of the table below; the cases are JUMPS in list-returns.mjs.
-# Prints TRY per try, TRACE for a case's first try off by more than 50 px, SUMMARY per case, PAGEERROR once.
+# Prints TRY per try, TRACE for a case's first try and its first off by more than 50 px, SUMMARY per case,
+# PAGEERROR once. The list library of the released checkout is made to report what it decides (virtua-hook.cjs).
 # Exits 1 where a case is short of tries or a build is not the one asked for.
 set -u
 [ "${CI:-}" = true ] || { echo "CI only"; exit 1; }
@@ -50,7 +52,7 @@ checkout() {
 }
 has() { grep -qF "$1" "$2" && printf y || printf n; }
 up() {
-  setsid bash -c "cd '$RELEASED' && exec env CI=true RALPH_AUTH=dev node node_modules/vite/bin/vite.js dev --host 127.0.0.1 --port 5241 --strictPort" > "$OUT/dev.log" 2>&1 &
+  setsid bash -c "cd '$RELEASED' && exec env CI=true RALPH_AUTH=dev node node_modules/vite/bin/vite.js dev --force --host 127.0.0.1 --port 5241 --strictPort" > "$OUT/dev.log" 2>&1 &
   SERVER=$!
   for _ in $(seq 90); do curl -sf -o /dev/null --max-time 60 "http://127.0.0.1:5241/ui-fixtures?surface=shell-chat&theme=light" && break; sleep 1; done
   curl -sf --max-time 30 -o "$OUT/hold.js" http://127.0.0.1:5241/src/components/chat/list-hold.ts &&
@@ -72,11 +74,13 @@ for group in "$@"; do
   case $group in
     jumps-*) runs=5; : "${cases:=d448,d436,d494,d540,d552,d540-small,d540-delete,d540-older,u345,u356}" ;;
     again-*) runs=3; : "${cases:=again,block,u345-delete}" ;;
+    edge-*) runs=3; : "${cases:=d537,d538,d539,d540,d537-late,d538-late,d539-late,d540-late}" ;;
     *) echo "unknown group $group"; exit 1 ;;
   esac
   build "$sha" || exit 1
   down
   checkout || { echo "the checkout is not $sha"; exit 1; }
+  node "$SCRIPTS/virtua-hook.cjs" "$RELEASED/node_modules/virtua/lib/index.js" || exit 1
   up || exit 1
   # one short run to warm the server up; not counted
   PORT=5241 BUILD=warm SIZE=900x700 CASES=u345 timeout 180 node list-returns.mjs jumps 1 chromium > /dev/null 2>&1 || true
@@ -86,7 +90,7 @@ for group in "$@"; do
   run=$?
   echo "run: exit $run"
   [ $run = 0 ] || rc=1
-  grep -E '^(TRY|TRACE|SUMMARY|PAGEERROR) ' "$OUT/raw.txt" | cut -c1-300
+  grep -E '^(TRY|TRACE|SUMMARY|PAGEERROR) ' "$OUT/raw.txt" | cut -c1-340
   grep -m3 'Error' "$OUT/raw.txt" | grep -vE '^(TRY|TRACE|SUMMARY|PAGEERROR) ' | cut -c1-200 | sed -E 's#[a-z]+://[^ )]+#<address>#g; s#(/[[:alnum:]_.@-]+){2,}#<path>#g'
 done
 echo "DONE $(date -u +%T)"

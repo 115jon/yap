@@ -2088,6 +2088,14 @@ const JUMPS = {
   "d540-older": { from: 0.3, to: 540, change: "older" },
   u345: { from: 0.75, to: 345 }, // the way up, none near above
   u356: { from: 0.75, to: 356 }, // the way up, one 4 rows above
+  // 1 to 4 rows under the picture in h-536, served at once and 1.5 s late.
+  d537: { from: 0.3, to: 537 },
+  d538: { from: 0.3, to: 538 },
+  d539: { from: 0.3, to: 539 },
+  "d537-late": { from: 0.3, to: 537, late: 1500 },
+  "d538-late": { from: 0.3, to: 538, late: 1500 },
+  "d539-late": { from: 0.3, to: 539, late: 1500 },
+  "d540-late": { from: 0.3, to: 540, late: 1500 },
   // A second delete while the jump waits, and a blocked main thread.
   again: {
     from: 0.75,
@@ -2100,10 +2108,15 @@ const JUMPS = {
   "u345-delete": { from: 0.75, to: 345, change: "delete" },
 };
 
-/** Put into the page before the jump. Reading the layout here can move a frame's work earlier. */
-const TRACE = async (target) => {
+/**
+ * Put into the page before the jump: a record of every write of the list's position and of every row's growth, in the
+ * order they happen. It uses the page alone, so it reads a built app too. `target` is the row element's id; `names`
+ * may give short names for row ids. Reading the layout here can move a frame's work earlier.
+ */
+const TRACE = ({ target, names }) => {
   const l = document.querySelector("[data-message-scroller]");
-  const { ListHold } = await import("/src/components/chat/list-hold.ts");
+  const r = Math.round;
+  const t0 = performance.now();
   const t = (window.__tr = {
     lines: [],
     frame: 0,
@@ -2112,22 +2125,63 @@ const TRACE = async (target) => {
     grew: [],
     on: true,
   });
-  const r = Math.round;
-  const at = () => `top ${r(l.scrollTop)} h ${l.scrollHeight}`;
-  // The target's centre from the view's, as the try's `off`; "-" while not drawn.
+  const say = (text) => {
+    if (t.on && t.lines.length < 700)
+      t.lines.push(
+        `f${t.frame} ${r(performance.now() - t0)}ms ${text}`.slice(0, 240),
+      );
+  };
+  t.say = say;
+  const name = (id) => names?.[id.slice(8)] ?? id.slice(8);
+  const rows = () => l.querySelectorAll('[id^="message-"]');
+  // The list library's box of a row: the nearest one it positions.
+  const boxes = new WeakMap();
+  const box = (row) => {
+    let el = boxes.get(row);
+    if (el?.contains(row)) return el;
+    el = row;
+    while (
+      el.parentElement &&
+      el.parentElement !== l &&
+      getComputedStyle(el).position !== "absolute"
+    )
+      el = el.parentElement;
+    boxes.set(row, el);
+    return el;
+  };
+  // Where the target lies in the content (`y`), its centre from the view's (`off`), and the position that would
+  // centre it (`need`).
   const place = () => {
-    const row = l.querySelector(`[data-row-id="${target}"]`);
-    if (!row) return "-";
-    const box = row.parentElement.getBoundingClientRect();
+    const row = document.getElementById(target);
+    if (!row) return { y: "-", off: "-", need: "-" };
+    const b = box(row).getBoundingClientRect();
+    const v = l.getBoundingClientRect();
     const height =
       l.clientHeight - parseFloat(getComputedStyle(l).paddingBottom);
-    return r(
-      box.top + box.height / 2 - l.getBoundingClientRect().top - height / 2,
-    );
+    const y = b.top - v.top + l.scrollTop;
+    return {
+      y: r(y),
+      off: r(b.top + b.height / 2 - v.top - height / 2),
+      need: r(y + b.height / 2 - height / 2),
+    };
   };
-  const say = (text) => {
-    if (t.on && t.lines.length < 600)
-      t.lines.push(`f${t.frame} ${text}`.slice(0, 200));
+  // Picture rows down to the target, the last eight, with their height now.
+  const pictures = () => {
+    const to = document.getElementById(target);
+    return (
+      [...rows()]
+        .filter(
+          (row) =>
+            row.querySelector('img[src*="nodim-"], img[src*="attachments"]') &&
+            (!to || row.compareDocumentPosition(to) & 4),
+        )
+        .slice(-8)
+        .map(
+          (row) =>
+            `${name(row.id)}:${r(box(row).getBoundingClientRect().height)}`,
+        )
+        .join(" ") || "-"
+    );
   };
   // "file:function" of the served code on the stack, nearest first; the probe's own frames have no address.
   const frame = (line) => {
@@ -2136,6 +2190,7 @@ const TRACE = async (target) => {
     );
     return m && `${m[3]}:${m[1] || m[2] || "?"}`;
   };
+  Error.stackTraceLimit = 30;
   const who = () =>
     (new Error().stack || "")
       .split("\n")
@@ -2143,35 +2198,110 @@ const TRACE = async (target) => {
       .filter(Boolean)
       .slice(0, 4)
       .join("<");
-  Error.stackTraceLimit = 30;
+  // The list puts its own `scrollTo` and `scrollBy` on the element, over what it found there: wrap those.
   for (const kind of ["scrollTo", "scrollBy"]) {
-    const real = Element.prototype[kind];
-    Element.prototype[kind] = function (...a) {
-      if (this !== l) return real.apply(this, a);
-      const smooth = a[0]?.behavior === "smooth";
-      const before = at();
-      const out = real.apply(this, a);
-      if (smooth) t.writes++;
-      say(
-        `${kind}${smooth ? " smooth" : ""} ${r(a[0]?.top ?? a[1])} at ${before} > ${r(l.scrollTop)} by ${who()}`,
-      );
-      return out;
-    };
+    const real = l[kind];
+    Object.defineProperty(l, kind, {
+      configurable: true,
+      writable: true,
+      value: (...a) => {
+        const smooth = a[0]?.behavior === "smooth";
+        const before = r(l.scrollTop);
+        if (smooth) t.writes++;
+        if (t.on) {
+          const p = place();
+          say(
+            `${kind}${smooth ? " SMOOTH" : ""} ${r(a[0]?.top ?? a[1])} at ${before}, h ${l.scrollHeight}; target lies at ${p.y}, centred at ${p.need}; by ${who()}`,
+          );
+          if (smooth) say(`  picture rows then: ${pictures()}`);
+        }
+        real.apply(l, a);
+      },
+    });
   }
-  const scrollTop = Object.getOwnPropertyDescriptor(
+  const native = Object.getOwnPropertyDescriptor(
     Element.prototype,
     "scrollTop",
   );
   Object.defineProperty(l, "scrollTop", {
     configurable: true,
-    get: () => scrollTop.get.call(l),
+    get: () => native.get.call(l),
     set: (value) => {
-      const before = at();
-      scrollTop.set.call(l, value);
-      say(`scrollTop= ${r(value)} at ${before} by ${who()}`);
+      if (t.on)
+        say(`scrollTop= ${r(value)} at ${r(native.get.call(l))} by ${who()}`);
+      native.set.call(l, value);
     },
   });
-  // When the list's jump starts and ends, and by which of its methods.
+  document.addEventListener(
+    "load",
+    (e) => {
+      const row = e.target.closest?.('[id^="message-"]');
+      if (row && l.contains(row)) say(`picture loaded in ${name(row.id)}`);
+    },
+    true,
+  );
+  l.addEventListener("scrollend", () => {
+    const p = place();
+    say(`scrollend at ${r(l.scrollTop)}; target ${p.off} from the middle`);
+  });
+  for (const type of ["wheel", "pointerdown", "touchstart", "keydown"])
+    window.addEventListener(type, () => say(`input ${type}`), true);
+  // Each row's height as it is put in, and each change of 40 px or more after that.
+  const sizes = new ResizeObserver((entries) => {
+    for (const { target: row } of entries) {
+      if (!row.isConnected) continue;
+      const h = r(box(row).getBoundingClientRect().height);
+      const was = t.heights.get(row.id);
+      t.heights.set(row.id, h);
+      if (was === undefined || Math.abs(h - was) < 40) continue;
+      const p = place();
+      say(
+        `row ${name(row.id)} grew ${was}>${h}; target lies at ${p.y}, ${p.off} from the middle`,
+      );
+      t.grew.push({ id: name(row.id), by: h - was, after: t.writes > 0 });
+    }
+  });
+  const seen = new WeakSet();
+  const watch = () => {
+    if (!t.on) return;
+    for (const row of rows()) {
+      if (seen.has(row)) continue;
+      seen.add(row);
+      if (!t.heights.has(row.id))
+        t.heights.set(row.id, r(box(row).getBoundingClientRect().height));
+      sizes.observe(row);
+    }
+  };
+  watch();
+  new MutationObserver(watch).observe(l, { childList: true, subtree: true });
+  let last = "",
+    top = l.scrollTop;
+  const tick = () => {
+    if (!t.on) return;
+    t.frame++;
+    const p = place();
+    const key = `${p.y} ${l.scrollHeight}`;
+    const now = l.scrollTop;
+    // A line where the target or the height moved, and every 10th frame of a moving list.
+    if (key !== last || (t.frame % 10 === 0 && now !== top))
+      say(
+        `top ${r(now)}, h ${l.scrollHeight}; target lies at ${p.y}, ${p.off} from the middle`,
+      );
+    last = key;
+    top = now;
+    requestAnimationFrame(tick);
+  };
+  const p = place();
+  say(
+    `before: top ${r(top)}, h ${l.scrollHeight}, view ${l.clientHeight}; target lies at ${p.y}`,
+  );
+  requestAnimationFrame(tick);
+};
+
+/** Dev server only: when the list's jump starts and ends, and by which of its methods. */
+const HOLD = async () => {
+  const { ListHold } = await import("/src/components/chat/list-hold.ts");
+  const t = window.__tr;
   for (const name of Object.getOwnPropertyNames(ListHold.prototype)) {
     const real = Object.getOwnPropertyDescriptor(
       ListHold.prototype,
@@ -2180,73 +2310,53 @@ const TRACE = async (target) => {
     if (name === "constructor" || typeof real !== "function") continue;
     ListHold.prototype[name] = function (...a) {
       const had = !!this.jump;
-      if (["aimed", "askAgain", "halt"].includes(name)) say(`hold.${name}`);
+      if (["aimed", "askAgain", "halt"].includes(name)) t.say(`hold.${name}`);
       const out = real.apply(this, a);
-      if (!had && this.jump) say(`jump started in ${name}`);
-      if (had && !this.jump)
-        say(`jump ended in ${name} ${at()} tgt ${place()}`);
+      if (!had && this.jump) t.say(`jump started in ${name}`);
+      if (had && !this.jump) t.say(`jump ended in ${name}`);
       return out;
     };
   }
-  l.addEventListener("scrollend", () =>
-    say(`scrollend ${at()} tgt ${place()}`),
-  );
-  document.addEventListener(
-    "load",
-    (e) => {
-      const row = e.target.closest?.("[data-row-id]");
-      if (row && e.target.src?.includes("nodim-"))
-        say(`picture loaded in ${row.dataset.rowId}`);
-    },
-    true,
-  );
-  // Rows holding a picture of no known size, and each change of their height.
-  const rows = (quietly) => {
+};
+
+/** Dev server with the library hooked (virtua-hook.cjs): what the list library decided. */
+const VHOOK = async (target) => {
+  const { useChatStore } = await import("/src/stores/chat-store.ts");
+  const t = window.__tr;
+  const r = Math.round;
+  const messages = () => useChatStore.getState().messages;
+  // The library's first child is the list's header.
+  const name = (i) => messages()[i - 1]?.id ?? `#${i}`;
+  window.__v = (kind, d) => {
     if (!t.on) return;
-    for (const img of l.querySelectorAll('img[src*="nodim-"]')) {
-      const row = img.closest("[data-row-id]");
-      if (!row) continue;
-      const id = row.dataset.rowId;
-      const h = r(row.parentElement.getBoundingClientRect().height);
-      const was = t.heights.get(id);
-      t.heights.set(id, h);
-      if (quietly || was === h) continue;
-      if (was === undefined) {
-        say(`row ${id} mounted h ${h}`);
-        continue;
-      }
-      say(`row ${id} grew ${was}>${h}`);
-      t.grew.push({ id, by: h - was, after: t.writes > 0 });
-    }
+    t.virtua = true;
+    if (kind === "freeze")
+      return t.say(
+        `virtua fixes rows ${name(d.range[0])}..${name(d.range[1])} for top ${r(d.top)}, view ${d.view}; the last counts ${r(d.size)} px`,
+      );
+    if (kind === "write")
+      return t.say(`virtua write${d.smooth ? " SMOOTH" : ""} ${r(d.top)}`);
+    if (kind === "correct")
+      return t.say(
+        `virtua applies a correction of ${r(d.by)}${d.shift ? " (shift)" : ""}`,
+      );
+    if (kind === "end")
+      return t.say(
+        `virtua scroll end: held back ${r(d.pending)}, direction ${d.direction}, mode ${d.mode}`,
+      );
+    const at = messages().findIndex((m) => m.id === target) + 1;
+    const big = d.rows.filter(([, was, is]) => Math.abs(is - was) >= 100);
+    if (!big.length) return;
+    const list = (part) =>
+      part
+        .slice(-6)
+        .map(([i, was, is]) => `${name(i)}${is > was ? "+" : ""}${r(is - was)}`)
+        .join(",") || "-";
+    // mode 0 native, 1 a scripted scroll, 2 rows added or removed above
+    t.say(
+      `virtua sizes, mode ${d.mode}, anchor ${name(d.anchor)}, correction ${r(d.moved)} (held back so far ${r(d.pending)}): above anchor ${list(big.filter(([i]) => i < d.anchor))}; anchor to target ${list(big.filter(([i]) => i >= d.anchor && i < at))}; from target on ${big.filter(([i]) => i >= at).length}`,
+    );
   };
-  rows(true);
-  // Also as rows are put in: their height before the picture is there.
-  new MutationObserver(() => rows()).observe(l, {
-    childList: true,
-    subtree: true,
-  });
-  let height = l.scrollHeight,
-    drawn = false,
-    top = l.scrollTop;
-  const tick = () => {
-    if (!t.on) return;
-    t.frame++;
-    rows();
-    const tgt = place();
-    // A line where the height changed, the target first showed, or every 8th frame of a moving list.
-    if (
-      l.scrollHeight !== height ||
-      (tgt !== "-") !== drawn ||
-      (t.frame % 8 === 0 && l.scrollTop !== top)
-    )
-      say(`${at()} tgt ${tgt}`);
-    height = l.scrollHeight;
-    drawn = tgt !== "-";
-    top = l.scrollTop;
-    requestAnimationFrame(tick);
-  };
-  say(`before ${at()} tgt ${place()} view ${l.clientHeight}`);
-  requestAnimationFrame(tick);
 };
 
 /** Ask for the jump as the app does, with no change of rows. */
@@ -2258,7 +2368,10 @@ const askOnly = (target) => {
   );
 };
 
-async function jumpTry(browser, { from, to, small, change, blocked, again }) {
+async function jumpTry(
+  browser,
+  { from, to, small, late, change, blocked, again },
+) {
   const { context, page, errors } = await open(
     browser,
     PORT,
@@ -2266,10 +2379,16 @@ async function jumpTry(browser, { from, to, small, change, blocked, again }) {
     SIZE[1],
     { total: 600, initial: 300, watch: true },
   );
-  if (small)
-    await page.route(/\/scroll-img\/nodim-/, (route) =>
-      route.fulfill({ body: grey(2, 2), contentType: "image/png" }),
-    );
+  if (small || late)
+    await page.route(/\/scroll-img\/nodim-/, async (route) => {
+      if (late) await wait(late);
+      await route
+        .fulfill({
+          body: small ? grey(2, 2) : png,
+          contentType: "image/png",
+        })
+        .catch(() => {});
+    });
   await list(
     page,
     (l, from) => {
@@ -2279,7 +2398,9 @@ async function jumpTry(browser, { from, to, small, change, blocked, again }) {
   );
   await wait(800);
   const target = hid(to);
-  await page.evaluate(TRACE, target);
+  await page.evaluate(TRACE, { target: `message-${target}` });
+  await page.evaluate(HOLD);
+  await page.evaluate(VHOOK, target);
   if (!change) await page.evaluate(askOnly, target);
   else
     await page.evaluate(changeAndAsk, {
@@ -2293,11 +2414,12 @@ async function jumpTry(browser, { from, to, small, change, blocked, again }) {
       forced: false,
       hidden: false,
     });
-  const rested = await quiet(page, 1000);
+  const rested = await quiet(page, late ? 2000 : 1000);
   const out = await list(
     page,
     (l, target) => {
       const t = window.__tr;
+      t.say("END");
       t.on = false;
       const row = l.querySelector(`[data-row-id="${target}"]`);
       const box = row?.parentElement.getBoundingClientRect();
@@ -2315,6 +2437,7 @@ async function jumpTry(browser, { from, to, small, change, blocked, again }) {
             ? "yes"
             : "no",
         writes: t.writes,
+        virtua: t.virtua ? "yes" : "no",
         // Growth of rows above the target; "a" after the first smooth write, "b" before it.
         grew:
           t.grew
@@ -2422,11 +2545,13 @@ for (const engine of ENGINES) {
         }
         if (got.error) continue;
         offs.push(out.off);
-        if (traced || (out.off !== "gone" && Math.abs(out.off) <= 50)) continue;
-        traced = true;
+        // The first try, and the first that lands off.
+        const off = out.off === "gone" || Math.abs(out.off) > 50;
+        if (i > 1 && (traced || !off)) continue;
+        traced ||= off;
         const kept =
-          trace.length > 160
-            ? [...trace.slice(0, 100), "...", ...trace.slice(-60)]
+          trace.length > 220
+            ? [...trace.slice(0, 150), "...", ...trace.slice(-60)]
             : trace;
         for (const line of kept) console.log(`TRACE ${name} ${i} ${line}`);
       }
