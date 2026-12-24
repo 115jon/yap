@@ -1230,8 +1230,12 @@ cases.W = async (browser, w, h, i) => {
   );
 };
 // As W, but the wheel is sent once the jump's rows are in the page and before the page has measured them. The page is
-// held busy for 100 ms from there, as a slow device is. A run whose wheel came later is tried again, four times at most.
-cases.WL = async (browser, w, h, i) => {
+// held busy for 100 ms from there, as a slow device is. The page cannot tell of its rows while it is busy, so the wheel is
+// sent by the time they took in the runs before. A run that missed its moment is tried again, six times at most.
+// WG: nothing held busy, and the wheel comes once the jump's glide has moved the list by 150 px.
+cases.WL = (browser, w, h, i) => late(browser, w, h, i, false);
+cases.WG = (browser, w, h, i) => late(browser, w, h, i, true);
+const late = async (browser, w, h, i, glide) => {
   const c = await open(browser, PORT, w, h);
   const { page } = c;
   const mid = i % 2 === 1;
@@ -1241,7 +1245,7 @@ cases.WL = async (browser, w, h, i) => {
   await middle(page);
   let tell;
   const there = new Promise((r) => (tell = r));
-  await page.exposeFunction("__rowsIn", () => tell(true));
+  await page.exposeFunction("__now", () => tell(true));
   await record(page);
   if (process.env.HOLDLOG) await watchHold(page);
   await marks(page);
@@ -1249,82 +1253,118 @@ cases.WL = async (browser, w, h, i) => {
     .locator("#message-h-150")
     .getByText("Jump here please")
     .elementHandle();
-  await page.evaluate((quote) => {
-    const l = document.querySelector("[data-message-scroller]");
-    const count = () => l.querySelectorAll("[data-row-id]").length;
-    const before = count();
-    // Which row grows, and where it lay in the view before: its own height, and the room virtua gives it.
-    let last = new Map();
-    const sizes = () => {
-      const top = l.getBoundingClientRect().top;
-      const now = [...l.querySelectorAll("[data-row-id]")]
-        .map((el) => ({ id: el.dataset.rowId, r: el.getBoundingClientRect() }))
-        .sort((a, b) => a.r.top - b.r.top)
-        .map(({ id, r }, k, all) => ({
-          id,
-          top: Math.round(r.top - top),
-          bottom: Math.round(r.bottom - top),
-          own: Math.round(r.height),
-          room: all[k + 1] ? Math.round(all[k + 1].r.top - r.top) : null,
-        }));
-      for (const one of now) {
-        const was = last.get(one.id);
-        if (!was) continue;
-        const own = one.own - was.own;
-        const room = was.room === null || !one.room ? 0 : one.room - was.room;
-        if (Math.abs(own) > 60 || Math.abs(room) > 60)
-          window.__mark(
-            `GREW ${one.id}: own ${was.own} -> ${one.own}, room ${was.room} -> ${one.room}, was at ${was.top} to ${was.bottom} of 0 to ${l.clientHeight}, now at ${one.top} to ${one.bottom}`,
-          );
-      }
-      last = new Map(now.map((one) => [one.id, one]));
-      requestAnimationFrame(sizes);
-    };
-    const seen = new MutationObserver(() => {
-      if (count() < before + 20) return;
-      seen.disconnect();
-      window.__in = performance.now();
-      window.__mark("the jump's rows are in, page busy");
-      sizes();
-      window.__rowsIn();
-      while (performance.now() - window.__in < 100);
-      window.__mark("page free");
-    });
-    seen.observe(l, { childList: true, subtree: true });
-    quote.dispatchEvent(
-      new MouseEvent("click", {
-        bubbles: true,
-        cancelable: true,
-        composed: true,
-      }),
-    );
-  }, quote);
-  await Promise.race([there, wait(3000)]);
+  const at0 = await page.evaluate(
+    ([quote, glide]) => {
+      const l = document.querySelector("[data-message-scroller]");
+      const count = () => l.querySelectorAll("[data-row-id]").length;
+      const before = count();
+      // Which row grows, and where it lay in the view before: its own height, and the room virtua gives it.
+      let last = new Map();
+      const sizes = () => {
+        const top = l.getBoundingClientRect().top;
+        const now = [...l.querySelectorAll("[data-row-id]")]
+          .map((el) => ({
+            id: el.dataset.rowId,
+            r: el.getBoundingClientRect(),
+          }))
+          .sort((a, b) => a.r.top - b.r.top)
+          .map(({ id, r }, k, all) => ({
+            id,
+            top: Math.round(r.top - top),
+            bottom: Math.round(r.bottom - top),
+            own: Math.round(r.height),
+            room: all[k + 1] ? Math.round(all[k + 1].r.top - r.top) : null,
+          }));
+        for (const one of now) {
+          const was = last.get(one.id);
+          if (!was) continue;
+          const own = one.own - was.own;
+          const room = was.room === null || !one.room ? 0 : one.room - was.room;
+          if (Math.abs(own) > 60 || Math.abs(room) > 60)
+            window.__mark(
+              `GREW ${one.id}: own ${was.own} -> ${one.own}, room ${was.room} -> ${one.room}, was at ${was.top} to ${was.bottom} of 0 to ${l.clientHeight}, now at ${one.top} to ${one.bottom}`,
+            );
+        }
+        last = new Map(now.map((one) => [one.id, one]));
+        requestAnimationFrame(sizes);
+      };
+      const seen = new MutationObserver(() => {
+        if (count() < before + 20) return;
+        seen.disconnect();
+        window.__in = performance.now();
+        window.__took = Date.now() - when;
+        window.__mark(`the jump's rows are in${glide ? "" : ", page busy"}`);
+        sizes();
+        if (glide) return;
+        while (performance.now() - window.__in < 100);
+        window.__mark("page free");
+      });
+      seen.observe(l, { childList: true, subtree: true });
+      const when = Date.now() + 300;
+      setTimeout(() => {
+        quote.dispatchEvent(
+          new MouseEvent("click", {
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+          }),
+        );
+        if (!glide) return;
+        let from = null;
+        const tick = () => {
+          if (window.__smooth && from === null) from = l.scrollTop;
+          if (from !== null && Math.abs(l.scrollTop - from) >= 150)
+            return window.__now();
+          requestAnimationFrame(tick);
+        };
+        tick();
+      }, 300);
+      return when;
+    },
+    [quote, glide],
+  );
+  if (glide) await Promise.race([there, wait(4000)]);
+  else await wait(Math.max(0, at0 + late.took + 40 - Date.now()));
   await page.mouse.wheel(0, -100);
-  await wait(2500);
+  await wait(3000);
   const seen = await page.evaluate(() => ({
     wheel: window.__wheels[0],
     rows: window.__in ?? null,
+    took: window.__took,
   }));
+  if (seen.took) late.took = seen.took;
   const at = seen.wheel;
-  const hit = !!at && seen.rows !== null && at.t >= seen.rows && !at.smooth;
-  const tries = (cases.WL.tries[i] = (cases.WL.tries[i] ?? 0) + 1);
+  const hit =
+    !!at && seen.rows !== null && at.t >= seen.rows && at.smooth > 0 === glide;
+  const key = `${engineName} ${glide} ${i}`;
+  const tries = (late.tries[key] = (late.tries[key] ?? 0) + 1);
   const text = `${mid ? "above the end" : "at the end"}, wheel ${at && seen.rows !== null ? Math.round(at.t - seen.rows) : "never"} ms after the rows, jump ${at?.smooth ? "GLIDING" : "not started"}`;
-  if (!hit && tries < 4) {
+  if (!hit && tries < 6) {
     await c.context.close();
     console.log(`  missed: ${text}`);
-    return cases.WL(browser, w, h, i);
+    return late(browser, w, h, i, glide);
   }
   const y = at && (await yNow(page, at.id));
-  const moved = !at || y === null ? "gone" : Math.round(y - at.y);
-  const bad = hit && (moved === "gone" || moved < 60 || moved > 140);
+  const from = glide ? at?.here : at?.y;
+  const moved =
+    !at || y === null || from === null ? "gone" : Math.round(y - from);
+  // Where the jump would have ended, and where the list is.
+  const { off } = await centred(page, hid(104));
+  const arrived = off !== "gone" && Math.abs(off) <= 140;
+  const st = await page.evaluate(() =>
+    Math.round(document.querySelector("[data-message-scroller]").scrollTop),
+  );
+  // Into a glide: bad is only a jump that runs on to its target. Before it: as in W.
+  const bad =
+    hit && (glide ? arrived : moved === "gone" || moved < 60 || moved > 140);
   return finish(
     c,
     bad,
-    `${hit ? "" : "VOID "}${text}, try ${tries}: the row went ${moved} px`,
+    `${hit ? "" : "VOID "}${text}, try ${tries}: the row went ${moved} px, ${arrived ? "THE JUMP RAN ON to its target" : "not at the target"}, list at ${st}`,
   );
 };
-cases.WL.tries = {};
+late.tries = {};
+late.took = 150;
 // A channel opened at the saved place, and the wheel turned in the first frames, before the opening is over.
 // The page is held busy for 90 ms after the first frame with rows, as a slow device is; the wheel is sent into that.
 // A run whose wheel came later is void and tried again with a new page, four times at most.

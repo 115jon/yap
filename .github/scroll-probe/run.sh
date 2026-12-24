@@ -175,12 +175,13 @@ plain() {
 # after a stopped jump, CL a list the browser takes to its end. No fault is known here. A VOID run did not hit its
 # moment: at most 3 of 12 may.
 # late-<engine>-<part>: case WL, the wheel once the jump's rows are in the page. Shown, not judged for zero: only a
-# change with more bad runs than released stops the job.
+# change with more bad runs than released stops the job. glide-<engine>-<part>: case WG, the same into a running glide.
 # red-...: the same groups, to see them fail on a build with the faults: they never stop the job and count for nothing.
 new() {
   local n=$1 e c part set=NONE=0 ok=1 k order low x
   IFS=- read -r _ e c part <<< "$n"
   [[ $n == late-* ]] && { part=$c; c=WL; }
+  [[ $n == glide-* ]] && { part=$c; c=WG; }
   [ "$c" = WRO ] && { c=W; set=RO=50; }
   order="released change"; [ $((part % 2)) = 0 ] && order="change released"
   rm -f "$OUT"/r-*; free > "$OUT/mem"
@@ -199,7 +200,9 @@ new() {
   if [[ $n == red-* ]]; then BADONLY=1 node logs.cjs "$OUT"/r-change-*.txt | awk '/^LOG /{ n++ } n <= 2'; else BADONLY=1 node logs.cjs "$OUT"/r-change-*.txt; fi
   BADONLY=1 node logs.cjs "$OUT"/r-released-*.txt | awk '/^LOG /{ n++ } n <= 1'
   [[ $n == red-* ]] && return 0
-  if [[ $n == late-* ]]; then
+  if [[ $n =~ ^(late|glide)- ]]; then
+    # one run a build with its log, good or bad
+    for x in released change; do ONE=1 node logs.cjs "$OUT"/r-$x-1.txt; done
     [ $ok = 1 ] || return 1
     [ "$(cat "$OUT"/r-change-*.txt | grep -c '^  done BAD')" -le "$(cat "$OUT"/r-released-*.txt | grep -c '^  done BAD')" ] || return 6
     return 0
@@ -217,7 +220,7 @@ for n in "$@"; do
     [[ $n =~ ^halt-(real|mid-[0-9]) ]] && cat "$OUT"/r-change-*.txt | grep -q '^  done BAD' && { echo "STOP: a wrong run of the change in $n"; exit 6; }
     continue
   fi
-  run=group; [[ $n =~ ^(c|fx|f[1-8])$ ]] && run=full; [[ $n =~ ^(new|red|late)- ]] && run=new
+  run=group; [[ $n =~ ^(c|fx|f[1-8])$ ]] && run=full; [[ $n =~ ^(new|red|late|glide)- ]] && run=new
   $run "$n"; rc=$?
   [ $rc = 1 ] && { echo "again: $n"; $run "$n"; rc=$?; }
   [ $rc = 6 ] && { echo "STOP: a wrong run of the change in $n"; exit 6; }

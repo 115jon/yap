@@ -28,10 +28,10 @@ const two = good.filter(
   (run, i) =>
     good.slice(0, i).filter((one) => kind(one) === kind(run)).length < 2,
 );
-for (const run of [
-  ...runs.filter((one) => one.bad),
-  ...(process.env.BADONLY ? [] : two),
-]) {
+// ONE=1: only the first run, whatever it is.
+for (const run of process.env.ONE
+  ? runs.slice(0, 1)
+  : [...runs.filter((one) => one.bad), ...(process.env.BADONLY ? [] : two)]) {
   console.log(`LOG ${run.head}`);
   for (const line of run.lines.slice(0, 260))
     console.log(
