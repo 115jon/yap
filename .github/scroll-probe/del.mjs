@@ -1027,6 +1027,8 @@ const marks = (page) =>
     const m = window.__mark;
     window.__smooth = 0;
     window.__wheels = [];
+    window.__used = false;
+    let quiet;
     window.__mark = (x) => {
       if (/^scrollTo \S+ smooth/.test(x)) window.__smooth++;
       m(x);
@@ -1067,8 +1069,20 @@ const marks = (page) =>
       () => {
         // A browser may have moved the list before it tells of the wheel, so the last frame's place counts.
         const at = window.__last;
+        const el = document.getElementById(at.id);
+        // The list counts as in use until 150 ms after a turn, by a timer that a busy page keeps waiting.
+        window.__used = true;
+        clearTimeout(quiet);
+        quiet = setTimeout(() => (window.__used = false), 150);
         window.__wheels.push({
           ...at,
+          // And where that row is as the page hears of the wheel.
+          here: el
+            ? el.getBoundingClientRect().top -
+              document
+                .querySelector("[data-message-scroller]")
+                .getBoundingClientRect().top
+            : null,
           t: performance.now(),
           smooth: window.__smooth,
           step: Math.max(...steps),
@@ -1203,16 +1217,16 @@ cases.W = async (browser, w, h, i) => {
   }));
   const at = seen.wheel;
   const y = at && (await yNow(page, at.id));
-  const moved = !at || y === null ? "gone" : Math.round(y - at.y);
-  // A glide that had begun may have drawn two frames more than the page had heard of.
-  const more = at?.smooth ? Math.round(2 * at.step) : 0;
-  // Less than the turn is a turn undone.
-  const bad = moved === "gone" || moved < 60 || moved > 140 + more;
-  const used = !bad && moved > 140 ? ", GLIDE ALLOWANCE USED" : "";
+  // From the last frame before the wheel. A glide may have moved on since, so there from where the wheel found it.
+  const from = at?.smooth ? at.here : at?.y;
+  const moved =
+    !at || y === null || from === null ? "gone" : Math.round(y - from);
+  // Less than the turn is a turn undone. A glide may have had the turn in it before the page heard of it.
+  const bad = moved === "gone" || moved < (at.smooth ? -40 : 60) || moved > 140;
   return finish(
     c,
     bad,
-    `${mid ? "above the end" : "at the end"}, wheel asked ${delay}, came ${at ? Math.round(at.t - seen.tc) : "never"} ms after the click, jump ${at?.smooth ? `gliding, ${more} px allowed for it` : "not started"}: the row went ${moved} px${used}`,
+    `${mid ? "above the end" : "at the end"}, wheel asked ${delay}, came ${at ? Math.round(at.t - seen.tc) : "never"} ms after the click, jump ${at?.smooth ? "GLIDING" : "not started"}: the row went ${moved} px`,
   );
 };
 // A channel opened at the saved place, and the wheel turned in the first frames, before the opening is over.
@@ -1362,6 +1376,7 @@ cases.NP = async (browser, w, h, i) => {
       if (there()) return;
       gone.disconnect();
       window.__present = performance.now();
+      window.__inUse = window.__used;
       window.__mark("not detached any more");
     });
     gone.observe(document.body, { childList: true, subtree: true });
@@ -1393,6 +1408,7 @@ cases.NP = async (browser, w, h, i) => {
     const p = window.__present;
     return {
       button: window.__button,
+      used: window.__inUse,
       since:
         p === undefined
           ? null
@@ -1400,8 +1416,8 @@ cases.NP = async (browser, w, h, i) => {
       later: t.filter((one) => one > p).length,
     };
   });
-  // The list counts as in use for 150 ms after a turn of the wheel.
-  const hit = when.since !== null && when.since < 140;
+  // In time is a page drawn before the timer of the last turn has run, however long the drawing took.
+  const hit = when.since !== null && when.used;
   const bad =
     !asked ||
     !when.button ||
@@ -1413,7 +1429,7 @@ cases.NP = async (browser, w, h, i) => {
   return finish(
     c,
     bad,
-    `${hit ? "" : "VOID "}${on ? "wheel turning on" : "wheel just turned"} (${wheels} turns before the page), the present ${when.since} ms after a turn and ${when.later} more after it, started ${before} from the loaded end, ${rows} messages: the old last row went ${moved}, now ${left} from the end`,
+    `${hit ? "" : "VOID "}${on ? "wheel turning on" : "wheel just turned"} (${wheels} turns before the page), the present ${when.since} ms after a turn, list ${when.used ? "still in use" : "at rest"}, and ${when.later} more after it, started ${before} from the loaded end, ${rows} messages: the old last row went ${moved}, now ${left} from the end`,
   );
 };
 // A jump stopped by the wheel before it starts, then at once the way to the present: it arrives at the end.

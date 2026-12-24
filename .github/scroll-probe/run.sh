@@ -57,10 +57,10 @@ group() { # name; prints its RESULT line. 0 good, 1 not valid, 6 a wrong run of 
   node known.cjs "$OUT"/r-change-*.txt > "$OUT/judged"; cat "$OUT/judged"
   local b k; b=$(bad change); k=$(grep -c '^  KNOWN' "$OUT/judged")
   if [ "$b" != 0 ]; then
-    # one fault is known, and only with slowed size reports: at most 3 in a group, and fewer than the released build.
-    # More than 3 of it fail this group alone; the others go on.
+    # one fault is known, and only with slowed size reports: at most 3 of 12 or 5 of 20, and fewer than the released build.
+    # More of it fail this group alone; the others go on.
     [[ $n == slow-*-RO-* ]] && [ "$b" = "$k" ] && [ "$b" -lt "$(bad released)" ] || return 6
-    [ "$b" -le 3 ] || { echo "RESULT $n: OVER THE LIMIT with $b/$((2 * runs)) of the known fault"; OVER=1; return 0; }
+    [ "$b" -le $([ $runs = 10 ] && echo 5 || echo 3) ] || { echo "RESULT $n: OVER THE LIMIT with $b/$((2 * runs)) of the known fault"; OVER=1; return 0; }
     echo "RESULT $n: passed with $b/$((2 * runs)) of the known fault"
   fi
   [ $ok = 1 ]
@@ -190,7 +190,7 @@ new() {
   cat "$OUT"/r-*.txt | grep -E '^  (run|missed) ' | cut -c1-300
   for x in released change; do
     k=$(cat "$OUT"/r-$x-*.txt | grep '^  run ' | grep -c ': VOID '); [ "$k" -le 3 ] || ok=0
-    echo "RESULT $n $x: void $k/12, glide allowance used in $(cat "$OUT"/r-$x-*.txt | grep '^  run ' | grep -c 'ALLOWANCE USED')"
+    echo "RESULT $n $x: void $k/12, wheel into a glide that had begun $(cat "$OUT"/r-$x-*.txt | grep '^  run ' | grep -c 'jump GLIDING')"
   done
   echo "RESULT $n: released $(cat "$OUT"/r-released-*.txt | grep -c '^  done BAD')/12 bad, change $(cat "$OUT"/r-change-*.txt | grep -c '^  done BAD')/12 bad, lowest free $low GiB, $([ $ok = 1 ] && echo valid || echo "NOT VALID")"
   if [[ $n == red-* ]]; then BADONLY=1 node logs.cjs "$OUT"/r-change-*.txt | awk '/^LOG /{ n++ } n <= 2'; else BADONLY=1 node logs.cjs "$OUT"/r-change-*.txt; fi
