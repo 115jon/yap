@@ -197,6 +197,42 @@ describe("a jump called off before its scroll", () => {
   });
 });
 
+describe("a jump's end", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function ending() {
+    const list = jumping(1000);
+    const ended = vi.fn();
+    list.hold.onJumpEnded = ended;
+    return { ...list, ended };
+  }
+
+  it("is told once when it is stopped, and not for another list", () => {
+    const { hold, ended } = ending();
+    hold.stopJump();
+    hold.stopJump();
+    expect(ended).toHaveBeenCalledTimes(1);
+
+    hold.startJump("b", {}, true);
+    hold.reset();
+    vi.advanceTimersByTime(5000);
+    expect(ended).toHaveBeenCalledTimes(1);
+  });
+
+  it("is told when its scroll never starts and is given up", () => {
+    const { hold, ended } = ending();
+    hold.aimed();
+    vi.advanceTimersByTime(2000);
+    expect(hold.jump).toBeNull();
+    expect(ended).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("a jump begun at the end", () => {
   it("is remembered through the jumps that replace it, not past its end", () => {
     const list = jumping(4600);

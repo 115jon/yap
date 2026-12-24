@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 // The real virtualizer, with just enough layout for it to scroll and measure.
-import { act, fireEvent, render } from "@testing-library/react";
+import { act, createEvent, fireEvent, render } from "@testing-library/react";
 import { createRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Message } from "@/lib/types";
@@ -187,6 +187,15 @@ const asked: number[] = [];
  */
 let smoothly: { late: number } | null = null;
 let glide: { to: number; from: number } | null = null;
+/**
+ * A `scrollBy` ends a smooth scroll under way, as the browsers do where virtua
+ * makes one for rows added above. Off, the scroll goes on to the moved place.
+ */
+let writesEndGlide = false;
+/** The made-up frames move the glide too, where the test frames are late. */
+let glideByFrames = false;
+/** When the glide last moved. */
+let glidedAt = 0;
 
 /** The height virtua gives its rows' container. */
 function heightOf(list: Element) {
@@ -196,6 +205,7 @@ function heightOf(list: Element) {
 
 function moveGlide(list: Element) {
   if (!glide || performance.now() < glide.from) return;
+  glidedAt = performance.now();
   const left = glide.to - (tops.get(list) ?? 0);
   if (Math.abs(left) <= 200) {
     setTop(list, glide.to);
@@ -265,7 +275,10 @@ function stubLayout() {
   define("scrollBy", {
     writable: true,
     value(this: HTMLElement, { top }: ScrollToOptions) {
-      if (glide && performance.now() >= glide.from) glide.to += top ?? 0;
+      if (glide && performance.now() >= glide.from) {
+        if (writesEndGlide && top) glide = null;
+        else glide.to += top ?? 0;
+      }
       setTop(this, this.scrollTop + (top ?? 0));
     },
   });
@@ -287,6 +300,13 @@ function stubLayout() {
 }
 
 const SLOW = { timeout: 30_000 };
+
+/** A press on the scrollbar, which is to the right of what the scroller holds. */
+function pressScrollbar(scroller: Element) {
+  const press = createEvent.pointerDown(scroller);
+  Object.defineProperty(press, "offsetX", { value: scroller.clientWidth });
+  fireEvent(scroller, press);
+}
 
 describe("VirtualMessageList bringing a held row back", SLOW, () => {
   let restore: () => void;
@@ -451,7 +471,12 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
     /** Frames as short as a browser's, so a jump asks for its scroll in time. */
     const quickFrames = () =>
       vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) =>
-        window.setTimeout(() => frame(performance.now()), 1),
+        window.setTimeout(() => {
+          if (glideByFrames && performance.now() - glidedAt >= 16) {
+            moveGlide(list);
+          }
+          frame(performance.now());
+        }, 1),
       );
     /** The jump was asked for after `shift`, no scroll ended between. */
     const inWindow = () => {
@@ -1166,6 +1191,265 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
       await settle(700);
       expect(yOf("j149")).toBeCloseTo(seen, 0);
     });
+
+    describe("an older page that lands during a jump", () => {
+      let warned: ReturnType<typeof vi.spyOn>;
+      beforeEach(() => {
+        writesEndGlide = true;
+        glideByFrames = true;
+        warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+      });
+      // The wait for a jump that never ends is not what lets any of these go.
+      afterEach(() => {
+        expect(String(warned.mock.calls)).not.toContain("Held rows");
+      });
+
+      const older = (rows: Message[]) =>
+        channel("k", 50).map((m) => ({
+          ...m,
+          channel_id: rows[0].channel_id,
+        }));
+      /** virtua has been given rows above those it had. */
+      const isIn = () => told.includes("shift");
+
+      /**
+       * `arrives` for a glide: it moves with the frames, which a busy machine
+       * makes late, so the wait is for the arrival and not for a number of
+       * frames. There the target must then stay, for 20 frames at least.
+       */
+      async function arrivesHeld(id = "j104") {
+        let since = -1;
+        for (let i = 0; i < 200; i++) {
+          if (since >= 0 && i >= 80 && i - since > 20) break;
+          await frames(1);
+          if (since >= 0) expect(off(id)).toBe(0);
+          else if (off(id) === 0) since = i;
+        }
+        expect(off(id), `${id} is this far from its place`).toBe(0);
+      }
+
+      /** A jump from the end, mid-glide, and then the page. */
+      async function landed(more: Parameters<typeof listOf>[1] = {}) {
+        const rows = await gliding(more);
+        expect(glide).not.toBeNull();
+        const all = [...older(rows), ...rows];
+        told.length = 0;
+        view.rerender(listOf(all, more));
+        await act(async () => {});
+        return { rows, all };
+      }
+
+      /** A message that starts in view, and where. */
+      function inView() {
+        const id = Array.from(list.querySelectorAll('[id^="message-"]'), (el) =>
+          el.id.slice("message-".length),
+        ).find((each) => {
+          const y = yOf(each) as number;
+          return y >= 0 && y < VIEW;
+        }) as string;
+        return { id, y: yOf(id) as number };
+      }
+
+      it("jump: waits until the jump has arrived, and the target stays put", async () => {
+        await landed();
+        expect(isIn()).toBe(false);
+        await arrivesHeld();
+        await settle(700);
+        expect(isIn()).toBe(true);
+        expect(off()).toBe(0);
+      });
+
+      it.each([
+        ["a wheel step", () => wheel(-60)],
+        [
+          "PageUp",
+          () => move(-60, () => fireEvent.keyDown(list, { key: "PageUp" })),
+        ],
+        // Against the glide, so that it cannot be taken for it.
+        [
+          "a move nothing announced",
+          () =>
+            act(async () => {
+              list.scrollTop += 60;
+            }),
+        ],
+      ])("jump: ended by %s, goes in at the next rest", async (_, input) => {
+        const reported = vi.fn();
+        await landed({ onScrollRangeChange: reported });
+        await input();
+        await frames(1);
+        // Not in the input's own turn.
+        expect(isIn()).toBe(false);
+        const { id, y } = inView();
+        await settle(700);
+        expect(isIn()).toBe(true);
+        expect(yOf(id)).toBeCloseTo(y, 0);
+        // The place to save is always a row the reader was shown.
+        expect(reported).toHaveBeenCalled();
+        for (const [top] of reported.mock.calls) {
+          expect(top).toMatch(/^j/);
+        }
+      });
+
+      it("jump: ended by the reader's own message, goes in", async () => {
+        const { all } = await landed({ currentUserId: "user-1" });
+        view.rerender(
+          listOf([...all, { ...all[all.length - 1], id: "j900" }], {
+            currentUserId: "user-1",
+          }),
+        );
+        await settle(700);
+        expect(isIn()).toBe(true);
+        expect(fromEnd()).toBeLessThan(1);
+      });
+
+      it("jump: ended by a way to the newest message, goes in", async () => {
+        await landed();
+        await act(async () => handle.current?.scrollToBottom("smooth"));
+        expect(isIn()).toBe(false);
+        await settle(700);
+        expect(isIn()).toBe(true);
+        expect(fromEnd()).toBeLessThan(1);
+      });
+
+      it.each([
+        ["from the end", false],
+        ["with newer messages not loaded", true],
+      ])("jump: whose target goes, %s, goes in", async (_, isDetached) => {
+        const { all } = await landed({ isDetached });
+        expect(isIn()).toBe(false);
+        const held = heightOf(list);
+        view.rerender(listOf(without(all, "j104"), { isDetached }));
+        await settle(700);
+        // Not `isIn`: the removal alone is also rows given with `shift`.
+        expect(heightOf(list)).toBeGreaterThan(held + 1000);
+      });
+
+      it("jump: whose target goes as the page lands, goes in", async () => {
+        const rows = await gliding();
+        const before = heightOf(list);
+        view.rerender(listOf([...older(rows), ...without(rows, "j104")]));
+        await act(async () => {});
+        // Held by that very commit, which also ended the jump.
+        expect(heightOf(list)).toBeLessThan(before);
+        await settle(700);
+        expect(heightOf(list)).toBeGreaterThan(before + 1000);
+      });
+
+      it("jump: a finger down holds the page until it lifts", async () => {
+        await landed();
+        await act(async () => {
+          fireEvent.touchStart(list);
+        });
+        await frames(30);
+        expect(isIn()).toBe(false);
+        await act(async () => {
+          fireEvent.touchEnd(list);
+        });
+        await settle(700);
+        expect(isIn()).toBe(true);
+      });
+
+      it.each([
+        ["its pointerup", new Event("pointerup")],
+        ["a move with no button", new MouseEvent("pointermove")],
+        ["the window losing focus", new Event("blur")],
+      ])(
+        "jump: a press on the scrollbar holds the page until %s",
+        async (_, lift) => {
+          await landed();
+          await act(async () => pressScrollbar(list));
+          await frames(30);
+          expect(isIn()).toBe(false);
+          await act(async () => {
+            window.dispatchEvent(lift);
+          });
+          await settle(700);
+          expect(isIn()).toBe(true);
+        },
+      );
+
+      it("jump: a second one keeps the page held until it has arrived too", async () => {
+        await landed();
+        await jump("j40");
+        await frames(2);
+        expect(isIn()).toBe(false);
+        await arrivesHeld("j40");
+        await settle(700);
+        expect(isIn()).toBe(true);
+        expect(off("j40")).toBe(0);
+      });
+
+      it("jump: to a message of the held page, takes the page in and arrives", async () => {
+        await landed();
+        await jump("k25");
+        await frames(1);
+        expect(isIn()).toBe(true);
+        await arrivesHeld("k25");
+      });
+
+      it("jump: takes the held page as the store has it by then", async () => {
+        const { all } = await landed();
+        view.rerender(
+          listOf(
+            without(all, "k49").map((m) =>
+              m.id === "k48" ? { ...m, content: "edited" } : m,
+            ),
+          ),
+        );
+        // Neither the edit nor the removal halts the jump.
+        await arrivesHeld();
+        await settle(700);
+        expect(isIn()).toBe(true);
+        await jump("k48");
+        await arrivesHeld("k48");
+        expect(yOf("j0")).toBeDefined();
+        expect(yOf("k49")).toBeUndefined();
+      });
+
+      it("jump: the intro waits for the last page", async () => {
+        const last = {
+          hasMore: false,
+          welcomeContent: <div data-testid="intro" />,
+        };
+        await landed(last);
+        expect(view.queryByTestId("intro")).toBeNull();
+        await arrivesHeld();
+        await settle(700);
+        expect(view.queryByTestId("intro")).not.toBeNull();
+        expect(off()).toBe(0);
+      });
+
+      it("jump: asks for nothing older while the page is held, nor as it goes in", async () => {
+        const onLoadMore = vi.fn();
+        const rows = await atEnd();
+        smoothly = { late: 0 };
+        quickFrames();
+        // Near enough to the top for a rest there to ask for more.
+        await jump("j5");
+        for (let i = 0; i < 40 && !glide; i++) await frames(1);
+        told.length = 0;
+        view.rerender(listOf([...older(rows), ...rows], { onLoadMore }));
+        await act(async () => {});
+        expect(isIn()).toBe(false);
+        await arrivesHeld("j5");
+        await settle(700);
+        expect(isIn()).toBe(true);
+        expect(onLoadMore).not.toHaveBeenCalled();
+      });
+
+      it("jump: one to the top of the rows does not hold the page", async () => {
+        const rows = await atEnd();
+        smoothly = { late: 0 };
+        quickFrames();
+        await jump("j0");
+        for (let i = 0; i < 40 && !glide; i++) await frames(1);
+        told.length = 0;
+        view.rerender(listOf([...older(rows), ...rows]));
+        await act(async () => {});
+        expect(isIn()).toBe(true);
+      });
+    });
   });
 
   beforeEach(() => {
@@ -1174,6 +1458,8 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
     told.length = 0;
     smoothly = null;
     glide = null;
+    writesEndGlide = false;
+    glideByFrames = false;
     realItems.on = false;
     vi.stubGlobal("ResizeObserver", FakeResizeObserver);
     restore = stubLayout();

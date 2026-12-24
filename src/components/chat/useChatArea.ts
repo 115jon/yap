@@ -40,6 +40,13 @@ function messageHistoryCursor(message: Pick<Message, "created_at" | "id">) {
   return `${message.created_at}|${message.id}`;
 }
 
+/** The list reports the row it showed, which the store may not have any more. */
+function isStored(messageId: string): boolean {
+  return useChatStore
+    .getState()
+    .messages.some((message) => message.id === messageId);
+}
+
 /** A muted channel (or one set to Nothing) keeps its message sound quiet. */
 function isChannelSilenced(channelId: string): boolean {
   const state = useChatStore.getState();
@@ -336,7 +343,7 @@ export function useChatArea({
 
   const isAtBottomRef = useRef(true);
   const isUnmountingRef = useRef(false);
-  const lastStartIndexRef = useRef<number | null>(null);
+  const lastTopIdRef = useRef<string | null>(null);
   const lastPersistedScrollIdRef = useRef<string | null>(null);
   const scrollPersistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
@@ -441,7 +448,7 @@ export function useChatArea({
 
   useEffect(() => {
     lastPersistedScrollIdRef.current = null;
-    lastStartIndexRef.current = null;
+    lastTopIdRef.current = null;
     return () => {
       if (scrollPersistTimerRef.current != null) {
         clearTimeout(scrollPersistTimerRef.current);
@@ -458,12 +465,11 @@ export function useChatArea({
     if (isUnmountingRef.current || !channelId) return;
     if (isDetached && useChatStore.getState().jumpAnchors[channelId]) return;
     if (isAtBottomRef.current || placeHoldRef.current) return;
-    const startIndex = lastStartIndexRef.current;
-    if (startIndex == null) return;
-    const msg = useChatStore.getState().messages[startIndex];
-    if (!msg || msg.id === lastPersistedScrollIdRef.current) return;
-    lastPersistedScrollIdRef.current = msg.id;
-    dispatch({ type: "SET_SCROLL_POSITION", channelId, messageId: msg.id });
+    const id = lastTopIdRef.current;
+    if (id == null || id === lastPersistedScrollIdRef.current) return;
+    if (!isStored(id)) return;
+    lastPersistedScrollIdRef.current = id;
+    dispatch({ type: "SET_SCROLL_POSITION", channelId, messageId: id });
   }, [channelId, dispatch, isDetached]);
 
   /** An arrival at the end: read, unless nobody is looking. */
@@ -503,7 +509,7 @@ export function useChatArea({
         isDetached,
         hasJumpAnchor,
         lockPosition,
-        lastStartIndex: lastStartIndexRef.current,
+        lastTopId: lastTopIdRef.current,
       });
 
       if (isAtBottom && channelId && !isDetached) {
@@ -521,17 +527,14 @@ export function useChatArea({
         });
         dispatch({ type: "CLEAR_JUMP_ANCHOR", channelId });
       } else if (!isAtBottom && channelId && !lockPosition) {
-        if (lastStartIndexRef.current !== null && !placeHoldRef.current) {
-          const msg =
-            useChatStore.getState().messages[lastStartIndexRef.current];
-          if (msg) {
-            lastPersistedScrollIdRef.current = msg.id;
-            dispatch({
-              type: "SET_SCROLL_POSITION",
-              channelId,
-              messageId: msg.id,
-            });
-          }
+        const id = lastTopIdRef.current;
+        if (id !== null && !placeHoldRef.current && isStored(id)) {
+          lastPersistedScrollIdRef.current = id;
+          dispatch({
+            type: "SET_SCROLL_POSITION",
+            channelId,
+            messageId: id,
+          });
         }
       }
     },
@@ -543,10 +546,10 @@ export function useChatArea({
   }, [handleAtBottom]);
 
   const handleScrollRangeChange = useCallback(
-    (startIndex: number) => {
-      // A row number of the list that the fetch is about to replace.
+    (messageId: string) => {
+      // A row of the list that the fetch is about to replace.
       if (fetchingTargetRef.current || fetchingJumpRef.current) return;
-      lastStartIndexRef.current = startIndex;
+      lastTopIdRef.current = messageId;
 
       if (isUnmountingRef.current) return;
       if (!channelId) return;
@@ -554,17 +557,15 @@ export function useChatArea({
       const hasJumpAnchor = !!(
         channelId && useChatStore.getState().jumpAnchors[channelId]
       );
-      const msg = useChatStore.getState().messages[startIndex];
       const held = placeHoldRef.current;
-      if (held && msg) {
-        held.top ??= msg.id;
-        if (held.top !== msg.id) placeHoldRef.current = null;
+      if (held && isStored(messageId)) {
+        held.top ??= messageId;
+        if (held.top !== messageId) placeHoldRef.current = null;
       }
 
       debugChatScroll("handleScrollRangeChange", {
         channelId,
-        startIndex,
-        messageId: msg?.id ?? null,
+        messageId,
         isDetached,
         hasJumpAnchor,
         isAtBottom: isAtBottomRef.current,
