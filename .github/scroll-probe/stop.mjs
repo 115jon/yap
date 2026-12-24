@@ -2,7 +2,7 @@
 // What stops a running glide, and does the reader's own turn survive it? Browser measurement, no change to the chat files.
 // usage: node stop.mjs <engine> <page> <input,input,...>   engine: chromium | firefox, page: app | plain
 // Inputs: w1a w1w w3a w3w (one or three wheel turns, against or with the glide), pda puw (PageDown against, PageUp
-// with it), fa fw (a finger). The wheel is a real one of the X server, for that is the one browsers animate; Playwright's
+// with it), fa fw (a finger), t1a t1w (a touchpad's turn). The wheel is a real one of the X server, for that is the one browsers animate; Playwright's
 // counts as a touchpad's. So a window on a virtual screen, and one run at a time.
 // Variants: none, V1 a relative step there and back in the input's handler, V3 an absolute one. V2, a relative one a
 // frame later, lost the turn in Chromium and is not run any more. The page's own wrapper of the list is gone past.
@@ -437,7 +437,9 @@ const arm = (page, variant, kind, after) =>
       };
       requestAnimationFrame(tick);
       s.addEventListener("scroll", () => r.at && r.events++);
-      const type = { w: "wheel", p: "keydown", f: "touchstart" }[kind];
+      const type = { w: "wheel", t: "wheel", p: "keydown", f: "touchstart" }[
+        kind
+      ];
       (type === "keydown" ? window : s).addEventListener(
         type,
         (event) => {
@@ -484,6 +486,11 @@ const act = async (page, input) => {
       "60",
       down ? "5" : "4",
     );
+  // What a touchpad sends: distances in pixels, not animated by the browser.
+  if (kind === "t") {
+    await page.mouse.move(page.__at.x, page.__at.y);
+    return page.mouse.wheel(0, down ? 100 : -100);
+  }
   if (kind === "p") return page.keyboard.press(down ? "PageDown" : "PageUp");
   // A finger drawn 150 px in ten steps, at rest before it is lifted. The list follows it.
   const cdp = page.__cdp;
@@ -648,6 +655,10 @@ const browser = await (ENGINE === "firefox" ? firefox : chromium).launch({
           "--window-size=900,800",
           "--window-position=0,0",
           "--mute-audio",
+          // As on a screen of high density: the list scrolls on the compositor.
+          ...(ENGINE === "chromium-gpu"
+            ? ["--enable-prefer-compositing-to-lcd-text"]
+            : []),
         ],
       }),
 });
