@@ -1229,6 +1229,74 @@ cases.W = async (browser, w, h, i) => {
     `${mid ? "above the end" : "at the end"}, wheel asked ${delay}, came ${at ? Math.round(at.t - seen.tc) : "never"} ms after the click, jump ${at?.smooth ? "GLIDING" : "not started"}: the row went ${moved} px`,
   );
 };
+// As W, but the wheel is sent once the jump's rows are in the page and before the page has measured them. The page is
+// held busy for 100 ms from there, as a slow device is. A run whose wheel came later is tried again, four times at most.
+cases.WL = async (browser, w, h, i) => {
+  const c = await open(browser, PORT, w, h);
+  const { page } = c;
+  const mid = i % 2 === 1;
+  await store(page, reply(150, 104, "Jump here please"));
+  await wait(900);
+  if (mid) await wheel(page, -100, 900);
+  await middle(page);
+  let tell;
+  const there = new Promise((r) => (tell = r));
+  await page.exposeFunction("__rowsIn", () => tell(true));
+  await record(page);
+  if (process.env.HOLDLOG) await watchHold(page);
+  await marks(page);
+  const quote = await page
+    .locator("#message-h-150")
+    .getByText("Jump here please")
+    .elementHandle();
+  await page.evaluate((quote) => {
+    const l = document.querySelector("[data-message-scroller]");
+    const count = () => l.querySelectorAll("[data-row-id]").length;
+    const before = count();
+    const seen = new MutationObserver(() => {
+      if (count() < before + 20) return;
+      seen.disconnect();
+      window.__in = performance.now();
+      window.__mark("the jump's rows are in, page busy");
+      window.__rowsIn();
+      while (performance.now() - window.__in < 100);
+      window.__mark("page free");
+    });
+    seen.observe(l, { childList: true, subtree: true });
+    quote.dispatchEvent(
+      new MouseEvent("click", {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+      }),
+    );
+  }, quote);
+  await Promise.race([there, wait(3000)]);
+  await page.mouse.wheel(0, -100);
+  await wait(2500);
+  const seen = await page.evaluate(() => ({
+    wheel: window.__wheels[0],
+    rows: window.__in ?? null,
+  }));
+  const at = seen.wheel;
+  const hit = !!at && seen.rows !== null && at.t >= seen.rows && !at.smooth;
+  const tries = (cases.WL.tries[i] = (cases.WL.tries[i] ?? 0) + 1);
+  const text = `${mid ? "above the end" : "at the end"}, wheel ${at && seen.rows !== null ? Math.round(at.t - seen.rows) : "never"} ms after the rows, jump ${at?.smooth ? "GLIDING" : "not started"}`;
+  if (!hit && tries < 4) {
+    await c.context.close();
+    console.log(`  missed: ${text}`);
+    return cases.WL(browser, w, h, i);
+  }
+  const y = at && (await yNow(page, at.id));
+  const moved = !at || y === null ? "gone" : Math.round(y - at.y);
+  const bad = hit && (moved === "gone" || moved < 60 || moved > 140);
+  return finish(
+    c,
+    bad,
+    `${hit ? "" : "VOID "}${text}, try ${tries}: the row went ${moved} px`,
+  );
+};
+cases.WL.tries = {};
 // A channel opened at the saved place, and the wheel turned in the first frames, before the opening is over.
 // The page is held busy for 90 ms after the first frame with rows, as a slow device is; the wheel is sent into that.
 // A run whose wheel came later is void and tried again with a new page, four times at most.
