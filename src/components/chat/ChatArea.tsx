@@ -293,6 +293,9 @@ export default function ChatArea({
     return <EmptyChatArea onMenuClick={onMenuClick} />;
   }
 
+  // A failed load of newer messages: its row lies over the list's bottom edge.
+  const failedNewer = isDetached ? localState.newerLoad : null;
+
   return (
     <div
       className="flex flex-1 flex-col min-h-0 min-w-0 relative bg-ply-0 chat-area-container"
@@ -391,6 +394,7 @@ export default function ChatArea({
                 hasMore={hasMore}
                 loading={loading}
                 isDetached={isDetached}
+                endSpace={!!failedNewer}
                 initialScrollMessageId={anchorScrollId}
                 awaitingTarget={localState.openedChannelId !== channelId}
                 initialScrollAlign={localState.initialScrollAlign || "center"}
@@ -422,15 +426,16 @@ export default function ChatArea({
                 onMessageVisible={handleMessageVisible}
               />
               <ChatLoadFailed
-                state={isDetached ? localState.newerLoad : null}
+                state={failedNewer}
                 onRetry={handleLoadAfter}
-                className="absolute inset-x-0 bottom-12 z-30"
+                className="absolute inset-x-0 bottom-0 z-30"
               />
               {/* Inside the list's box, so the composer's height never
                 covers it. */}
               <ChatJumpToPresent
                 isDetached={isDetached}
                 onJumpToPresent={handleJumpToPresent}
+                raised={!!failedNewer}
               />
             </div>
           </div>

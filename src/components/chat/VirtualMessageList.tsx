@@ -90,6 +90,8 @@ interface Props {
   hasMore: boolean;
   loading: boolean;
   isDetached?: boolean;
+  /** A row lies over the bottom edge, "Jump to present" above it: end later. */
+  endSpace?: boolean;
   initialScrollMessageId?: string | null;
   initialScrollAlign?: "start" | "center" | "end";
   /** The rows are here, what to open them at is not: put the list nowhere. */
@@ -305,6 +307,7 @@ const VirtualMessageList = memo(
         hasMore,
         loading,
         isDetached = false,
+        endSpace = false,
         initialScrollMessageId = null,
         initialScrollAlign = "center",
         awaitingTarget = false,
@@ -1311,7 +1314,11 @@ const VirtualMessageList = memo(
             onTouchEnd={handleTouchEnd}
             onTouchCancel={handleTouchEnd}
             className={cn(
-              "flex-1 overscroll-contain custom-scrollbar pb-2",
+              "flex-1 overscroll-contain custom-scrollbar",
+              // 8px, or 88px to clear a 40px row on the bottom edge and the
+              // 32px button 8px above it. As padding it also shrinks the
+              // height virtua aligns a jump in.
+              endSpace ? "pb-22" : "pb-2",
               "[&.is-scrolling>*]:pointer-events-none",
             )}
             style={{
