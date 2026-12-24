@@ -112,6 +112,20 @@ export class HoldPlace<Options> extends Component<Props<Options>> {
     const jump = hold.jump;
     if (jump) hold.halt();
 
+    // The target itself went. A reader who was at the end when the jump began
+    // goes back there, if that end is loaded. One the halt found moving stays.
+    if (
+      jump?.fromEnd &&
+      hold.follow &&
+      hold.jump === jump &&
+      !rows.has(jump.id)
+    ) {
+      hold.stopJump();
+      hold.atEnd.current = true;
+      hold.toEnd();
+      return;
+    }
+
     if (before === "bottom") {
       hold.toEnd();
     } else {
@@ -121,7 +135,7 @@ export class HoldPlace<Options> extends Component<Props<Options>> {
     // One the halt found over already is not started again.
     if (!jump || hold.jump !== jump) return;
     if (rows.has(jump.id)) onReaim(jump);
-    // The target itself went: the reader stays where they are.
+    // The target went and the reader does not go back: they stay where they are.
     else hold.stopJump();
   }
 

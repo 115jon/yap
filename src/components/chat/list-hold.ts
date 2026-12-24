@@ -45,6 +45,8 @@ export interface Jump<Options> {
   glided: boolean;
   /** Its scroll has been asked for once more. */
   again: boolean;
+  /** The reader was at the end when it, or the jump it replaced, began. */
+  fromEnd: boolean;
 }
 
 /** A key the browser would scroll this list with. */
@@ -381,6 +383,9 @@ export class ListHold<Options = unknown> {
 
   startJump(id: string, options: Options, smooth: boolean) {
     this.stopWaiting();
+    // By position too: a list opening at a message still has the flag set.
+    const fromEnd =
+      this.jump?.fromEnd ?? (this.atEnd.current && this.atTheEnd());
     this.atEnd.current = false;
     this.place = null;
     this.seek = null;
@@ -394,7 +399,15 @@ export class ListHold<Options = unknown> {
     this.busy = false;
     // One more ask for a jump, however often it is started over.
     const again = same?.again ?? false;
-    this.jump = { id, options, smooth, aimed: false, glided: false, again };
+    this.jump = {
+      id,
+      options,
+      smooth,
+      aimed: false,
+      glided: false,
+      again,
+      fromEnd,
+    };
   }
 
   /** The last scroll of the jump has been asked for. */

@@ -197,6 +197,34 @@ describe("a jump called off before its scroll", () => {
   });
 });
 
+describe("a jump begun at the end", () => {
+  it("is remembered through the jumps that replace it, not past its end", () => {
+    const list = jumping(4600);
+    list.hold.stopJump();
+    list.atEnd.current = true;
+
+    list.hold.startJump("a", {}, true);
+    list.hold.startJump("b", {}, true);
+    expect(list.hold.jump?.fromEnd).toBe(true);
+
+    // Ended where it stands, far from the end.
+    list.moved(-3000);
+    list.hold.stopJump();
+    list.hold.startJump("c", {}, true);
+    expect(list.hold.jump?.fromEnd).toBe(false);
+  });
+
+  it("is not taken from the flag alone, as a list opening at a message has it", () => {
+    const list = jumping(0);
+    list.hold.stopJump();
+    list.atEnd.current = true;
+
+    list.hold.startJump("a", {}, true);
+
+    expect(list.hold.jump?.fromEnd).toBe(false);
+  });
+});
+
 describe("a jump's scroll that never starts", () => {
   beforeEach(() => {
     vi.useFakeTimers();
