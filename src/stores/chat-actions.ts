@@ -148,6 +148,7 @@ export interface ChatRestActions extends NotificationSettingsActions {
     hasMoreBefore: boolean;
     hasMoreAfter: boolean;
     stale?: boolean;
+    failed?: boolean;
   }>;
   loadMessagesAround: (
     channelId: string,
@@ -157,12 +158,13 @@ export interface ChatRestActions extends NotificationSettingsActions {
     hasMoreBefore: boolean;
     hasMoreAfter: boolean;
     stale?: boolean;
+    failed?: boolean;
   }>;
   loadMessagesAfter: (
     channelId: string,
     after: string,
     options?: { signal?: AbortSignal },
-  ) => Promise<{ hasMoreAfter: boolean; stale?: boolean }>;
+  ) => Promise<{ hasMoreAfter: boolean; stale?: boolean; failed?: boolean }>;
   loadServers: () => Promise<void>;
   loadChannels: (
     serverId: string,
@@ -242,6 +244,8 @@ type MessagePage = {
   hasMoreBefore: boolean;
   hasMoreAfter: boolean;
   stale?: boolean;
+  /** The request failed: nothing here says what there is to load. */
+  failed?: boolean;
 };
 
 function normalizeMessagePage(
@@ -748,7 +752,15 @@ export function createChatActions(
       }
       return normalized;
     } catch {
-      return { messages: [], hasMoreBefore: false, hasMoreAfter: false };
+      return {
+        messages: [],
+        hasMoreBefore: false,
+        hasMoreAfter: false,
+        failed: !options?.signal?.aborted,
+        stale:
+          messageRequestGenerations.get(channelId) !== requestGeneration ||
+          undefined,
+      };
     }
   };
 
@@ -760,6 +772,7 @@ export function createChatActions(
     hasMoreBefore: boolean;
     hasMoreAfter: boolean;
     stale?: boolean;
+    failed?: boolean;
   }> => {
     const requestGeneration =
       (messageRequestGenerations.get(channelId) ?? 0) + 1;
@@ -793,7 +806,14 @@ export function createChatActions(
         hasMoreAfter: normalized.hasMoreAfter,
       };
     } catch {
-      return { hasMoreBefore: false, hasMoreAfter: false };
+      return {
+        hasMoreBefore: false,
+        hasMoreAfter: false,
+        failed: !options?.signal?.aborted,
+        stale:
+          messageRequestGenerations.get(channelId) !== requestGeneration ||
+          undefined,
+      };
     }
   };
 
@@ -801,7 +821,7 @@ export function createChatActions(
     channelId: string,
     after: string,
     options?: { signal?: AbortSignal },
-  ): Promise<{ hasMoreAfter: boolean; stale?: boolean }> => {
+  ): Promise<{ hasMoreAfter: boolean; stale?: boolean; failed?: boolean }> => {
     const requestGeneration =
       (messageRequestGenerations.get(channelId) ?? 0) + 1;
     messageRequestGenerations.set(channelId, requestGeneration);
@@ -826,7 +846,13 @@ export function createChatActions(
       }
       return { hasMoreAfter: normalized.hasMoreAfter };
     } catch {
-      return { hasMoreAfter: false };
+      return {
+        hasMoreAfter: false,
+        failed: !options?.signal?.aborted,
+        stale:
+          messageRequestGenerations.get(channelId) !== requestGeneration ||
+          undefined,
+      };
     }
   };
 

@@ -264,6 +264,28 @@ describe("VirtualMessageList at rest", () => {
     expect(onScrollRangeChange).toHaveBeenCalledTimes(1);
   });
 
+  // A load that fails changes nothing the list shows, so nothing here may ask
+  // again until the reader moves.
+  it("asks once while it rests at the top and nothing comes", async () => {
+    const { onLoadMore, scroller, view } = await renderList();
+
+    scrollTo(0);
+    await wait(150);
+    for (const loading of [true, false]) {
+      view.rerender(
+        <VirtualMessageList {...listProps({ onLoadMore, loading })} />,
+      );
+    }
+    await virtuaScrollEnd();
+    await wait(10_000);
+    expect(onLoadMore).toHaveBeenCalledTimes(1);
+    expect(scroller).not.toHaveClass("is-scrolling");
+
+    scrollTo(20);
+    await wait(150);
+    expect(onLoadMore).toHaveBeenCalledTimes(2);
+  });
+
   it("fetches newer history at rest too", async () => {
     const onLoadAfter = vi.fn();
     await renderList({ hasMore: false, isDetached: true, onLoadAfter });
@@ -272,6 +294,25 @@ describe("VirtualMessageList at rest", () => {
     await wait(150);
 
     expect(onLoadAfter).toHaveBeenCalledTimes(1);
+  });
+
+  // A failed load of newer messages is a row over the bottom edge, with a
+  // button above it. The list ends later, so the last message clears both.
+  it("ends later under a row on its bottom edge, and asks for nothing", async () => {
+    const onLoadAfter = vi.fn();
+    const detached = { hasMore: false, isDetached: true, onLoadAfter };
+    const { scroller, view } = await renderList(detached);
+    expect(scroller).toHaveClass("pb-2");
+
+    for (const endSpace of [true, false]) {
+      view.rerender(
+        <VirtualMessageList {...listProps({ ...detached, endSpace })} />,
+      );
+      expect(scroller).toHaveClass(endSpace ? "pb-22" : "pb-2");
+      expect(scroller).not.toHaveClass(endSpace ? "pb-2" : "pb-22");
+      await wait(10_000);
+    }
+    expect(onLoadAfter).not.toHaveBeenCalled();
   });
 
   it("waits for virtua's scroll end while a finger is down", async () => {

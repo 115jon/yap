@@ -182,6 +182,58 @@ describe("chat actions read-state writes", () => {
     expect(state.messages.map((message) => message.id)).toEqual(["new"]);
   });
 
+  const loads = [
+    ["loadMessages", ["channel-1", "cursor"]],
+    ["loadMessagesAround", ["channel-1", "msg-1"]],
+    ["loadMessagesAfter", ["channel-1", "cursor"]],
+  ] as const;
+
+  /** The answer of a load whose request fails. */
+  function failedLoad(
+    name: (typeof loads)[number][0],
+    args: readonly [string, string],
+    signal?: AbortSignal,
+  ) {
+    mocks.apiGet.mockRejectedValueOnce(new Error("offline"));
+    let state: ChatState = { ...initialState, activeChannelId: "channel-1" };
+    const actions = createChatActions(
+      () => state,
+      (action) => {
+        state = chatReducer(state, action);
+      },
+    );
+    return actions[name](...args, { signal });
+  }
+
+  it.each(loads)("%s says that it failed", async (name, args) => {
+    expect(await failedLoad(name, args)).toMatchObject({ failed: true });
+  });
+
+  it.each(loads)("%s does not call an abort a failure", async (name, args) => {
+    const aborted = await failedLoad(name, args, AbortSignal.abort());
+    expect(aborted.failed).toBeFalsy();
+  });
+
+  it.each(loads)(
+    "%s, overtaken, says its failure is stale",
+    async (name, pair) => {
+      const args: readonly [string, string] = pair;
+      mocks.apiGet
+        .mockRejectedValueOnce(new Error("offline"))
+        .mockResolvedValueOnce([]);
+      let state: ChatState = { ...initialState, activeChannelId: "channel-1" };
+      const actions = createChatActions(
+        () => state,
+        (action) => {
+          state = chatReducer(state, action);
+        },
+      );
+      const overtaken = actions[name](...args);
+      await actions[name](...args);
+      expect(await overtaken).toMatchObject({ stale: true });
+    },
+  );
+
   it("defers non-critical bootstrap requests", async () => {
     const requestedUrls: string[] = [];
     mocks.apiGet.mockImplementation((url: string) => {

@@ -1,9 +1,12 @@
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
+import { cn } from "@/lib/utils";
 
 interface ChatJumpToPresentProps {
   isDetached: boolean;
   onJumpToPresent: () => void;
+  /** Clear of a row on the list's bottom edge. */
+  raised?: boolean;
 }
 
 /**
@@ -13,10 +16,16 @@ interface ChatJumpToPresentProps {
 export function ChatJumpToPresent({
   isDetached,
   onJumpToPresent,
+  raised,
 }: ChatJumpToPresentProps) {
   if (!isDetached) return null;
   return (
-    <div className="absolute bottom-2 left-1/2 z-30 -translate-x-1/2 transition-[opacity,translate] duration-(--dur-3) ease-out starting:translate-y-(--motion-shift) starting:opacity-0">
+    <div
+      className={cn(
+        "absolute left-1/2 z-30 -translate-x-1/2 transition-[opacity,translate] duration-(--dur-3) ease-out starting:translate-y-(--motion-shift) starting:opacity-0",
+        raised ? "bottom-12" : "bottom-2",
+      )}
+    >
       <Button
         type="button"
         variant="secondary"
