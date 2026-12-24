@@ -70,7 +70,8 @@ jobs:
           test "$(git -C "$RUNNER_TEMP/released" rev-parse HEAD:src/components/chat)" = 88dd4e0ed7a6c58df0627d4d15b75c423ede498f
           # the change is that same commit with one patch
           git apply "$RUNNER_TEMP/scripts/.github/scroll-probe/change.patch"
-          test "$(git hash-object src/components/chat/MessageItem.tsx)" = af9d0b22cb743741efa84fa36e85941ed1871df1
+          test "$(git hash-object src/components/chat/VirtualMessageList.tsx)" = 53880a2afa903132061d336b564511001b5cf0e8
+          test "$(git hash-object src/components/chat/list-hold.ts)" = d81983d44884a72773e5bdd480e22e717cbf5049
           test "$(git status --porcelain -uall src/components/chat src/components/ui | wc -l)" = 2
       - name: Run the groups
         env:
@@ -83,6 +84,7 @@ jobs:
           script=run.sh
           if [[ $1 =~ ^(a-|F-|returns$) ]]; then script=list2.sh; fi
           if [[ $1 == stop-* ]]; then script=stop.sh; fi
+          if [[ $1 == row-* ]]; then script=row.sh; fi
           bash "$RUNNER_TEMP/scripts/.github/scroll-probe/$script" "$PWD" "$RUNNER_TEMP/released" "$@"
       - name: Keep the two clips
         if: matrix.groups == 'clips'
