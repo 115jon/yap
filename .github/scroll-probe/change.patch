@@ -1,725 +1,128 @@
-diff --git a/src/components/chat/ChatArea.tsx b/src/components/chat/ChatArea.tsx
-index 9c5d6f2f8..e41255f0b 100644
---- a/src/components/chat/ChatArea.tsx
-+++ b/src/components/chat/ChatArea.tsx
-@@ -43,6 +43,7 @@ interface Props {
- import { ChatHeader } from "./ChatHeader";
- import { ColumnConnectionSlot } from "./ConnectionBanner";
- import { ChatJumpToPresent } from "./ChatJumpToPresent";
-+import { ChatLoadFailed } from "./ChatLoadFailed";
- import { ChatTypingIndicator } from "./ChatTypingIndicator";
- import { ChatWelcomeContent } from "./ChatWelcomeContent";
- import { DmBlockedComposer } from "./DmBlockedComposer";
-@@ -117,6 +118,7 @@ export default function ChatArea({
-     handleLoadMore,
-     handleJumpToPresent,
-     handleLoadAfter,
-+    handleRetryOpening,
-     handleSend,
-     handleTyping,
-     handleTogglePins,
-@@ -291,6 +293,9 @@ export default function ChatArea({
-     return <EmptyChatArea onMenuClick={onMenuClick} />;
-   }
+diff --git a/src/components/chat/MessageItem.tsx b/src/components/chat/MessageItem.tsx
+index 99e8af638..c886126de 100644
+--- a/src/components/chat/MessageItem.tsx
++++ b/src/components/chat/MessageItem.tsx
+@@ -1139,6 +1139,7 @@ const MessageItem = memo(
+     const keepBar = showEmojiPicker;
+     const showBar =
+       !previewOnly && (interactive || keepBar) && isSettled && !editing;
++    const quoted = hideReplyConnector ? undefined : message.reply_to;
  
-+  // A failed load of newer messages: its row lies over the list's bottom edge.
-+  const failedNewer = isDetached ? localState.newerLoad : null;
-+
-   return (
-     <div
-       className="flex flex-1 flex-col min-h-0 min-w-0 relative bg-ply-0 chat-area-container"
-@@ -365,14 +370,21 @@ export default function ChatArea({
-             <div className="relative flex min-h-0 flex-1 flex-col">
-               {/* Overlays the list's top edge (and its sticky day label), so
-                 the column never jumps when unread state changes. */}
--              {unreadCount > 0 && unreadSince && (
--                <UnreadBanner
--                  count={unreadCount}
--                  since={unreadSince}
--                  onMarkAsRead={handleMarkAsRead}
--                  className="absolute inset-x-0 top-0"
-+              <div className="absolute inset-x-0 top-0 z-20 flex flex-col">
-+                {unreadCount > 0 && unreadSince && (
-+                  <UnreadBanner
-+                    count={unreadCount}
-+                    since={unreadSince}
-+                    onMarkAsRead={handleMarkAsRead}
-+                  />
-+                )}
-+                <ChatLoadFailed
-+                  state={localState.openLoad ?? localState.olderLoad}
-+                  onRetry={
-+                    localState.openLoad ? handleRetryOpening : handleLoadMore
-+                  }
+     const handlePointerEnter = useCallback(() => {
+       if (barTimerRef.current) {
+@@ -1300,7 +1301,7 @@ const MessageItem = memo(
+       >
+         {/* Reply: a guide stroke rises from the avatar's centre and turns
+             into the quoted line, which starts on the text column. */}
+-        {message.reply_to && !hideReplyConnector && (
++        {quoted && (
+           <div className="relative flex h-5 items-center pr-6 pl-17">
+             <button
+               type="button"
+@@ -1337,11 +1338,9 @@ const MessageItem = memo(
+               />
+               <span className="min-w-0 flex-1 truncate">
+                 <ReplyPreviewContent
+-                  content={message.reply_to.content}
++                  content={quoted.content}
+                   attachmentsCount={
+-                    message.reply_to.attachment_count ??
+-                    message.reply_to.attachments?.length ??
+-                    0
++                    quoted.attachment_count ?? quoted.attachments?.length ?? 0
+                   }
                  />
--              )}
-+              </div>
-               <VirtualMessageList
-                 ref={virtualListRef}
-                 messages={state.messages}
-@@ -382,6 +394,7 @@ export default function ChatArea({
-                 hasMore={hasMore}
-                 loading={loading}
-                 isDetached={isDetached}
-+                endSpace={!!failedNewer}
-                 initialScrollMessageId={anchorScrollId}
-                 awaitingTarget={localState.openedChannelId !== channelId}
-                 initialScrollAlign={localState.initialScrollAlign || "center"}
-@@ -412,11 +425,17 @@ export default function ChatArea({
-                 onScrollRangeChange={handleScrollRangeChange}
-                 onMessageVisible={handleMessageVisible}
-               />
-+              <ChatLoadFailed
-+                state={failedNewer}
-+                onRetry={handleLoadAfter}
-+                className="absolute inset-x-0 bottom-0 z-30"
-+              />
-               {/* Inside the list's box, so the composer's height never
-                 covers it. */}
-               <ChatJumpToPresent
-                 isDetached={isDetached}
-                 onJumpToPresent={handleJumpToPresent}
-+                raised={!!failedNewer}
-               />
-             </div>
-           </div>
-diff --git a/src/components/chat/ChatJumpToPresent.tsx b/src/components/chat/ChatJumpToPresent.tsx
-index bd043740e..45428e2d4 100644
---- a/src/components/chat/ChatJumpToPresent.tsx
-+++ b/src/components/chat/ChatJumpToPresent.tsx
-@@ -1,9 +1,12 @@
- import { Button } from "@/components/ui/button";
- import { Icon } from "@/components/ui/icon";
-+import { cn } from "@/lib/utils";
- 
- interface ChatJumpToPresentProps {
-   isDetached: boolean;
-   onJumpToPresent: () => void;
-+  /** Clear of a row on the list's bottom edge. */
-+  raised?: boolean;
- }
- 
- /**
-@@ -13,10 +16,16 @@ interface ChatJumpToPresentProps {
- export function ChatJumpToPresent({
-   isDetached,
-   onJumpToPresent,
-+  raised,
- }: ChatJumpToPresentProps) {
-   if (!isDetached) return null;
-   return (
--    <div className="absolute bottom-2 left-1/2 z-30 -translate-x-1/2 transition-[opacity,translate] duration-(--dur-3) ease-out starting:translate-y-(--motion-shift) starting:opacity-0">
-+    <div
-+      className={cn(
-+        "absolute left-1/2 z-30 -translate-x-1/2 transition-[opacity,translate] duration-(--dur-3) ease-out starting:translate-y-(--motion-shift) starting:opacity-0",
-+        raised ? "bottom-12" : "bottom-2",
-+      )}
-+    >
-       <Button
-         type="button"
-         variant="secondary"
-diff --git a/src/components/chat/ChatLoadFailed.tsx b/src/components/chat/ChatLoadFailed.tsx
+               </span>
+@@ -1723,7 +1722,10 @@ const MessageItem = memo(
+                 aria-label="Message actions"
+                 data-open={keepBar || undefined}
+                 className={cn(
+-                  "pointer-events-none absolute -top-4 right-6 z-20 flex max-w-[calc(100vw-96px)] origin-bottom-right items-center gap-0.5 overflow-x-auto rounded-md border border-line bg-ply-3 p-0.5 shadow-float",
++                  "pointer-events-none absolute right-6 z-20 flex max-w-[calc(100vw-96px)] origin-bottom-right items-center gap-0.5 overflow-x-auto rounded-md border border-line bg-ply-3 p-0.5 shadow-float",
++                  // It straddles the row's top edge, but a quote is up there:
++                  // over one it would take the clicks meant for the quote.
++                  quoted ? "top-0" : "-top-4",
+                   "scale-97 opacity-0 transition-[opacity,scale] duration-(--dur-1) ease-out",
+                   "starting:scale-97 starting:opacity-0",
+                   "pointer-fine:group-hover/row:pointer-events-auto pointer-fine:group-hover/row:scale-100 pointer-fine:group-hover/row:opacity-100",
+diff --git a/src/components/chat/__tests__/MessageItem.hover-bar.dom.test.tsx b/src/components/chat/__tests__/MessageItem.hover-bar.dom.test.tsx
 new file mode 100644
-index 000000000..96c68ed87
+index 000000000..2eb9aa2f6
 --- /dev/null
-+++ b/src/components/chat/ChatLoadFailed.tsx
-@@ -0,0 +1,41 @@
-+import { Button } from "@/components/ui/button";
-+import { cn } from "@/lib/utils";
++++ b/src/components/chat/__tests__/MessageItem.hover-bar.dom.test.tsx
+@@ -0,0 +1,75 @@
++// @vitest-environment jsdom
 +
-+interface ChatLoadFailedProps {
-+  state: "failed" | "retrying" | null | undefined;
-+  onRetry: () => void;
-+  className?: string;
-+}
++import { cleanup, fireEvent, render, screen } from "@testing-library/react";
++import { afterEach, describe, expect, it, vi } from "vitest";
 +
-+/**
-+ * Shown at an edge of the message list that could not be loaded. It overlays
-+ * the list, so the reader is not moved when it comes or goes.
-+ */
-+export function ChatLoadFailed({
-+  state,
-+  onRetry,
-+  className,
-+}: ChatLoadFailedProps) {
-+  // The live region stays mounted: one added along with its words is not
-+  // reliably read out.
-+  return (
-+    <div role="status" className={cn(className)}>
-+      {state && (
-+        <div className="flex h-10 items-center justify-center gap-3 border-y border-line bg-ply-0 px-4">
-+          <span className="min-w-0 truncate text-ui-sm text-ink-2">
-+            Couldn't load messages.
-+          </span>
-+          <Button
-+            type="button"
-+            variant="secondary"
-+            size="sm"
-+            loading={state === "retrying"}
-+            onClick={onRetry}
-+          >
-+            Try again
-+          </Button>
-+        </div>
-+      )}
-+    </div>
++vi.mock("@/lib/api-client", () => ({
++  apiGet: vi.fn(() => new Promise(() => {})),
++  apiPost: vi.fn(() => new Promise(() => {})),
++  apiPut: vi.fn(() => new Promise(() => {})),
++  apiPatch: vi.fn(() => new Promise(() => {})),
++  apiDelete: vi.fn(() => new Promise(() => {})),
++}));
++
++import type { Message } from "@/lib/types";
++import MessageItem from "../MessageItem";
++
++afterEach(cleanup);
++
++const quoted = {
++  id: "m-1",
++  channel_id: "c-1",
++  author_id: "u-1",
++  author: { id: "u-1", username: "ada" },
++  content: "The question",
++  created_at: "2026-01-02T03:04:05.000Z",
++};
++
++const reply = {
++  ...quoted,
++  id: "m-2",
++  content: "The answer",
++  reply_to_id: quoted.id,
++  reply_to: quoted,
++} as unknown as Message;
++
++/** The hover bar's classes. jsdom has no layout, so they stand for its place. */
++function barOf(message: Message, hideReplyConnector = false) {
++  const { container } = render(
++    <MessageItem
++      id="row"
++      message={message}
++      showHeader
++      hideReplyConnector={hideReplyConnector}
++      currentUserId="u-2"
++      canPin={false}
++      onReply={vi.fn()}
++      onPin={vi.fn()}
++      onUnpin={vi.fn()}
++      onJump={vi.fn()}
++    />,
 +  );
++  fireEvent.pointerEnter(container.querySelector("[data-message-row]")!);
++  return screen.getByRole("toolbar", { name: "Message actions" }).classList;
 +}
-diff --git a/src/components/chat/VirtualMessageList.tsx b/src/components/chat/VirtualMessageList.tsx
-index 0cfb5bb5d..e6231d612 100644
---- a/src/components/chat/VirtualMessageList.tsx
-+++ b/src/components/chat/VirtualMessageList.tsx
-@@ -90,6 +90,8 @@ interface Props {
-   hasMore: boolean;
-   loading: boolean;
-   isDetached?: boolean;
-+  /** A row lies over the bottom edge, "Jump to present" above it: end later. */
-+  endSpace?: boolean;
-   initialScrollMessageId?: string | null;
-   initialScrollAlign?: "start" | "center" | "end";
-   /** The rows are here, what to open them at is not: put the list nowhere. */
-@@ -305,6 +307,7 @@ const VirtualMessageList = memo(
-         hasMore,
-         loading,
-         isDetached = false,
-+        endSpace = false,
-         initialScrollMessageId = null,
-         initialScrollAlign = "center",
-         awaitingTarget = false,
-@@ -1311,7 +1314,11 @@ const VirtualMessageList = memo(
-             onTouchEnd={handleTouchEnd}
-             onTouchCancel={handleTouchEnd}
-             className={cn(
--              "flex-1 overscroll-contain custom-scrollbar pb-2",
-+              "flex-1 overscroll-contain custom-scrollbar",
-+              // 8px, or 88px to clear a 40px row on the bottom edge and the
-+              // 32px button 8px above it. As padding it also shrinks the
-+              // height virtua aligns a jump in.
-+              endSpace ? "pb-22" : "pb-2",
-               "[&.is-scrolling>*]:pointer-events-none",
-             )}
-             style={{
-diff --git a/src/components/chat/useChatArea.ts b/src/components/chat/useChatArea.ts
-index 025f7f6c4..5a778ca9b 100644
---- a/src/components/chat/useChatArea.ts
-+++ b/src/components/chat/useChatArea.ts
-@@ -28,6 +28,7 @@ import {
-   useRef,
-   useState,
- } from "react";
-+import { flushSync } from "react-dom";
- import { useShallow } from "zustand/shallow";
- import type { BanTarget } from "./BanMemberDialog";
- import type { KickTarget } from "./KickMemberDialog";
-@@ -132,6 +133,10 @@ export function useChatArea({
-       unreadSeparatorId: null as string | null,
-       unreadCount: 0,
-       unreadSince: null as string | null,
-+      /** Which loads have failed, for the "Try again" row at that edge. */
-+      olderLoad: null as "failed" | "retrying" | null,
-+      newerLoad: null as "failed" | "retrying" | null,
-+      openLoad: null as "failed" | "retrying" | null,
-     },
-   );
- 
-@@ -286,16 +291,31 @@ export function useChatArea({
-   );
- 
-   /**
--   * True while a target older than the loaded messages is fetched. The list is
--   * at its end only until then, so what it reports is not the reader's: nothing
--   * is saved or marked read, and a pending jump stays pending.
-+   * True while a target older than the loaded messages is fetched, and after a
-+   * channel's first load failed. What the list shows then is not the reader's
-+   * place: nothing is saved or marked read, and a pending jump stays pending.
-    */
-   const fetchingTargetRef = useRef(false);
-   /** Whether the reader is still at that end. */
-   const atEndWhileFetchingRef = useRef(true);
-+  /** The channel's first load failed; it opens again once messages are in. */
-+  const openFailedRef = useRef(false);
-+  /**
-+   * The latest request that set `loading`. Requests overlap: only that one may
-+   * clear it, or the two refs below.
-+   */
-+  const loadingOwnerRef = useRef(0);
-+  /** A jump to a message is fetching. */
-+  const fetchingJumpRef = useRef(false);
-+  /** A jump to the present is fetching: the list is still where it was. */
-+  const fetchingPresentRef = useRef(false);
-+  /** Newer messages are being asked for, by the list or by "Try again". */
-+  const loadingNewerRef = useRef(false);
-+  /** A jump has taken the reader somewhere since the channel was opened. */
-+  const jumpedSinceOpenRef = useRef(false);
- 
-   const handleInitialScrollSettled = useCallback(() => {
--    if (fetchingTargetRef.current) return;
-+    if (fetchingTargetRef.current || fetchingJumpRef.current) return;
-     const targetMessageId = internalPendingJumpRef.current ?? anchorScrollId;
-     if (!targetMessageId || targetMessageId === "BOTTOM") return;
-     markNotificationsForMessage(targetMessageId);
-@@ -346,7 +366,8 @@ export function useChatArea({
-         isAtBottomRef.current &&
-         channelId &&
-         !isDetached &&
--        !fetchingTargetRef.current
-+        !fetchingTargetRef.current &&
-+        !fetchingJumpRef.current
-       ) {
-         if (hasUnreadMessages()) markChannelRead(channelId);
-         setLocalState({ unreadCount: 0, unreadSince: null });
-@@ -463,7 +484,7 @@ export function useChatArea({
-       if (isUnmountingRef.current) return;
- 
-       isAtBottomRef.current = isAtBottom;
--      if (fetchingTargetRef.current) {
-+      if (fetchingTargetRef.current || fetchingJumpRef.current) {
-         atEndWhileFetchingRef.current = isAtBottom;
-         return;
-       }
-@@ -515,11 +536,15 @@ export function useChatArea({
-     },
-     [channelId, isDetached, markReadAtEnd, dispatch],
-   );
-+  const handleAtBottomRef = useRef(handleAtBottom);
-+  useEffect(() => {
-+    handleAtBottomRef.current = handleAtBottom;
-+  }, [handleAtBottom]);
- 
-   const handleScrollRangeChange = useCallback(
-     (startIndex: number) => {
-       // A row number of the list that the fetch is about to replace.
--      if (fetchingTargetRef.current) return;
-+      if (fetchingTargetRef.current || fetchingJumpRef.current) return;
-       lastStartIndexRef.current = startIndex;
- 
-       if (isUnmountingRef.current) return;
-@@ -559,44 +584,85 @@ export function useChatArea({
-   );
- 
-   const handleLoadMore = useCallback(async () => {
--    if (!channelId || !hasMore || loading) return;
-+    // There is nothing to page back from until the channel has opened.
-+    if (!channelId || !hasMore || loading || openFailedRef.current) return;
-+    if (fetchingJumpRef.current || fetchingPresentRef.current) return;
-     const oldest = state.messages[0];
-     if (!oldest) return;
--    setLocalState({ loading: true });
-+    const owner = ++loadingOwnerRef.current;
-+    setLocalState((s: any) => ({
-+      loading: true,
-+      olderLoad: s.olderLoad && "retrying",
-+    }));
-     const requestController = channelRequestControllerRef.current;
-     const older = await loadMessages(channelId, messageHistoryCursor(oldest), {
-       signal: requestController?.signal,
-     });
-     if (
-       requestController?.signal.aborted ||
--      older.stale ||
--      useChatStore.getState().activeChannelId !== channelId
-+      useChatStore.getState().activeChannelId !== channelId ||
-+      owner !== loadingOwnerRef.current
-     )
-       return;
--    setLocalState({ hasMore: older.hasMoreBefore });
--    setLocalState({ loading: false });
-+    // Neither says anything of what is older: it is asked for again the next
-+    // time the reader gets there.
-+    if (older.stale || older.failed) {
-+      setLocalState((s: any) => ({
-+        loading: false,
-+        olderLoad: older.stale ? s.olderLoad && "failed" : "failed",
-+      }));
-+      return;
-+    }
-+    setLocalState({
-+      hasMore: older.hasMoreBefore,
-+      loading: false,
-+      olderLoad: null,
-+    });
-   }, [channelId, hasMore, loading, state.messages, loadMessages]);
- 
-   const handleJumpToPresent = useCallback(async () => {
-     if (!channelId) return;
-     placeHoldRef.current = null;
--    setLocalState({ loading: true });
--    setLocalState({ anchorScrollId: null });
--    setLocalState({ isDetached: false });
--    setLocalState({ hasMoreAfterAnchor: false });
-+    const owner = ++loadingOwnerRef.current;
-+    // A retry this takes over from will not report back.
-+    setLocalState((s: any) => ({
-+      loading: true,
-+      olderLoad: s.olderLoad && "failed",
-+      newerLoad: s.newerLoad && "failed",
-+    }));
-     const requestController = channelRequestControllerRef.current;
-+    fetchingJumpRef.current = false;
-+    fetchingPresentRef.current = true;
-     const result = await loadMessages(channelId, undefined, {
-       signal: requestController?.signal,
-     });
-     if (
-       requestController?.signal.aborted ||
--      result.stale ||
--      useChatStore.getState().activeChannelId !== channelId
-+      useChatStore.getState().activeChannelId !== channelId ||
-+      owner !== loadingOwnerRef.current
-     )
-       return;
-+    // Nothing came: the reader stays away from the present, with the button.
-+    if (result.stale || result.failed) {
-+      fetchingPresentRef.current = false;
-+      setLocalState({ loading: false });
-+      return;
-+    }
-     const msgs = result.messages;
--    setLocalState({ hasMore: result.hasMoreBefore });
--    setLocalState({ loading: false });
-+    // At once: until the list is told it is at the present, the rows it has
-+    // could ask for newer ones.
-+    flushSync(() =>
-+      setLocalState({
-+        anchorScrollId: null,
-+        isDetached: false,
-+        hasMoreAfterAnchor: false,
-+        hasMore: result.hasMoreBefore,
-+        loading: false,
-+        olderLoad: null,
-+        newerLoad: null,
-+      }),
-+    );
-+    fetchingPresentRef.current = false;
- 
-     markChannelRead(channelId);
-     // Save the actual last message ID so reload resumes from this exact point
-@@ -628,23 +694,32 @@ export function useChatArea({
-   }, [channelId, markChannelRead]);
- 
-   const handleLoadAfter = useCallback(async () => {
--    if (!channelId || !isDetached) return;
-+    // Its request would overtake the one a jump is waiting for.
-+    if (fetchingJumpRef.current || fetchingPresentRef.current) return;
-+    if (!channelId || !isDetached || loadingNewerRef.current) return;
-     const newest = state.messages[state.messages.length - 1];
-     if (!newest) return;
-     const requestController = channelRequestControllerRef.current;
-+    loadingNewerRef.current = true;
-+    setLocalState((s: any) => ({
-+      newerLoad: s.newerLoad && "retrying",
-+    }));
-     const afterResult = await loadMessagesAfter(
-       channelId,
-       messageHistoryCursor(newest),
-       { signal: requestController?.signal },
-     );
--    if (
--      requestController?.signal.aborted ||
--      afterResult.stale ||
--      useChatStore.getState().activeChannelId !== channelId
--    )
-+    if (requestController?.signal.aborted) return;
-+    loadingNewerRef.current = false;
-+    if (useChatStore.getState().activeChannelId !== channelId) return;
-+    if (afterResult.stale || afterResult.failed) {
-+      setLocalState((s: any) => ({
-+        newerLoad: afterResult.stale ? s.newerLoad && "failed" : "failed",
-+      }));
-       return;
-+    }
-     const { hasMoreAfter } = afterResult;
--    setLocalState({ hasMoreAfterAnchor: hasMoreAfter });
-+    setLocalState({ hasMoreAfterAnchor: hasMoreAfter, newerLoad: null });
-     if (!hasMoreAfter) {
-       // User has reached the present — exit detached mode.
-       // This hides the "Jump to present" button and enables normal behavior.
-@@ -806,39 +881,71 @@ export function useChatArea({
-       }
- 
-       if (!channelId) return;
--      setLocalState({ loading: true });
-+      const owner = ++loadingOwnerRef.current;
-+      setLocalState((s: any) => ({
-+        loading: true,
-+        olderLoad: s.olderLoad && "failed",
-+        newerLoad: s.newerLoad && "failed",
-+      }));
-       pendingScrollId.current = messageId;
-       const requestController = channelRequestControllerRef.current;
-+      // The list has the new rows before it is told where to go among them:
-+      // what it reports until then is not the reader's place.
-+      fetchingPresentRef.current = false;
-+      // From here an arrival at the end goes unheard. A fetch already under
-+      // way keeps what it has heard.
-+      if (!fetchingTargetRef.current && !fetchingJumpRef.current) {
-+        atEndWhileFetchingRef.current = false;
-+      }
-+      fetchingJumpRef.current = true;
- 
--      // Set align to center so the jumped message is centered visually,
--      // matching the reload restore behavior.
--      setLocalState({
--        anchorScrollId: messageId,
--        openedChannelId: channelId,
--        initialScrollAlign: "center",
--        initialScrollBehavior: "auto",
--        highlightAnchor: true,
--      });
--      const { hasMoreBefore, hasMoreAfter } = await loadMessagesAround(
--        channelId,
--        messageId,
--        { signal: requestController?.signal },
--      );
-+      const { hasMoreBefore, hasMoreAfter, stale, failed } =
-+        await loadMessagesAround(channelId, messageId, {
-+          signal: requestController?.signal,
-+        });
-       if (
-         requestController?.signal.aborted ||
--        useChatStore.getState().activeChannelId !== channelId
-+        useChatStore.getState().activeChannelId !== channelId ||
-+        owner !== loadingOwnerRef.current
-       )
-         return;
-+      // Nothing was replaced: the list, and what is stored of it, stay.
-+      if (stale || failed) {
-+        fetchingJumpRef.current = false;
-+        setLocalState({ loading: false });
-+        // So the reader's arrival at it is taken now.
-+        if (atEndWhileFetchingRef.current) handleAtBottomRef.current(true);
-+        return;
-+      }
-+      // The reader is at another place, however the channel opened.
-+      fetchingTargetRef.current = false;
-+      openFailedRef.current = false;
-+      jumpedSinceOpenRef.current = true;
-       debugChatScroll("jump loaded around target", {
-         channelId,
-         messageId,
-         hasMoreBefore,
-         hasMoreAfter,
-       });
--      setLocalState({ hasMore: hasMoreBefore });
--      setLocalState({ hasMoreAfterAnchor: hasMoreAfter });
--      setLocalState({ isDetached: true });
--      setLocalState({ loading: false });
-+      // Set align to center so the jumped message is centered visually,
-+      // matching the reload restore behavior.
-+      flushSync(() =>
-+        setLocalState({
-+          anchorScrollId: messageId,
-+          openedChannelId: channelId,
-+          initialScrollAlign: "center",
-+          initialScrollBehavior: "auto",
-+          highlightAnchor: true,
-+          hasMore: hasMoreBefore,
-+          hasMoreAfterAnchor: hasMoreAfter,
-+          isDetached: true,
-+          loading: false,
-+          olderLoad: null,
-+          newerLoad: null,
-+          openLoad: null,
-+        }),
-+      );
-+      fetchingJumpRef.current = false;
-       markNotificationsForMessage(messageId);
-       // Save the jump anchor so it survives reload
-       dispatch({ type: "SET_SCROLL_POSITION", channelId, messageId });
-@@ -881,9 +988,17 @@ export function useChatArea({
-       initialScrollBehavior: "auto",
-       highlightAnchor: false,
-       restoresSavedPlace: false,
-+      olderLoad: null,
-+      newerLoad: null,
-+      openLoad: null,
-     });
-     pendingScrollId.current = null;
-     fetchingTargetRef.current = false;
-+    fetchingJumpRef.current = false;
-+    fetchingPresentRef.current = false;
-+    loadingNewerRef.current = false;
-+    openFailedRef.current = false;
-+    jumpedSinceOpenRef.current = false;
-     debugChatScroll("init channel", {
-       channelId,
-       hasCachedMessages,
-@@ -1160,7 +1275,30 @@ export function useChatArea({
-         signal: requestController.signal,
-       }).then((result) => {
-         if (requestController.signal.aborted) return;
--        applyLoadedMessages(result);
-+        if (!result.failed) {
-+          applyLoadedMessages(result);
-+          return;
-+        }
-+        if (
-+          isUnmountingRef.current ||
-+          useChatStore.getState().activeChannelId !== channelId ||
-+          jumpedSinceOpenRef.current
-+        )
-+          return;
-+        // Not an empty channel: it opens with no rows, or with what arrives
-+        // live, and `hasMore` stays.
-+        openFailedRef.current = true;
-+        fetchingTargetRef.current = true;
-+        setLocalState({
-+          loading: false,
-+          openedChannelId: channelId,
-+          anchorScrollId: "BOTTOM",
-+          // No row where the messages are already in: the effect below opens
-+          // the channel on them.
-+          openLoad: useChatStore.getState().messagesLoadedByChannelId[channelId]
-+            ? null
-+            : "failed",
-+        });
-       });
-     }
-     prevChannelRef.current = channelId;
-@@ -1177,6 +1315,28 @@ export function useChatArea({
-     initChannel();
-   }, [initChannel]);
- 
-+  // A reconnect or "Try again" loads the channel: that makes the opening good.
-+  // Not over a jump that is fetching; `loading` runs this again once it ends.
-+  useEffect(() => {
-+    if (!openFailedRef.current || fetchingJumpRef.current) return;
-+    if (currentChannelMessagesLoaded) initChannel();
-+  }, [currentChannelMessagesLoaded, loading, initChannel]);
 +
-+  const handleRetryOpening = useCallback(async () => {
-+    if (!channelId || !openFailedRef.current) return;
-+    if (localState.openLoad === "retrying" || fetchingJumpRef.current) return;
-+    const requestController = channelRequestControllerRef.current;
-+    setLocalState({ openLoad: "retrying" });
-+    const result = await loadMessages(channelId, undefined, {
-+      signal: requestController?.signal,
-+    });
-+    if (requestController?.signal.aborted) return;
-+    // Messages that came in open the channel above, which takes the row away.
-+    if (result.failed || result.stale) {
-+      setLocalState((s: any) => ({ openLoad: s.openLoad && "failed" }));
-+    }
-+  }, [channelId, localState.openLoad, loadMessages]);
++describe("the hover bar over a reply quote", () => {
++  it("starts below the quote", () => {
++    const bar = barOf(reply);
++    expect(bar).toContain("top-0");
++    expect(bar).not.toContain("-top-4");
++  });
 +
-   // Clear unread banner if showing while at bottom + focused.
-   // Covers the case where initChannel computes unreads but the user
-   // lands at the bottom — no scroll event fires to clear it.
-@@ -1187,7 +1347,8 @@ export function useChatArea({
-       !isDocumentHiddenRef.current &&
-       channelId &&
-       !isDetached &&
--      !fetchingTargetRef.current
-+      !fetchingTargetRef.current &&
-+      !fetchingJumpRef.current
-     ) {
-       if (hasUnreadMessages()) markChannelRead(channelId);
-       setLocalState({ unreadCount: 0, unreadSince: null });
-@@ -1441,5 +1602,6 @@ export function useChatArea({
-     unreadSince,
-     handleInitialScrollSettled,
-     handleMessageVisible,
-+    handleRetryOpening,
-   };
- }
-diff --git a/src/stores/chat-actions.ts b/src/stores/chat-actions.ts
-index 83a9ec527..4aab510b2 100644
---- a/src/stores/chat-actions.ts
-+++ b/src/stores/chat-actions.ts
-@@ -148,6 +148,7 @@ export interface ChatRestActions extends NotificationSettingsActions {
-     hasMoreBefore: boolean;
-     hasMoreAfter: boolean;
-     stale?: boolean;
-+    failed?: boolean;
-   }>;
-   loadMessagesAround: (
-     channelId: string,
-@@ -157,12 +158,13 @@ export interface ChatRestActions extends NotificationSettingsActions {
-     hasMoreBefore: boolean;
-     hasMoreAfter: boolean;
-     stale?: boolean;
-+    failed?: boolean;
-   }>;
-   loadMessagesAfter: (
-     channelId: string,
-     after: string,
-     options?: { signal?: AbortSignal },
--  ) => Promise<{ hasMoreAfter: boolean; stale?: boolean }>;
-+  ) => Promise<{ hasMoreAfter: boolean; stale?: boolean; failed?: boolean }>;
-   loadServers: () => Promise<void>;
-   loadChannels: (
-     serverId: string,
-@@ -242,6 +244,8 @@ type MessagePage = {
-   hasMoreBefore: boolean;
-   hasMoreAfter: boolean;
-   stale?: boolean;
-+  /** The request failed: nothing here says what there is to load. */
-+  failed?: boolean;
- };
- 
- function normalizeMessagePage(
-@@ -748,7 +752,15 @@ export function createChatActions(
-       }
-       return normalized;
-     } catch {
--      return { messages: [], hasMoreBefore: false, hasMoreAfter: false };
-+      return {
-+        messages: [],
-+        hasMoreBefore: false,
-+        hasMoreAfter: false,
-+        failed: !options?.signal?.aborted,
-+        stale:
-+          messageRequestGenerations.get(channelId) !== requestGeneration ||
-+          undefined,
-+      };
-     }
-   };
- 
-@@ -760,6 +772,7 @@ export function createChatActions(
-     hasMoreBefore: boolean;
-     hasMoreAfter: boolean;
-     stale?: boolean;
-+    failed?: boolean;
-   }> => {
-     const requestGeneration =
-       (messageRequestGenerations.get(channelId) ?? 0) + 1;
-@@ -793,7 +806,14 @@ export function createChatActions(
-         hasMoreAfter: normalized.hasMoreAfter,
-       };
-     } catch {
--      return { hasMoreBefore: false, hasMoreAfter: false };
-+      return {
-+        hasMoreBefore: false,
-+        hasMoreAfter: false,
-+        failed: !options?.signal?.aborted,
-+        stale:
-+          messageRequestGenerations.get(channelId) !== requestGeneration ||
-+          undefined,
-+      };
-     }
-   };
- 
-@@ -801,7 +821,7 @@ export function createChatActions(
-     channelId: string,
-     after: string,
-     options?: { signal?: AbortSignal },
--  ): Promise<{ hasMoreAfter: boolean; stale?: boolean }> => {
-+  ): Promise<{ hasMoreAfter: boolean; stale?: boolean; failed?: boolean }> => {
-     const requestGeneration =
-       (messageRequestGenerations.get(channelId) ?? 0) + 1;
-     messageRequestGenerations.set(channelId, requestGeneration);
-@@ -826,7 +846,13 @@ export function createChatActions(
-       }
-       return { hasMoreAfter: normalized.hasMoreAfter };
-     } catch {
--      return { hasMoreAfter: false };
-+      return {
-+        hasMoreAfter: false,
-+        failed: !options?.signal?.aborted,
-+        stale:
-+          messageRequestGenerations.get(channelId) !== requestGeneration ||
-+          undefined,
-+      };
-     }
-   };
- 
++  it("straddles the message's top edge without a quote", () => {
++    const bar = barOf(quoted as unknown as Message);
++    expect(bar).toContain("-top-4");
++    expect(bar).not.toContain("top-0");
++  });
++
++  it("does the same where the quote is hidden", () => {
++    const bar = barOf(reply, true);
++    expect(screen.queryByRole("button", { name: /^Reply to/ })).toBeNull();
++    expect(bar).toContain("-top-4");
++    expect(bar).not.toContain("top-0");
++  });
++});

@@ -27,6 +27,18 @@ const users = [
 ];
 const START = Date.parse("2026-10-21T10:00:00Z");
 // Rows of mixed height: wrapped lines, paragraphs, code, reply lines, pictures with and without a known size.
+// Case HOVER: replies under the reader's hand, each with a reaction and a quote that fills its row.
+const HOVER_ROWS = {
+  134: { to: 131, text: "A reply to look at under the day label." },
+  146: {
+    to: 104,
+    text: "A reply with a first line long enough to reach the right end of its row, so that a bar over it has words under it, and more words.",
+  },
+  147: { to: 110, own: true, text: "Yes, see @" },
+  148: { to: 116, text: "@ and a link in its first line" },
+};
+const LONG_QUOTE =
+  "A quote that goes on for so long that it fills the width of its row and is cut off at the end, as a long quote is, with yet more words after that.";
 const message = (i, total) => {
   const author = users[Math.floor(i / 3) % 3];
   let content =
@@ -135,6 +147,31 @@ const message = (i, total) => {
       },
     });
   }
+  const hover = CASES.includes("HOVER") && HOVER_ROWS[i];
+  if (hover) {
+    const who = hover.own
+      ? { id: "u-me", username: "robin", display_name: "Robin" }
+      : author;
+    Object.assign(m, {
+      author_id: who.id,
+      author: who,
+      // A link that stays on the page's host.
+      content: hover.text.replace("@", `http://127.0.0.1:${PORT}/about`),
+      attachments: undefined,
+      reactions: [
+        { emoji: "\u{1F389}", count: 1, me: false, users: ["u-ada"] },
+      ],
+      reply_to_id: hid(hover.to),
+      reply_to: {
+        id: hid(hover.to),
+        channel_id: m.channel_id,
+        author_id: users[0].id,
+        author: users[0],
+        content: LONG_QUOTE,
+        created_at: m.created_at,
+      },
+    });
+  }
   return m;
 };
 
@@ -172,11 +209,13 @@ async function open(
     gate = null,
     // The row that says the page is up; false: none is waited for.
     ready = `#message-${hid(total - 1)}`,
+    // Touch by default on a narrow page.
+    touch = w < 768,
   } = {},
 ) {
   const context = await browser.newContext({
     viewport: { width: w, height: h },
-    hasTouch: w < 768,
+    hasTouch: touch,
     isMobile: false,
     ...(process.env.DSF && { deviceScaleFactor: Number(process.env.DSF) }),
     ...(process.env.CLIP && {
@@ -3552,6 +3591,513 @@ cases.ROWS = async (browser) => {
     text: wrong.length
       ? `wrong in ${wrong.join("; ")}`
       : "every page as expected",
+  };
+};
+// The hover bar over a reply quote, released beside the change. Rows near the end reply to loaded messages: h-146
+// another's, its quote and first line long; h-147 the reader's own, one short line; h-148 right under it; h-134 one to
+// bring under the day label. Every check prints what it found. Bad is a quote the bar covers, a press on a quote that
+// does not jump or that changes a reaction, a bar button that does not work, or a bar that goes away on the way to it.
+const rowAt = (n) => `#message-${hid(n)}`;
+const barAt = (n) => `${rowAt(n)} [role="toolbar"]`;
+const quoteAt = (n) => `${rowAt(n)} button[aria-label^="Reply to"]`;
+const linkAt = (n) => `${rowAt(n)} a[href]`;
+const boxOf = (page, sel) => page.locator(sel).first().boundingBox();
+
+// Read from the store: after a jump the pressed row need not be mounted.
+const reactionsOf = (page, n) =>
+  page.evaluate(async (id) => {
+    const { useChatStore } = await import("/src/stores/chat-store.ts");
+    const m = useChatStore.getState().messages.find((x) => x.id === id);
+    if (!m) return "message gone";
+    return (
+      (m.reactions ?? []).map((r) => `${r.emoji}x${r.count}`).join(" ") ||
+      "none"
+    );
+  }, hid(n));
+const barShown = async (page, n) => {
+  for (let i = 0; i < 20; i++) {
+    const opacity = await page.evaluate((sel) => {
+      const bar = document.querySelector(sel);
+      return bar ? Number(getComputedStyle(bar).opacity) : 0;
+    }, barAt(n));
+    if (opacity > 0.99) return true;
+    await wait(50);
+  }
+  return false;
+};
+const jumpedTo = async (page, n) => {
+  for (let i = 0; i < 60; i++) {
+    const on = await page.evaluate(
+      (sel) => document.querySelector(sel)?.dataset.highlight === "on",
+      rowAt(n),
+    );
+    if (on) return true;
+    await wait(50);
+  }
+  return false;
+};
+// Points along an element, and how many of them a hover bar takes.
+const taken = (page, sel) =>
+  page.evaluate((sel) => {
+    const r = document.querySelector(sel).getBoundingClientRect();
+    let all = 0;
+    let by = 0;
+    for (const y of [r.top + 2, r.top + r.height / 2, r.bottom - 2])
+      for (let x = r.left + 2; x < r.right - 1; x += 6) {
+        all++;
+        if (document.elementFromPoint(x, y)?.closest('[role="toolbar"]')) by++;
+      }
+    return { all, by };
+  }, sel);
+const places2 = async (page, n) => {
+  const r = await boxOf(page, rowAt(n));
+  const at = async (sel) => {
+    const b = await boxOf(page, sel);
+    return `x ${Math.round(b.x - r.x)}..${Math.round(b.x - r.x + b.width)} y ${Math.round(b.y - r.y)}..${Math.round(b.y - r.y + b.height)}`;
+  };
+  return `row ${Math.round(r.width)}x${Math.round(r.height)}, quote ${await at(quoteAt(n))}, bar ${await at(barAt(n))}`;
+};
+// Back to the end, nothing hovered or focused.
+const homeAgain = async (page, mouse = true) => {
+  if (mouse) await page.mouse.move(2, 2);
+  await page.evaluate(() => document.activeElement?.blur?.());
+  for (let i = 0; i < 2; i++) {
+    await list(page, (l) => {
+      l.scrollTop = l.scrollHeight;
+    });
+    await wait(500);
+  }
+  await page.locator(rowAt(146)).waitFor({ timeout: 10_000 });
+};
+// The pointer comes in from below the list and stops on the point.
+const comeTo = async (page, point) => {
+  const box = await boxOf(page, "[data-message-scroller]");
+  await page.mouse.move(point.x, box.y + box.height + 30, { steps: 3 });
+  await page.mouse.move(point.x, point.y, { steps: 12 });
+};
+const pointOn = async (page, sel, where) => {
+  const b = await boxOf(page, sel);
+  return {
+    x: where === "centre" ? b.x + b.width / 2 : b.x + b.width - 8,
+    y: b.y + b.height / 2,
+  };
+};
+// On the row's own words, at their left, where no bar lies.
+const restOn = async (page, n) => {
+  const r = await boxOf(page, rowAt(n));
+  await comeTo(page, { x: r.x + 80, y: r.y + r.height - 8 });
+  return barShown(page, n);
+};
+
+const hoverPage = async (browser, w, h, opts = {}) => {
+  const at = await open(browser, PORT, w, h, opts);
+  const sent = [];
+  await at.page.route(/\/api\/channels\/[^/]+\/reactions/, async (route) => {
+    const req = route.request();
+    const body = req.postDataJSON() ?? {};
+    sent.push(`${req.method()} ${body.emoji} on ${body.message_id}`);
+    await route.fulfill({ json: {} });
+  });
+  await at.page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (text) => void (window.__copied = text),
+      },
+    });
+  });
+  return { ...at, sent };
+};
+
+// A press or a tap on a row's quote, and what came of it.
+const pressQuote = async ({ page, sent }, row, to, point, touch) => {
+  const watched = [147, row].filter((n, i, all) => all.indexOf(n) === i);
+  const read = async () =>
+    (
+      await Promise.all(
+        watched.map(async (n) => `h-${n} ${await reactionsOf(page, n)}`),
+      )
+    ).join(", ");
+  const before = await read();
+  sent.length = 0;
+  let bar = "";
+  if (touch) await page.touchscreen.tap(point.x, point.y);
+  else {
+    await page.mouse.move(point.x, point.y, { steps: 12 });
+    bar = `bar ${(await barShown(page, row)) ? "shown" : "NOT SHOWN"}, `;
+    await page.mouse.down();
+    await page.mouse.up();
+  }
+  const went = await jumpedTo(page, to);
+  await wait(300);
+  const after = await read();
+  return {
+    good: went && before === after && !sent.length && !bar.includes("NOT"),
+    text: `${bar}${went ? "jumped" : "NO JUMP"}; reactions before [${before}] after [${after}]${sent.length ? `; sent ${sent.join(", ")}` : ""}`,
+  };
+};
+
+const travel = async (page, n, from, to) => {
+  const steps = Math.ceil(Math.hypot(to.x - from.x, to.y - from.y) / 3);
+  let lost = 0;
+  for (let i = 1; i <= steps; i++) {
+    await page.mouse.move(
+      from.x + ((to.x - from.x) * i) / steps,
+      from.y + ((to.y - from.y) * i) / steps,
+    );
+    const there = await page.evaluate(
+      ([row, bar]) =>
+        !!document.querySelector(bar) &&
+        document.querySelector(row).matches(":hover"),
+      [rowAt(n), barAt(n)],
+    );
+    if (!there) lost++;
+  }
+  await wait(150);
+  return { steps, lost, shown: await barShown(page, n) };
+};
+const endButtons = (page, n) =>
+  page.locator(barAt(n)).evaluate((bar) => {
+    const seen = [...bar.querySelectorAll("button")].filter(
+      (b) => b.getClientRects().length,
+    );
+    return [seen[0], seen.at(-1)].map((b) => b.getAttribute("aria-label"));
+  });
+
+const hoverMouse = async (browser, w, h, note, say) => {
+  const at = await hoverPage(browser, w, h, { touch: false });
+  const { context, page, sent, errors } = at;
+  try {
+    for (const variant of ["default", "shift"]) {
+      for (const [row, to] of [
+        [146, 104],
+        [147, 110],
+      ]) {
+        const tag = `${variant} bar, h-${row}${row === 147 ? " (own)" : ""}`;
+        await homeAgain(page);
+        if (variant === "shift") await page.keyboard.down("Shift");
+        note(await restOn(page, row), `${tag}: no bar`);
+        say(`${tag}: ${await places2(page, row)}`);
+        const t = await taken(page, quoteAt(row));
+        say(`${tag}: the bar takes ${t.by} of ${t.all} points on the quote`);
+        note(t.by === 0, `${tag}: quote covered`);
+        for (const where of ["centre", "right end"]) {
+          await homeAgain(page);
+          const point = await pointOn(page, quoteAt(row), where);
+          await comeTo(page, { x: point.x, y: point.y + 90 });
+          const r = await pressQuote(at, row, to, point);
+          say(`${tag}: press at the quote's ${where}: ${r.text}`);
+          note(r.good, `${tag}: press at ${where}`);
+        }
+        if (variant === "shift") await page.keyboard.up("Shift");
+      }
+
+      // From the quote down to each end of the bar, then a press on it.
+      const row = 147;
+      for (const which of [0, 1]) {
+        await homeAgain(page);
+        if (variant === "shift") await page.keyboard.down("Shift");
+        await restOn(page, row);
+        const name = (await endButtons(page, row))[which];
+        const button = `${barAt(row)} button[aria-label="${name}"]`;
+        const from = await pointOn(page, quoteAt(row), "centre");
+        await page.mouse.move(from.x, from.y, { steps: 8 });
+        const way = await travel(
+          page,
+          row,
+          from,
+          await pointOn(page, button, "centre"),
+        );
+        const before = await reactionsOf(page, row);
+        sent.length = 0;
+        await page.evaluate(() => (window.__copied = null));
+        await page.mouse.down();
+        await page.mouse.up();
+        await wait(600);
+        const after = await reactionsOf(page, row);
+        let did;
+        if (name.startsWith("React with"))
+          did = before !== after && sent.length === 1;
+        else if (name === "More")
+          did = (await page.getByRole("menu").count()) > 0;
+        else if (name === "Copy message ID")
+          did = (await page.evaluate(() => window.__copied)) === hid(row);
+        else if (name === "Delete message") did = after === "message gone";
+        else did = false;
+        const tag = `${variant} bar, ${which ? "last" : "first"} button "${name}"`;
+        say(
+          `${tag}: ${way.lost} of ${way.steps} steps from the quote lost the bar, ${way.shown ? "shown" : "NOT SHOWN"} at the button, the press ${did ? "worked" : "DID NOTHING"}; reactions before [${before}] after [${after}]`,
+        );
+        note(way.lost === 0 && way.shown && did, tag);
+        await page.keyboard.press("Escape");
+        if (variant === "shift") await page.keyboard.up("Shift");
+        // The last one of the Shift bar deletes the row: the next case needs it back.
+        if (name === "Delete message") return;
+      }
+    }
+  } finally {
+    if (errors.length) say(`page errors: ${errors.length}, first ${errors[0]}`);
+    await context.close();
+  }
+};
+
+// The own row's bar is up: the quote and the link of the row below must still be hit.
+const hoverBelow = async (browser, w, h, note, say) => {
+  const at = await hoverPage(browser, w, h, { touch: false });
+  const { context, page } = at;
+  try {
+    for (const where of ["centre", "right end"]) {
+      await homeAgain(page);
+      await restOn(page, 147);
+      const quote = await taken(page, quoteAt(148));
+      const link = await taken(page, linkAt(148));
+      const own = await boxOf(page, rowAt(147));
+      const bar = await boxOf(page, barAt(147));
+      const next = await boxOf(page, rowAt(148));
+      say(
+        `own short row hovered: its bar ends ${Math.round(next.y - bar.y - bar.height)} px above the row below (row ${Math.round(own.height)} px); takes ${quote.by}/${quote.all} points of that row's quote, ${link.by}/${link.all} of its link`,
+      );
+      note(quote.by === 0 && link.by === 0, "row below covered");
+      const point = await pointOn(page, quoteAt(148), where);
+      const r = await pressQuote(at, 148, 116, point);
+      say(`from the own row to the quote below, ${where}: ${r.text}`);
+      note(r.good, `quote below at ${where}`);
+    }
+    await homeAgain(page);
+    await restOn(page, 147);
+    const popup = page
+      .waitForEvent("popup", { timeout: 5000 })
+      .catch(() => null);
+    const point = await pointOn(page, linkAt(148), "centre");
+    await page.mouse.move(point.x, point.y, { steps: 12 });
+    await page.mouse.down();
+    await page.mouse.up();
+    const opened = await popup;
+    say(
+      `from the own row to the link below: ${opened ? "it opened" : "NOTHING OPENED"}`,
+    );
+    note(!!opened, "link below");
+    await opened?.close();
+  } finally {
+    await context.close();
+  }
+};
+
+// A coarse pointer: the bar comes with focus, so a link in the row is tapped first.
+const hoverTouch = async (browser, w, h, note, say) => {
+  const at = await hoverPage(browser, w, h, { touch: true });
+  const { context, page } = at;
+  try {
+    const coarse = await page.evaluate(
+      () => matchMedia("(pointer: coarse)").matches,
+    );
+    if (!coarse) {
+      say("touch: this engine shows no coarse pointer here, not checked");
+      return;
+    }
+    await homeAgain(page, false);
+    let r = await pressQuote(
+      at,
+      146,
+      104,
+      await pointOn(page, quoteAt(146), "centre"),
+      true,
+    );
+    say(`touch, nothing focused, tap on h-146's quote: ${r.text}`);
+    note(r.good, "touch: tap with nothing focused");
+    // A mouse on such a page: the press focuses the quote, and that brings the bar before the release.
+    await homeAgain(page, false);
+    await wait(400);
+    const spot = await pointOn(page, quoteAt(146), "right end");
+    const under = () =>
+      page.evaluate(({ x, y }) => {
+        const el = document.elementFromPoint(x, y);
+        if (el?.closest('[role="toolbar"]')) return "the hover bar";
+        return el?.closest('button[aria-label^="Reply to"]')
+          ? "the quote"
+          : `neither, ${el?.tagName}`;
+      }, spot);
+    await page.mouse.move(spot.x, spot.y, { steps: 4 });
+    await wait(300);
+    const first = await under();
+    await page.mouse.down();
+    await wait(200);
+    const pressed = await under();
+    await page.mouse.up();
+    const went = await jumpedTo(page, 104);
+    say(
+      `touch page, mouse press on h-146's quote: under the pointer before the press ${first}, before the release ${pressed}; ${went ? "jumped" : "NO JUMP"}`,
+    );
+    note(went, "touch page: mouse press");
+    for (const [row, to, where] of [
+      [147, 110, "centre"],
+      [147, 110, "right end"],
+      [148, 116, "centre"],
+    ]) {
+      await homeAgain(page, false);
+      const popup = page
+        .waitForEvent("popup", { timeout: 5000 })
+        .catch(() => null);
+      const link = await pointOn(page, linkAt(147), "centre");
+      await page.touchscreen.tap(link.x, link.y);
+      await (await popup)?.close();
+      await page.bringToFront();
+      await wait(400);
+      const state = await page.evaluate(
+        (sel) =>
+          document.querySelector(sel).contains(document.activeElement)
+            ? "focus in the row"
+            : "focus NOT in the row",
+        rowAt(147),
+      );
+      const up = await barShown(page, 147);
+      const t = await taken(page, quoteAt(row));
+      r = await pressQuote(
+        at,
+        row,
+        to,
+        await pointOn(page, quoteAt(row), where),
+        true,
+      );
+      const tag = `touch, after a tap on h-147's link (${state}, its bar ${up ? "shown" : "not shown"}), tap on h-${row}'s quote at its ${where}`;
+      say(`${tag}: the bar takes ${t.by}/${t.all} points; ${r.text}`);
+      note(r.good && t.by === 0, `touch: h-${row} ${where}`);
+    }
+  } finally {
+    await context.close();
+  }
+};
+
+// A quoted row brought to the top, under the day label and, in a window not looked at, the unread banner. Shown, not
+// judged: it says how much of the bar lies under them.
+const hoverTop = async (browser, what, say) => {
+  const at = await hoverPage(browser, 900, 700, {
+    touch: false,
+    ...(what === "unread banner" && {
+      readAt: "2026-10-21T12:04:30Z",
+      away: true,
+      ready: rowAt(125),
+    }),
+  });
+  const { context, page } = at;
+  try {
+    await list(
+      page,
+      (l, sel) => {
+        for (let i = 0; i < 2; i++)
+          l.scrollTop +=
+            document.querySelector(sel).getBoundingClientRect().top -
+            l.getBoundingClientRect().top;
+      },
+      rowAt(134),
+    ).catch(async () => {
+      await scrollUp(page, 1200);
+    });
+    await wait(1200);
+    await list(
+      page,
+      (l, sel) => {
+        l.scrollTop +=
+          document.querySelector(sel).getBoundingClientRect().top -
+          l.getBoundingClientRect().top;
+      },
+      rowAt(134),
+    );
+    await wait(1200);
+    await restOn(page, 134);
+    const found = await page.evaluate((sel) => {
+      const bar = document.querySelector(sel).getBoundingClientRect();
+      const list = document.querySelector("[data-message-scroller]");
+      const label = document.querySelector(
+        '[data-message-scroller] ~ [data-visible="true"]',
+      );
+      const banner = [...document.querySelectorAll("button")]
+        .find((b) => b.textContent.trim().startsWith("Mark as read"))
+        ?.closest('[role="status"]');
+      const edge = Math.max(
+        list.getBoundingClientRect().top,
+        ...[label, banner].flatMap((e) =>
+          e ? [e.getBoundingClientRect().bottom] : [],
+        ),
+      );
+      return {
+        under: `${label ? "day label" : ""}${banner ? " banner" : ""}`.trim(),
+        height: Math.round(bar.height),
+        hidden: Math.round(Math.max(0, edge - bar.top)),
+      };
+    }, barAt(134));
+    say(
+      `top row, ${what} (there: ${found.under || "neither"}): ${found.hidden} of the bar's ${found.height} px lie under it`,
+    );
+  } finally {
+    await context.close();
+  }
+};
+
+const hoverPicture = async (browser, theme, w, h) => {
+  const side = process.env.BUILD === "released" ? "before" : "after";
+  const at = await hoverPage(browser, w, h, { touch: false, theme });
+  const { context, page } = at;
+  try {
+    await homeAgain(page);
+    await restOn(page, 146);
+    await wait(300);
+    await says(page, `hover ${theme} ${w}x${h}`);
+    const scroller = await boxOf(page, "[data-message-scroller]");
+    const row = await boxOf(page, rowAt(146));
+    await page.screenshot({
+      path: `${process.env.SHOTS}/hover-${side}-${theme}-${w}x${h}.png`,
+      clip: {
+        x: scroller.x,
+        y: row.y - 40,
+        width: scroller.width,
+        height: row.height + 56,
+      },
+    });
+  } finally {
+    await context.close();
+  }
+};
+
+cases.HOVER = async (browser) => {
+  const wrong = [];
+  const say = (line) =>
+    console.log(`  hover ${process.env.BUILD} ${engineName} ${line}`);
+  const run = async (tag, fn) => {
+    const note = (good, what) => {
+      if (!good) wrong.push(`${tag} ${what}`);
+    };
+    try {
+      await fn(note, (line) => say(`${tag}: ${line}`));
+    } catch (e) {
+      say(`${tag}: ERROR ${String(e.message).split("\n")[0].slice(0, 200)}`);
+      wrong.push(`${tag} (error)`);
+    }
+  };
+  for (const [w, h] of [
+    [900, 700],
+    [390, 844],
+  ]) {
+    await run(`mouse ${w}x${h}`, (n, s) => hoverMouse(browser, w, h, n, s));
+    await run(`below ${w}x${h}`, (n, s) => hoverBelow(browser, w, h, n, s));
+  }
+  await run("touch 390x844", (n, s) => hoverTouch(browser, 390, 844, n, s));
+  for (const what of ["day label", "unread banner"])
+    await run(`top ${what}`, (n, s) => hoverTop(browser, what, s));
+  if (engineName === "chromium" && process.env.SHOTS)
+    for (const theme of ["light", "dark"])
+      for (const [w, h] of [
+        [900, 700],
+        [390, 844],
+      ])
+        await run(`picture ${theme} ${w}x${h}`, () =>
+          hoverPicture(browser, theme, w, h),
+        );
+  return {
+    bad: wrong.length > 0,
+    text: wrong.length
+      ? `${wrong.length} wrong: ${wrong.join("; ")}`
+      : "every check as expected",
   };
 };
 const PAR = Number(process.env.PAR || 1);

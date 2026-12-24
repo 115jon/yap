@@ -305,6 +305,25 @@ rows() {
   [ "$(ls "$CLIPS/rows" | grep -c '^rows-')" = 24 ] && [ "$(ls "$CLIPS/rows" | grep -c '^first-')" = 4 ] || { [ $rc = 6 ] || rc=1; }
   return $rc
 }
+# hoverbar: the hover bar over a reply quote, released beside the change: what of a quote it takes, real presses and
+# taps, its end buttons, the row below, and 4 pictures a build from Chromium, the only thing left in $CLIPS/hoverbar.
+# The released build must show the fault and the change must not.
+hoverbar() {
+  local x e rc=0 MARK='const quoted' MARKED=MessageItem.tsx
+  mkdir -p "$CLIPS/hoverbar" || return 1
+  for x in released change; do for e in chromium firefox; do
+    up $x $e || return 1
+    env SHOTS="$CLIPS/hoverbar" SOURCES="$CHANGE" LIST=1 PORT=5241 BUILD=$x timeout 600 node del.mjs HOVER 1 $e > "$OUT/hover.txt" 2>&1
+    down
+    grep -E '^  (hover|says|done|ERROR)' "$OUT/hover.txt" | cut -c1-900
+    grep -q '^  done ' "$OUT/hover.txt" || { echo "STOP: no result for $x $e"; grep -E 'Error' "$OUT/hover.txt" | head -5 | cut -c1-200; return 1; }
+    echo "RESULT hoverbar $x $e: $(grep '^  done ' "$OUT/hover.txt" | cut -d: -f2- | cut -c1-600)"
+    ! grep -q ': ERROR ' "$OUT/hover.txt" || rc=1
+    if [ $x = change ]; then grep -q '^  done ok' "$OUT/hover.txt" || rc=6; else grep -q '^  done BAD' "$OUT/hover.txt" || rc=1; fi
+  done; done
+  [ "$(ls "$CLIPS/hoverbar" | grep -c '\.png$')" = 8 ] || { echo "STOP: not 8 pictures"; [ $rc = 6 ] || rc=1; }
+  return $rc
+}
 OVER=0
 for n in "$@"; do
   echo "GROUP $n $(date -u +%T)"
@@ -313,6 +332,7 @@ for n in "$@"; do
   [[ $n == stall-* ]] && { stall "$n"; continue; }
   [[ $n == clips ]] && { clips || exit $?; continue; }
   [[ $n == rows ]] && { rows || exit $?; continue; }
+  [[ $n == hoverbar ]] && { hoverbar || exit $?; continue; }
   if [[ $n == halt-* ]]; then
     halt "$n"
     [[ $n =~ ^halt-(real|mid-[0-9]) ]] && cat "$OUT"/r-change-*.txt | grep -q '^  done BAD' && { echo "STOP: a wrong run of the change in $n"; exit 6; }

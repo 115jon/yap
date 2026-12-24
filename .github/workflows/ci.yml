@@ -70,13 +70,8 @@ jobs:
           test "$(git -C "$RUNNER_TEMP/released" rev-parse HEAD:src/components/chat)" = 3c7369f01575c885596f7a9200c301fa20efbca7
           # the change is that same commit with one patch
           git apply "$RUNNER_TEMP/scripts/.github/scroll-probe/change.patch"
-          test "$(git hash-object src/components/chat/ChatArea.tsx)" = e41255f0b261540453f2538aaab89d9c23c03f11
-          test "$(git hash-object src/components/chat/ChatJumpToPresent.tsx)" = 45428e2d48e2da8c69aa2f447c4a7ed3c4ea32cc
-          test "$(git hash-object src/components/chat/ChatLoadFailed.tsx)" = 96c68ed87367d5252cd0e4e7b1f7d9c398f63c91
-          test "$(git hash-object src/components/chat/VirtualMessageList.tsx)" = e6231d612c37ea8070a560115a5b6d3857b225ae
-          test "$(git hash-object src/components/chat/useChatArea.ts)" = 5a778ca9b91ab870f19668bb5621abb7dedc9dc3
-          test "$(git hash-object src/stores/chat-actions.ts)" = 4aab510b2b727f5a5eefecb5372ad080b62d8408
-          test "$(git status --porcelain src/components/chat | wc -l)" = 5
+          test "$(git hash-object src/components/chat/MessageItem.tsx)" = c886126deed6029da4402fe72f93e3c6332bff6a
+          test "$(git status --porcelain src/components/chat | wc -l)" = 2
       - name: Run the groups
         env:
           GROUPS_TO_RUN: ${{ matrix.groups }}
@@ -99,11 +94,11 @@ jobs:
           if-no-files-found: error
           retention-days: 90
       - name: Keep the pictures
-        if: always() && matrix.groups == 'rows'
+        if: always() && matrix.groups == 'hoverbar'
         # actions/upload-artifact v4.6.2
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: failed-load-rows
-          path: ${{ runner.temp }}/clips/rows/*.png
+          name: hover-bar
+          path: ${{ runner.temp }}/clips/hoverbar/*.png
           if-no-files-found: error
           retention-days: 90
