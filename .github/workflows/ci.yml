@@ -77,4 +77,5 @@ jobs:
           # a job's groups are all of one script: list2.sh has a-*, F-* and returns
           script=run.sh
           if [[ $1 =~ ^(a-|F-|returns$) ]]; then script=list2.sh; fi
+          if [[ $1 == stop-* ]]; then script=stop.sh; fi
           bash "$RUNNER_TEMP/scripts/.github/scroll-probe/$script" "$PWD" "$RUNNER_TEMP/released" "$@"
