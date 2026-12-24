@@ -1,10 +1,13 @@
 /* oxlint-disable no-unused-vars, no-useless-escape, prefer-const */
 // What stops a running glide, and does the reader's own turn survive it? Browser measurement, no change to the chat files.
-// usage: node stop.mjs <engine> <page> <input,input,...>   engine: chromium | chromium-old | firefox, page: app | plain
+// usage: node stop.mjs <engine> <page> <input,input,...>   engine: chromium | firefox, page: app | plain
 // Inputs: w1a w1w w3a w3w (one or three wheel turns, against or with the glide), pda puw (PageDown against, PageUp
-// with it), fa fw (a finger). Variants: none, V1 a relative step there and back in the input's handler, V2 the same a
-// frame later, V3 an absolute one. The page's own wrapper of the list is gone past.
+// with it), fa fw (a finger). The wheel is a real one of the X server, for that is the one browsers animate; Playwright's
+// counts as a touchpad's. So a window on a virtual screen, and one run at a time.
+// Variants: none, V1 a relative step there and back in the input's handler, V3 an absolute one. V2, a relative one a
+// frame later, lost the turn in Chromium and is not run any more. The page's own wrapper of the list is gone past.
 import fs from "node:fs";
+import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 const { chromium, firefox } = createRequire(import.meta.url)("playwright-core");
 const [ENGINE, PAGE, INPUTS] = [
@@ -13,7 +16,7 @@ const [ENGINE, PAGE, INPUTS] = [
   process.argv[4].split(","),
 ];
 const PORT = Number(process.env.PORT || 5241);
-const PAR = Number(process.env.PAR || 2);
+const PAR = 1;
 const RUNS = Number(process.env.RUNS || 4);
 const CASES = [];
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -151,12 +154,7 @@ async function open(
     before,
   } = {},
 ) {
-  const context = await browser.newContext({
-    viewport: { width: w, height: h },
-    hasTouch: touch,
-    isMobile: false,
-    ...(process.env.DSF && { deviceScaleFactor: Number(process.env.DSF) }),
-  });
+  const context = await browser.newContext({ viewport: null, hasTouch: touch });
   const page = await context.newPage();
   await before(page);
   await page.route(
@@ -442,7 +440,8 @@ const arm = (page, variant, kind, after) =>
       const type = { w: "wheel", p: "keydown", f: "touchstart" }[kind];
       (type === "keydown" ? window : s).addEventListener(
         type,
-        () => {
+        (event) => {
+          r.delta = `${event.type} ${event.deltaMode ?? ""} ${event.deltaY ?? ""}`;
           const box = s.getBoundingClientRect();
           const mid = box.top + box.height / 2;
           let near = Infinity;
@@ -472,17 +471,19 @@ const arm = (page, variant, kind, after) =>
     },
     [variant, kind, after],
   );
+const xdo = (...a) => execFileSync("xdotool", a, { timeout: 5000 });
 const act = async (page, input) => {
   const kind = input[0];
   const down = input.endsWith("a");
-  if (kind === "w") {
-    const turns = [];
-    for (let k = 0; k < Number(input[1]); k++) {
-      if (k) await wait(60);
-      turns.push(page.mouse.wheel(0, down ? 100 : -100));
-    }
-    return Promise.all(turns);
-  }
+  if (kind === "w")
+    return xdo(
+      "click",
+      "--repeat",
+      input[1],
+      "--delay",
+      "60",
+      down ? "5" : "4",
+    );
   if (kind === "p") return page.keyboard.press(down ? "PageDown" : "PageUp");
   // A finger drawn 150 px in ten steps, at rest before it is lifted. The list follows it.
   const cdp = page.__cdp;
@@ -516,7 +517,7 @@ const one = async (browser, { input, variant, place, after }) => {
   const touch = input[0] === "f";
   if (PAGE === "plain") {
     const context = await browser.newContext({
-      viewport: { width: 900, height: 700 },
+      viewport: null,
       hasTouch: touch,
     });
     const page = await context.newPage();
@@ -525,7 +526,7 @@ const one = async (browser, { input, variant, place, after }) => {
       r.fulfill({ contentType: "text/html", body: PLAIN }),
     );
     await page.goto(`http://127.0.0.1:${PORT}/plain`);
-    await page.evaluate(() => (window.__s().scrollTop = 6000));
+    await page.evaluate(() => (window.__s().scrollTop = 15000));
     c = { context, page };
   } else {
     c = await open(browser, PORT, 900, 700, { touch, before });
@@ -542,7 +543,15 @@ const one = async (browser, { input, variant, place, after }) => {
     .first()
     .boundingBox();
   page.__at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-  await page.mouse.move(page.__at.x, page.__at.y);
+  const origin = await page.evaluate(() => [
+    window.mozInnerScreenX ?? window.screenX + (outerWidth - innerWidth) / 2,
+    window.mozInnerScreenY ?? window.screenY + (outerHeight - innerHeight),
+  ]);
+  xdo(
+    "mousemove",
+    String(Math.round(origin[0] + page.__at.x)),
+    String(Math.round(origin[1] + page.__at.y)),
+  );
   if (touch) page.__cdp = await context.newCDPSession(page);
   await wait(300);
   await arm(page, variant, input[0], after);
@@ -593,12 +602,12 @@ const one = async (browser, { input, variant, place, after }) => {
     );
   const arrived =
     PAGE === "plain"
-      ? Math.abs(rest - 1000) < 5
+      ? Math.abs(rest - 1000) < 400
       : off !== "gone" && Math.abs(off) <= 60;
   const left = r.glide ? Math.abs(r.top - r.glide.to) : null;
   return {
     void:
-      place !== "still" && left < 500
+      place !== "still" && left < 450
         ? `only ${Math.round(left)} px of the glide left`
         : null,
     after: r.glide ? Math.round(r.at - r.glide.t) : null,
@@ -617,6 +626,7 @@ const one = async (browser, { input, variant, place, after }) => {
     arrived,
     moves: moves.length,
     ms: moves.length ? Math.round(moves.at(-1)[0] - r.at) : 0,
+    delta: r.delta,
     events: r.events,
     path: r.f
       .slice(r.n, r.n + 14)
@@ -627,17 +637,19 @@ const one = async (browser, { input, variant, place, after }) => {
 };
 const median = (a) => a.sort((x, y) => x - y)[Math.floor(a.length / 2)];
 const browser = await (ENGINE === "firefox" ? firefox : chromium).launch({
-  headless: true,
+  headless: false,
   ...(ENGINE === "firefox"
-    ? { firefoxUserPrefs: { "media.volume_scale": "0.0" } }
-    : {}),
-  // The full browser, with the animated wheel of a desktop.
-  ...(ENGINE === "chromium"
     ? {
-        channel: "chromium",
-        args: ["--enable-smooth-scrolling", "--mute-audio"],
+        firefoxUserPrefs: { "media.volume_scale": "0.0" },
+        args: ["-width", "900", "-height", "800"],
       }
-    : {}),
+    : {
+        args: [
+          "--window-size=900,800",
+          "--window-position=0,0",
+          "--mute-audio",
+        ],
+      }),
 });
 console.log(`BROWSER ${ENGINE} ${browser.version()} ${PAGE}`);
 const run = async (cells) => {
@@ -660,29 +672,30 @@ const run = async (cells) => {
 const line = (r) =>
   r.void && r.top === undefined
     ? `  run ${ENGINE} ${PAGE} ${r.input} ${r.after0} ${r.variant} ${r.place}: VOID ${r.void}`
-    : `  run ${ENGINE} ${PAGE} ${r.input} ${r.after0} ${r.variant} ${r.place}: ${r.void ? `VOID ${r.void}, ` : ""}input ${r.after} ms in, step ${r.step}, before ${r.prev}, heard at ${r.top}, after the halt ${r.then}, rest ${r.rest}, row ${r.row}, ${r.moves} frames moved, last ${r.ms} ms after, ${r.events} scroll events, target off ${r.off}${r.verdict ? ` => ${r.verdict}` : ""} | ${r.path}`;
+    : `  run ${ENGINE} ${PAGE} ${r.input} ${r.after0} ${r.variant} ${r.place}: ${r.void ? `VOID ${r.void}, ` : ""}input ${r.after} ms in, step ${r.step}, before ${r.prev}, heard at ${r.top}, after the halt ${r.then}, rest ${r.rest}, row ${r.row}, ${r.moves} frames moved, last ${r.ms} ms after, ${r.events} scroll events, ${r.delta}, target off ${r.off}${r.verdict ? ` => ${r.verdict}` : ""} | ${r.path}`;
 for (const input of INPUTS) {
   // What the input moves on a list at rest.
   const still = await run(
-    (PAGE === "plain" ? ["none", "V1", "V2", "V3"] : ["none"]).flatMap(
-      (variant) =>
-        Array.from({ length: 3 }, () => ({
-          input,
-          variant,
-          place: "still",
-          after: 0,
-          after0: "still",
-        })),
+    (PAGE === "plain" ? ["none", "V1", "V3"] : ["none"]).flatMap((variant) =>
+      Array.from({ length: 3 }, () => ({
+        input,
+        variant,
+        place: "still",
+        after: 0,
+        after0: "still",
+      })),
     ),
   );
   for (const r of still) console.log(line(r));
   const base = still.filter((r) => r.variant === "none" && !r.void);
+  // How much of it is in the list's first reading already.
+  const early = base.length ? median(base.map((r) => r.top - r.prev)) : 0;
   const whole = base.length ? median(base.map((r) => r.rest - r.prev)) : NaN;
   console.log(
     `WHOLE ${ENGINE} ${PAGE} ${input}: ${whole} px, in ${base.map((r) => `${r.moves} frames ${r.ms} ms`).join(", ")}`,
   );
   for (const after of [100, 300])
-    for (const variant of ["none", "V1", "V2", "V3"]) {
+    for (const variant of ["none", "V1", "V3"]) {
       const rs = await run(
         Array.from({ length: RUNS }, (_, k) => ({
           input,
@@ -694,17 +707,11 @@ for (const input of INPUTS) {
       );
       for (const r of rs) {
         if (r.void) continue;
-        // The turn may be in the first reading already: a step unlike the one before, by more than half a turn.
-        const early =
-          ((r.top - r.prev - r.step) * Math.sign(whole)) / Math.abs(whole) >
-          0.5;
         const way = r.row === null || r.row === "gone" ? r.rest - r.top : r.row;
-        r.part =
-          way / whole +
-          (early ? 1 / Number(input[0] === "w" ? input[1] : 1) : 0);
+        r.part = (way + early) / whole;
         r.verdict = r.arrived
           ? "RAN ON"
-          : `stopped, ${r.part > 0.85 && r.part < 1.15 ? "WHOLE turn" : Math.abs(r.part) < 0.15 ? "turn LOST" : `${Math.round(100 * r.part)} % of the turn`}${early ? " (part of it in the first reading)" : ""}`;
+          : `stopped, ${r.part > 0.85 && r.part < 1.15 ? "WHOLE turn" : Math.abs(r.part) < 0.15 ? "turn LOST" : `${Math.round(100 * r.part)} % of the turn`}`;
       }
       for (const r of rs) console.log(line(r));
       const ok = rs.filter((r) => !r.void);
