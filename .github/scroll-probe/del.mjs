@@ -1253,11 +1253,39 @@ cases.WL = async (browser, w, h, i) => {
     const l = document.querySelector("[data-message-scroller]");
     const count = () => l.querySelectorAll("[data-row-id]").length;
     const before = count();
+    // Which row grows, and where it lay in the view before: its own height, and the room virtua gives it.
+    let last = new Map();
+    const sizes = () => {
+      const top = l.getBoundingClientRect().top;
+      const now = [...l.querySelectorAll("[data-row-id]")]
+        .map((el) => ({ id: el.dataset.rowId, r: el.getBoundingClientRect() }))
+        .sort((a, b) => a.r.top - b.r.top)
+        .map(({ id, r }, k, all) => ({
+          id,
+          top: Math.round(r.top - top),
+          bottom: Math.round(r.bottom - top),
+          own: Math.round(r.height),
+          room: all[k + 1] ? Math.round(all[k + 1].r.top - r.top) : null,
+        }));
+      for (const one of now) {
+        const was = last.get(one.id);
+        if (!was) continue;
+        const own = one.own - was.own;
+        const room = was.room === null || !one.room ? 0 : one.room - was.room;
+        if (Math.abs(own) > 60 || Math.abs(room) > 60)
+          window.__mark(
+            `GREW ${one.id}: own ${was.own} -> ${one.own}, room ${was.room} -> ${one.room}, was at ${was.top} to ${was.bottom} of 0 to ${l.clientHeight}, now at ${one.top} to ${one.bottom}`,
+          );
+      }
+      last = new Map(now.map((one) => [one.id, one]));
+      requestAnimationFrame(sizes);
+    };
     const seen = new MutationObserver(() => {
       if (count() < before + 20) return;
       seen.disconnect();
       window.__in = performance.now();
       window.__mark("the jump's rows are in, page busy");
+      sizes();
       window.__rowsIn();
       while (performance.now() - window.__in < 100);
       window.__mark("page free");
