@@ -486,10 +486,7 @@ export class ListHold<Options = unknown> {
     // Smooth: a held row may have been sought since the jump began, and the
     // writes of that scroll are still to be judged.
     if (smooth) this.calledOff = true;
-    else {
-      this.forget();
-      this.aim = () => ({ top, moved: true });
-    }
+    else this.aim = () => ({ top, moved: true });
     this.expire();
   }
 

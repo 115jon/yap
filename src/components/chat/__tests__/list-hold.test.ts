@@ -590,6 +590,205 @@ describe("virtua's correction while the reader acts", () => {
 });
 
 /**
+ * A list 400px high whose rows can go. `smooth` holds the targets of the
+ * smooth scrolls that reached it, and rows measure when `measure` is called.
+ */
+function open(from: number) {
+  let height = 5000;
+  let at = from;
+  const clamp = (top: number) => Math.max(0, Math.min(height - 400, top));
+  const smooth: number[] = [];
+  const scroller = document.createElement("div");
+  const content = document.createElement("div");
+  scroller.appendChild(content);
+  Object.defineProperties(scroller, {
+    scrollTop: {
+      get: () => at,
+      set: (value: number) => {
+        at = clamp(value);
+      },
+    },
+    scrollHeight: { get: () => height },
+    clientHeight: { value: 400 },
+  });
+  scroller.scrollTo = ((options: ScrollToOptions) => {
+    if (options.behavior === "smooth") smooth.push(options.top ?? at);
+    else at = clamp(options.top ?? at);
+  }) as typeof scroller.scrollTo;
+
+  const atEnd = { current: false };
+  const hold = new ListHold(atEnd, { current: false });
+  const stopped = vi.fn();
+  hold.onJumpStopped = stopped;
+  hold.attach(scroller, content);
+
+  return {
+    hold,
+    scroller,
+    smooth,
+    atEnd,
+    stopped,
+    at: () => at,
+    /** The list moves with no script and no input to tell of it. */
+    moved(to: number) {
+      at = clamp(to);
+    },
+    /** Rows go from above or below: the browser clamps the list. */
+    shrink(by: number) {
+      height -= by;
+      at = clamp(at);
+    },
+    /** virtua writes a measured size. */
+    async measure() {
+      content.style.height = `${height}px`;
+      content.style.width = `${Math.random()}px`;
+      await vi.advanceTimersByTimeAsync(0);
+    },
+    write(top: number, behavior: ScrollBehavior) {
+      scroller.scrollTo({ top, behavior });
+    },
+  };
+}
+
+describe("content that shrinks to the end", () => {
+  it("does not take a reader from a held row", () => {
+    const list = open(4000);
+    list.hold.keep({ id: "a", y: 0 }, () => undefined);
+    list.shrink(800);
+
+    list.hold.scrolled();
+
+    expect(list.atEnd.current).toBe(false);
+  });
+
+  it("does not take a running jump to the end", () => {
+    const list = open(4000);
+    list.hold.startJump("a", {}, true);
+    list.shrink(800);
+
+    list.hold.scrolled();
+
+    expect(list.atEnd.current).toBe(false);
+  });
+
+  it("is not what a move down to the end is taken for", () => {
+    const list = open(4000);
+    list.hold.startJump("a", {}, true);
+    list.moved(4600);
+
+    list.hold.look();
+
+    expect(list.stopped).toHaveBeenCalledTimes(1);
+    expect(list.atEnd.current).toBe(true);
+  });
+
+  it("is not what a move up short of the end is taken for", () => {
+    const list = open(4600);
+    list.hold.startJump("a", {}, true);
+    list.moved(4595);
+
+    list.hold.look();
+
+    expect(list.stopped).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the wait after a jump is called off", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("goes on for as long as rows are measured", async () => {
+    const list = open(1000);
+    list.hold.callOff(true, 1000);
+    await vi.advanceTimersByTimeAsync(200);
+    await list.measure();
+    await vi.advanceTimersByTimeAsync(200);
+
+    list.write(2000, "smooth");
+
+    expect(list.smooth).toEqual([]);
+  });
+
+  it("goes on while the list is resized", async () => {
+    let resized = () => {};
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: () => void) {
+          resized = callback;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const list = open(1000);
+    list.hold.callOff(true, 1000);
+    await vi.advanceTimersByTimeAsync(200);
+    resized();
+    await vi.advanceTimersByTimeAsync(200);
+
+    list.write(2000, "smooth");
+
+    expect(list.smooth).toEqual([]);
+  });
+
+  it("is over when nothing has been measured", async () => {
+    const list = open(1000);
+    list.hold.callOff(true, 1000);
+    await vi.advanceTimersByTimeAsync(400);
+
+    list.write(2000, "smooth");
+
+    expect(list.smooth).toEqual([2000]);
+  });
+
+  it("lets an instant write pass", () => {
+    const list = open(1000);
+    list.hold.callOff(true, 1000);
+
+    list.write(2000, "instant");
+
+    expect(list.at()).toBe(2000);
+  });
+
+  it("is not carried to another list", () => {
+    const list = open(1000);
+    list.hold.callOff(true, 1000);
+    list.hold.reset();
+
+    list.write(2000, "smooth");
+
+    expect(list.smooth).toEqual([2000]);
+  });
+
+  it("keeps a late retry from a list the app has since moved", () => {
+    const list = open(900);
+    list.hold.callOff(false, 900);
+    list.hold.moveTo(1200);
+
+    list.write(900, "instant");
+
+    expect(list.at()).toBe(1200);
+  });
+});
+
+describe("the last newer page", () => {
+  it("does not carry on a reader who had left the end", () => {
+    const list = open(4600);
+    list.hold.setFollow(false);
+
+    list.hold.setFollow(true);
+
+    expect(list.atEnd.current).toBe(false);
+  });
+});
+
+/**
  * A list 400px high over 5000px of rows with a glide under way, as the browsers
  * were measured: a smooth scroll moves 100px a frame, a position written ends
  * it, and a turn of the wheel still to be drawn outlasts that write. A wheel

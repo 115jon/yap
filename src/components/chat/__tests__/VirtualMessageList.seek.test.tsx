@@ -33,6 +33,8 @@ vi.mock("../MessageItem", async (original) => {
 const told = vi.hoisted(() => [] as string[]);
 /** When each smooth scroll was asked for. */
 const smoothAt = vi.hoisted(() => [] as number[]);
+/** Every position virtua's own `scrollTo` was asked for. */
+const stoodAt = vi.hoisted(() => [] as number[]);
 
 // virtua's own list, noting when it is given rows with `shift` and when it
 // ends a scroll.
@@ -61,6 +63,11 @@ vi.mock("virtua", async (original) => {
                 smoothAt.push(performance.now());
               }
               scrollToIndex(index, options);
+            };
+            const scrollTo = handle.scrollTo;
+            handle.scrollTo = (offset) => {
+              stoodAt.push(offset);
+              scrollTo(offset);
             };
           }
           if (typeof ref === "function") ref(handle);
@@ -1125,6 +1132,29 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
       expect(glide).not.toBeNull();
       await settle();
       expect(fromEnd()).toBe(0);
+    });
+
+    it("jump: an opening one stopped, virtua is asked for where the list stands", async () => {
+      const rows = channel("j", 401);
+      guess = 40;
+      heightFor = tall;
+      quickFrames();
+      view = render(
+        listOf(rows, {
+          initialScrollMessageId: "j200",
+          initialScrollAlign: "start",
+        }),
+      );
+      list = view.container.querySelector(
+        "[data-message-scroller]",
+      ) as HTMLElement;
+      await frames(3);
+      // A move virtua has not heard of.
+      list.scrollTop -= 100;
+      stoodAt.length = 0;
+      const top = list.scrollTop;
+      await move(0, () => fireEvent.wheel(list, { deltaY: -100 }));
+      expect(stoodAt).toEqual([top]);
     });
 
     it("jump: leaves the reader where they are when the target goes", async () => {
