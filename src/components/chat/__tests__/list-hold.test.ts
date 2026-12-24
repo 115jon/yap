@@ -115,6 +115,88 @@ describe("halting a jump's scroll", () => {
   });
 });
 
+describe("holding the end", () => {
+  /** A list at `top`, 4600 being as far as it goes, noting each write. */
+  function atEnd(top: number) {
+    let at = top;
+    const writes: number[] = [];
+    const scroller = document.createElement("div");
+    Object.defineProperties(scroller, {
+      scrollTop: {
+        get: () => at,
+        set: (value: number) => {
+          writes.push(value);
+          at = Math.min(value, 4600);
+        },
+      },
+      scrollHeight: { value: 5000 },
+      clientHeight: { value: 400 },
+    });
+    const hold = new ListHold({ current: true }, { current: false });
+    hold.attach(scroller, null);
+    return { hold, writes };
+  }
+
+  it.each([
+    ["at its end", 4600],
+    ["bouncing past its end", 4630],
+  ])("writes nothing to a list %s", (_, top) => {
+    const list = atEnd(top);
+
+    list.hold.hold();
+
+    expect(list.writes).toEqual([]);
+  });
+
+  it("knows where a removal has left it, with nothing to write", () => {
+    let at = 4600;
+    let height = 5000;
+    const scroller = document.createElement("div");
+    Object.defineProperties(scroller, {
+      scrollTop: { get: () => at, set: () => {} },
+      scrollHeight: { get: () => height },
+      clientHeight: { value: 400 },
+    });
+    const atEnd = { current: true };
+    const hold = new ListHold(atEnd, { current: false });
+    hold.attach(scroller, null);
+
+    // Rows go, and the browser clamps the list.
+    at = 4500;
+    height = 4900;
+    hold.toEnd();
+    // New ones come: the list did not move, so the reader did not.
+    height = 5100;
+
+    expect(hold.look()).toBe(false);
+    expect(atEnd.current).toBe(true);
+  });
+
+  it("takes a list short of its end there", () => {
+    const list = atEnd(4500);
+
+    list.hold.hold();
+
+    expect(list.writes).toEqual([5000]);
+  });
+});
+
+describe("a jump called off before its scroll", () => {
+  it("leaves the writes of a row sought since still judged", () => {
+    const list = jumping(1000);
+    // Rows went: the held one is not drawn, and is asked for.
+    list.hold.keep({ id: "b", y: 0 }, () => () => ({ top: 900, moved: false }));
+    // The target went too.
+    list.hold.stopJump();
+    list.hold.callOff(true, 1000);
+
+    list.scroller.dispatchEvent(new Event("wheel"));
+    list.scroller.scrollTo({ top: 900, behavior: "instant" });
+
+    expect(list.writes).toEqual([]);
+  });
+});
+
 describe("a jump's scroll that never starts", () => {
   beforeEach(() => {
     vi.useFakeTimers();

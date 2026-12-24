@@ -638,9 +638,10 @@ const VirtualMessageList = memo(
         // The virtualizer is the last element in the scroller.
         return hold.attach(scroller, scroller.lastElementChild);
       }, [hold, hasRows, mountKey]);
+      // A remount resets the hold, so it is told again then.
       useLayoutEffect(() => {
-        hold.follow = !isDetached;
-      }, [hold, isDetached]);
+        hold.setFollow(!isDetached);
+      }, [hold, isDetached, mountKey]);
 
       useEffect(() => {
         const activeMediaCounts = activeMediaCountsRef.current;
@@ -814,8 +815,10 @@ const VirtualMessageList = memo(
           const virtualizer = virtualizerRef.current;
           // virtua may still be measuring its way to the target: call it off.
           if (!jump.glided) {
-            hold.forget();
-            virtualizer?.scrollTo?.(virtualizer.scrollOffset);
+            // Where the list stands, which virtua may not have heard of yet.
+            const top = scrollContainerRef.current?.scrollTop ?? 0;
+            hold.callOff(jump.smooth, top);
+            if (!jump.smooth) virtualizer?.scrollTo?.(top);
           }
           // An opening jump is over either way. Not during the commit that
           // ended it.

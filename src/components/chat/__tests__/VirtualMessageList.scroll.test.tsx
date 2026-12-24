@@ -1345,7 +1345,8 @@ describe("VirtualMessageList holding the reader", () => {
 
     act(() => list.current?.scrollToMessageId("m11", "end", "smooth"));
     for (let frame = 0; frame < 4; frame++) await flushRestore();
-    await act(() => new Promise((resolve) => setTimeout(resolve, 400)));
+    // Past both waits: for the first ask's scroll, and for the second's.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 700)));
     await update({ messages: rows(...all, 12) });
     await measured({ below: 26 });
 

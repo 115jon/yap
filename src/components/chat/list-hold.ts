@@ -116,6 +116,8 @@ export class ListHold<Options = unknown> {
   private overruled = false;
   /** Input since that scroll began, which may not have moved anything yet. */
   private touched = false;
+  /** virtua still has the smooth write of a stopped jump to make. */
+  private calledOff = false;
 
   constructor(
     /** True while the reader is at the end. */
@@ -142,7 +144,12 @@ export class ListHold<Options = unknown> {
       const watched = (...args: unknown[]) => {
         // A move of the reader's not yet heard of counts before this one.
         this.look();
-        if (name === "scrollTo" && this.stale(args[0])) return;
+        if (name === "scrollTo") {
+          const to = args[0] as ScrollToOptions | undefined;
+          // The smooth write of a jump that was stopped before it started.
+          if (this.calledOff && to?.behavior === "smooth") return;
+          if (this.stale(to)) return;
+        }
         const from = scroller.scrollTop;
         real?.apply(scroller, args);
         this.scripted(from, args[0], name === "scrollBy");
@@ -168,7 +175,7 @@ export class ListHold<Options = unknown> {
           ({ target }) => target === content || target.parentNode === content,
         );
         if (!measured) return;
-        if (this.aim) this.expire();
+        if (this.aim || this.calledOff) this.expire();
         // virtua is still at work on a smooth scroll it has not started.
         if (this.jump?.aimed && this.unstarted) this.wait();
         this.hold();
@@ -180,7 +187,7 @@ export class ListHold<Options = unknown> {
     // fires no scroll event.
     if (typeof ResizeObserver !== "undefined") {
       const box = new ResizeObserver(() => {
-        if (this.aim) this.expire();
+        if (this.aim || this.calledOff) this.expire();
         this.hold();
       });
       box.observe(scroller);
@@ -223,6 +230,9 @@ export class ListHold<Options = unknown> {
   /** Another list: nothing is carried over. */
   reset() {
     this.stopWaiting();
+    this.calledOff = false;
+    // A new list is not one whose last page has just arrived.
+    this.follow = true;
     this.release();
     this.seek = null;
     this.sought = false;
@@ -230,6 +240,15 @@ export class ListHold<Options = unknown> {
     this.glide = null;
     this.busy = false;
     this.skipped = false;
+  }
+
+  /**
+   * Whether the newer messages are all loaded. With the last page the end moves
+   * away from a reader at the end of what was loaded, who does not go with it.
+   */
+  setFollow(follow: boolean) {
+    if (follow && !this.follow) this.atEnd.current &&= this.atTheEnd();
+    this.follow = follow;
   }
 
   /**
@@ -246,8 +265,12 @@ export class ListHold<Options = unknown> {
     // A smooth scroll is ours for as long as it keeps its direction.
     if (this.glide && (this.glide.up ? moved < 0 : moved > 0)) return false;
     const left = scroller.scrollHeight - top - scroller.clientHeight;
-    // Content that shrank pulls a position at the end up with it.
-    if (moved < 0 && left < 1) return false;
+    // Content that shrank pulls a position at the end up with it, and leaves
+    // the reader at the end.
+    if (moved < 0 && left < 1) {
+      if (!this.place && !this.jump) this.atEnd.current = true;
+      return false;
+    }
 
     this.glide = null;
     this.release();
@@ -265,12 +288,14 @@ export class ListHold<Options = unknown> {
     // Nothing held, so no need to read the layout while the list scrolls.
     if (!scroller || (!this.atEnd.current && !this.place)) return;
     this.look();
+    // Also while the reader is busy: the flag is not to outlast the end it was
+    // set at.
+    if (!this.follow) this.atEnd.current &&= this.atTheEnd();
     if (this.touching.current || this.busy || this.glide || this.jump) {
       this.skipped = true;
       return;
     }
     this.skipped = false;
-    if (!this.follow) this.atEnd.current &&= this.atTheEnd();
     if (this.atEnd.current) {
       this.place = null;
       if (this.follow) this.toEnd();
@@ -304,7 +329,13 @@ export class ListHold<Options = unknown> {
   }
 
   toEnd() {
-    if (this.scroller) this.moveTo(this.scroller.scrollHeight);
+    const scroller = this.scroller;
+    if (!scroller) return;
+    const { scrollHeight, scrollTop, clientHeight } = scroller;
+    // A write to a list already there would cut short a bounce past the end.
+    // Where it stands is still ours: a removal may have just pulled it there.
+    if (scrollHeight - scrollTop - clientHeight >= 1) this.moveTo(scrollHeight);
+    else this.known = scrollTop;
   }
 
   moveTo(top: number) {
@@ -358,8 +389,8 @@ export class ListHold<Options = unknown> {
     // The same jump aimed again: what the list still moves is its own glide,
     // until the new scroll or until the list is quiet.
     const same = this.jump?.options === options ? this.jump : null;
-    if (same) this.wait();
-    else this.glide = null;
+    // The list may still be gliding for the jump before, too.
+    if (same || this.glide) this.wait();
     this.busy = false;
     // One more ask for a jump, however often it is started over.
     const again = same?.again ?? false;
@@ -407,6 +438,24 @@ export class ListHold<Options = unknown> {
   forget() {
     clearTimeout(this.aimTimer);
     this.aim = null;
+    this.calledOff = false;
+  }
+
+  /**
+   * virtua may still be measuring its way to the target of a stopped jump. A
+   * smooth scroll it writes once, so that write is refused. An instant one it
+   * writes again as rows are measured: the caller asks it for `top`, where the
+   * list stands, and that write is not to move the reader later.
+   */
+  callOff(smooth: boolean, top: number) {
+    // Smooth: a held row may have been sought since the jump began, and the
+    // writes of that scroll are still to be judged.
+    if (smooth) this.calledOff = true;
+    else {
+      this.forget();
+      this.aim = () => ({ top, moved: true });
+    }
+    this.expire();
   }
 
   /**
@@ -415,7 +464,13 @@ export class ListHold<Options = unknown> {
    */
   private expire() {
     clearTimeout(this.aimTimer);
-    this.aimTimer = setTimeout(() => this.forget(), 2 * QUIET_MS);
+    this.aimTimer = setTimeout(() => {
+      const { calledOff, scroller } = this;
+      this.forget();
+      // virtua went into the mode of that scroll before the write was refused,
+      // and only the end of a scroll takes it out: a tap makes none.
+      if (calledOff && scroller) tellVirtua(scroller);
+    }, 2 * QUIET_MS);
   }
 
   /**
