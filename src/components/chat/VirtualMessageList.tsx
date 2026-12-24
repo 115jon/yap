@@ -1009,7 +1009,6 @@ const VirtualMessageList = memo(
           ) {
             const arrayIndex = indexMapRef.current.get(messageId);
             if (arrayIndex === undefined) return;
-            shouldStickToBottom.current = false;
             scrollToVirtualIndex(arrayIndex, {
               align,
               behavior,

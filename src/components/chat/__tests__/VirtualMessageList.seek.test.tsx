@@ -12,13 +12,22 @@ import VirtualMessageList, {
   type VirtualMessageListHandle,
 } from "../VirtualMessageList";
 
-// The list and virtua are real. A row's inside is not what is tested here, and
-// drawing it makes these tests many times slower.
-vi.mock("../MessageItem", () => ({
-  default: ({ message }: { message: { id: string } }) => (
-    <div id={`message-${message.id}`} />
-  ),
-}));
+/** Set by a test that needs what a row draws, as its reply quote. */
+const realItems = vi.hoisted(() => ({ on: false }));
+
+// The list and virtua are real. A row's inside is mostly not what is tested
+// here, and drawing it makes these tests many times slower.
+vi.mock("../MessageItem", async (original) => {
+  const { default: Real } = await original<typeof import("../MessageItem")>();
+  return {
+    default: (props: React.ComponentProps<typeof Real>) =>
+      realItems.on ? (
+        <Real {...props} />
+      ) : (
+        <div id={`message-${props.message.id}`} />
+      ),
+  };
+});
 
 /** What virtua was told and said, in order. */
 const told = vi.hoisted(() => [] as string[]);
@@ -495,6 +504,140 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
       }
       expect(off(id)).toBe(0);
     }
+
+    /** A jump from the end, under way and well short of its target. */
+    async function gliding(more: Parameters<typeof listOf>[1] = {}) {
+      const rows = await atEnd();
+      if (more.isDetached) {
+        view.rerender(listOf(rows, more));
+        // A detached context remounts the scroller.
+        list = view.container.querySelector(
+          "[data-message-scroller]",
+        ) as HTMLElement;
+        await wheel(heightOf(list));
+        await settle();
+        // The rows there are measured only now, and a list with newer messages
+        // not loaded does not follow an end that moves: scroll on to it.
+        await wheel(heightOf(list));
+        await settle();
+        expect(fromEnd()).toBeLessThan(1);
+      }
+      smoothly = { late: 0 };
+      quickFrames();
+      await jump();
+      for (let i = 0; i < 40 && fromEnd() < 600; i++) await frames(1);
+      expect(glide).not.toBeNull();
+      expect(fromEnd()).toBeGreaterThanOrEqual(600);
+      return rows;
+    }
+
+    it("jump: begun at the end, goes back there when the target goes", async () => {
+      const rows = await gliding();
+      view.rerender(listOf(without(rows, "j104")));
+      await settle(700);
+      expect(fromEnd()).toBeLessThan(1);
+    });
+
+    // virtua writes an instant scroll again as rows are measured: none of those
+    // writes may take the reader back to where the list stood.
+    it("jump: an instant one, begun at the end, stays at the end when the target goes", async () => {
+      const rows = await atEnd();
+      quickFrames();
+      measuring = () => 0;
+      await act(async () =>
+        handle.current?.scrollToMessageId("j104", "center", "auto"),
+      );
+      await frames(1);
+      expect(fromEnd()).toBeGreaterThan(400);
+      const stood = list.scrollTop;
+      view.rerender(listOf(without(rows, "j104")));
+      asked.length = 0;
+      measuring = () => Number.POSITIVE_INFINITY;
+      await settle(700);
+      expect(fromEnd()).toBeLessThan(1);
+      expect(asked.filter((to) => Math.abs(to - stood) < 0.5)).toEqual([]);
+    });
+
+    it("jump: ended by a wheel, the target going in the same frame brings no one back", async () => {
+      const rows = await gliding();
+      await wheel(-100);
+      view.rerender(listOf(without(rows, "j104")));
+      await settle(700);
+      expect(fromEnd()).toBeGreaterThan(400);
+    });
+
+    it("jump: with newer messages not loaded, stays when the target goes", async () => {
+      const rows = await gliding({ isDetached: true });
+      view.rerender(listOf(without(rows, "j104"), { isDetached: true }));
+      await settle(700);
+      expect(fromEnd()).toBeGreaterThan(400);
+    });
+
+    it("jump: begun by a reply quote at the end, goes back there when the target goes", async () => {
+      realItems.on = true;
+      const onJump = (id: string) => handle.current?.scrollToMessageId(id);
+      const rows = (await atEnd()).map((row, i, all) =>
+        row.id === "j150"
+          ? { ...row, reply_to_id: "j104", reply_to: all[104] }
+          : row,
+      );
+      view.rerender(listOf(rows, { onJump }));
+      await settle();
+      const quote = list.querySelector(
+        '[data-row-id="j150"] button[aria-label^="Reply to"]',
+      ) as HTMLElement;
+      smoothly = { late: 0 };
+      quickFrames();
+      await act(async () => {
+        fireEvent.pointerDown(quote);
+        fireEvent.pointerUp(quote);
+        fireEvent.click(quote);
+      });
+      for (let i = 0; i < 40 && fromEnd() < 600; i++) await frames(1);
+      expect(glide).not.toBeNull();
+      expect(fromEnd()).toBeGreaterThanOrEqual(600);
+      view.rerender(listOf(without(rows, "j104"), { onJump }));
+      await settle(700);
+      expect(fromEnd()).toBeLessThan(1);
+    });
+
+    it("jump: arrived and settled, a later delete of its target leaves the reader there", async () => {
+      const rows = await atEnd();
+      await jump();
+      await arrives();
+      await settle(700);
+      // The first whole row under the target: the one the delete must not move.
+      const seen = yOf("j105") as number;
+      view.rerender(listOf(without(rows, "j104")));
+      await settle(700);
+      expect(fromEnd()).toBeGreaterThan(400);
+      expect(yOf("j105")).toBeCloseTo(seen, 0);
+    });
+
+    // No jump begins, so the reader still counts as at the end.
+    it("jump: a message the list does not have leaves the reader at the end", async () => {
+      const rows = await atEnd();
+      await jump("j999");
+      await settle();
+      const more = channel("j", rows.length + 1).slice(rows.length);
+      view.rerender(listOf([...rows, ...more]));
+      await settle();
+      expect(fromEnd()).toBeLessThan(1);
+    });
+
+    it("jump: begun above the end, stays when the target goes", async () => {
+      const rows = await atEnd();
+      await wheel(-1500);
+      await settle();
+      smoothly = { late: 0 };
+      quickFrames();
+      await jump();
+      for (let i = 0; i < 40 && fromEnd() < 2100; i++) await frames(1);
+      expect(glide).not.toBeNull();
+      view.rerender(listOf(without(rows, "j104")));
+      await settle(700);
+      expect(fromEnd()).toBeGreaterThan(1400);
+    });
 
     it("jump: control arrives", async () => {
       await atEnd();
@@ -984,6 +1127,7 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
     told.length = 0;
     smoothly = null;
     glide = null;
+    realItems.on = false;
     vi.stubGlobal("ResizeObserver", FakeResizeObserver);
     restore = stubLayout();
     // virtua drops row sizes from the start when rows go from above. Tall rows
