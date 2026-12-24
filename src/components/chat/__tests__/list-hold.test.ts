@@ -1214,3 +1214,160 @@ describe("the reader's input into a glide", () => {
     expect(Math.abs(list.at() - before)).toBeLessThan(1);
   });
 });
+
+/**
+ * A list arrived at the end of what is loaded, its saved row 100px down.
+ * `newer` false: more messages are not loaded yet.
+ */
+function arrived({ newer, saved }: { newer: boolean; saved: boolean }) {
+  let top = 1000;
+  let rowTop = 1100;
+  let height = 1400;
+  const scroller = document.createElement("div");
+  const row = document.createElement("div");
+  row.dataset.rowId = "a";
+  scroller.appendChild(row);
+  Object.defineProperties(scroller, {
+    scrollTop: {
+      get: () => top,
+      set: (value: number) => {
+        top = Math.round(Math.max(0, Math.min(value, height - 400)));
+      },
+    },
+    scrollHeight: { get: () => height },
+    clientHeight: { value: 400 },
+  });
+  scroller.getBoundingClientRect = () => ({ top: 0 }) as DOMRect;
+  row.getBoundingClientRect = () => ({ top: rowTop - top }) as DOMRect;
+
+  const hold = new ListHold({ current: false }, { current: false });
+  hold.follow = !newer;
+  hold.attach(scroller, null);
+  hold.startJump("a", {}, false, saved);
+  hold.aimed();
+
+  return {
+    hold,
+    scroller,
+    row,
+    y: () => row.getBoundingClientRect().top,
+    top: () => top,
+    /** What loads late above the row, and virtua leaving it, it being in view. */
+    grow(by: number) {
+      rowTop += by;
+      height += by;
+      hold.hold();
+    },
+    /** A newer page arrives below, and after it word that it was the last. */
+    newerArrive() {
+      height += 500;
+      hold.hold();
+      hold.setFollow(true);
+      hold.hold();
+    },
+    settle: () => vi.advanceTimersByTime(150),
+  };
+}
+
+describe("a saved place at the end of what is loaded", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("is kept when rows above it load late", () => {
+    const list = arrived({ newer: true, saved: true });
+    list.settle();
+    list.hold.hold();
+
+    list.grow(80);
+
+    expect(list.y()).toBe(100);
+    expect(list.hold.keepingSaved).toBe(true);
+  });
+
+  it("is kept where it stands once settled", () => {
+    const list = arrived({ newer: true, saved: true });
+
+    list.grow(80);
+    list.settle();
+    list.grow(40);
+
+    expect(list.y()).toBe(180);
+  });
+
+  it("stays when newer messages arrive below", () => {
+    const list = arrived({ newer: true, saved: true });
+    list.settle();
+
+    list.newerArrive();
+
+    expect(list.top()).toBe(1000);
+    expect(list.y()).toBe(100);
+  });
+
+  it("is let go when there turns out to be nothing newer", () => {
+    const list = arrived({ newer: true, saved: true });
+    list.settle();
+
+    list.hold.setFollow(true);
+
+    expect(list.hold.keepingSaved).toBe(false);
+    // What is sent next is followed.
+    list.newerArrive();
+    expect(list.top()).toBe(1500);
+  });
+
+  it("is not kept at the true end, which stays pinned", () => {
+    const list = arrived({ newer: false, saved: true });
+    list.settle();
+
+    list.newerArrive();
+
+    expect(list.hold.keepingSaved).toBe(false);
+    expect(list.top()).toBe(1500);
+  });
+
+  it.each([
+    ["a wheel step", (s: HTMLElement) => s.dispatchEvent(new Event("wheel"))],
+    ["a touch", (s: HTMLElement) => s.dispatchEvent(new Event("touchstart"))],
+    [
+      "a key",
+      () =>
+        document.body.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "PageUp", bubbles: true }),
+        ),
+    ],
+    [
+      "a press on a row",
+      (s: HTMLElement) =>
+        s.firstElementChild?.dispatchEvent(
+          new Event("pointerdown", { bubbles: true }),
+        ),
+    ],
+  ])("is let go at %s", (_, act) => {
+    const list = arrived({ newer: true, saved: true });
+    list.settle();
+
+    // A key sent to nothing in particular is the list's.
+    document.body.appendChild(list.scroller);
+    act(list.scroller);
+    list.settle();
+    list.grow(80);
+    list.scroller.remove();
+
+    expect(list.hold.keepingSaved).toBe(false);
+    expect(list.y()).toBe(180);
+  });
+
+  it("is not kept for a jump to a message", () => {
+    const list = arrived({ newer: true, saved: false });
+    list.settle();
+
+    list.grow(80);
+
+    expect(list.y()).toBe(180);
+  });
+});

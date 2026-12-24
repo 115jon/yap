@@ -1782,6 +1782,189 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
         expect(yOf("j100")).toBeCloseTo(y, 0);
       },
     );
+
+    /** The row at the top of the view, cut off or not. */
+    const topRow = () =>
+      [...list.querySelectorAll("[data-row-id]")]
+        .find((row) => row.getBoundingClientRect().bottom > 0)
+        ?.getAttribute("data-row-id");
+
+    describe("back at a saved row too near the end of its page", () => {
+      const page = channel("s", 30);
+      const saved = {
+        hasMore: false,
+        isDetached: true,
+        initialScrollMessageId: "s27",
+        initialScrollAlign: "start",
+        initialScrollBehavior: "auto",
+        restoresSavedPlace: true,
+      } as const;
+
+      beforeEach(() => {
+        guess = 40;
+        heightFor = () => 40;
+      });
+
+      async function openSaved(more: Parameters<typeof listOf>[1] = {}) {
+        view = render(listOf(page, { ...saved, ...more }));
+        list = view.container.querySelector(
+          "[data-message-scroller]",
+        ) as HTMLElement;
+        await settle(400);
+      }
+      /** Two rows in view above the saved one grow, as late pictures do. */
+      async function growAbove() {
+        heightFor = (n) => (n === 24 || n === 26 ? 120 : 40);
+        for (const id of ["s24", "s26"]) {
+          const row = list.querySelector(`[id="message-${id}"]`) as Element;
+          for (const observer of unmeasured.keys()) observer.measureAgain(row);
+        }
+        await settle(400);
+      }
+
+      it("keeps the row through late loads", async () => {
+        const reported = vi.fn();
+        const more = { onScrollRangeChange: reported };
+        await openSaved(more);
+        // The page ends before the row can reach the top.
+        expect(fromEnd()).toBeLessThan(12);
+        const y = yOf("s27") as number;
+        expect(y).toBeGreaterThan(100);
+        const reports = reported.mock.calls.length;
+
+        await growAbove();
+        expect(yOf("s27")).toBeCloseTo(y, 0);
+        // The browser tells of the correction; another row is on top by now.
+        await act(async () => {
+          fireEvent.scroll(list);
+        });
+        await settle(400);
+        expect(reported.mock.calls.slice(reports)).toEqual([]);
+
+        const rows = [...page, ...channel("s", 60).slice(30)];
+        const attached = { ...saved, ...more, isDetached: false };
+        await act(async () => view.rerender(listOf(rows, attached)));
+        await settle(400);
+        expect(yOf("s27")).toBeCloseTo(y, 0);
+
+        // The saved row goes: what is above stays, the next takes its place.
+        const above = yOf("s26") as number;
+        const left = rows.filter((m) => m.id !== "s27");
+        await act(async () => view.rerender(listOf(left, attached)));
+        await settle(400);
+        expect(yOf("s26")).toBeCloseTo(above, 0);
+        expect(yOf("s28")).toBeCloseTo(y, 0);
+
+        // The saved message is gone, so nothing of it is kept: at the next move
+        // the reader's place is the row on top again.
+        reported.mockClear();
+        const top = topRow() as string;
+        const over = Number(top.slice(1)) - 1;
+        heightFor = (n) => (n === 24 || n === 26 || n === over ? 120 : 40);
+        const row = list.querySelector(`[id="message-s${over}"]`) as Element;
+        for (const observer of unmeasured.keys()) observer.measureAgain(row);
+        await settle(400);
+        expect(topRow()).toBe(top);
+        expect(reported.mock.lastCall).toEqual([top]);
+      });
+
+      it("does not save the row that late loads brought to the top, when a press ends the hold before the rest", async () => {
+        const reported = vi.fn();
+        await openSaved({ onScrollRangeChange: reported });
+        const y = yOf("s27") as number;
+        const reports = reported.mock.calls.length;
+        expect(list.classList).not.toContain("is-scrolling");
+
+        heightFor = (n) => (n === 24 || n === 26 ? 130 : 40);
+        // All in one task: no timer, so no rest, comes between the correction
+        // and the press.
+        await act(async () => {
+          for (const id of ["s24", "s26"]) {
+            const row = list.querySelector(`[id="message-${id}"]`) as Element;
+            for (const observer of unmeasured.keys())
+              observer.measureAgain(row);
+          }
+          for (const observer of unmeasured.keys()) observer.deliver();
+          // The correction, and virtua hearing of it, are microtasks.
+          for (let i = 0; i < 10; i++) await Promise.resolve();
+          expect(yOf("s27")).toBeCloseTo(y, 0);
+          expect(list.classList).toContain("is-scrolling");
+          fireEvent.pointerDown(
+            list.querySelector('[id="message-s27"]') as Element,
+          );
+          heard = list.scrollTop;
+        });
+        await settle(400);
+
+        expect(list.classList).not.toContain("is-scrolling");
+        expect(topRow()).toBe("s24");
+        expect(reported.mock.calls.slice(reports)).not.toContainEqual(["s24"]);
+      });
+
+      it("follows again when nothing newer turns up", async () => {
+        await openSaved();
+        const attached = { ...saved, isDetached: false };
+
+        await act(async () => view.rerender(listOf(page, attached)));
+        await settle(400);
+        const rows = channel("s", 31);
+        await act(async () => view.rerender(listOf(rows, attached)));
+        await settle(400);
+
+        expect(fromEnd()).toBeLessThan(12);
+        expect(yOf("s30")).not.toBeUndefined();
+      });
+
+      it("keeps the row as a page held through its jump goes in", async () => {
+        const older = channel("o", 20).map((m) => ({
+          ...m,
+          channel_id: page[0].channel_id,
+        }));
+        view = render(listOf(page, saved));
+        list = view.container.querySelector(
+          "[data-message-scroller]",
+        ) as HTMLElement;
+        told.length = 0;
+        await act(async () =>
+          view.rerender(listOf([...older, ...page], saved)),
+        );
+        // Held: the jump to the saved row still runs.
+        expect(told).not.toContain("shift");
+        await settle(700);
+        expect(told).toContain("shift");
+        const y = yOf("s27") as number;
+        expect(y).toBeGreaterThan(100);
+
+        await growAbove();
+        expect(yOf("s27")).toBeCloseTo(y, 0);
+      });
+    });
+
+    it("still tells the row on top of a reader held through a delete", async () => {
+      const reported = vi.fn();
+      const more = { onScrollRangeChange: reported };
+      const rows = channel("k", 200);
+      guess = 40;
+      heightFor = () => 40;
+      view = render(listOf(rows, more));
+      list = view.container.querySelector(
+        "[data-message-scroller]",
+      ) as HTMLElement;
+      await settle(400);
+      // Into the middle, with a row cut off at the top.
+      await wheel(4010 - list.scrollTop);
+      await settle(400);
+      const top = topRow() as string;
+      reported.mockClear();
+
+      // A row far above goes: the reader is held where they are.
+      const left = rows.filter((m) => m.id !== "k5");
+      await act(async () => view.rerender(listOf(left, more)));
+      await settle(400);
+
+      expect(topRow()).toBe(top);
+      expect(reported.mock.lastCall).toEqual([top]);
+    });
   });
 
   it("keeps the reader on their row", async () => {
