@@ -395,7 +395,17 @@ const early = () => {
         window.__writes.push({ name, top, from: now, how: a[0]?.behavior });
         if (a[0]?.behavior === "smooth" && !window.__glide) {
           window.__glide = { t: performance.now(), from: now, to: top };
-          setTimeout(() => window.__go(), 100);
+          // The input is sent once the glide is at speed: Chromium's starts slowly.
+          const asked = performance.now();
+          let last = now;
+          const tick = () => {
+            const pace = Math.abs(this.scrollTop - last);
+            const past = performance.now() - asked;
+            last = this.scrollTop;
+            if ((past >= 100 && pace >= 180) || past > 1500) window.__go();
+            else requestAnimationFrame(tick);
+          };
+          requestAnimationFrame(tick);
         }
       }
       return real.apply(this, a);
@@ -563,7 +573,7 @@ const aim = async (page, input, at, origin) => {
  * scroll to the end, downward; no control of the app asks for it smoothly, so the list's handle is called),
  * "still" (at rest at the end, or mid-list for an input that goes down).
  */
-const one = async (browser, { input, into, run }) => {
+const one = async (browser, { input, into, run, rest }) => {
   const c = await setUp(browser, input);
   const { page, context } = c;
   try {
@@ -615,7 +625,7 @@ const one = async (browser, { input, into, run }) => {
       into === "newest"
         ? await fromEnd(page)
         : (await centred(page, hid(104))).off;
-    return judge(r, sent, off, { input, into });
+    return judge(r, sent, off, { input, into, rest });
   } finally {
     await context.close();
   }
@@ -625,23 +635,24 @@ const one = async (browser, { input, into, run }) => {
  * A stale glide frame and a lost turn. The input can be told of a frame behind: the glide's next step is
  * then drawn after it, in the glide's direction and at the glide's pace. Those leading frames (at most 3)
  * are `late`; `turn` is everything after them. A lost turn is a `turn` near nothing that stays.
- * An input against the glide cannot be mistaken: its sign is the other one. With the glide, a frame of
- * pace may be either, so both readings are judged, and a run where they disagree is UNSURE.
+ * An eased turn never steps further in a frame than it does at rest (`rest`), so a leading step well past
+ * that is the glide's. Playwright's wheel is one step: Firefox applies it right after the page's listeners,
+ * so no glide frame can be left over. Chromium applies it before them, together with the glide's own step:
+ * `fit` tells the two apart by the glide's pace, and `clear` says by how many px.
  */
-const judge = (r, sent, off, { input, into }) => {
+const judge = (r, sent, off, { input, into, rest = 0 }) => {
+  const early = ENGINE === "chromium" && input.startsWith("pw-");
   let n = r.n ?? r.f.findIndex((f) => f[0] >= sent);
-  if (n < 2) n = 2;
-  const from = r.input ?? r.f[n - 1];
+  // At rest the last frame before the wheel was sent; in a glide two frames before it was heard.
+  if (early) n = into === "still" ? r.f.findIndex((f) => f[0] >= sent) : n - 1;
+  if (n < 4) n = 4;
+  const from = early ? r.f[n - 1] : (r.input ?? r.f[n - 1]);
   const seq = [from, ...r.f.slice(n)];
   const steps = seq.slice(1).map((f, i) => step(seq[i], f));
   const glide = into === "still" ? null : r.glide;
   const dir = glide ? Math.sign(glide.to - glide.from) : 0;
-  const pace = glide
-    ? Math.max(
-        Math.abs(step(r.f[n - 2], r.f[n - 1])),
-        n > 2 ? Math.abs(step(r.f[n - 3], r.f[n - 2])) : 0,
-      )
-    : 0;
+  const before = [step(r.f[n - 3], r.f[n - 2]), step(r.f[n - 2], r.f[n - 1])];
+  const pace = glide ? Math.max(...before.map(Math.abs)) : 0;
   const left = glide ? Math.abs(r.f[n - 1][1] - glide.to) : null;
   if (glide && input !== "click") {
     if (left < 600)
@@ -649,28 +660,46 @@ const judge = (r, sent, off, { input, into }) => {
     if (pace < 80)
       return { void: `glide too slow to tell (${pace} px a frame)` };
   }
-  // Playwright's wheel is applied right after the page's listeners: no glide frame can be left over.
   let cut = 0;
   if (glide && !input.startsWith("pw-"))
     for (let i = 0; i < 3 && i < steps.length; i++)
-      if (steps[i] * dir >= Math.max(60, pace / 2)) cut = i + 1;
+      if (steps[i] * dir >= Math.max(60, 2.5 * rest)) cut = i + 1;
+  const total = sum(steps);
   return {
+    early: early && Boolean(glide),
+    before,
     heard: r.heard ?? "not heard",
     handler: r.handler ?? [],
     late: Math.round(sum(steps.slice(0, cut))),
     lateFrames: cut,
     turn: Math.round(sum(steps.slice(cut))),
-    total: Math.round(sum(steps)),
-    with: Boolean(glide) && wayOf(input) === dir,
+    total: Math.round(total),
+    peak: Math.max(...steps.slice(cut).map(Math.abs)),
     stayed: steps.slice(-90).every((d) => Math.abs(d) <= 1),
     off,
     pace: Math.round(pace),
     left: left === null ? null : Math.round(left),
-    path: seq
-      .slice(0, 16)
-      .map((f) => Math.round(f[1]))
+    path: [...(glide ? r.f.slice(n - 4, n - 1) : []), ...seq.slice(0, 16)]
+      .map((f, i) => (glide && i === 3 ? "> " : "") + Math.round(f[1]))
       .join(" "),
   };
+};
+// Up to 3 more glide steps, each changing as the last two did, with the turn or without it.
+const fit = (r, want) => {
+  const [a, b] = r.before;
+  let best = [1e9, 0];
+  let other = [1e9, 0];
+  let glide = 0;
+  for (let k = 0; k <= 3; k++) {
+    if (k) glide += b + k * (b - a);
+    const whole = Math.abs(r.total - glide - want);
+    const lost = Math.abs(r.total - glide);
+    if (whole < best[0]) best = [whole, k];
+    if (lost < other[0]) other = [lost, k];
+  }
+  r.clear = `whole off by ${Math.round(best[0])} at ${best[1]}, lost off by ${Math.round(other[0])} at ${other[1]}`;
+  if (Math.abs(best[0] - other[0]) < 25) return "UNSURE";
+  return best[0] < other[0] ? "WHOLE" : "LOST";
 };
 
 const near = (got, want) => Math.abs(got - want) <= 0.15 * Math.abs(want);
@@ -683,12 +712,7 @@ const verdict = (r, { input, into }, want) => {
     return "RAN ON";
   if (gliding && Math.abs(r.late) > 3 * r.pace + 1) return "GLIDE WENT ON";
   const lost = (got) => Math.abs(got) < 0.15 * Math.abs(want);
-  if (r.with) {
-    const readings = [r.turn, r.total];
-    if (readings.every((g) => near(g, want))) return "WHOLE";
-    if (readings.every(lost)) return "LOST";
-    if (readings.some((g) => near(g, want))) return "UNSURE";
-  }
+  if (r.early) return fit(r, want);
   if (near(r.turn, want)) return "WHOLE";
   if (lost(r.turn)) return "LOST";
   return `${Math.round((100 * r.turn) / want)} %`;
@@ -820,7 +844,7 @@ const tried = async (f) => {
 const show = (r) =>
   r.void
     ? `VOID ${r.void}`
-    : `late ${r.late} px in ${r.lateFrames}, then ${r.turn} px, ${r.stayed ? "stayed" : "STILL MOVING"}, off ${r.off}, ${r.heard}, handler wrote [${r.handler.join("; ")}], left ${r.left} at ${r.pace} a frame${r.wrote ? `, delay ${r.delay}, wrote [${r.wrote.join("; ")}]` : ""} | ${r.path}`;
+    : `late ${r.late} px in ${r.lateFrames}, then ${r.turn} px, ${r.stayed ? "stayed" : "STILL MOVING"}, off ${r.off}, ${r.heard}, handler wrote [${r.handler.join("; ")}], left ${r.left} at ${r.pace} a frame${r.clear ? `, ${r.clear}` : ""}${r.wrote ? `, delay ${r.delay}, wrote [${r.wrote.join("; ")}]` : ""} | ${r.path}`;
 
 for (const input of INPUTS) {
   if (INTO === "seq") {
@@ -832,6 +856,7 @@ for (const input of INPUTS) {
   }
   // What the input moves a list at rest: one notch, one page, one gesture.
   let want = null;
+  let rest = 0;
   if (input !== "click") {
     const moved = [];
     for (let k = 0; k < 3; k++) {
@@ -839,10 +864,13 @@ for (const input of INPUTS) {
         one(browser, { input, into: "still", run: k }),
       );
       console.log(`  still ${SIDE} ${ENGINE} ${input}: ${show(r)}`);
-      if (!r.void) moved.push(r.turn);
+      if (!r.void) moved.push(r);
     }
-    want = moved.length ? median(moved) : NaN;
-    console.log(`WANT ${SIDE} ${ENGINE} ${input}: ${want} px`);
+    want = moved.length ? median(moved.map((r) => r.turn)) : NaN;
+    rest = moved.length ? median(moved.map((r) => r.peak)) : 0;
+    console.log(
+      `WANT ${SIDE} ${ENGINE} ${input}: ${want} px, at most ${Math.round(rest)} a frame`,
+    );
     if (!(Math.abs(want) >= 20)) {
       console.log(
         `CELL ${SIDE} ${ENGINE} ${INTO} ${input}: VOID, no move at rest`,
@@ -852,7 +880,7 @@ for (const input of INPUTS) {
   }
   const seen = [];
   for (let k = 0; k < RUNS; k++) {
-    const cell = { input, into: INTO, run: k };
+    const cell = { input, into: INTO, run: k, rest };
     const f = INTO.startsWith("measure-") ? measured : one;
     const r = await tried(() => f(browser, cell));
     if (r.void) {
