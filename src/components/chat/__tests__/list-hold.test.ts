@@ -392,3 +392,199 @@ describe("a held row and fractional scroll positions", () => {
     expect(list.writes).toEqual([]);
   });
 });
+
+/**
+ * A list 400px high over 5000px of rows. Writes and a shrinking list are
+ * clamped as a browser does it, a turn of the wheel can wait for the next
+ * frame, and a position written over that turn drops it. `virtua` writes a
+ * correction as virtua does: a position at either end, else a distance.
+ */
+function stage(from: number) {
+  let height = 5000;
+  const end = () => height - 400;
+  const clamp = (top: number) => Math.max(0, Math.min(end(), top));
+  let at = from;
+  let waiting = 0;
+  /** Where virtua believes the list is. */
+  let heard = from;
+
+  const scroller = document.createElement("div");
+  Object.defineProperties(scroller, {
+    scrollTop: {
+      get: () => at,
+      set: (value: number) => {
+        at = clamp(value);
+      },
+    },
+    scrollHeight: { get: () => height },
+    clientHeight: { value: 400 },
+  });
+  scroller.scrollBy = ((options: ScrollToOptions) => {
+    at = clamp(at + (options.top ?? 0));
+  }) as typeof scroller.scrollBy;
+  scroller.scrollTo = ((options: ScrollToOptions) => {
+    // A smooth scroll has not moved yet.
+    if (options.behavior === "smooth") return;
+    at = clamp(options.top ?? at);
+    waiting = 0;
+  }) as typeof scroller.scrollTo;
+
+  const touching = { current: false };
+  const hold = new ListHold({ current: false }, touching);
+  hold.offset = () => heard;
+  hold.attach(scroller, null);
+
+  const hear = () => {
+    heard = at;
+    scroller.dispatchEvent(new Event("scroll"));
+  };
+  return {
+    hold,
+    touching,
+    scroller,
+    at: () => at,
+    virtua(jump: number) {
+      const to = heard + jump;
+      if (to <= 0 || to >= end() || heard >= end())
+        scroller.scrollTo({ top: to, behavior: "instant" });
+      else scroller.scrollBy({ top: jump, behavior: "instant" });
+    },
+    /** A turn of the wheel: in `scrollTop` already, or still to be drawn. */
+    wheel(by: number, drawn = true) {
+      scroller.dispatchEvent(new Event("wheel"));
+      if (drawn) at = clamp(at + by);
+      else waiting = by;
+    },
+    frame() {
+      at = clamp(at + waiting);
+      waiting = 0;
+      hear();
+    },
+    /** Rows above measure `by` taller. */
+    resize(by: number) {
+      height += by;
+      at = clamp(at);
+    },
+  };
+}
+
+describe("virtua's correction while the reader acts", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // The list ends at 4600px; 316px grows, or 100px goes, above the reader.
+  it.each([
+    ["at the end, a turn in scrollTop", 4600, -100, true, 316, 4816],
+    ["at the end, a turn still to be drawn", 4600, -100, false, 316, 4816],
+    ["at the top, a turn in scrollTop", 50, 100, true, -100, 50],
+    ["at the top, a turn still to be drawn", 50, 100, false, -100, 100],
+  ])("keeps the turn %s", (_, from, turn, drawn, jump, expected) => {
+    const list = stage(from);
+
+    list.wheel(turn, drawn);
+    list.resize(jump);
+    list.virtua(jump);
+    list.frame();
+
+    expect(list.at()).toBe(expected);
+  });
+
+  it("keeps the move of a finger", () => {
+    const list = stage(4600);
+    list.touching.current = true;
+    list.scroller.scrollTop = 4500;
+    list.resize(316);
+
+    list.virtua(316);
+
+    expect(list.at()).toBe(4816);
+  });
+
+  it("leaves a position written during a jump", () => {
+    const list = stage(1000);
+    list.touching.current = true;
+    list.hold.startJump("a", {}, false);
+    // Heard of only with the next scroll event.
+    list.scroller.scrollBy({ top: 100 });
+
+    list.scroller.scrollTo({ top: 1500, behavior: "instant" });
+
+    expect(list.at()).toBe(1500);
+  });
+
+  it("leaves the write toward a held row's target", () => {
+    const list = stage(1000);
+    list.wheel(0);
+    list.hold.keep({ id: "gone", y: 0 }, () => () => ({
+      top: 1500,
+      moved: false,
+    }));
+    list.scroller.scrollBy({ top: 100 });
+
+    list.scroller.scrollTo({ top: 1500, behavior: "instant" });
+
+    expect(list.at()).toBe(1500);
+  });
+
+  it.each([
+    [
+      "a write of where the list is",
+      (list: ReturnType<typeof stage>) => {
+        list.scroller.scrollTo({ top: 900, behavior: "instant" });
+      },
+    ],
+    [
+      "the nudge of a halt",
+      (list: ReturnType<typeof stage>) => {
+        list.hold.halt();
+      },
+    ],
+    [
+      "a smooth scroll",
+      (list: ReturnType<typeof stage>) => {
+        list.scroller.scrollTo({ top: 2000, behavior: "smooth" });
+      },
+    ],
+  ])("does not move the reader for %s", (_, write) => {
+    const list = stage(1000);
+    list.wheel(-100);
+
+    write(list);
+
+    expect(list.at()).toBe(900);
+  });
+
+  it("still refuses what it refused before", () => {
+    const list = stage(1000);
+    list.hold.callOff(false, 900);
+    list.wheel(-150);
+
+    list.scroller.scrollTo({ top: 900, behavior: "instant" });
+
+    expect(list.at()).toBe(850);
+  });
+
+  it("leaves a position written under a reader who is not acting", () => {
+    const list = stage(4600);
+    list.scroller.scrollTop = 4500;
+    list.resize(316);
+
+    list.virtua(316);
+
+    expect(list.at()).toBe(4916);
+  });
+
+  it("does not move a reader twice where the list shrank past them", () => {
+    const list = stage(4550);
+    list.wheel(0);
+    list.resize(-100);
+
+    list.virtua(-100);
+
+    expect(list.at()).toBe(4450);
+  });
+});

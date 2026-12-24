@@ -26,6 +26,8 @@ const virtuaCallbacks = vi.hoisted(() => ({
   correcting: false,
   /** A move of the list that reaches no scroll event before the commit ends. */
   drift: undefined as (() => void) | undefined,
+  /** The position virtua works from. */
+  offset: undefined as number | undefined,
 }));
 
 vi.mock("virtua", () => ({
@@ -72,7 +74,9 @@ vi.mock("virtua", () => ({
           findItemIndex: () => virtuaCallbacks.firstInView,
           // Every row is 100 high.
           getItemOffset: (index: number) => index * 100,
-          scrollOffset: 0,
+          get scrollOffset() {
+            return virtuaCallbacks.offset ?? 0;
+          },
           scrollSize: 4000,
           viewportSize: 400,
         }),
@@ -420,6 +424,7 @@ describe("VirtualMessageList holding the reader", () => {
     virtuaCallbacks.firstInView = 0;
     virtuaCallbacks.corrects = false;
     virtuaCallbacks.drift = undefined;
+    virtuaCallbacks.offset = undefined;
     virtuaCallbacks.scrollToIndex.mockReset();
     setMessageListScrolling(false);
   });
@@ -698,6 +703,17 @@ describe("VirtualMessageList holding the reader", () => {
     await measured({ above: 62 });
 
     expect(scroller.scrollTop).toBe(462);
+  });
+
+  it("measures virtua's correction from the position virtua works from", async () => {
+    const { scroller } = await renderAt(500);
+    fireEvent.touchStart(scroller);
+    virtuaCallbacks.offset = 450;
+
+    // 100px of correction, written as a position, as virtua does at either end.
+    act(() => void scroller.scrollTo({ top: 550, behavior: "instant" }));
+
+    expect(scroller.scrollTop).toBe(600);
   });
 
   it("does not move a reader for a held row that left the page and came back", async () => {

@@ -94,6 +94,9 @@ export class ListHold<Options = unknown> {
   /** Asks the virtualizer once more for a smooth scroll that never started. */
   onAskAgain: (jump: Jump<Options>) => void = () => {};
 
+  /** The position virtua works from, which it adds a correction to. */
+  offset: () => number | undefined = () => undefined;
+
   private scroller: HTMLElement | null = null;
   /** Where a script, or the last look, left the list. */
   private known = 0;
@@ -151,6 +154,9 @@ export class ListHold<Options = unknown> {
           // The smooth write of a jump that was stopped before it started.
           if (this.calledOff && to?.behavior === "smooth") return;
           if (this.stale(to)) return;
+          const by = this.meant(to);
+          if (by !== undefined)
+            return scroller.scrollBy({ top: by, behavior: "instant" });
         }
         const from = scroller.scrollTop;
         real?.apply(scroller, args);
@@ -500,6 +506,28 @@ export class ListHold<Options = unknown> {
     const aim = this.aim();
     if (!aim.moved && !this.overruled && !this.touched) return false;
     return Math.abs(top - aim.top) < 0.5;
+  }
+
+  /**
+   * The distance virtua meant by a position it writes while the reader is
+   * acting. At either end of the list it writes a correction so, which undoes
+   * a turn of theirs that it has not heard of. Left as written: a position
+   * during a jump, a held row's target, and where the list is already, or a
+   * nudge of it.
+   */
+  private meant(to: ScrollToOptions | undefined) {
+    const scroller = this.scroller;
+    if (!scroller || !this.moving || this.jump) return;
+    if (to?.behavior !== "instant" || to.top === undefined) return;
+    if (this.aim && Math.abs(to.top - this.aim().top) < 0.5) return;
+    // The 1 px of a nudge comes back as more on a scaled display.
+    if (Math.abs(to.top - scroller.scrollTop) < 2) return;
+    const from = this.offset();
+    if (from === undefined) return;
+    // A list that has shrunk past that position was pulled up by the browser
+    // already: the distance would move the reader twice.
+    if (from > scroller.scrollHeight - scroller.clientHeight + 1) return;
+    return to.top - from;
   }
 
   /** A wheel, key, finger or the scrollbar: theirs, even before it moves. */
