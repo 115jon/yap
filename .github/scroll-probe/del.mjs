@@ -2177,6 +2177,11 @@ cases.E = async (browser, w, h, i) => {
 // MID frames: the rows change that many frames after the first smooth write following the ask, not after the ask.
 // above (MID only): a tall row above the view goes. Each MID run then gets one wheel notch up, for what virtua set aside,
 // and a jump to the newest message.
+// wheel (MID only): as gone, but mid-glide, 600 px or more from the end, the reader turns a real wheel notch up first,
+// and the target goes in that wheel event's own frame. Bad is a list that goes back toward the end: a script write
+// after the target went that takes it nearer to the end and the row in the middle of the view up, or a rest more than
+// 200 px nearer to it than where the notch found it. Nearness is the distance to the end: a write that makes up for rows
+// above changing height keeps it. It also changes with rows below, so the row on screen decides. Both are printed.
 // Quiet: 600 ms with the same place and height, not before 1.5 s; 8 s at most.
 const settled = (page) =>
   page.evaluate(
@@ -2323,14 +2328,26 @@ const toNewest = async (page) => {
   return { by, fromEnd, quiet, ...(await seams(page)) };
 };
 // virtua keeps a size it has measured: the reader goes to the first row once, with real wheel turns, and back to the
-// end. The row's height as drawn there, or null where it never was.
+// end. The row's height as drawn there, or null where it never was. Firefox moves a page per turn at most, whatever
+// the delta, so it takes many turns.
 const travelled = async (page, id) => {
   const box = await page.locator("[data-message-scroller]").boundingBox();
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  let height = null;
-  for (let i = 0; i < 6 && height === null; i++) {
-    await page.mouse.wheel(0, -100000);
+  const turn = async (delta) => {
+    for (let i = 0; i < 60; i++) {
+      await page.mouse.wheel(0, delta);
+      await page.waitForTimeout(250);
+      const left = await page.evaluate((up) => {
+        const l = document.querySelector("[data-message-scroller]");
+        return up ? l.scrollTop : l.scrollHeight - l.scrollTop - l.clientHeight;
+      }, delta < 0);
+      if (left <= 1) break;
+    }
     await settled(page);
+  };
+  let height = null;
+  for (let i = 0; i < 3 && height === null; i++) {
+    await turn(-100000);
     height = await page.evaluate((id) => {
       const l = document.querySelector("[data-message-scroller]");
       const row = l.querySelector(`[data-row-id="${id}"]`);
@@ -2339,19 +2356,12 @@ const travelled = async (page, id) => {
         : null;
     }, id);
   }
-  for (let i = 0; i < 6; i++) {
-    await page.mouse.wheel(0, 100000);
-    await settled(page);
-    const left = await page.evaluate(() => {
-      const l = document.querySelector("[data-message-scroller]");
-      return l.scrollHeight - l.scrollTop - l.clientHeight;
-    });
-    if (left <= 1) break;
-  }
+  await turn(100000);
   return height;
 };
 const stalled = async (browser, w, h, what) => {
-  const gone = what === "gone";
+  const reader = what === "wheel";
+  const gone = what === "gone" || reader;
   // h-110 is seven lines tall, between the target and the view.
   const cut = what === "above" ? "h-110" : null;
   const stall = Number(process.env.STALL || 0);
@@ -2381,8 +2391,12 @@ const stalled = async (browser, w, h, what) => {
     .locator("#message-h-150")
     .getByText("Jump here please")
     .elementHandle();
+  if (reader) {
+    const box = await page.locator("[data-message-scroller]").boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  }
   await page.evaluate(
-    async ([quote, stall, mid, cut, action]) => {
+    async ([quote, stall, mid, cut, action, reader]) => {
       const { useChatStore } = await import("/src/stores/chat-store.ts");
       const t = (window.__t = { asks: [], rests: [], smooth: [] });
       const mark = window.__mark;
@@ -2437,13 +2451,86 @@ const stalled = async (browser, w, h, what) => {
               : cut < first,
           };
         }
-        land();
+        if (!reader) return land();
+        arm();
+      };
+      // wheel: once the glide is far enough from the end for a return to it to show.
+      const arm = () => {
+        if (!t.mid || performance.now() - t.click > 4000) {
+          t.gaveUp = true;
+          return;
+        }
+        if (fromEnd() < 600) return requestAnimationFrame(arm);
+        // After the list's own listener, which is on the list itself: the reader has ended the jump by now.
+        window.addEventListener(
+          "wheel",
+          () => {
+            const left =
+              Math.min(Math.max(t.dest, 0), l.scrollHeight - l.clientHeight) -
+              l.scrollTop;
+            t.wheel = {
+              fromEnd: Math.round(fromEnd()),
+              left: Math.round(left),
+            };
+            t.mid = Math.abs(left) > 1;
+            window.__mark("notch mid-glide");
+            land();
+            t.wheel.gone = Math.round(fromEnd());
+            t.pulls = [];
+            const top = l.getBoundingClientRect().top;
+            const see = () => {
+              t.seen = fromEnd();
+              // A smooth write moves the row in the frames after it: how far up it came in 600 ms.
+              for (const p of t.pulls)
+                if (p.smooth && performance.now() - p.t < 600)
+                  p.y1 = Math.min(p.y1, t.y(p.id) ?? -Infinity);
+              const middle = top + l.clientHeight / 2;
+              const row = [...l.querySelectorAll("[data-row-id]")].find(
+                (el) => el.getBoundingClientRect().bottom > middle,
+              );
+              t.row = row && {
+                id: row.dataset.rowId,
+                y: t.y(row.dataset.rowId),
+              };
+              requestAnimationFrame(see);
+            };
+            t.y = (id) => {
+              const row = l.querySelector(`[data-row-id="${id}"]`);
+              return row ? row.getBoundingClientRect().top - top : null;
+            };
+            see();
+          },
+          { once: true, passive: true },
+        );
+        t.ready = true;
       };
       window.__mark = (x) => {
         const now = performance.now();
         if (x === "REST" && t.deleted !== undefined) t.rests.push(now);
         if (t.click !== undefined) {
-          if (/^(scrollTo|scrollBy|set) /.test(x)) t.write = x;
+          if (/^(scrollTo|scrollBy|set) /.test(x)) {
+            t.write = x;
+            // The mark comes after the write; a smooth one has not moved the list yet.
+            if (t.pulls) {
+              const [how, px, kind] = x.split(" <- ")[0].split(" ");
+              const max = l.scrollHeight - l.clientHeight;
+              const to =
+                kind !== "smooth"
+                  ? l.scrollTop
+                  : Number(px) + (how === "scrollBy" ? l.scrollTop : 0);
+              const left = max - Math.min(Math.max(to, 0), max);
+              if (left < t.seen - 1 && t.row)
+                t.pulls.push({
+                  text: `${how} ${px}${kind ? ` ${kind}` : ""}, ${Math.round(t.seen)} -> ${Math.round(left)} from end`,
+                  t: now,
+                  smooth: kind === "smooth",
+                  id: t.row.id,
+                  y0: t.row.y,
+                  y1: t.y(t.row.id) ?? -Infinity,
+                });
+              if (kind !== "smooth") t.seen = left;
+            }
+          }
           if (/^scrollTo \S+ smooth/.test(x)) {
             t.smooth.push(now);
             const first = t.dest === undefined && t.asks.length > 0;
@@ -2486,8 +2573,17 @@ const stalled = async (browser, w, h, what) => {
         }),
       );
     },
-    [quote, stall, mid, cut, action],
+    [quote, stall, mid, cut, action, reader],
   );
+  if (reader) {
+    await page
+      .waitForFunction(() => window.__t.ready || window.__t.gaveUp, null, {
+        timeout: 6000,
+      })
+      .catch(() => {});
+    if (await page.evaluate(() => window.__t.ready === true))
+      await page.mouse.wheel(0, -100);
+  }
   const quiet = await settled(page);
   const t = await page.evaluate(() => {
     const l = document.querySelector("[data-message-scroller]");
@@ -2502,6 +2598,11 @@ const stalled = async (browser, w, h, what) => {
     const target = document.getElementById("message-h-104");
     return {
       ...window.__t,
+      y: undefined,
+      pulls: window.__t.pulls?.map((p) => ({
+        ...p,
+        y1: Number.isFinite(p.y1) ? p.y1 : null,
+      })),
       st: Math.round(l.scrollTop),
       sh: l.scrollHeight,
       fromEnd: Math.round(l.scrollHeight - l.scrollTop - l.clientHeight),
@@ -2542,9 +2643,18 @@ const stalled = async (browser, w, h, what) => {
     ask !== undefined &&
     (!stall || t.stall?.[0] < ask) &&
     !t.rests.some((x) => x < ask);
+  // y1 is null where the row was gone from the page (no Infinity in what the page hands over).
+  const pulled = (t.pulls ?? []).map((p) => ({
+    up: p.y1 === null || p.y1 < p.y0 - 1,
+    text: `${p.text}, row ${p.id} ${Math.round(p.y0)} -> ${p.y1 === null ? "gone" : Math.round(p.y1)}`,
+  }));
   const bad =
     ask === undefined ||
-    (gone ? t.fromEnd > 1 : t.off === "gone" || Math.abs(t.off) > 40);
+    (reader
+      ? pulled.some((p) => p.up) || t.fromEnd < (t.wheel?.fromEnd ?? 0) - 200
+      : gone
+        ? t.fromEnd > 1
+        : t.off === "gone" || Math.abs(t.off) > 40);
   const text = [
     `stall ${t.stall ? t.stall.map(at).join("..") : "none"}`,
     `click 0, asks ${t.asks.length} at ${t.asks.map(at).join(",") || "never"}`,
@@ -2553,6 +2663,13 @@ const stalled = async (browser, w, h, what) => {
     `${gone ? "target went" : cut ? "row above went" : "rows landed"} ${at(t.landed)}`,
     `final ${t.st} of ${t.sh}`,
     gone ? `from end ${t.fromEnd}` : `target off ${t.off}`,
+    ...(reader
+      ? [
+          t.wheel
+            ? `READER ${t.wheel.fromEnd} -> ${t.wheel.gone} -> ${t.fromEnd} from end at the notch, as the target went, at rest (notch with ${t.wheel.left} px of the glide left), writes toward the end: ${pulled.map((p) => p.text).join("; ") || "none"}`
+            : "no notch",
+        ]
+      : []),
     `in view ${t.view}`,
     ...(mid
       ? [
@@ -2585,6 +2702,7 @@ const stalled = async (browser, w, h, what) => {
     ask !== undefined &&
     (mid
       ? !t.mid ||
+        (reader && !(t.wheel?.fromEnd >= 600)) ||
         ((gone || cut !== null) && t.began > 1) ||
         (cut !== null && (first === null || !t.cut?.above))
       : stall > 0 && !early);
@@ -2605,6 +2723,7 @@ const repeated = (what) => async (browser, w, h) => {
 cases.older = repeated("older");
 cases.gone = repeated("gone");
 cases.above = repeated("above");
+cases.wheel = repeated("wheel");
 const PAR = Number(process.env.PAR || 1);
 let engineName = "";
 for (const engine of ENGINES) {
