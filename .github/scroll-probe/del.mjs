@@ -5296,12 +5296,39 @@ const armTime = async (page, n) => {
     await page.mouse.move(at.x + (i % 3), at.y);
   }
   await wait(400);
-  return page.locator(DATE_TIP).count();
+  const tip = await page.locator(DATE_TIP).count();
+  // A bar over the time's middle has the pointer. Then once more over the part it leaves free.
+  const free = await page.evaluate(
+    ([bar, time, { x, y }]) => {
+      const shown = document.querySelector(bar);
+      if (!shown?.contains(document.elementFromPoint(x, y))) return null;
+      const t = document.querySelector(time).getBoundingClientRect();
+      const b = shown.getBoundingClientRect();
+      return b.left - t.left > 4
+        ? { x: (t.left + b.left) / 2, y, wide: b.left - t.left }
+        : { wide: 0 };
+    },
+    [barAt(n), `${rowAt(n)} time[aria-label]`, at],
+  );
+  if (!free) return { tip, text: tip ? "opened" : "DID NOT OPEN" };
+  const middle = `the bar lies over the time's middle, tooltip there ${tip ? "opened" : "none"}`;
+  if (!free.wide) return { tip: null, text: `${middle}, no part left free` };
+  await page.mouse.move(free.x, free.y, { steps: 4 });
+  for (let i = 0; i < 20; i++) {
+    await wait(50);
+    await page.mouse.move(free.x + (i % 2), free.y);
+  }
+  await wait(400);
+  const left = await page.locator(DATE_TIP).count();
+  return {
+    tip: left,
+    text: `${middle}, over the ${Math.round(free.wide)} px left free ${left ? "opened" : "DID NOT OPEN"}`,
+  };
 };
 const barOverTime = async (at, n, tag, note, say) => {
   const { page, sent } = at;
   await bringTo(page, n);
-  const tip = await armTime(page, n);
+  const { tip, text } = await armTime(page, n);
   if (n === 138) await armedPicture(page, `tooltip-${tag}`);
   const r = await boxOf(page, rowAt(n));
   await page.mouse.move(r.x + 34, r.y + r.height + 40);
@@ -5315,7 +5342,11 @@ const barOverTime = async (at, n, tag, note, say) => {
   const seen = await page.evaluate(
     ([bar, time]) => {
       const t = document.querySelector(time).getBoundingClientRect();
-      return [...document.querySelectorAll(`${bar} button`)].map((b) => {
+      // The bar holds a second set for Shift, which has no box without it.
+      const shown = [...document.querySelectorAll(`${bar} button`)].filter(
+        (b) => b.getBoundingClientRect().width > 0,
+      );
+      return shown.map((b) => {
         const r = b.getBoundingClientRect();
         const over =
           Math.min(r.bottom, t.bottom) - Math.max(r.top, t.top) > 0
@@ -5340,9 +5371,9 @@ const barOverTime = async (at, n, tag, note, say) => {
     [barAt(n), `${rowAt(n)} time[aria-label]`],
   );
   say(
-    `h-${n}: tooltip ${tip ? "opened" : "DID NOT OPEN"}; ${seen.map((b) => `"${b.name}" ${b.ok ? "on top" : "NOT ON TOP"}${b.over ? `, over ${b.over} px of the time` : ""}`).join("; ")}`,
+    `h-${n}: tooltip ${text}; ${seen.map((b) => `"${b.name}" ${b.ok ? "on top" : "NOT ON TOP"}${b.over ? `, over ${b.over} px of the time` : ""}`).join("; ")}`,
   );
-  note(tip, `h-${n}: tooltip`);
+  note(tip !== 0, `h-${n}: tooltip`);
   note(
     seen.length > 2 && seen.every((b) => b.ok),
     `h-${n}: a button is covered`,
@@ -5353,7 +5384,9 @@ const barOverTime = async (at, n, tag, note, say) => {
   const point = await page.evaluate(
     ([bar, time, i]) => {
       const t = document.querySelector(time).getBoundingClientRect();
-      const buttons = [...document.querySelectorAll(`${bar} button`)];
+      const buttons = [...document.querySelectorAll(`${bar} button`)].filter(
+        (b) => b.getBoundingClientRect().width > 0,
+      );
       const r = buttons[i].getBoundingClientRect();
       return {
         x: (Math.max(r.left, t.left) + Math.min(r.right, t.right)) / 2,

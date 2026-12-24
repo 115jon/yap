@@ -358,8 +358,8 @@ bartime() {
   local x c=$1 e=$2 rc=0 MARK='absolute inset-0' MARKED=MessageItem.tsx
   for x in released change; do
     up $x $e || return 1
-    [ $c = BARARMED ] && mkdir -p "$CLIPS/bararmed" && export SHOTS="$CLIPS/bararmed"
-    env SOURCES="$CHANGE" LIST=1 PORT=5241 BUILD=$x timeout 1100 node del.mjs $c 1 $e > "$OUT/bartime.txt" 2>&1
+    shots=; [ $c = BARARMED ] && shots="$CLIPS/bararmed" && mkdir -p "$shots"
+    env SHOTS="$shots" SOURCES="$CHANGE" LIST=1 PORT=5241 BUILD=$x timeout 1100 node del.mjs $c 1 $e > "$OUT/bartime.txt" 2>&1
     down
     grep -E '^  (bartime|says|done|ERROR)' "$OUT/bartime.txt" | cut -c1-900
     grep -q '^  done ' "$OUT/bartime.txt" || { echo "STOP: no result for $x $e"; grep -E 'Error' "$OUT/bartime.txt" | head -5 | cut -c1-200; return 1; }
