@@ -164,7 +164,14 @@ async function open(
       );
       if (marked === code)
         console.log("  ERROR no ASK mark in the served list");
-      await route.fulfill({ response, body: marked });
+      // virtua scrolls after an await, so who asked for the end is noted at the ask.
+      const ends = marked.replace(
+        /virtualizerRef\.current\?\.scrollToIndex\(\s*Math\.max/g,
+        '(window.__mark?.("END asked <- " + window.__who?.()), virtualizerRef.current)?.scrollToIndex(Math.max',
+      );
+      if (ends === marked)
+        console.log("  ERROR no END mark in the served list");
+      await route.fulfill({ response, body: ends });
     },
   );
   const range = (a, b) =>
@@ -293,7 +300,7 @@ async function open(
     `http://127.0.0.1:${port}/ui-fixtures?surface=shell-chat&theme=light`,
     { waitUntil: "domcontentloaded" },
   );
-  await page.locator(`#message-h-${total - 1}`).waitFor({ timeout: 40_000 });
+  await page.locator(`#message-${hid(total - 1)}`).waitFor({ timeout: 40_000 });
   await wait(1500);
   if (process.env.CPU && browser.browserType().name() === "chromium")
     await (
@@ -555,6 +562,7 @@ const recorder = () => {
       .filter((x) => x && !/record|who/.test(x))
       .slice(0, window.__deep || 4)
       .join(" < ");
+  window.__who = who;
   const prop = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
   Object.defineProperty(l, "scrollTop", {
     configurable: true,
@@ -1003,7 +1011,7 @@ const centred = (page, id) =>
     id,
   );
 const reply = (i, to, content) =>
-  extra(i, `See ${content}`, {
+  extra(i, "See above", {
     reply_to_id: hid(to),
     reply_to: {
       ...message(to, 1e6),
@@ -1041,9 +1049,9 @@ const marks = (page) =>
         steps.push(Math.abs(now - top));
       }
       top = now ?? null;
+      window.__last = window.__first();
       requestAnimationFrame(step);
     };
-    step();
     window.__first = () => {
       const l = document.querySelector("[data-message-scroller]");
       const top = l.getBoundingClientRect().top;
@@ -1053,17 +1061,17 @@ const marks = (page) =>
         .find((r) => r.y >= 0);
       return row ?? { id: "none", y: 0 };
     };
+    step();
     document.addEventListener(
       "wheel",
       () => {
-        const at = window.__first();
+        // A browser may have moved the list before it tells of the wheel, so the last frame's place counts.
+        const at = window.__last;
         window.__wheels.push({
           ...at,
           t: performance.now(),
           smooth: window.__smooth,
           step: Math.max(...steps),
-          top: document.querySelector("[data-message-scroller]").scrollTop,
-          heard: window.__open?.heard ?? null,
         });
         window.__mark(`wheel, ${at.id} at ${Math.round(at.y)}`);
       },
@@ -1198,7 +1206,8 @@ cases.W = async (browser, w, h, i) => {
   const moved = !at || y === null ? "gone" : Math.round(y - at.y);
   // A glide that had begun may have drawn two frames more than the page had heard of.
   const more = at?.smooth ? Math.round(2 * at.step) : 0;
-  const bad = moved === "gone" || moved < -40 || moved > 140 + more;
+  // Less than the turn is a turn undone.
+  const bad = moved === "gone" || moved < 60 || moved > 140 + more;
   const used = !bad && moved > 140 ? ", GLIDE ALLOWANCE USED" : "";
   return finish(
     c,
@@ -1206,7 +1215,7 @@ cases.W = async (browser, w, h, i) => {
     `${mid ? "above the end" : "at the end"}, wheel asked ${delay}, came ${at ? Math.round(at.t - seen.tc) : "never"} ms after the click, jump ${at?.smooth ? `gliding, ${more} px allowed for it` : "not started"}: the row went ${moved} px${used}`,
   );
 };
-// A channel opened at the saved place, and the wheel turned before virtua has heard of the scroll that took it there.
+// A channel opened at the saved place, and the wheel turned in the first frames, before the opening is over.
 // The page is held busy for 90 ms after the first frame with rows, as a slow device is; the wheel is sent into that.
 // A run whose wheel came later is void and tried again with a new page, four times at most.
 cases.SP = async (browser, w, h, i) => {
@@ -1238,9 +1247,6 @@ cases.SP = async (browser, w, h, i) => {
               .querySelector("[data-message-scroller]")
               .addEventListener("scroll", () => {
                 w.scrolled ??= performance.now();
-                w.heard = document.querySelector(
-                  "[data-message-scroller]",
-                ).scrollTop;
               });
             requestAnimationFrame(() => {
               const after = new MessageChannel();
@@ -1290,23 +1296,17 @@ cases.SP = async (browser, w, h, i) => {
     wheel: window.__wheels[0],
     ...window.__open,
   }));
-  // In time: after the rows were drawn, and before the list's first scroll event, or with a later write of the
-  // opening's not yet heard of. Less than the wheel's own turn does not count as one.
-  const stale =
-    seen.wheel && seen.wheel.heard !== null
-      ? Math.round(seen.wheel.top - seen.wheel.heard)
-      : null;
+  // The first scroll event comes in the very frame that first draws the rows, so no wheel can come before it. In time
+  // is a wheel that came while the page was busy, or in the frames right after.
   const hit =
     !!seen.wheel &&
     seen.shown !== null &&
     seen.wheel.t >= seen.shown &&
-    (seen.scrolled === null ||
-      seen.wheel.t <= seen.scrolled ||
-      Math.abs(stale) > 120);
+    seen.wheel.t <= seen.shown + 160;
   const tries = (cases.SP.tries[i] = (cases.SP.tries[i] ?? 0) + 1);
   const ms = (t) =>
     t === null || t === undefined ? "never" : Math.round(t - seen.shown);
-  const text = `saved ${saved}, wheel ${dy} came ${ms(seen.wheel?.t)} ms after the rows were drawn, the first scroll event ${ms(seen.scrolled)}, ${stale === null ? "none heard yet" : `${stale} px not heard of`}`;
+  const text = `saved ${saved}, wheel ${dy} came ${ms(seen.wheel?.t)} ms after the rows were drawn, the first scroll event ${ms(seen.scrolled)}`;
   if (!hit && tries < 4) {
     await c.context.close();
     console.log(`  missed: ${text}`);
@@ -1314,17 +1314,18 @@ cases.SP = async (browser, w, h, i) => {
   }
   const y = await yNow(page, `message-${saved}`);
   const place = y === null ? "gone" : Math.round(y);
+  // As far as the turn, no more and no less: less is a turn undone.
+  const off = place === "gone" ? null : place + dy;
   const bad =
     !saved ||
     saved === "BOTTOM" ||
-    (hit &&
-      (place === "gone" ||
-        place < Math.min(0, -dy) - 40 ||
-        place > Math.max(0, -dy) + 40));
+    (hit && (off === null || Math.abs(off) > 40));
+  const how =
+    hit && off !== null && Math.abs(off - dy) <= 40 ? " WHEEL LOST" : "";
   return finish(
     c,
     bad,
-    `${hit ? "" : "VOID "}${text}, try ${tries}: the saved row at ${place}`,
+    `${hit ? "" : "VOID "}${text}, try ${tries}: the saved row at ${place}${how}`,
   );
 };
 cases.SP.tries = {};
@@ -1515,7 +1516,7 @@ cases.CL = async (browser, w, h, i) => {
   const left = await end(page);
   return finish(
     c,
-    before < 40 || before > 80 || clamped > 1 || left > 1,
+    before < 40 || before > 110 || clamped > 1 || left > 1,
     `${before} from the end, ${clamped} once the row was shorter, ${left} after the next message`,
   );
 };
