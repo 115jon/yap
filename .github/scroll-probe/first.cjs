@@ -28,10 +28,13 @@ for (const file of files)
       console.log(`  MORE THAN ONE second ask: ${asks.length}`);
     if (asks.length) again++;
     const write = lines.find(({ text }) => /^scrollTo \S+ smooth/.test(text));
+    const short = (text) => Number(text.match(/short (-?\d+)/)?.[1]);
+    // B2 starts a little above the end.
+    const start = short(
+      all.find(({ text }) => text.startsWith("frame "))?.text ?? "",
+    );
     const move = lines.find(
-      ({ text }) =>
-        text.startsWith("frame ") &&
-        Number(text.match(/short (-?\d+)/)?.[1]) > 20,
+      ({ text }) => text.startsWith("frame ") && short(text) > start + 20,
     );
     if (write) wrote.push(write.t - lines[0].t);
     if (move) moved.push(move.t - lines[0].t);
