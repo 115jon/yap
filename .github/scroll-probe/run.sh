@@ -56,8 +56,10 @@ group() { # name; prints its RESULT line. 0 good, 1 not valid, 6 a wrong run of 
   node known.cjs "$OUT"/r-change-*.txt > "$OUT/judged"; cat "$OUT/judged"
   local b k; b=$(bad change); k=$(grep -c '^  KNOWN' "$OUT/judged")
   if [ "$b" != 0 ]; then
-    # one fault is known, and only with slowed size reports: at most 3 in a group, and fewer than the released build
-    [[ $n == slow-*-RO-* ]] && [ "$b" = "$k" ] && [ "$b" -le 3 ] && [ "$b" -lt "$(bad released)" ] || return 6
+    # one fault is known, and only with slowed size reports: at most 3 in a group, and fewer than the released build.
+    # More than 3 of it fail this group alone; the others go on.
+    [[ $n == slow-*-RO-* ]] && [ "$b" = "$k" ] && [ "$b" -lt "$(bad released)" ] || return 6
+    [ "$b" -le 3 ] || { echo "RESULT $n: OVER THE LIMIT with $b/$((2 * runs)) of the known fault"; OVER=1; return 0; }
     echo "RESULT $n: passed with $b/$((2 * runs)) of the known fault"
   fi
   [ $ok = 1 ]
@@ -163,6 +165,7 @@ plain() {
   echo "RESULT $n: lowest free $low GiB, $([ $ok = 1 ] && echo valid || echo "NOT VALID")"
   node logs.cjs "$OUT"/r-change-*.txt
 }
+OVER=0
 for n in "$@"; do
   echo "GROUP $n $(date -u +%T)"
   [[ $n == plain-* ]] && { plain "$n"; continue; }
@@ -178,3 +181,4 @@ for n in "$@"; do
   [ $rc = 6 ] && { echo "STOP: a wrong run of the change in $n"; exit 6; }
 done
 echo "DONE $(date -u +%T)"
+[ $OVER = 0 ]
