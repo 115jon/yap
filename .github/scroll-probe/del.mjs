@@ -3661,13 +3661,37 @@ const places2 = async (page, n) => {
 const homeAgain = async (page, mouse = true) => {
   if (mouse) await page.mouse.move(2, 2);
   await page.evaluate(() => document.activeElement?.blur?.());
-  for (let i = 0; i < 2; i++) {
-    await list(page, (l) => {
-      l.scrollTop = l.scrollHeight;
-    });
-    await wait(500);
+  // From a jump the newer pages come one by one: at the end once the last rows are there and two looks agree.
+  let last = "";
+  for (let i = 0; i < 40; i++) {
+    const now = await list(
+      page,
+      (l, rows) => {
+        const left = l.scrollHeight - l.scrollTop - l.clientHeight;
+        l.scrollTop = l.scrollHeight;
+        return rows.every((row) => document.querySelector(row)) && left < 2
+          ? `${l.scrollHeight}`
+          : "";
+      },
+      [146, 147, 148, 149].map(rowAt),
+    );
+    if (now && now === last) break;
+    last = now;
+    await wait(400);
   }
-  await page.locator(rowAt(146)).waitFor({ timeout: 10_000 });
+  // In a low window h-146 lies above the list's top: down to 60 px under it, clear of the day label.
+  await list(
+    page,
+    (l, row) => {
+      const over =
+        l.getBoundingClientRect().top +
+        60 -
+        document.querySelector(row).getBoundingClientRect().top;
+      if (over > 0) l.scrollTop -= over;
+    },
+    rowAt(146),
+  );
+  await wait(500);
 };
 // The pointer comes in from below the list and stops on the point.
 const comeTo = async (page, point) => {
@@ -3682,10 +3706,10 @@ const pointOn = async (page, sel, where) => {
     y: b.y + b.height / 2,
   };
 };
-// On the row's own words, at their left, where no bar lies.
+// On the row's last line, right of its reactions, where no bar lies.
 const restOn = async (page, n) => {
   const r = await boxOf(page, rowAt(n));
-  await comeTo(page, { x: r.x + 80, y: r.y + r.height - 8 });
+  await comeTo(page, { x: r.x + 200, y: r.y + r.height - 8 });
   return barShown(page, n);
 };
 
@@ -3698,6 +3722,12 @@ const hoverPage = async (browser, w, h, opts = {}) => {
     sent.push(`${req.method()} ${body.emoji} on ${body.message_id}`);
     await route.fulfill({ json: {} });
   });
+  // Deletes are only counted: the row goes with the server's event, which nobody sends here.
+  const deletes = [];
+  at.page.on("request", (req) => {
+    if (req.method() === "DELETE" && /\/messages$/.test(req.url()))
+      deletes.push(req.postDataJSON()?.message_id);
+  });
   await at.page.evaluate(() => {
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
@@ -3706,7 +3736,7 @@ const hoverPage = async (browser, w, h, opts = {}) => {
       },
     });
   });
-  return { ...at, sent };
+  return { ...at, sent, deletes };
 };
 
 // A press or a tap on a row's quote, and what came of it.
@@ -3766,7 +3796,7 @@ const endButtons = (page, n) =>
 
 const hoverMouse = async (browser, w, h, note, say) => {
   const at = await hoverPage(browser, w, h, { touch: false });
-  const { context, page, sent, errors } = at;
+  const { context, page, sent, deletes, errors } = at;
   try {
     for (const variant of ["default", "shift"]) {
       for (const [row, to] of [
@@ -3802,12 +3832,14 @@ const hoverMouse = async (browser, w, h, note, say) => {
         const button = `${barAt(row)} button[aria-label="${name}"]`;
         const from = await pointOn(page, quoteAt(row), "centre");
         await page.mouse.move(from.x, from.y, { steps: 8 });
-        const way = await travel(
-          page,
-          row,
-          from,
-          await pointOn(page, button, "centre"),
-        );
+        const to = await pointOn(page, button, "centre").catch(() => null);
+        if (!to) {
+          say(`${variant} bar, "${name}": gone with the pointer on the quote`);
+          note(false, `${variant} bar, "${name}" gone`);
+          if (variant === "shift") await page.keyboard.up("Shift");
+          continue;
+        }
+        const way = await travel(page, row, from, to);
         const before = await reactionsOf(page, row);
         sent.length = 0;
         await page.evaluate(() => (window.__copied = null));
@@ -3819,10 +3851,14 @@ const hoverMouse = async (browser, w, h, note, say) => {
         if (name.startsWith("React with"))
           did = before !== after && sent.length === 1;
         else if (name === "More")
-          did = (await page.getByRole("menu").count()) > 0;
+          // A sheet on a narrow page.
+          did =
+            (await page.getByRole("menu").count()) +
+              (await page.locator('[data-slot="action-sheet"]').count()) >
+            0;
         else if (name === "Copy message ID")
           did = (await page.evaluate(() => window.__copied)) === hid(row);
-        else if (name === "Delete message") did = after === "message gone";
+        else if (name === "Delete message") did = deletes.join() === hid(row);
         else did = false;
         const tag = `${variant} bar, ${which ? "last" : "first"} button "${name}"`;
         say(
@@ -3831,8 +3867,8 @@ const hoverMouse = async (browser, w, h, note, say) => {
         note(way.lost === 0 && way.shown && did, tag);
         await page.keyboard.press("Escape");
         if (variant === "shift") await page.keyboard.up("Shift");
-        // The last one of the Shift bar deletes the row: the next case needs it back.
-        if (name === "Delete message") return;
+        // A sheet or menu takes the pointer until it is gone.
+        await wait(500);
       }
     }
   } finally {
