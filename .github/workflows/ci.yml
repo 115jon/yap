@@ -19,14 +19,14 @@ jobs:
       matrix:
         groups: ${{ fromJSON(inputs.jobs) }}
     env:
-      CHANGE: f55978aef33949e7c52f9ae0519399f2278528cc
-      RELEASED: f55978aef33949e7c52f9ae0519399f2278528cc
+      CHANGE: 936c04d958159112e36e32847c145351231f3fa5
+      RELEASED: 936c04d958159112e36e32847c145351231f3fa5
     steps:
       - name: Checkout the change
         # actions/checkout v4.4.0
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: f55978aef33949e7c52f9ae0519399f2278528cc
+          ref: 936c04d958159112e36e32847c145351231f3fa5
           persist-credentials: false
       - name: Checkout the released build and the scripts
         run: |
@@ -66,13 +66,15 @@ jobs:
           echo "change   $(git rev-parse HEAD) chat files $(git rev-parse HEAD:src/components/chat)"
           echo "released $(git -C "$RUNNER_TEMP/released" rev-parse HEAD) chat files $(git -C "$RUNNER_TEMP/released" rev-parse HEAD:src/components/chat)"
           test "$(git rev-parse HEAD)" = "$CHANGE"
-          test "$(git rev-parse HEAD:src/components/chat)" = 88dd4e0ed7a6c58df0627d4d15b75c423ede498f
-          test "$(git -C "$RUNNER_TEMP/released" rev-parse HEAD:src/components/chat)" = 88dd4e0ed7a6c58df0627d4d15b75c423ede498f
+          test "$(git rev-parse HEAD:src/components/chat)" = e00a67db7275988c355e80bcf0603f34cd1f10af
+          test "$(git -C "$RUNNER_TEMP/released" rev-parse HEAD:src/components/chat)" = e00a67db7275988c355e80bcf0603f34cd1f10af
           # the change is that same commit with one patch
           git apply "$RUNNER_TEMP/scripts/.github/scroll-probe/change.patch"
-          test "$(git hash-object src/components/chat/VirtualMessageList.tsx)" = 53880a2afa903132061d336b564511001b5cf0e8
-          test "$(git hash-object src/components/chat/list-hold.ts)" = d81983d44884a72773e5bdd480e22e717cbf5049
-          test "$(git status --porcelain -uall src/components/chat src/components/ui | wc -l)" = 2
+          test "$(git hash-object src/components/chat/VirtualMessageList.tsx)" = d76c44d5256b74620b76ee85e8c173eb76404a03
+          test "$(git hash-object src/components/chat/list-hold.ts)" = 2128f51f4e93ed62fb27eb6f8719e7c11bb26a43
+          test "$(git hash-object src/components/chat/useChatArea.ts)" = 531a993244e5379e6ffefc2c3b7db07de8a5ca7a
+          test "$(git hash-object src/components/chat/held-page.ts)" = d36846e4ee20d3973328fd0b13ca24b75473c2f7
+          test "$(git status --porcelain -uall src/components/chat src/components/ui | wc -l)" = 4
       - name: Run the groups
         env:
           GROUPS_TO_RUN: ${{ matrix.groups }}
@@ -85,6 +87,7 @@ jobs:
           if [[ $1 =~ ^(a-|F-|returns$) ]]; then script=list2.sh; fi
           if [[ $1 == stop-* ]]; then script=stop.sh; fi
           if [[ $1 == row-* ]]; then script=row.sh; fi
+          if [[ $1 == row-*-older-* ]]; then script=older.sh; fi
           bash "$RUNNER_TEMP/scripts/.github/scroll-probe/$script" "$PWD" "$RUNNER_TEMP/released" "$@"
       - name: Keep the two clips
         if: matrix.groups == 'clips'
