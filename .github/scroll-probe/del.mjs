@@ -190,8 +190,8 @@ async function open(
   }
   if (process.env.CLIP)
     await context.route(/^/, (route) => {
-      const { hostname, port: at } = new URL(route.request().url());
-      return hostname === "127.0.0.1" && at === String(port)
+      const url = route.request().url();
+      return url.startsWith(`http://127.0.0.1:${port}/`)
         ? route.fallback()
         : route.abort();
     });
@@ -2773,17 +2773,20 @@ const says = async (page, step) => {
         if (e.isDirectory()) return files(at);
         return /\.(tsx?|json)$/.test(e.name) ? [at] : [];
       });
-    known = [
-      ...files(`${process.env.SOURCES}/src/components`),
-      ...files(`${process.env.SOURCES}/src/lib`),
-      new URL("./del.mjs", import.meta.url),
-    ]
-      .map((f) => fs.readFileSync(f, "utf8"))
-      .join("\n")
-      .replaceAll(/&amp;/g, "&")
-      .replaceAll(/&(apos|rsquo);/g, "'")
-      .replaceAll(/\d+/g, "#")
-      .replaceAll(/\s+/g, " ");
+    const dates =
+      "January February March April May June July August September October November December Jan Feb Mar Apr Jun Jul Aug Sep Oct Nov Dec Monday Tuesday Wednesday Thursday Friday Saturday Sunday AM PM";
+    known = new Set(
+      [
+        dates,
+        ...[
+          ...files(`${process.env.SOURCES}/src/components`),
+          ...files(`${process.env.SOURCES}/src/lib`),
+          new URL("./del.mjs", import.meta.url),
+        ].map((f) => fs.readFileSync(f, "utf8")),
+      ]
+        .join("\n")
+        .match(/[\p{L}\p{N}]+/gu),
+    );
   }
   const found = await page.evaluate(() => {
     const out = [];
@@ -2815,41 +2818,17 @@ const says = async (page, step) => {
       return !(
         words.startsWith(`${found[1]}/`) || /^(data:image\/|blob:)/.test(words)
       );
-    const text = words.replaceAll(/\d+/g, "#").replaceAll(/\s+/g, " ").trim();
-    const left = text
-      .replaceAll(
-        /\b(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Oct|Nov|Dec|(Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day|AM|PM|Today|Yesterday|at)\b/g,
-        "",
-      )
-      .replaceAll(
-        /Message number #\.|More words on this line so that it wraps\.|item #|const [abc] = #;/g,
-        "",
-      )
-      .replaceAll(/[\s\p{P}\p{S}#]/gu, "");
-    if (!left) return false;
-    // Whole words: a name must not pass as a part of another word.
-    for (
-      let at = known.indexOf(text);
-      at >= 0;
-      at = known.indexOf(text, at + 1)
-    )
-      if (
-        !/\w/.test(known[at - 1] ?? "") &&
-        !/\w/.test(known[at + text.length] ?? "")
-      )
-        return false;
-    return true;
+    // Labels are put together from several texts, so each word is looked up, as a whole word.
+    return (words.match(/[\p{L}\p{N}]+/gu) ?? []).some(
+      (word) => !/^\d+$/.test(word) && !known.has(word),
+    );
   });
   console.log(
     `  says ${step}: ${found[0].length} words and links, not known ${strange.length}`,
   );
-  if (strange.length)
-    throw new Error(
-      `not known: ${strange
-        .slice(0, 30)
-        .map(([where, words]) => `${where}, ${words.length} long`)
-        .join("; ")}`,
-    );
+  for (const [where, words] of strange.slice(0, 40))
+    console.log(`  says ${step}: not known, ${where}, ${words.length} long`);
+  if (strange.length) throw new Error("words that are not known");
 };
 const caption = (page, text, line) =>
   page.evaluate(
