@@ -19,14 +19,14 @@ jobs:
       matrix:
         groups: ${{ fromJSON(inputs.jobs) }}
     env:
-      CHANGE: 32c4cfb1b36cc7d92f317be6950d556737f9fea5
-      RELEASED: a7351c02719fb9f41bf070d67169e44a36530e71
+      CHANGE: 39c548ec32d25585b2c3cea1e766bacd88d3db06
+      RELEASED: 39c548ec32d25585b2c3cea1e766bacd88d3db06
     steps:
       - name: Checkout the change
         # actions/checkout v4.4.0
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: 32c4cfb1b36cc7d92f317be6950d556737f9fea5
+          ref: 39c548ec32d25585b2c3cea1e766bacd88d3db06
           persist-credentials: false
       - name: Checkout the released build and the scripts
         run: |
@@ -66,8 +66,14 @@ jobs:
           echo "change   $(git rev-parse HEAD) chat files $(git rev-parse HEAD:src/components/chat)"
           echo "released $(git -C "$RUNNER_TEMP/released" rev-parse HEAD) chat files $(git -C "$RUNNER_TEMP/released" rev-parse HEAD:src/components/chat)"
           test "$(git rev-parse HEAD)" = "$CHANGE"
-          test "$(git rev-parse HEAD:src/components/chat)" = 2a03ff2a5ce3317324616b6832b896063a9b188a
-          test "$(git -C "$RUNNER_TEMP/released" rev-parse HEAD:src/components/chat)" = ecda8adcd74c841a3ac62ba880fe1ebe6ad87769
+          test "$(git rev-parse HEAD:src/components/chat)" = a9b43ef7bc0e8156009fc51f537a738487ba1b5c
+          test "$(git -C "$RUNNER_TEMP/released" rev-parse HEAD:src/components/chat)" = a9b43ef7bc0e8156009fc51f537a738487ba1b5c
+          # the change is that same commit with one patch on its list
+          git apply "$RUNNER_TEMP/scripts/.github/scroll-probe/change.patch"
+          test "$(git hash-object src/components/chat/VirtualMessageList.tsx)" = 0cfb5bb5d3fda066b133a9890e0d69ba5959e02f
+          test "$(git hash-object src/components/chat/hold-place.tsx)" = 777bb327f1bc11c1f340c8677156f3b195a25c88
+          test "$(git hash-object src/components/chat/list-hold.ts)" = dd550294f795c3875badef12d2b735a07d126a1c
+          test "$(git status --porcelain src/components/chat | wc -l)" = 3
       - name: Run the groups
         env:
           GROUPS_TO_RUN: ${{ matrix.groups }}
