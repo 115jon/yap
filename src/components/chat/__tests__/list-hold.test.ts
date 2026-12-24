@@ -392,3 +392,789 @@ describe("a held row and fractional scroll positions", () => {
     expect(list.writes).toEqual([]);
   });
 });
+
+/**
+ * A list 400px high over 5000px of rows. Writes and a shrinking list are
+ * clamped as a browser does it, a turn of the wheel can wait for the next
+ * frame, and a position written over that turn drops it. `virtua` writes a
+ * correction as virtua does: a position at either end, else a distance.
+ */
+function stage(from: number) {
+  let height = 5000;
+  const end = () => height - 400;
+  const clamp = (top: number) => Math.max(0, Math.min(end(), top));
+  let at = from;
+  let waiting = 0;
+  /** Where virtua believes the list is. */
+  let heard = from;
+
+  const scroller = document.createElement("div");
+  Object.defineProperties(scroller, {
+    scrollTop: {
+      get: () => at,
+      set: (value: number) => {
+        at = clamp(value);
+      },
+    },
+    scrollHeight: { get: () => height },
+    clientHeight: { value: 400 },
+  });
+  scroller.scrollBy = ((options: ScrollToOptions) => {
+    at = clamp(at + (options.top ?? 0));
+  }) as typeof scroller.scrollBy;
+  scroller.scrollTo = ((options: ScrollToOptions) => {
+    // A smooth scroll has not moved yet.
+    if (options.behavior === "smooth") return;
+    at = clamp(options.top ?? at);
+    waiting = 0;
+  }) as typeof scroller.scrollTo;
+
+  const touching = { current: false };
+  const hold = new ListHold({ current: false }, touching);
+  hold.offset = () => heard;
+  hold.attach(scroller, null);
+
+  const hear = () => {
+    heard = at;
+    scroller.dispatchEvent(new Event("scroll"));
+  };
+  return {
+    hold,
+    touching,
+    scroller,
+    at: () => at,
+    virtua(jump: number) {
+      const to = heard + jump;
+      if (to <= 0 || to >= end() || heard >= end())
+        scroller.scrollTo({ top: to, behavior: "instant" });
+      else scroller.scrollBy({ top: jump, behavior: "instant" });
+    },
+    /** A turn of the wheel: in `scrollTop` already, or still to be drawn. */
+    wheel(by: number, drawn = true) {
+      scroller.dispatchEvent(new Event("wheel"));
+      if (drawn) at = clamp(at + by);
+      else waiting = by;
+    },
+    frame() {
+      at = clamp(at + waiting);
+      waiting = 0;
+      hear();
+    },
+    /** Rows above measure `by` taller. */
+    resize(by: number) {
+      height += by;
+      at = clamp(at);
+    },
+  };
+}
+
+describe("virtua's correction while the reader acts", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // The list ends at 4600px; 316px grows, or 100px goes, above the reader.
+  it.each([
+    ["at the end, a turn in scrollTop", 4600, -100, true, 316, 4816],
+    ["at the end, a turn still to be drawn", 4600, -100, false, 316, 4816],
+    ["at the top, a turn in scrollTop", 50, 100, true, -100, 50],
+    ["at the top, a turn still to be drawn", 50, 100, false, -100, 100],
+  ])("keeps the turn %s", (_, from, turn, drawn, jump, expected) => {
+    const list = stage(from);
+
+    list.wheel(turn, drawn);
+    list.resize(jump);
+    list.virtua(jump);
+    list.frame();
+
+    expect(list.at()).toBe(expected);
+  });
+
+  it("keeps the move of a finger", () => {
+    const list = stage(4600);
+    list.touching.current = true;
+    list.scroller.scrollTop = 4500;
+    list.resize(316);
+
+    list.virtua(316);
+
+    expect(list.at()).toBe(4816);
+  });
+
+  it("leaves a position written during a jump", () => {
+    const list = stage(1000);
+    list.touching.current = true;
+    list.hold.startJump("a", {}, false);
+    // Heard of only with the next scroll event.
+    list.scroller.scrollBy({ top: 100 });
+
+    list.scroller.scrollTo({ top: 1500, behavior: "instant" });
+
+    expect(list.at()).toBe(1500);
+  });
+
+  it("leaves the write toward a held row's target", () => {
+    const list = stage(1000);
+    list.wheel(0);
+    list.hold.keep({ id: "gone", y: 0 }, () => () => ({
+      top: 1500,
+      moved: false,
+    }));
+    list.scroller.scrollBy({ top: 100 });
+
+    list.scroller.scrollTo({ top: 1500, behavior: "instant" });
+
+    expect(list.at()).toBe(1500);
+  });
+
+  it.each([
+    [
+      "a write of where the list is",
+      (list: ReturnType<typeof stage>) => {
+        list.scroller.scrollTo({ top: 900, behavior: "instant" });
+      },
+    ],
+    [
+      "the nudge of a halt",
+      (list: ReturnType<typeof stage>) => {
+        list.hold.halt();
+      },
+    ],
+    [
+      "a smooth scroll",
+      (list: ReturnType<typeof stage>) => {
+        list.scroller.scrollTo({ top: 2000, behavior: "smooth" });
+      },
+    ],
+  ])("does not move the reader for %s", (_, write) => {
+    const list = stage(1000);
+    list.wheel(-100);
+
+    write(list);
+
+    expect(list.at()).toBe(900);
+  });
+
+  it("still refuses what it refused before", () => {
+    const list = stage(1000);
+    list.hold.callOff(false, 900);
+    list.wheel(-150);
+
+    list.scroller.scrollTo({ top: 900, behavior: "instant" });
+
+    expect(list.at()).toBe(850);
+  });
+
+  it("leaves a position written under a reader who is not acting", () => {
+    const list = stage(4600);
+    list.scroller.scrollTop = 4500;
+    list.resize(316);
+
+    list.virtua(316);
+
+    expect(list.at()).toBe(4916);
+  });
+
+  it("does not move a reader twice where the list shrank past them", () => {
+    const list = stage(4550);
+    list.wheel(0);
+    list.resize(-100);
+
+    list.virtua(-100);
+
+    expect(list.at()).toBe(4450);
+  });
+});
+
+/**
+ * A list 400px high whose rows can go. `smooth` holds the targets of the
+ * smooth scrolls that reached it, and rows measure when `measure` is called.
+ */
+function open(from: number) {
+  let height = 5000;
+  let at = from;
+  const clamp = (top: number) => Math.max(0, Math.min(height - 400, top));
+  const smooth: number[] = [];
+  const scroller = document.createElement("div");
+  const content = document.createElement("div");
+  scroller.appendChild(content);
+  Object.defineProperties(scroller, {
+    scrollTop: {
+      get: () => at,
+      set: (value: number) => {
+        at = clamp(value);
+      },
+    },
+    scrollHeight: { get: () => height },
+    clientHeight: { value: 400 },
+  });
+  scroller.scrollTo = ((options: ScrollToOptions) => {
+    if (options.behavior === "smooth") smooth.push(options.top ?? at);
+    else at = clamp(options.top ?? at);
+  }) as typeof scroller.scrollTo;
+
+  const atEnd = { current: false };
+  const hold = new ListHold(atEnd, { current: false });
+  const stopped = vi.fn();
+  hold.onJumpStopped = stopped;
+  hold.attach(scroller, content);
+
+  return {
+    hold,
+    scroller,
+    smooth,
+    atEnd,
+    stopped,
+    at: () => at,
+    /** The list moves with no script and no input to tell of it. */
+    moved(to: number) {
+      at = clamp(to);
+    },
+    /** Rows go from above or below: the browser clamps the list. */
+    shrink(by: number) {
+      height -= by;
+      at = clamp(at);
+    },
+    /** virtua writes a measured size. */
+    async measure() {
+      content.style.height = `${height}px`;
+      content.style.width = `${Math.random()}px`;
+      await vi.advanceTimersByTimeAsync(0);
+    },
+    write(top: number, behavior: ScrollBehavior) {
+      scroller.scrollTo({ top, behavior });
+    },
+  };
+}
+
+describe("content that shrinks to the end", () => {
+  it("does not take a reader from a held row", () => {
+    const list = open(4000);
+    list.hold.keep({ id: "a", y: 0 }, () => undefined);
+    list.shrink(800);
+
+    list.hold.scrolled();
+
+    expect(list.atEnd.current).toBe(false);
+  });
+
+  it("does not take a running jump to the end", () => {
+    const list = open(4000);
+    list.hold.startJump("a", {}, true);
+    list.shrink(800);
+
+    list.hold.scrolled();
+
+    expect(list.atEnd.current).toBe(false);
+  });
+
+  it("is not what a move down to the end is taken for", () => {
+    const list = open(4000);
+    list.hold.startJump("a", {}, true);
+    list.moved(4600);
+
+    list.hold.look();
+
+    expect(list.stopped).toHaveBeenCalledTimes(1);
+    expect(list.atEnd.current).toBe(true);
+  });
+
+  it("is not what a move up short of the end is taken for", () => {
+    const list = open(4600);
+    list.hold.startJump("a", {}, true);
+    list.moved(4595);
+
+    list.hold.look();
+
+    expect(list.stopped).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the wait after a jump is called off", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("goes on for as long as rows are measured", async () => {
+    const list = open(1000);
+    list.hold.callOff(true, 1000);
+    await vi.advanceTimersByTimeAsync(200);
+    await list.measure();
+    await vi.advanceTimersByTimeAsync(200);
+
+    list.write(2000, "smooth");
+
+    expect(list.smooth).toEqual([]);
+  });
+
+  it("goes on while the list is resized", async () => {
+    let resized = () => {};
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: () => void) {
+          resized = callback;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const list = open(1000);
+    list.hold.callOff(true, 1000);
+    await vi.advanceTimersByTimeAsync(200);
+    resized();
+    await vi.advanceTimersByTimeAsync(200);
+
+    list.write(2000, "smooth");
+
+    expect(list.smooth).toEqual([]);
+  });
+
+  it("is over when nothing has been measured", async () => {
+    const list = open(1000);
+    list.hold.callOff(true, 1000);
+    await vi.advanceTimersByTimeAsync(400);
+
+    list.write(2000, "smooth");
+
+    expect(list.smooth).toEqual([2000]);
+  });
+
+  it("lets an instant write pass", () => {
+    const list = open(1000);
+    list.hold.callOff(true, 1000);
+
+    list.write(2000, "instant");
+
+    expect(list.at()).toBe(2000);
+  });
+
+  it("is not carried to another list", () => {
+    const list = open(1000);
+    list.hold.callOff(true, 1000);
+    list.hold.reset();
+
+    list.write(2000, "smooth");
+
+    expect(list.smooth).toEqual([2000]);
+  });
+
+  it("keeps a late retry from a list the app has since moved", () => {
+    const list = open(900);
+    list.hold.callOff(false, 900);
+    list.hold.moveTo(1200);
+
+    list.write(900, "instant");
+
+    expect(list.at()).toBe(1200);
+  });
+});
+
+describe("the last newer page", () => {
+  it("does not carry on a reader who had left the end", () => {
+    const list = open(4600);
+    list.hold.setFollow(false);
+
+    list.hold.setFollow(true);
+
+    expect(list.atEnd.current).toBe(false);
+  });
+});
+
+/**
+ * A list 400px high over 5000px of rows with a glide under way, as the browsers
+ * were measured: a smooth scroll moves 100px a frame, a position written ends
+ * it, and a turn of the wheel still to be drawn outlasts that write. A wheel
+ * that counts in lines is Firefox's mouse: the browser ends the glide itself,
+ * and a position written then drops the turn.
+ */
+function gliding(
+  from: number,
+  to: number,
+  { jump = true, grid = 0, under = 2 } = {},
+) {
+  const snap = (top: number) => (grid ? Math.round(top / grid) * grid : top);
+  const clamp = (top: number) => snap(Math.max(0, Math.min(height - 400, top)));
+  let height = 5000;
+  let at = from;
+  let heard = from;
+  let target: number | null = null;
+  let waiting = 0;
+  let lines = false;
+  let instant = 0;
+
+  const scroller = document.createElement("div");
+  const row = document.createElement("div");
+  scroller.appendChild(row);
+  Object.defineProperties(scroller, {
+    scrollTop: {
+      get: () => at,
+      set: (value: number) => {
+        at = clamp(value);
+        target = null;
+      },
+    },
+    scrollHeight: { get: () => height },
+    clientHeight: { value: 400 },
+    clientWidth: { value: 600 },
+  });
+  scroller.scrollBy = ((options: ScrollToOptions) => {
+    at = clamp(at + (options.top ?? 0));
+  }) as typeof scroller.scrollBy;
+  scroller.scrollTo = ((options: ScrollToOptions) => {
+    if (options.behavior === "smooth") {
+      target = options.top ?? null;
+      return;
+    }
+    instant++;
+    target = null;
+    if (lines) waiting = 0;
+    at = clamp(options.top ?? at);
+  }) as typeof scroller.scrollTo;
+
+  const atEnd = { current: false };
+  const touching = { current: false };
+  const hold = new ListHold(atEnd, touching);
+  const stopped = vi.fn();
+  hold.onJumpStopped = stopped;
+  hold.offset = () => heard;
+  const detach = hold.attach(scroller, null);
+
+  const frames = (count: number, { heardOf = true } = {}) => {
+    for (let i = 0; i < count; i++) {
+      const before = at;
+      at = clamp(at + waiting);
+      waiting = 0;
+      if (target !== null) {
+        at = snap(at + Math.max(-100, Math.min(100, target - at)));
+        if (Math.abs(at - target) < 1) target = null;
+      }
+      if (at !== before && heardOf) {
+        heard = at;
+        scroller.dispatchEvent(new Event("scroll"));
+        hold.scrolled();
+      }
+    }
+  };
+
+  if (jump) hold.startJump("a", {}, true);
+  scroller.scrollTo({ top: to, behavior: "smooth" });
+  if (jump) hold.aimed();
+  frames(under);
+
+  return {
+    hold,
+    scroller,
+    row,
+    atEnd,
+    touching,
+    stopped,
+    frames,
+    detach,
+    at: () => at,
+    /** Positions written so far. */
+    instant: () => instant,
+    /** A turn of the wheel: in `scrollTop` already, or still to be drawn. */
+    wheel(
+      deltaY: number,
+      { drawn = false, inLines = false, inPages = false } = {},
+    ) {
+      const event = new WheelEvent("wheel", {
+        deltaY,
+        deltaMode: inPages ? WheelEvent.DOM_DELTA_PAGE : 0,
+      });
+      if (inLines) countInLines(event, deltaY);
+      if (inLines || inPages) {
+        lines = true;
+        target = null;
+      }
+      if (drawn) at = clamp(at + deltaY);
+      else waiting = deltaY;
+      scroller.dispatchEvent(event);
+    },
+    /** Rows above measure `by` taller and virtua writes it, as at either end. */
+    virtua(by: number) {
+      height += by;
+      scroller.scrollTo({ top: heard + by, behavior: "instant" });
+    },
+  };
+}
+
+const LINES = { inLines: true };
+const PAGES = { inPages: true };
+
+/**
+ * Firefox gives a mouse wheel's deltas in lines only to a listener that reads
+ * `deltaMode` before any of them: after that the same event says pixels.
+ */
+function countInLines(event: WheelEvent, deltaY: number) {
+  let delta = false;
+  const read = (value: number) => () => {
+    delta = true;
+    return value;
+  };
+  Object.defineProperties(event, {
+    deltaX: { get: read(0) },
+    deltaY: { get: read(deltaY) },
+    deltaZ: { get: read(0) },
+    deltaMode: {
+      get: () =>
+        delta ? WheelEvent.DOM_DELTA_PIXEL : WheelEvent.DOM_DELTA_LINE,
+    },
+  });
+}
+
+/** A press `offsetX` from the left of the target's content, which jsdom omits. */
+function press(target: Element, offsetX: number) {
+  const event = new Event("pointerdown", { bubbles: true });
+  Object.defineProperty(event, "offsetX", { value: offsetX });
+  target.dispatchEvent(event);
+}
+
+describe("the reader's input into a glide", () => {
+  let list: ReturnType<typeof gliding>;
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    list.detach();
+    vi.useRealTimers();
+  });
+
+  it.each([
+    [
+      "a wheel",
+      () => {
+        list.scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -100 }));
+      },
+    ],
+    [
+      "a scrolling key",
+      () => {
+        document.body.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "PageUp", bubbles: true }),
+        );
+      },
+    ],
+    [
+      "a finger",
+      () => {
+        list.scroller.dispatchEvent(new Event("touchstart"));
+      },
+    ],
+    ["the scrollbar", () => press(list.scroller, 600)],
+    ["a scrollbar on the left", () => press(list.scroller, -8)],
+  ])("ends the glide at %s", (_, input) => {
+    list = gliding(3000, 100);
+
+    input();
+    list.frames(5);
+
+    expect(list.at()).toBe(2800);
+  });
+
+  it.each([
+    ["with the glide", -40, false, 2760],
+    ["against the glide", 40, false, 2840],
+    ["against the glide, in scrollTop already", 40, true, 2840],
+  ])("keeps a turn %s", (_, turn, drawn, expected) => {
+    list = gliding(3000, 100);
+
+    list.wheel(turn, { drawn });
+    list.frames(5);
+
+    expect(list.at()).toBe(expected);
+  });
+
+  it("halts once, however long the wheel turns", () => {
+    list = gliding(3000, 100);
+
+    for (let i = 0; i < 3; i++) {
+      list.wheel(-40);
+      list.frames(1);
+    }
+
+    // There and back.
+    expect(list.instant()).toBe(2);
+    expect(list.at()).toBe(2680);
+  });
+
+  it.each<[string, () => void, number]>([
+    ["a wheel up", () => list.wheel(-100), 3100],
+    ["a wheel down", () => list.wheel(100), 3300],
+    ["a wheel up counted in lines", () => list.wheel(-100, LINES), 3100],
+    ["a wheel up counted in pages", () => list.wheel(-100, PAGES), 3100],
+    [
+      "a finger",
+      () => list.scroller.dispatchEvent(new Event("touchstart")),
+      3200,
+    ],
+    ["the scrollbar", () => press(list.scroller, 600), 3200],
+  ])("ends a glide to the newest message at %s", (_, input, expected) => {
+    list = gliding(3000, 4600, { jump: false });
+    // The jump to the newest message says so before it gets there.
+    list.atEnd.current = true;
+
+    input();
+    list.frames(5);
+    expect(list.at()).toBe(expected);
+
+    // Nor does the list go there once it is quiet.
+    vi.advanceTimersByTime(2000);
+    expect(list.at()).toBe(expected);
+    expect(list.atEnd.current).toBe(false);
+  });
+
+  it("takes nothing of the glide for the reader's as it halts it", () => {
+    list = gliding(3000, 100);
+    // A frame the list has not heard of yet.
+    list.frames(1, { heardOf: false });
+    const look = vi.spyOn(list.hold, "look");
+
+    list.scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -100 }));
+
+    expect(look).toHaveBeenCalled();
+    expect(look).not.toHaveReturnedWith(true);
+  });
+
+  it("ends an earlier jump's glide under a jump not started", () => {
+    list = gliding(3000, 100);
+    list.hold.startJump("b", {}, true);
+
+    list.wheel(-100);
+    list.frames(5);
+
+    expect(list.at()).toBe(2700);
+  });
+
+  it.each([false, true])(
+    "writes nothing under a wheel counted in lines (turn drawn: %s)",
+    (drawn) => {
+      list = gliding(3000, 100);
+
+      list.wheel(-100, { drawn, inLines: true });
+      list.frames(5);
+
+      expect(list.instant()).toBe(0);
+      expect(list.at()).toBe(2700);
+      expect(list.stopped).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("writes nothing where nothing glides", () => {
+    list = gliding(3000, 2800);
+    // Arrived, and quiet long enough for the glide to be over.
+    vi.advanceTimersByTime(2000);
+
+    list.wheel(-100);
+    list.frames(2);
+
+    expect(list.instant()).toBe(0);
+  });
+
+  it("writes nothing under a wheel counted in pages", () => {
+    list = gliding(3000, 100);
+
+    list.wheel(-100, { inPages: true });
+    list.frames(5);
+
+    expect(list.instant()).toBe(0);
+    expect(list.at()).toBe(2700);
+    expect(list.stopped).toHaveBeenCalledTimes(1);
+  });
+
+  it.each<[string, WheelEventInit]>([
+    ["a turn sideways", { deltaX: 100 }],
+    ["a zoom", { deltaY: -100, ctrlKey: true }],
+  ])("takes %s for no input", (_, init) => {
+    list = gliding(3000, 100);
+
+    list.scroller.dispatchEvent(new WheelEvent("wheel", init));
+
+    // Nothing written, and the jump goes on.
+    expect(list.instant()).toBe(0);
+    expect(list.stopped).not.toHaveBeenCalled();
+    // The glide is still known: a turn later in it halts it.
+    list.frames(1);
+    list.wheel(-40);
+    list.frames(5);
+    expect(list.instant()).toBe(2);
+    expect(list.at()).toBe(2660);
+  });
+
+  it("calls the halted jump off once, away from the end", () => {
+    list = gliding(3000, 100);
+
+    list.wheel(-100);
+    list.frames(5);
+
+    expect(list.stopped).toHaveBeenCalledTimes(1);
+    expect(list.atEnd.current).toBe(false);
+  });
+
+  it.each<[string, () => void]>([
+    // What is left of a row's own content says nothing of the scrollbar.
+    ["a row", () => press(list.row, 700)],
+    // A list that is scrolling gives its rows no presses.
+    ["a row that takes none", () => press(list.scroller, 599)],
+    ["the left edge of one", () => press(list.scroller, 0)],
+  ])("leaves the glide at a press on %s", (_, input) => {
+    list = gliding(3000, 100);
+
+    input();
+    list.frames(5);
+
+    expect(list.at()).toBe(2300);
+    expect(list.instant()).toBe(0);
+    expect(list.stopped).not.toHaveBeenCalled();
+  });
+
+  // An overlay scrollbar lies inside the content, so at rest a press there may
+  // be on it: the drag that follows is not to be pulled back.
+  it("takes that press for input where nothing glides", () => {
+    list = gliding(4600, 4600, { jump: false });
+    vi.advanceTimersByTime(2000);
+    list.atEnd.current = true;
+
+    press(list.scroller, 300);
+    list.scroller.scrollTop = 4592;
+    list.hold.scrolled();
+    // Rows are measured while the reader is still at it.
+    list.hold.hold();
+
+    expect(list.at()).toBe(4592);
+  });
+
+  it("keeps the turn through virtua's correction at the end", () => {
+    // At the end, the glide up not drawn yet.
+    list = gliding(4600, 100, { under: 0 });
+
+    list.wheel(-100, { drawn: true });
+    list.virtua(316);
+    list.frames(5);
+
+    expect(list.at()).toBe(4816);
+  });
+
+  it("does not move the reader by halting on a scaled display", () => {
+    // 175%: a position lands on a multiple of 4/7 px, so the 1 px of a halt
+    // comes back as more.
+    list = gliding(2800, 100, { jump: false, grid: 4 / 7 });
+    list.touching.current = true;
+    // A frame the list has not heard of yet.
+    list.frames(1, { heardOf: false });
+    const before = list.at();
+
+    list.scroller.dispatchEvent(new Event("touchstart"));
+    list.frames(5);
+
+    expect(Math.abs(list.at() - before)).toBeLessThan(1);
+  });
+});

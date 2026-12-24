@@ -93,6 +93,8 @@ export class ListHold<Options = unknown> {
   onJumpStopped: (jump: Jump<Options>) => void = () => {};
   /** Asks the virtualizer once more for a smooth scroll that never started. */
   onAskAgain: (jump: Jump<Options>) => void = () => {};
+  /** The position virtua works from, which it adds a correction to. */
+  offset: () => number | undefined = () => undefined;
 
   private scroller: HTMLElement | null = null;
   /** Where a script, or the last look, left the list. */
@@ -151,6 +153,9 @@ export class ListHold<Options = unknown> {
           // The smooth write of a jump that was stopped before it started.
           if (this.calledOff && to?.behavior === "smooth") return;
           if (this.stale(to)) return;
+          const by = this.meant(to);
+          if (by !== undefined)
+            return scroller.scrollBy({ top: by, behavior: "instant" });
         }
         const from = scroller.scrollTop;
         real?.apply(scroller, args);
@@ -207,12 +212,29 @@ export class ListHold<Options = unknown> {
         target.removeEventListener(type, listener as EventListener, options),
       );
     };
-    listen(scroller, "wheel", () => this.input());
+    listen(scroller, "wheel", (event) => {
+      // Read before any delta: Firefox says that a mouse wheel counts in lines
+      // only to a listener that asks for the mode first.
+      const steps = event.deltaMode !== WheelEvent.DOM_DELTA_PIXEL;
+      // Sideways and zoom do not scroll the list.
+      if (event.deltaY === 0 || event.ctrlKey) return;
+      // Under a wheel counted in lines the browser ends a glide itself, and a
+      // position written then drops the turn. One in pages is taken for the same.
+      this.input(!steps);
+    });
     listen(scroller, "touchstart", () => this.input());
-    // Only the scrollbar is the scroller itself. A press on a row is the
-    // reader's too: what it opens is not to be pushed out of view.
+    // A press on the list itself may be on its scrollbar, which lies beside the
+    // content or, as an overlay, over it. Under a glide only one beside it is
+    // taken for that: the rows take no presses while the list scrolls, so one
+    // inside is a row's. It is the reader's too: what it opens is not to be
+    // pushed out of view.
     listen(scroller, "pointerdown", (event) => {
-      if (event.target === scroller) this.input();
+      const bar =
+        event.target === scroller &&
+        (!this.glide ||
+          event.offsetX < 0 ||
+          event.offsetX >= scroller.clientWidth);
+      if (bar) this.input();
       else this.place = null;
     });
     listen(window, "keydown", (event) => {
@@ -464,10 +486,7 @@ export class ListHold<Options = unknown> {
     // Smooth: a held row may have been sought since the jump began, and the
     // writes of that scroll are still to be judged.
     if (smooth) this.calledOff = true;
-    else {
-      this.forget();
-      this.aim = () => ({ top, moved: true });
-    }
+    else this.aim = () => ({ top, moved: true });
     this.expire();
   }
 
@@ -502,8 +521,38 @@ export class ListHold<Options = unknown> {
     return Math.abs(top - aim.top) < 0.5;
   }
 
+  /**
+   * The distance virtua meant by a position it writes while the reader is
+   * acting. At either end of the list it writes a correction so, which undoes
+   * a turn of theirs that it has not heard of. Left as written: a position
+   * during a jump, a held row's target, and where the list is already, or a
+   * nudge of it.
+   */
+  private meant(to: ScrollToOptions | undefined) {
+    const scroller = this.scroller;
+    if (!scroller || !this.moving || this.jump) return;
+    if (to?.behavior !== "instant" || to.top === undefined) return;
+    if (this.aim && Math.abs(to.top - this.aim().top) < 0.5) return;
+    // The 1 px of a nudge comes back as more on a scaled display.
+    if (Math.abs(to.top - scroller.scrollTop) < 2) return;
+    const from = this.offset();
+    if (from === undefined) return;
+    // A list that has shrunk past that position was pulled up by the browser
+    // already: the distance would move the reader twice.
+    if (from > scroller.scrollHeight - scroller.clientHeight + 1) return;
+    return to.top - from;
+  }
+
   /** A wheel, key, finger or the scrollbar: theirs, even before it moves. */
-  private input() {
+  private input(halts = true) {
+    // A glide can run on under input. Halted first, while it is still known, so
+    // that what it moved is not taken for the reader's.
+    if (this.glide) {
+      if (halts) this.halt();
+      // A glide to the newest message is no jump's: it counts the reader as at
+      // the end before it is there, and no jump's end takes that back.
+      if (!this.jump) this.atEnd.current = this.atTheEnd();
+    }
     this.place = null;
     this.seek = null;
     this.sought = false;

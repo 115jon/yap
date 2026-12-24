@@ -813,6 +813,7 @@ const VirtualMessageList = memo(
         [scrollToVirtualIndex],
       );
       useLayoutEffect(() => {
+        hold.offset = () => virtualizerRef.current?.scrollOffset;
         hold.onJumpStopped = (jump) => {
           scrollRunIdRef.current += 1;
           const virtualizer = virtualizerRef.current;
