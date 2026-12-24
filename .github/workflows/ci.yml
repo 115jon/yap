@@ -19,14 +19,14 @@ jobs:
       matrix:
         groups: ${{ fromJSON(inputs.jobs) }}
     env:
-      CHANGE: 2ce732cccbba3e7db20cb5474a8ed758c0e7a6a6
+      CHANGE: 32c4cfb1b36cc7d92f317be6950d556737f9fea5
       RELEASED: a7351c02719fb9f41bf070d67169e44a36530e71
     steps:
       - name: Checkout the change
         # actions/checkout v4.4.0
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: 2ce732cccbba3e7db20cb5474a8ed758c0e7a6a6
+          ref: 32c4cfb1b36cc7d92f317be6950d556737f9fea5
           persist-credentials: false
       - name: Checkout the released build and the scripts
         run: |
@@ -66,7 +66,7 @@ jobs:
           echo "change   $(git rev-parse HEAD) chat files $(git rev-parse HEAD:src/components/chat)"
           echo "released $(git -C "$RUNNER_TEMP/released" rev-parse HEAD) chat files $(git -C "$RUNNER_TEMP/released" rev-parse HEAD:src/components/chat)"
           test "$(git rev-parse HEAD)" = "$CHANGE"
-          test "$(git rev-parse HEAD:src/components/chat)" = 5c6dac715d2400f86004d14473beb9edc646bcd3
+          test "$(git rev-parse HEAD:src/components/chat)" = 2a03ff2a5ce3317324616b6832b896063a9b188a
           test "$(git -C "$RUNNER_TEMP/released" rev-parse HEAD:src/components/chat)" = ecda8adcd74c841a3ac62ba880fe1ebe6ad87769
       - name: Run the groups
         env:
