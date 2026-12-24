@@ -255,12 +255,43 @@ stall() {
   # the logs of two wrong runs of each build
   for x in released change; do BADONLY=1 node logs.cjs "$OUT"/r-$x-*.txt | awk '/^LOG /{ n++ } n <= 2'; done
 }
+# clips: two short clips for the pull request, released beside the change. Released is run up to 8 times until it goes
+# wrong, the change once. Only the two finished clips are left in $CLIPS.
+clips() {
+  local x c name set k
+  command -v ffmpeg > /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null; } || return 1
+  mkdir -p "$OUT/clip" "$CLIPS"
+  for x in released change; do
+    up $x chromium || return 1
+    for c in CLIPC CLIPB; do
+      name=one; set=NONE=0; [ $c = CLIPB ] && { name=two; set=CPU=4; }
+      for k in 1 2 3 4 5 6 7 8; do
+        env $set CLIP="$OUT/clip" SOURCES="$CHANGE" LIST=1 PORT=5241 BUILD=$x SIZE=900x700 timeout 150 node del.mjs $c 1 chromium > "$OUT/clip.txt" 2>&1
+        grep -E '^  (says|done|ERROR)' "$OUT/clip.txt" | cut -c1-1500
+        grep -qE '^  ERROR|^  done ERR' "$OUT/clip.txt" && { echo "STOP: no clip"; return 1; }
+        [ $x = change ] && { grep -q '^  done ok' "$OUT/clip.txt" || { echo "STOP: a wrong run of the change in $c"; return 6; }; break; }
+        grep -q '^  done BAD' "$OUT/clip.txt" && break
+        [ $k = 8 ] && { echo "STOP: released did not go wrong in 8 runs of $c"; return 1; }
+      done
+      echo "RESULT $c $x: run $k is the clip"
+    done
+    down
+  done
+  for name in one two; do
+    k=1; [ $name = two ] && k=3
+    ffmpeg -v error -y -ss "$(cat "$OUT/clip/$name-released.from")" -i "$OUT/clip/$name-released.webm" -ss "$(cat "$OUT/clip/$name-change.from")" -i "$OUT/clip/$name-change.webm" \
+      -filter_complex "[0:v]trim=duration=3.6,setpts=$k*(PTS-STARTPTS),pad=iw+8:ih[a];[1:v]trim=duration=3.6,setpts=$k*(PTS-STARTPTS)[b];[a][b]hstack,format=yuv420p" \
+      -map_metadata -1 -r 25 -c:v libx264 -crf 24 "$CLIPS/clip-$name.mp4" || return 1
+  done
+  ls -l "$CLIPS" | awk '{ print "  " $5, $9 }'
+}
 OVER=0
 for n in "$@"; do
   echo "GROUP $n $(date -u +%T)"
   [[ $n == plain-* ]] && { plain "$n"; continue; }
   [[ $n == diag-* ]] && { diag "$n"; continue; }
   [[ $n == stall-* ]] && { stall "$n"; continue; }
+  [[ $n == clips ]] && { clips || exit $?; continue; }
   if [[ $n == halt-* ]]; then
     halt "$n"
     [[ $n =~ ^halt-(real|mid-[0-9]) ]] && cat "$OUT"/r-change-*.txt | grep -q '^  done BAD' && { echo "STOP: a wrong run of the change in $n"; exit 6; }

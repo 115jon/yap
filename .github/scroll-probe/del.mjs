@@ -138,6 +138,19 @@ const message = (i, total) => {
   return m;
 };
 
+// The names of the fixture's signed-in user, as its source has them.
+const ownNames = () => {
+  const source = fs.readFileSync(
+    `${process.env.SOURCES}/src/components/dev/UiFixtures.tsx`,
+    "utf8",
+  );
+  const found = source.match(
+    /id: "u-me",\s*username: "(\w+)",\s*display_name: "(\w+)"/,
+  );
+  if (!found) throw new Error("the fixture's user is not found");
+  return found.slice(1);
+};
+
 async function open(
   browser,
   port,
@@ -157,8 +170,33 @@ async function open(
     hasTouch: w < 768,
     isMobile: false,
     ...(process.env.DSF && { deviceScaleFactor: Number(process.env.DSF) }),
+    ...(process.env.CLIP && {
+      recordVideo: { dir: process.env.CLIP, size: { width: w, height: h } },
+    }),
   });
+  // A clip shows the local page and nothing from anywhere else.
+  if (process.env.CLIP) {
+    // The fixture's signed-in user goes by another name in a clip.
+    await context.route(/\/dev\/UiFixtures\.tsx/, async (route) => {
+      const response = await route.fetch();
+      let body = await response.text();
+      for (const name of ownNames())
+        body = body.replaceAll(
+          new RegExp(`\\b${name}\\b`, "g"),
+          /^[A-Z]/.test(name) ? "Robin" : "robin",
+        );
+      await route.fulfill({ response, body });
+    });
+  }
+  if (process.env.CLIP)
+    await context.route(/^/, (route) => {
+      const { hostname, port: at } = new URL(route.request().url());
+      return hostname === "127.0.0.1" && at === String(port)
+        ? route.fallback()
+        : route.abort();
+    });
   const page = await context.newPage();
+  page.__since = Date.now();
   await page.route(
     /\/components\/chat\/VirtualMessageList\.tsx/,
     async (route) => {
@@ -329,7 +367,7 @@ async function open(
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message.slice(0, 120)));
   await page.goto(
-    `http://127.0.0.1:${port}/ui-fixtures?surface=shell-chat&theme=light`,
+    `http://127.0.0.1:${port}/ui-fixtures?surface=shell-chat&theme=light${process.env.CLIP ? "&copy=landing" : ""}`,
     { waitUntil: "domcontentloaded" },
   );
   await page.locator(`#message-${hid(total - 1)}`).waitFor({ timeout: 40_000 });
@@ -2724,6 +2762,195 @@ cases.older = repeated("older");
 cases.gone = repeated("gone");
 cases.above = repeated("above");
 cases.wheel = repeated("wheel");
+// Clips for the pull request. Everything the page says must come from the app's own source, the fixture page or the
+// messages made here, and every link must stay on the page's host. What does not is told by its place, never its words.
+let known = null;
+const says = async (page, step) => {
+  if (!known) {
+    const files = (dir) =>
+      fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+        const at = `${dir}/${e.name}`;
+        if (e.isDirectory()) return files(at);
+        return /\.(tsx?|json)$/.test(e.name) ? [at] : [];
+      });
+    known = [
+      ...files(`${process.env.SOURCES}/src/components`),
+      ...files(`${process.env.SOURCES}/src/lib`),
+      new URL("./del.mjs", import.meta.url),
+    ]
+      .map((f) => fs.readFileSync(f, "utf8"))
+      .join("\n")
+      .replaceAll(/&amp;/g, "&")
+      .replaceAll(/&(apos|rsquo);/g, "'")
+      .replaceAll(/\d+/g, "#")
+      .replaceAll(/\s+/g, " ");
+  }
+  const found = await page.evaluate(() => {
+    const out = [];
+    const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      const tag = n.parentElement?.tagName;
+      if (!/^(SCRIPT|STYLE|NOSCRIPT)$/.test(tag ?? ""))
+        out.push([`text in ${tag}`, n.data]);
+    }
+    for (const el of document.querySelectorAll("*")) {
+      for (const name of ["alt", "placeholder", "title", "aria-label"])
+        if (el.getAttribute(name))
+          out.push([`${name} of ${el.tagName}`, el.getAttribute(name)]);
+      if (typeof el.value === "string" && el.value)
+        out.push([`value of ${el.tagName}`, el.value]);
+      for (const name of ["href", "src", "poster"])
+        if (el.getAttribute(name))
+          out.push([
+            `LINK ${name} of ${el.tagName}`,
+            new URL(el.getAttribute(name), location.href).href,
+          ]);
+    }
+    return [out, location.origin];
+  });
+  const own = new RegExp(`\\b(${ownNames().join("|")})\\b`, "i");
+  const strange = found[0].filter(([where, words]) => {
+    if (own.test(words)) return true;
+    if (where.startsWith("LINK "))
+      return !(
+        words.startsWith(`${found[1]}/`) || /^(data:image\/|blob:)/.test(words)
+      );
+    const text = words.replaceAll(/\d+/g, "#").replaceAll(/\s+/g, " ").trim();
+    const left = text
+      .replaceAll(
+        /\b(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Oct|Nov|Dec|(Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day|AM|PM|Today|Yesterday|at)\b/g,
+        "",
+      )
+      .replaceAll(
+        /Message number #\.|More words on this line so that it wraps\.|item #|const [abc] = #;/g,
+        "",
+      )
+      .replaceAll(/[\s\p{P}\p{S}#]/gu, "");
+    if (!left) return false;
+    // Whole words: a name must not pass as a part of another word.
+    for (
+      let at = known.indexOf(text);
+      at >= 0;
+      at = known.indexOf(text, at + 1)
+    )
+      if (
+        !/\w/.test(known[at - 1] ?? "") &&
+        !/\w/.test(known[at + text.length] ?? "")
+      )
+        return false;
+    return true;
+  });
+  console.log(
+    `  says ${step}: ${found[0].length} words and links, not known ${strange.length}`,
+  );
+  if (strange.length)
+    throw new Error(
+      `not known: ${strange
+        .slice(0, 30)
+        .map(([where, words]) => `${where}, ${words.length} long`)
+        .join("; ")}`,
+    );
+};
+const caption = (page, text, line) =>
+  page.evaluate(
+    ([text, line]) => {
+      let bar = document.getElementById("clip-bar");
+      if (!bar) {
+        bar = document.createElement("div");
+        bar.id = "clip-bar";
+        bar.style.cssText =
+          "position:fixed;left:0;right:0;top:0;z-index:99999;pointer-events:none;padding:8px 12px;background:#111;color:#fff;font:600 16px sans-serif";
+        document.body.append(bar);
+      }
+      bar.textContent = text;
+      if (line === undefined) return;
+      const mark = document.createElement("div");
+      mark.style.cssText = `position:fixed;left:0;right:0;top:${line}px;z-index:99998;pointer-events:none;border-top:3px dashed #e11d48`;
+      document.body.append(mark);
+    },
+    [text, line],
+  );
+const BUILT = { released: "Released", change: "This change" };
+const clipped = async (page, context, name, from, off) => {
+  const video = page.video();
+  await context.close();
+  const file = `${process.env.CLIP}/${name}-${process.env.BUILD}`;
+  await video.saveAs(`${file}.webm`);
+  await video.delete();
+  fs.writeFileSync(`${file}.from`, String(from / 1000));
+  return { bad: Math.abs(off) > 40, text: `clip ${name}: ${off} px off` };
+};
+// The reader has scrolled up; five messages above what they see are deleted.
+cases.CLIPC = async (browser, w, h) => {
+  const { context, page } = await open(browser, PORT, w, h);
+  const side = BUILT[process.env.BUILD];
+  await says(page, "start");
+  await scrollUp(page, 1400);
+  const a = await anchor(page);
+  const top = () =>
+    page.evaluate(
+      (id) => document.getElementById(id)?.getBoundingClientRect().top ?? 1e6,
+      a.id,
+    );
+  const before = await top();
+  await caption(page, `${side}: scrolled up`, before);
+  await says(page, "scrolled up");
+  await wait(1500);
+  const from = Date.now() - page.__since - 1500;
+  const n = Number(a.id.slice(-3));
+  await removeEach(
+    page,
+    [2, 3, 4, 5, 6].map((k) => hid(n - k)),
+    40,
+  );
+  await caption(page, `${side}: five messages above deleted`);
+  await wait(2500);
+  await says(page, "after the delete");
+  return clipped(
+    page,
+    context,
+    "one",
+    from,
+    Math.round((await top()) - before),
+  );
+};
+// A click on a reply, and a message on the way deleted 120 ms later.
+cases.CLIPB = async (browser, w, h) => {
+  const { context, page } = await open(browser, PORT, w, h);
+  const side = BUILT[process.env.BUILD];
+  await store(page, reply(150, 104, "Jump here please"));
+  await wait(900);
+  await wheel(page, -100, 900);
+  await caption(page, `${side}: at a reply (slowed clip)`);
+  await says(page, "start");
+  await wait(1000);
+  const from = Date.now() - page.__since - 700;
+  const quote = await page
+    .locator("#message-h-150")
+    .getByText("Jump here please")
+    .elementHandle();
+  await page.evaluate(
+    async ([quote, id]) => {
+      const { useChatStore } = await import("/src/stores/chat-store.ts");
+      window.__slow = true;
+      quote.dispatchEvent(
+        new MouseEvent("click", {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 120));
+      useChatStore.getState().dispatch({ type: "DELETE_MESSAGE", id });
+    },
+    [quote, hid(125)],
+  );
+  await caption(page, `${side}: reply clicked, another message deleted`);
+  await wait(3000);
+  await says(page, "after the jump");
+  const { off } = await centred(page, hid(104));
+  return clipped(page, context, "two", from, off === "gone" ? 1e6 : off);
+};
 const PAR = Number(process.env.PAR || 1);
 let engineName = "";
 for (const engine of ENGINES) {

@@ -71,6 +71,7 @@ jobs:
       - name: Run the groups
         env:
           GROUPS_TO_RUN: ${{ matrix.groups }}
+          CLIPS: ${{ runner.temp }}/clips
         run: |
           # shellcheck disable=SC2086
           set -- $GROUPS_TO_RUN
@@ -79,3 +80,12 @@ jobs:
           if [[ $1 =~ ^(a-|F-|returns$) ]]; then script=list2.sh; fi
           if [[ $1 == stop-* ]]; then script=stop.sh; fi
           bash "$RUNNER_TEMP/scripts/.github/scroll-probe/$script" "$PWD" "$RUNNER_TEMP/released" "$@"
+      - name: Keep the two clips
+        if: matrix.groups == 'clips'
+        # actions/upload-artifact v4.6.2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: chat-scroll-clips
+          path: ${{ runner.temp }}/clips/clip-*.mp4
+          if-no-files-found: error
+          retention-days: 90
