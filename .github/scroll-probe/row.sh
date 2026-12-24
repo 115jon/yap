@@ -39,11 +39,14 @@ for side in released change; do
     inputs=${rest#"$into"-}
     SIDE=$side screen timeout 1500 node row.mjs "$engine" "$into" "${inputs//+/,}" > "$OUT/r.txt" 2>&1 || { echo "FAILED $side $g"; rc=1; }
     cat "$OUT/r.txt"
+    grep '^LOSTBY ' "$OUT/r.txt" >> "$OUT/$side.lost"
     grep -E '^(CELL|SEQ) ' "$OUT/r.txt" >> "$OUT/$side.all" || rc=1
   done
 done
 echo "=== beside each other"
 grep -h '^CELL ' "$OUT"/released.all "$OUT"/change.all | sed 's/^/RESULT /' | sort -k4
+# Every lost turn by the write that was there.
+for side in released change; do grep -h '^LOSTBY ' "$OUT"/$side.lost 2>/dev/null; done | sort | uniq -c | sed 's/^ */RESULT /'
 # At rest: the same positions to the pixel, or the line that differs.
 diff <(grep '^SEQ ' "$OUT/released.all" | sed 's/^SEQ released /SEQ /') <(grep '^SEQ ' "$OUT/change.all" | sed 's/^SEQ change /SEQ /') \
   && echo "RESULT SEQ same on both" || { echo "RESULT SEQ differs"; rc=1; }

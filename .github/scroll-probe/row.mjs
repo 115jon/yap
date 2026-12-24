@@ -392,7 +392,21 @@ const early = () => {
       if (window.__armed && this === window.__s()) {
         const now = this.scrollTop;
         const top = name === "scrollBy" ? now + a[0]?.top : a[0]?.top;
-        window.__writes.push({ name, top, from: now, how: a[0]?.behavior });
+        // Who wrote: list-hold's wrapper is always the first caller; a second one of it is the change's
+        // scrollBy made from virtua's scrollTo.
+        const calls = new Error().stack
+          .split("\n")
+          .filter((l) => /:\d+:\d+/.test(l))
+          .slice(1, 3)
+          .map((l) => /list-hold/.test(l));
+        const who = calls[0] && calls[1] ? "remade " : "";
+        window.__writes.push({
+          name: who + name,
+          top,
+          from: now,
+          how: a[0]?.behavior,
+          frame: window.__r?.f.length,
+        });
         if (a[0]?.behavior === "smooth" && !window.__glide) {
           window.__glide = { t: performance.now(), from: now, to: top };
           // The input is sent once the glide is at speed: Chromium's starts slowly.
@@ -777,11 +791,14 @@ const measured = async (browser, { input, into, run }) => {
     const res = judge(r, sent, null, { input, into: "still", by: topStep });
     // Whether virtua wrote a position or a distance while the reader was at it.
     res.wrote = await page.evaluate(
-      (mark) =>
+      (n) =>
         window.__writes
-          .slice(mark)
-          .map((w) => `${w.name} ${Math.round(w.top - w.from)}`),
-      r.mark ?? 0,
+          .filter((w) => w.frame >= n - 2)
+          .map(
+            (w) =>
+              `${w.name} ${Math.round(w.top - w.from)} at frame ${w.frame - n}`,
+          ),
+      r.n ?? 0,
     );
     res.delay = delay;
     return res;
@@ -908,11 +925,22 @@ for (const input of INPUTS) {
       continue;
     }
     const v = verdict(r, cell, want);
-    seen.push({ v, pass: passes(r, v) });
+    seen.push({ v, pass: passes(r, v), wrote: r.wrote });
     console.log(
       `  run ${SIDE} ${ENGINE} ${INTO} ${input}: ${v} ${passes(r, v) ? "PASS" : "FAIL"}, ${show(r)}`,
     );
   }
+  // For every lost turn: what was written from two frames before it was heard to two frames after.
+  if (INTO.startsWith("measure-"))
+    for (const { wrote } of seen.filter((s) => s.v === "LOST"))
+      console.log(
+        `LOSTBY ${SIDE} ${ENGINE} ${INTO} ${input}: ${
+          wrote
+            .filter((w) => Number(w.split(" ").at(-1)) <= 2)
+            .map((w) => w.replace(/ -?\d+ at frame/, " at frame"))
+            .join(", ") || "NEITHER"
+        }`,
+      );
   const of = (v) => seen.filter((s) => s.v === v).length;
   console.log(
     `CELL ${SIDE} ${ENGINE} ${INTO} ${input}: pass ${seen.filter((s) => s.pass).length}/${seen.length} of ${runs}, ran on ${of("RAN ON")}, lost ${of("LOST")}, short ${of("SHORT")} [${seen.map((s) => s.v).join(", ")}]`,
