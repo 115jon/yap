@@ -1,12 +1,15 @@
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
+import { useFocusLostRef } from "./useFocusLostRef";
 
 interface ChatJumpToPresentProps {
   isDetached: boolean;
   onJumpToPresent: () => void;
   /** Clear of a row on the list's bottom edge. */
   raised?: boolean;
+  /** The button went while it held the focus, which fell to the page. */
+  onFocusLost?: () => void;
 }
 
 /**
@@ -17,10 +20,14 @@ export function ChatJumpToPresent({
   isDetached,
   onJumpToPresent,
   raised,
+  onFocusLost,
 }: ChatJumpToPresentProps) {
+  const watchFocus = useFocusLostRef(onFocusLost);
   if (!isDetached) return null;
   return (
     <div
+      ref={watchFocus}
+      data-toast-avoid=""
       className={cn(
         "absolute left-1/2 z-30 -translate-x-1/2 transition-[opacity,translate] duration-(--dur-3) ease-out starting:translate-y-(--motion-shift) starting:opacity-0",
         raised ? "bottom-12" : "bottom-2",

@@ -31,6 +31,7 @@ import {
 import { flushSync } from "react-dom";
 import { useShallow } from "zustand/shallow";
 import type { BanTarget } from "./BanMemberDialog";
+import { clearJumpToast, sayJumpFailed } from "./jumpToast";
 import type { KickTarget } from "./KickMemberDialog";
 import { canRemoveMember } from "./removable-member";
 import type { VirtualMessageListHandle } from "./VirtualMessageList";
@@ -621,6 +622,7 @@ export function useChatArea({
   }, [channelId, hasMore, loading, state.messages, loadMessages]);
 
   const handleJumpToPresent = useCallback(async () => {
+    clearJumpToast();
     if (!channelId) return;
     placeHoldRef.current = null;
     const owner = ++loadingOwnerRef.current;
@@ -646,6 +648,9 @@ export function useChatArea({
     if (result.stale || result.failed) {
       fetchingPresentRef.current = false;
       setLocalState({ loading: false });
+      if (result.failed && !result.stale) {
+        sayJumpFailed("Couldn't load the newest messages.");
+      }
       return;
     }
     const msgs = result.messages;
@@ -867,6 +872,7 @@ export function useChatArea({
 
   const handleJumpToMessage = useCallback(
     async (messageId: string, options?: { closePins?: boolean }) => {
+      clearJumpToast();
       if (options?.closePins !== false) {
         setLocalState({ showPins: false });
       }
@@ -913,8 +919,21 @@ export function useChatArea({
       if (stale || failed) {
         fetchingJumpRef.current = false;
         setLocalState({ loading: false });
+        // One that something newer overtook has nothing to tell.
+        if (failed && !stale) {
+          sayJumpFailed("Couldn't jump to that message.");
+        }
         // So the reader's arrival at it is taken now.
         if (atEndWhileFetchingRef.current) handleAtBottomRef.current(true);
+        // At the end all along: a window that came back during the fetch was
+        // not let read it then. History that never loaded is not read.
+        else if (
+          !fetchingTargetRef.current &&
+          !isDetached &&
+          isAtBottomRef.current
+        ) {
+          markReadAtEndRef.current();
+        }
         return;
       }
       // The reader is at another place, however the channel opened.
@@ -953,6 +972,7 @@ export function useChatArea({
     },
     [
       channelId,
+      isDetached,
       state.messages,
       loadMessagesAround,
       dispatch,
@@ -1044,6 +1064,7 @@ export function useChatArea({
       });
 
       if (internalPendingJumpRef.current) {
+        clearJumpToast();
         const msgId = internalPendingJumpRef.current;
         pendingInitialJumpRef.current = msgId;
 
@@ -1060,6 +1081,13 @@ export function useChatArea({
               .messages.some((m) => m.id === msgId);
 
             if (!loadedTarget) {
+              // Asked for and not reached, whatever the answer was.
+              if (
+                !stale &&
+                useChatStore.getState().activeChannelId === channelId
+              ) {
+                sayJumpFailed("Couldn't jump to that message.");
+              }
               pendingInitialJumpRef.current = null;
               internalPendingJumpRef.current = null;
               onJumpedRef.current?.();

@@ -8,11 +8,13 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { lazy } from "@/lib/recoverable-lazy";
 import { LazyChannelSettingsModal, LazySearchPanel } from "./lazy-panels";
 import MemberList from "./MemberList";
+import { MESSAGE_SCROLLER_ATTRIBUTE } from "./message-list-buffer";
 import MessageInput, { ComposerReadOnly } from "./MessageInput";
 import { PinModal } from "./PinModal";
 import { PinnedMessagesSidebar } from "./PinnedMessagesSidebar";
@@ -58,6 +60,26 @@ import { EmptyChatArea } from "./EmptyChatArea";
 import { useChatArea } from "./useChatArea";
 
 const MemoizedChatWelcomeContent = memo(ChatWelcomeContent);
+
+/**
+ * Focuses a region that is not otherwise a focus target, and only for as long
+ * as it keeps the focus: clicks and the Tab order stay as they were.
+ */
+function focusForNow(region: HTMLElement) {
+  if (!region.hasAttribute("tabindex")) {
+    region.tabIndex = -1;
+    region.addEventListener("blur", function release() {
+      queueMicrotask(() => {
+        // A window that loses the focus blurs it too, and it keeps it.
+        if (document.activeElement === region) return;
+        region.removeAttribute("tabindex");
+        region.removeEventListener("blur", release);
+      });
+    });
+  }
+  region.focus({ preventScroll: true });
+}
+
 const DMCallRegion = lazy(() =>
   import("./DMCallRegion").then((module) => ({ default: module.DMCallRegion })),
 );
@@ -159,6 +181,14 @@ export default function ChatArea({
     handleMessageVisible,
   } = useChatArea({ channelId, jumpToMessageId, onJumped });
   const dmBlock = useDmComposerBlock(channelId, !!isDM);
+  const listBoxRef = useRef<HTMLDivElement>(null);
+  /** For a keyboard whose button went: it goes on in the messages. */
+  const focusList = useCallback(() => {
+    const list = listBoxRef.current?.querySelector<HTMLElement>(
+      `[${MESSAGE_SCROLLER_ATTRIBUTE}]`,
+    );
+    if (list) focusForNow(list);
+  }, []);
   const [renderedPinMessage, setRenderedPinMessage] = useState(
     pinModal.message ?? null,
   );
@@ -367,7 +397,10 @@ export default function ChatArea({
           <div className="flex flex-1 min-h-0 flex-col">
             {/* In-DM call region */}
             {isDM && channelId && <DMCallRegionHost channelId={channelId} />}
-            <div className="relative flex min-h-0 flex-1 flex-col">
+            <div
+              ref={listBoxRef}
+              className="relative flex min-h-0 flex-1 flex-col"
+            >
               {/* Overlays the list's top edge (and its sticky day label), so
                 the column never jumps when unread state changes. */}
               <div className="absolute inset-x-0 top-0 z-20 flex flex-col">
@@ -379,6 +412,7 @@ export default function ChatArea({
                   />
                 )}
                 <ChatLoadFailed
+                  onFocusLost={focusList}
                   state={localState.openLoad ?? localState.olderLoad}
                   onRetry={
                     localState.openLoad ? handleRetryOpening : handleLoadMore
@@ -428,6 +462,7 @@ export default function ChatArea({
               <ChatLoadFailed
                 state={failedNewer}
                 onRetry={handleLoadAfter}
+                onFocusLost={focusList}
                 className="absolute inset-x-0 bottom-0 z-30"
               />
               {/* Inside the list's box, so the composer's height never
@@ -436,6 +471,7 @@ export default function ChatArea({
                 isDetached={isDetached}
                 onJumpToPresent={handleJumpToPresent}
                 raised={!!failedNewer}
+                onFocusLost={focusList}
               />
             </div>
           </div>
