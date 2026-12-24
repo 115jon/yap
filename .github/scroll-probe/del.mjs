@@ -3706,10 +3706,10 @@ const pointOn = async (page, sel, where) => {
     y: b.y + b.height / 2,
   };
 };
-// On the row's last line, right of its reactions, where no bar lies.
-const restOn = async (page, n) => {
+// In the gutter under the avatar, where neither the row's own bar nor the next row's lies.
+const restOn = async (page, n, dx = 34) => {
   const r = await boxOf(page, rowAt(n));
-  await comeTo(page, { x: r.x + 200, y: r.y + r.height - 8 });
+  await comeTo(page, { x: r.x + dx, y: r.y + r.height - 8 });
   return barShown(page, n);
 };
 
@@ -4045,30 +4045,49 @@ const hoverTop = async (browser, what, say) => {
       rowAt(134),
     );
     await wait(1200);
-    if (!(await restOn(page, 134))) {
+    // Came with no bar at this point of the row, on both builds: what the page was told on the way.
+    await page.evaluate(() => {
+      const name = (el) =>
+        !el
+          ? "null"
+          : el === document || el === window
+            ? "document"
+            : `${el.closest?.('[id^="message-"]')?.id.slice(8) ?? "no row"}/${el.closest?.('[role="toolbar"]') ? "bar " : ""}${el.tagName}${el.isConnected ? "" : " GONE"}`;
+      window.__way = [];
+      for (const type of ["pointerover", "pointerout", "scroll"])
+        window.addEventListener(
+          type,
+          (e) =>
+            window.__way.push(
+              `${Math.round(performance.now() % 1e5)} ${type.replace("pointer", "")} ${name(e.target)}${type === "scroll" ? "" : ` from/to ${name(e.relatedTarget)}`}`,
+            ),
+          true,
+        );
+    });
+    const first = await restOn(page, 134, 200);
+    const way = await page.evaluate(() => window.__way.splice(0));
+    say(
+      `${what}: 200 px into the row the bar is ${first ? "shown" : "NOT SHOWN"}`,
+    );
+    if (!first) {
+      say(`${what}: on the way: ${way.slice(-14).join("; ")}`);
       const r = await boxOf(page, rowAt(134));
-      const seen = await page.evaluate(
-        ({ x, y }) => {
-          const chain = [];
-          for (
-            let el = document.elementFromPoint(x, y);
-            el;
-            el = el.parentElement
-          )
-            chain.push(el.id || el.getAttribute("role") || el.tagName);
-          return `${chain.slice(0, 9).join(" < ")}; hovered row ${[...document.querySelectorAll('[id^="message-"]:hover')].map((e) => e.id).join() || "none"}`;
-        },
-        { x: r.x + 200, y: r.y + r.height - 8 },
-      );
+      await page.mouse.move(r.x + 200, r.y + r.height + 40, { steps: 3 });
+      await wait(300);
+      await page.mouse.move(r.x + 200, r.y + r.height - 8, { steps: 3 });
       say(
-        `${what}: NO BAR on h-134 (${JSON.stringify(r)}); under the pointer ${seen}`,
+        `${what}: out of the row and back: ${(await barShown(page, 134)) ? "shown" : "NOT SHOWN"}`,
       );
-      await page.mouse.move(r.x + 204, r.y + r.height - 11, { steps: 3 });
-      const later = await barShown(page, 134);
+      await page.mouse.move(r.x + 200, r.y + r.height + 40, { steps: 30 });
+      await wait(300);
+      await page.mouse.move(r.x + 200, r.y + r.height - 8, { steps: 30 });
       say(
-        `${what}: after a move of 4 px the bar is ${later ? "shown" : "still NOT SHOWN"}`,
+        `${what}: the same, slowly: ${(await barShown(page, 134)) ? "shown" : "NOT SHOWN"}`,
       );
-      if (!later) return;
+    }
+    if (!(await restOn(page, 134))) {
+      say(`${what}: NO BAR from the gutter`);
+      return;
     }
     const found = await page.evaluate((sel) => {
       const bar = document.querySelector(sel).getBoundingClientRect();
@@ -4112,7 +4131,11 @@ const wordsUnder = (page, n) =>
       while (walk.nextNode()) {
         const t = walk.currentNode;
         const own = t.data.trim();
-        if (!own || !(text.includes(own) || own.includes("127.0.0.1")))
+        // Not the avatar's letter.
+        if (
+          own.length < 3 ||
+          !(text.includes(own) || own.includes("127.0.0.1"))
+        )
           continue;
         if (t.parentElement.closest('[role="toolbar"]')) continue;
         for (let i = 0; i < t.data.length; i++) {
