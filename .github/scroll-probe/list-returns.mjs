@@ -138,6 +138,9 @@ const message = (i, total) => {
   return m;
 };
 
+/** The names a clip must not show, once they were replaced. */
+let renamed = null;
+
 async function open(
   browser,
   port,
@@ -165,6 +168,29 @@ async function open(
     isMobile: false,
     ...(process.env.DSF && { deviceScaleFactor: Number(process.env.DSF) }),
   });
+  // The fixture's signed-in user goes by another name in a clip, and the clip
+  // shows the local page and nothing from anywhere else.
+  if (video) {
+    await context.route(/^/, (route) =>
+      /^(http|ws):\/\/127\.0\.0\.1:|^(data|blob):/.test(route.request().url())
+        ? route.fallback()
+        : route.abort(),
+    );
+    await context.route(/\/dev\/UiFixtures\.tsx/, async (route) => {
+      const response = await route.fetch();
+      let body = await response.text();
+      const own =
+        /id: "u-me",\s*username: "(\w+)",\s*display_name: "(\w+)"/.exec(body);
+      if (!own) return route.abort();
+      renamed = own.slice(1);
+      for (const name of renamed)
+        body = body.replaceAll(
+          new RegExp(`\\b${name}\\b`, "g"),
+          /^[A-Z]/.test(name) ? "Robin" : "robin",
+        );
+      await route.fulfill({ response, body });
+    });
+  }
   const page = await context.newPage();
   const range = (a, b) =>
     Array.from({ length: b - a }, (_, i) => message(a + i, total));
@@ -2518,8 +2544,15 @@ async function jumpTry(
     );
   }
   const video = process.env.CLIP && page.video();
+  const words = video ? await page.locator("body").innerText() : "";
   await context.close();
-  if (video) await video.saveAs(process.env.CLIP);
+  if (video) {
+    const shown =
+      !renamed || new RegExp(`\\b(${renamed.join("|")})\\b`, "i").test(words);
+    if (shown || !/\bRobin\b/.test(words))
+      throw new Error("the clip shows the fixture's own name: not saved");
+    await video.saveAs(process.env.CLIP);
+  }
   return {
     target,
     ...out,
