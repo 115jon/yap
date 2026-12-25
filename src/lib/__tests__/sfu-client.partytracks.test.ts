@@ -232,6 +232,24 @@ describe("SFUClient PartyTracks facade", () => {
     prepared.client.disconnect("component-unmount");
   });
 
+  it.each([
+    ["failed", "failed"],
+    ["disconnected", "disconnected"],
+    ["closed", "disconnected"],
+  ] as const)(
+    "does not show a join as connected over a %s media connection",
+    async (state, shown) => {
+      const transport = new TestPartyTracksTransport();
+      const { client, publish } = await publishingClient(() => transport);
+      transport.peerConnectionState$.next("connected");
+      await publish();
+      transport.peerConnectionState$.next(state);
+      expect(client.getJoinedConnectionState()).toBe(shown);
+
+      client.disconnect("component-unmount");
+    },
+  );
+
   /** A client publishing audio, with its media sessions driven by hand. */
   async function failingClient() {
     let recovery!: SessionRecovery;

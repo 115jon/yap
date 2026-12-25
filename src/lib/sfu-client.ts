@@ -1493,15 +1493,21 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
 
   /**
    * The media half of the state, for the moment a join is shown: not
-   * "connected" while audio that was asked for has yet to connect. Later
-   * changes arrive as `connection-state` events.
+   * "connected" while audio that was asked for has yet to connect, or when a
+   * prepared or rejoined session has lost its connection. Later changes
+   * arrive as `connection-state` events.
    */
-  public getJoinedConnectionState(): "connected" | "connecting" | "failed" {
+  public getJoinedConnectionState():
+    | "connected"
+    | "connecting"
+    | "disconnected"
+    | "failed" {
     if (this.sessionRecovery?.failed) return "failed";
-    const state = this.partyTracksMedia?.connectionState;
-    return state === "new" || state === "connecting"
-      ? "connecting"
-      : "connected";
+    const state = this.partyTracksMedia?.connectionState ?? "idle";
+    if (state === "idle" || state === "connected") return "connected";
+    if (state === "failed") return "failed";
+    if (state === "disconnected" || state === "closed") return "disconnected";
+    return "connecting";
   }
 
   public getConnectionState(): string {
