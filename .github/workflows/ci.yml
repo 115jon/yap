@@ -2,6 +2,12 @@
 name: CI
 on:
   workflow_dispatch:
+    inputs:
+      only:
+        description: regular expression over case names, such as dm-call|firefox; empty runs every case
+        required: false
+        default: ""
+        type: string
 permissions:
   contents: read
 jobs:
@@ -38,13 +44,13 @@ jobs:
           cd "$RUNNER_TEMP/before" && pnpm install --frozen-lockfile
       - name: Build yap-core-wasm
         uses: ./.github/actions/setup-core-wasm
-      - name: Browser library and browser
+      - name: Browser library and browsers
         run: |
           cp -r src/lib/yap-core-wasm/pkg/. "$RUNNER_TEMP/before/src/lib/yap-core-wasm/pkg/"
           cd "$RUNNER_TEMP/scripts/.github/leave-pictures"
           # playwright-core at the version of the lockfile
           ln -s "$GITHUB_WORKSPACE/node_modules" node_modules
-          node node_modules/playwright-core/cli.js install --with-deps chromium
+          node node_modules/playwright-core/cli.js install --with-deps chromium firefox
       - name: Apply the fix and the fixture seed
         run: |
           P="$RUNNER_TEMP/scripts/.github/leave-pictures"
@@ -53,7 +59,9 @@ jobs:
           git -C "$RUNNER_TEMP/before" apply "$P/fixtures.patch"
           git status --porcelain
       - name: Pictures and centre checks
-        run: bash "$RUNNER_TEMP/scripts/.github/leave-pictures/run.sh" "$PWD" "$RUNNER_TEMP/before" "$RUNNER_TEMP/pictures"
+        env:
+          ONLY: ${{ inputs.only }}
+        run: bash "$RUNNER_TEMP/scripts/.github/leave-pictures/run.sh" "$PWD" "$RUNNER_TEMP/before" "$RUNNER_TEMP/pictures" "$ONLY"
       - name: Keep the pictures
         if: always()
         # actions/upload-artifact v4.6.2

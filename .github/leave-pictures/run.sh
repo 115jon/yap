@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# usage: run.sh <checkout with the fix> <checkout without> <out dir>
+# usage: run.sh <checkout with the fix> <checkout without> <out dir> [filter]
+# filter: a regular expression over case names, such as 'dm-call|firefox'; empty runs every case.
 set -u
 AFTER=$1; BEFORE=$2; OUT=$3
+export ONLY=${4:-}
 cd "$(dirname "$0")" || exit 1
 SERVER=""
 down() { [ -n "$SERVER" ] && kill -- -"$SERVER" 2>/dev/null; SERVER=""; for _ in $(seq 40); do curl -s -o /dev/null http://127.0.0.1:5241/ || return 0; sleep 0.5; done; echo "the server did not stop"; exit 3; }
@@ -16,7 +18,7 @@ for side in before after; do
   got=$(curl -s --max-time 30 http://127.0.0.1:5241/src/components/voice/VoiceControls.tsx | grep -c 'callControlsRef')
   [ "$([ "$got" -gt 0 ] && echo 1 || echo 0)" = $want ] || { echo "WRONG BUILD served for $side"; exit 2; }
   # one load to let the server finish building its dependencies; not counted
-  PORT=5241 node pictures.mjs $side "$OUT/warm" > /dev/null 2>&1
+  PORT=5241 WARM=1 node pictures.mjs $side "$OUT/warm" > /dev/null 2>&1
   PORT=5241 node pictures.mjs $side "$OUT" || rc=$?
   down
 done

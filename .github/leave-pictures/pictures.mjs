@@ -1,8 +1,10 @@
 // usage: node pictures.mjs <before|after> <out dir>   (dev server on 127.0.0.1:$PORT)
+// ONLY=<regular expression> runs the cases whose name matches. WARM=1 loads one
+// case per browser and page, to warm the server up.
 // Takes the pictures and asks the browser what is at the centre of every call
 // control. Exit 6: "after" left a control covered. Exit 1: a case did not run.
 import { mkdirSync } from "node:fs";
-import { chromium } from "playwright-core";
+import { chromium, firefox } from "playwright-core";
 
 const [side, out] = process.argv.slice(2);
 const base = `http://127.0.0.1:${process.env.PORT || 5241}/ui-fixtures`;
@@ -12,28 +14,92 @@ const sizes = [
   { name: "1366x768", width: 1366, height: 768 },
   { name: "phone-390x844", width: 390, height: 844, phone: true },
 ];
-const cases = [];
-for (const size of sizes) {
-  cases.push(
-    { size, surface: "voice", card: "playing" },
-    { size, surface: "voice", card: "paused" },
-    { size, surface: "voice", card: "playing", saved: { minimized: true } },
-    {
-      size,
-      surface: "voice",
-      card: "playing",
-      saved: { corner: "bottom-left" },
-    },
-    { size, surface: "dm-call-active", card: "playing" },
+// The DM call's forms: audio only (inline, and with a player kept in a top
+// corner), with a shared screen, expanded over the window, and chat hidden.
+const forms = [
+  { surface: "voice", card: "playing" },
+  { surface: "voice", card: "paused" },
+  { surface: "voice", card: "playing", saved: { minimized: true } },
+  { surface: "voice", card: "playing", saved: { corner: "bottom-left" } },
+  { surface: "dm-call-active", card: "playing" },
+  {
+    surface: "dm-call-active",
+    card: "playing",
+    saved: { corner: "top-right" },
+  },
+  { surface: "dm-call-video", card: "playing" },
+  {
+    surface: "dm-call-video",
+    card: "playing",
+    press: "Expand call",
+    region: "expanded",
+  },
+  {
+    surface: "dm-call-video",
+    card: "playing",
+    press: "Hide chat",
+    region: "chat-hidden",
+  },
+];
+let cases = [];
+for (const engine of ["chromium", "firefox"]) {
+  for (const size of sizes) {
+    if (engine === "firefox" && size.name === "1366x768") continue;
+    cases.push(...forms.map((form) => ({ engine, size, ...form })));
+  }
+  // Parked clear of Leave in a wide window, which then gets smaller.
+  cases.push({
+    engine,
+    size: sizes[0],
+    from: { width: 1440, height: 900 },
+    surface: "voice",
+    card: "playing",
+  });
+}
+
+function nameOf(c) {
+  const kept = c.saved
+    ? c.saved.minimized
+      ? "-minimised"
+      : `-kept-${c.saved.corner}`
+    : "";
+  return (
+    (c.engine === "firefox" ? "firefox-" : "") +
+    `${c.size.name}-${c.surface}-${c.card}${kept}` +
+    (c.region ? `-${c.region}` : "") +
+    (c.from ? "-resized" : "")
   );
 }
-// Parked clear of Leave in a wide window, which then gets smaller.
-cases.push({
-  size: sizes[0],
-  from: { width: 1440, height: 900 },
-  surface: "voice",
-  card: "playing",
-});
+const only = process.env.ONLY ? new RegExp(process.env.ONLY) : null;
+if (only) cases = cases.filter((c) => only.test(nameOf(c)));
+if (process.env.WARM) {
+  const seen = new Set();
+  cases = cases.filter((c) => {
+    const key = `${c.engine} ${c.surface}`;
+    return !seen.has(key) && seen.add(key);
+  });
+}
+if (!cases.length) {
+  console.log(`${side}: no case matches ONLY=${process.env.ONLY}`);
+  process.exit(1);
+}
+
+/** Presses a key of the dock, or its row under "More controls" on a phone.
+ * The event goes straight to the button: whether it can be reached is what the
+ * probe asks afterwards, not what gets the page into the form. */
+async function press(page, label) {
+  const dock = page.locator("[data-voice-dock]").first();
+  const key = dock.getByRole("button", { name: label, exact: true });
+  if (await key.isVisible()) return key.dispatchEvent("click");
+  await dock
+    .getByRole("button", { name: "More controls" })
+    .dispatchEvent("click");
+  await page
+    .getByRole("button", { name: label, exact: true })
+    .last()
+    .dispatchEvent("click");
+  await page.getByRole("dialog").first().waitFor({ state: "hidden" });
+}
 
 async function settle(page) {
   let last = "";
@@ -58,7 +124,10 @@ async function settle(page) {
 /** What a press at the centre of each visible call control would land on. */
 const probe = (page) =>
   page.evaluate((card) => {
-    const at = document.querySelector(card).getBoundingClientRect();
+    const player = document.querySelector(card);
+    const at = player.getBoundingClientRect();
+    // An expanded call lies over everything else: only its controls count.
+    const expanded = document.querySelector('[data-call-region="expanded"]');
     const controls = document.querySelectorAll(
       '[data-voice-dock] button, [data-call-strip] button, button[aria-label="Mute"], button[aria-label="Unmute"], button[aria-label="Deafen"], button[aria-label="Undeafen"]',
     );
@@ -66,12 +135,22 @@ const probe = (page) =>
     for (const button of controls) {
       const r = button.getBoundingClientRect();
       if (!r.width || !r.height || button.closest("[inert]")) continue;
+      if (expanded && !expanded.contains(button)) continue;
       const hit = document.elementFromPoint(
         r.x + r.width / 2,
         r.y + r.height / 2,
       );
-      const x = Math.min(r.right, at.right) - Math.max(r.left, at.left);
-      const y = Math.min(r.bottom, at.bottom) - Math.max(r.top, at.top);
+      const left = Math.max(r.left, at.left);
+      const right = Math.min(r.right, at.right);
+      const top = Math.max(r.top, at.top);
+      const bottom = Math.min(r.bottom, at.bottom);
+      // Shared area counts only where the player is the one on top.
+      const over =
+        right > left &&
+        bottom > top &&
+        player.contains(
+          document.elementFromPoint((left + right) / 2, (top + bottom) / 2),
+        );
       rows.push({
         name: button.getAttribute("aria-label") || button.textContent.trim(),
         where: button.closest("[data-voice-dock]")
@@ -80,7 +159,7 @@ const probe = (page) =>
             ? "strip"
             : "account row",
         reached: button.contains(hit),
-        under: x > 0 && y > 0 ? Math.round(x * y) : 0,
+        under: over ? Math.round((right - left) * (bottom - top)) : 0,
       });
     }
     const box = [at.x, at.y, at.width, at.height].map(Math.round);
@@ -88,22 +167,22 @@ const probe = (page) =>
   }, CARD);
 
 mkdirSync(out, { recursive: true });
-const browser = await chromium.launch();
+const engines = { chromium, firefox };
+const browsers = {};
 let covered = 0;
 let broken = 0;
 for (const c of cases) {
-  const kept = c.saved
-    ? c.saved.minimized
-      ? "-minimised"
-      : `-kept-${c.saved.corner}`
-    : "";
-  const name = `${c.size.name}-${c.surface}-${c.card}${kept}${c.from ? "-resized" : ""}`;
-  const context = await browser.newContext({
+  const name = nameOf(c);
+  browsers[c.engine] ??= await engines[c.engine].launch();
+  // Firefox has no mobile emulation: the narrow window alone is the phone.
+  const phone = !!c.size.phone && c.engine === "chromium";
+  const context = await browsers[c.engine].newContext({
     viewport: c.from ?? { width: c.size.width, height: c.size.height },
-    hasTouch: !!c.size.phone,
-    isMobile: !!c.size.phone,
+    ...(phone && { hasTouch: true, isMobile: true }),
     reducedMotion: "reduce",
   });
+  let page;
+  const errors = [];
   try {
     // The local page only, and another name for the fixture's signed-in user.
     await context.route(/^/, (route) =>
@@ -137,11 +216,17 @@ for (const c of cases) {
         }),
       );
     }
-    const page = await context.newPage();
+    page = await context.newPage();
+    page.on("pageerror", (error) => errors.push(error.message.split("\n")[0]));
     await page.goto(`${base}?surface=${c.surface}&theme=dark&card=${c.card}`);
     await page.locator(CARD).waitFor({ timeout: 60_000 });
     await page.locator("[data-voice-dock]").first().waitFor();
     await settle(page);
+    if (c.press) {
+      await press(page, c.press);
+      await page.locator(`[data-call-region="${c.region}"]`).waitFor();
+      await settle(page);
+    }
     if (c.from) {
       await page.setViewportSize({
         width: c.size.width,
@@ -174,11 +259,37 @@ for (const c of cases) {
     console.log(
       `${side} ${name}: DID NOT RUN: ${error.message.split("\n")[0]}`,
     );
+    // What the page showed instead, so a second failure names its cause.
+    const seen = await page
+      ?.evaluate(
+        (card) =>
+          JSON.stringify({
+            card: !!document.querySelector(card),
+            docks: document.querySelectorAll("[data-voice-dock]").length,
+            regions: [...document.querySelectorAll("[data-call-region]")].map(
+              (region) => ({
+                form: region.getAttribute("data-call-region"),
+                buttons: [...region.querySelectorAll("button")].map(
+                  (b) => b.getAttribute("aria-label") || b.textContent.trim(),
+                ),
+              }),
+            ),
+          }),
+        CARD,
+      )
+      .catch(() => "nothing: the page is gone");
+    console.log(
+      `${side} ${name}: seen ${seen}; page errors: ${errors.slice(0, 3).join(" / ") || "none"}`,
+    );
+    if (!error.message.includes("own name"))
+      await page
+        ?.screenshot({ path: `${out}/${side}-${name}-FAILED.png` })
+        .catch(() => {});
   } finally {
     await context.close();
   }
 }
-await browser.close();
+for (const browser of Object.values(browsers)) await browser.close();
 console.log(
   `${side}: ${cases.length} cases, ${broken} did not run, ${covered} covered controls`,
 );
