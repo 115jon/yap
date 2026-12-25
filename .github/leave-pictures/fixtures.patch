@@ -1,16 +1,39 @@
 diff --git a/src/components/dev/UiFixtures.tsx b/src/components/dev/UiFixtures.tsx
-index 4bdc121..097b453 100644
 --- a/src/components/dev/UiFixtures.tsx
 +++ b/src/components/dev/UiFixtures.tsx
-@@ -1412,6 +1412,7 @@ function VoiceRoom({
+@@ -117,4 +117,5 @@
+ import { WebAppTitleBar } from "@/components/chat/AppTitleBar";
+ import { ListenTogetherPanel } from "@/components/chat/ListenTogetherPanel";
+ import { useListenTogetherStore } from "@/stores/useListenTogetherStore";
++import { useVoiceSoundboardStore } from "@/stores/useVoiceSoundboardStore";
+ import {
+@@ -889,9 +890,13 @@
+                 user={users.me!}
+                 serverId="s-1"
+                 serverName="Yap HQ"
+-                voiceConnected={false}
+-                voiceChannelId={null}
+-                voiceChannelName={undefined}
++                voiceConnected={!!fixtureParam("call")}
++                voiceChannelId={fixtureParam("call") ? "ch-lounge" : null}
++                voiceChannelName={fixtureParam("call") ? "Lounge" : undefined}
++                {...(fixtureParam("call") && {
++                  hasCamera: true,
++                  hasMicrophone: true,
++                })}
+                 onVoiceDisconnect={() => {}}
+                 onVoiceNavigate={() => {}}
+                 sfu={null}
+@@ -1412,6 +1417,8 @@
      onToggleWatch: () => {},
    };
  
 +  const cardRoom = useCardSeed();
++  useSoundSeed("s-1");
    useEffect(() => {
      if (!listen) return;
      const restoreFetch = installListenSearchStub();
-@@ -1455,6 +1456,7 @@ function VoiceRoom({
+@@ -1455,6 +1462,7 @@
                  voiceConnected
                  voiceChannelId="ch-lounge"
                  voiceChannelName="Lounge"
@@ -18,7 +41,7 @@ index 4bdc121..097b453 100644
                  onVoiceDisconnect={() => {}}
                  onVoiceNavigate={() => {}}
                  isCameraActive={live}
-@@ -1754,10 +1756,35 @@ function seedDmCall(step: DmCallStep) {
+@@ -1754,10 +1762,58 @@
    });
  }
  
@@ -36,8 +59,31 @@ index 4bdc121..097b453 100644
 +  return card ? LISTEN_ROOM : undefined;
 +}
 +
++function useSoundSeed(serverKey: string) {
++  const on = fixtureParam("player") === "soundboard";
++  useEffect(() => {
++    if (!on) return;
++    const store = useVoiceSoundboardStore.getState();
++    for (const name of ["Airhorn", "Sad trombone", "Drumroll"]) {
++      store.upsertPlayback({
++        playbackId: `lp-${name}`,
++        ownerId: "u-me",
++        serverKey,
++        name,
++        isLocal: true,
++        startedAt: Date.now(),
++        paused: false,
++        volume: 0.8,
++      });
++    }
++    return () =>
++      useVoiceSoundboardStore.getState().clearServerPlaybacks(serverKey);
++  }, [on, serverKey]);
++}
++
  function DmCallFixture({ step }: { step: DmCallStep }) {
 +  useCardSeed();
++  useSoundSeed("dm-call");
    // Seed before the first paint so the region mounts in its final state;
    // the surface is chosen once per page load.
    useState(() => seedDmCall(step));

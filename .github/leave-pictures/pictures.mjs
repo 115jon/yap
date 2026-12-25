@@ -8,7 +8,14 @@ import { chromium, firefox } from "playwright-core";
 
 const [side, out] = process.argv.slice(2);
 const base = `http://127.0.0.1:${process.env.PORT || 5241}/ui-fixtures`;
-const CARD = '[data-floating-surface="listen-together"]';
+// The floating players: Now playing (the "card"), the soundboard's and your
+// own stream's preview.
+const PLAYERS = {
+  card: "listen-together",
+  soundboard: "soundboard",
+  preview: "stream-preview-0",
+};
+const selectorOf = (player) => `[data-floating-surface="${PLAYERS[player]}"]`;
 const sizes = [
   { name: "1280x800", width: 1280, height: 800 },
   { name: "1366x768", width: 1366, height: 768 },
@@ -40,12 +47,48 @@ const forms = [
     press: "Hide chat",
     region: "chat-hidden",
   },
+  // The soundboard's player: where it starts (top right), kept on the dock's
+  // side, and over the DM call.
+  { surface: "voice", player: "soundboard" },
+  {
+    surface: "voice",
+    player: "soundboard",
+    saved: { corner: "bottom-right" },
+  },
+  {
+    surface: "voice",
+    player: "soundboard",
+    saved: { corner: "bottom-right", minimized: true },
+  },
+  { surface: "dm-call-active", player: "soundboard" },
+  // The stream preview is only on screen while the call's stage is not, so the
+  // call controls beside it are the docked strip's, under a text channel. A
+  // phone shows none there.
+  {
+    surface: "fl-stream",
+    where: "text-channel",
+    player: "preview",
+    anchor: "[data-call-strip]",
+    desktop: true,
+  },
+  {
+    surface: "fl-stream",
+    where: "text-channel",
+    player: "preview",
+    anchor: "[data-call-strip]",
+    desktop: true,
+    saved: { corner: "bottom-left", minimized: true },
+  },
 ];
 let cases = [];
 for (const engine of ["chromium", "firefox"]) {
   for (const size of sizes) {
     if (engine === "firefox" && size.name === "1366x768") continue;
-    cases.push(...forms.map((form) => ({ engine, size, ...form })));
+    cases.push(
+      ...forms
+        .filter((form) => !(form.desktop && size.phone))
+        .map((form) => ({ engine, size, ...form })),
+    );
   }
   // Parked clear of Leave in a wide window, which then gets smaller.
   cases.push({
@@ -58,14 +101,12 @@ for (const engine of ["chromium", "firefox"]) {
 }
 
 function nameOf(c) {
-  const kept = c.saved
-    ? c.saved.minimized
-      ? "-minimised"
-      : `-kept-${c.saved.corner}`
-    : "";
+  const kept =
+    (c.saved?.minimized ? "-minimised" : "") +
+    (c.saved?.corner ? `-kept-${c.saved.corner}` : "");
   return (
     (c.engine === "firefox" ? "firefox-" : "") +
-    `${c.size.name}-${c.surface}-${c.card}${kept}` +
+    `${c.size.name}-${c.where ?? c.surface}-${c.card ?? c.player}${kept}` +
     (c.region ? `-${c.region}` : "") +
     (c.from ? "-resized" : "")
   );
@@ -101,19 +142,17 @@ async function press(page, label) {
   await page.getByRole("dialog").first().waitFor({ state: "hidden" });
 }
 
-async function settle(page) {
+async function settle(page, selectors) {
   let last = "";
   let same = 0;
   for (let i = 0; i < 80 && same < 4; i++) {
     await page.waitForTimeout(250);
     const now = await page.evaluate(
-      (card) =>
+      (all) =>
         JSON.stringify(
-          [card, "[data-voice-dock]"].map((q) =>
-            document.querySelector(q)?.getBoundingClientRect(),
-          ),
+          all.map((q) => document.querySelector(q)?.getBoundingClientRect()),
         ),
-      CARD,
+      selectors,
     );
     same = now === last ? same + 1 : 0;
     last = now;
@@ -122,9 +161,9 @@ async function settle(page) {
 }
 
 /** What a press at the centre of each visible call control would land on. */
-const probe = (page) =>
-  page.evaluate((card) => {
-    const player = document.querySelector(card);
+const probe = (page, selector) =>
+  page.evaluate((selector) => {
+    const player = document.querySelector(selector);
     const at = player.getBoundingClientRect();
     // An expanded call lies over everything else: only its controls count.
     const expanded = document.querySelector('[data-call-region="expanded"]');
@@ -164,7 +203,7 @@ const probe = (page) =>
     }
     const box = [at.x, at.y, at.width, at.height].map(Math.round);
     return { box, rows };
-  }, CARD);
+  }, selector);
 
 mkdirSync(out, { recursive: true });
 const engines = { chromium, firefox };
@@ -183,6 +222,15 @@ for (const c of cases) {
   });
   let page;
   const errors = [];
+  const player = c.player ?? "card";
+  const selector = selectorOf(player);
+  const anchor = c.anchor ?? "[data-voice-dock]";
+  const shown = [selector, anchor];
+  const query =
+    `?surface=${c.surface}&theme=dark` +
+    (c.card ? `&card=${c.card}` : "") +
+    (player === "soundboard" ? "&player=soundboard" : "") +
+    (player === "preview" ? "&call=1" : "");
   try {
     // The local page only, and another name for the fixture's signed-in user.
     await context.route(/^/, (route) =>
@@ -205,52 +253,65 @@ for (const c of cases) {
         );
       await route.fulfill({ response, body });
     });
+    // The stream preview's fixture spells the name out once more.
+    await context.route(/\/dev\/floating-fixtures\.tsx/, async (route) => {
+      const response = await route.fetch();
+      const body = await response.text();
+      const shown = /displayName: "\w+"/g;
+      if (!shown.test(body)) return route.abort();
+      await route.fulfill({
+        response,
+        body: body.replaceAll(shown, 'displayName: "Robin"'),
+      });
+    });
     if (c.saved) {
       await context.addInitScript(
-        (prefs) =>
-          localStorage.setItem("rm:floating:v1:listen-together", prefs),
-        JSON.stringify({
-          corner: "bottom-right",
-          minimized: false,
-          ...c.saved,
-        }),
+        ([key, prefs]) => localStorage.setItem(key, prefs),
+        [
+          `rm:floating:v1:${PLAYERS[player]}`,
+          JSON.stringify({
+            corner: "bottom-right",
+            minimized: false,
+            ...c.saved,
+          }),
+        ],
       );
     }
     page = await context.newPage();
     page.on("pageerror", (error) => errors.push(error.message.split("\n")[0]));
-    await page.goto(`${base}?surface=${c.surface}&theme=dark&card=${c.card}`);
-    await page.locator(CARD).waitFor({ timeout: 60_000 });
-    await page.locator("[data-voice-dock]").first().waitFor();
-    await settle(page);
+    await page.goto(base + query);
+    await page.locator(selector).waitFor({ timeout: 60_000 });
+    await page.locator(anchor).first().waitFor();
+    await settle(page, shown);
     if (c.press) {
       await press(page, c.press);
       await page.locator(`[data-call-region="${c.region}"]`).waitFor();
-      await settle(page);
+      await settle(page, shown);
     }
     if (c.from) {
       await page.setViewportSize({
         width: c.size.width,
         height: c.size.height,
       });
-      await settle(page);
+      await settle(page, shown);
     }
     const words = await page.locator("body").innerText();
     if (!renamed || new RegExp(`\\b(${renamed.join("|")})\\b`, "i").test(words))
       throw new Error("the fixture's own name is on screen");
-    const { box, rows } = await probe(page);
+    const { box, rows } = await probe(page, selector);
     await page.screenshot({ path: `${out}/${side}-${name}.png` });
     const bad = rows.filter((row) => !row.reached || row.under);
     covered += bad.length;
     const leave = rows.filter((row) => row.name === "Leave call");
     if (!leave.length) throw new Error("no Leave button found");
     console.log(
-      `${side} ${name}: card ${box[2]}x${box[3]} at ${box[0]},${box[1]}; ` +
+      `${side} ${name}: ${player} ${box[2]}x${box[3]} at ${box[0]},${box[1]}; ` +
         `Leave ${leave.every((row) => row.reached) ? "reached" : "NOT REACHED"}; ` +
         `${rows.length} controls, covered ${bad.length}` +
         bad
           .map(
             (row) =>
-              ` | ${row.where} "${row.name}" centre ${row.reached ? "ok" : "MISSED"}, ${row.under}px2 under the card`,
+              ` | ${row.where} "${row.name}" centre ${row.reached ? "ok" : "MISSED"}, ${row.under}px2 under the ${player}`,
           )
           .join(""),
     );
@@ -262,9 +323,9 @@ for (const c of cases) {
     // What the page showed instead, so a second failure names its cause.
     const seen = await page
       ?.evaluate(
-        (card) =>
+        (selector) =>
           JSON.stringify({
-            card: !!document.querySelector(card),
+            player: !!document.querySelector(selector),
             docks: document.querySelectorAll("[data-voice-dock]").length,
             regions: [...document.querySelectorAll("[data-call-region]")].map(
               (region) => ({
@@ -275,7 +336,7 @@ for (const c of cases) {
               }),
             ),
           }),
-        CARD,
+        selector,
       )
       .catch(() => "nothing: the page is gone");
     console.log(
