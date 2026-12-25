@@ -46,9 +46,9 @@ build() {
   esac
   # what the served and written files are after the patch
   case $1 in
-    fix | snap) FIXVML=efcf8bf14c08012236560ecabb3615a0bac563f7 FIXHOLD=5f2bbf81e0d1001b7b07694421490c669d6cfc14 ;;
+    fix | snap) FIXVML=efcf8bf14c08012236560ecabb3615a0bac563f7 FIXHOLD=536ff9f9979a2534be405daf1e5375245bac02b4 ;;
   esac
-  [ "$1" != snap ] || FIXHOLD=6d267d27a6d76df5a9a90af066bc4c837bd6bbd4
+  [ "$1" != snap ] || FIXHOLD=ae936883809a3c28fa18d6d03849b53ac3fe5daa
 }
 # $1: fix or snap
 patched() {

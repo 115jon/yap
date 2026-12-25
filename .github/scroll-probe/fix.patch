@@ -1,5 +1,5 @@
 diff --git a/src/components/chat/VirtualMessageList.tsx b/src/components/chat/VirtualMessageList.tsx
-index f7160a29a..efcf8bf14 100644
+index f7160a2..efcf8bf 100644
 --- a/src/components/chat/VirtualMessageList.tsx
 +++ b/src/components/chat/VirtualMessageList.tsx
 @@ -845,6 +845,7 @@ const VirtualMessageList = memo(
@@ -22,7 +22,7 @@ index f7160a29a..efcf8bf14 100644
            const index = indexMapRef.current.get(id);
            if (index === undefined) return;
 diff --git a/src/components/chat/list-hold.ts b/src/components/chat/list-hold.ts
-index 1031019ea..5f2bbf81e 100644
+index 1031019..536ff9f 100644
 --- a/src/components/chat/list-hold.ts
 +++ b/src/components/chat/list-hold.ts
 @@ -10,6 +10,10 @@ const NO_FRAME_MS = 1000;
@@ -95,7 +95,23 @@ index 1031019ea..5f2bbf81e 100644
      // A press on the list itself may be on its scrollbar, which lies beside the
      // content or, as an overlay, over it. Under a glide only one beside it is
      // taken for that: the rows take no presses while the list scrolls, so one
-@@ -255,6 +273,7 @@ export class ListHold<Options = unknown> {
+@@ -246,7 +264,14 @@ export class ListHold<Options = unknown> {
+           event.offsetX < 0 ||
+           event.offsetX >= scroller.clientWidth);
+       if (bar) this.input();
+-      else this.place = null;
++      else {
++        this.place = null;
++        // A jump still waiting to scroll would move the list, well after,
++        // under what was pressed. One that glides, or has, goes on.
++        if (this.unstarted && !this.jump?.continued && !this.glide) {
++          this.stopJump();
++        }
++      }
+     });
+     listen(window, "keydown", (event) => {
+       if (scrollsList(scroller, event)) this.input();
+@@ -255,6 +280,7 @@ export class ListHold<Options = unknown> {
      return () => {
        this.stopWaiting();
        this.forget();
@@ -103,7 +119,7 @@ index 1031019ea..5f2bbf81e 100644
        for (const step of undo) step();
        this.scroller = null;
        this.glide = null;
-@@ -287,7 +306,8 @@ export class ListHold<Options = unknown> {
+@@ -287,7 +313,8 @@ export class ListHold<Options = unknown> {
        this.atEnd.current &&= there;
        // Nothing came with it: the kept row is at the end of everything after
        // all, and the reader there follows what is sent next.
@@ -113,7 +129,7 @@ index 1031019ea..5f2bbf81e 100644
          this.atEnd.current = true;
          this.place = null;
        }
-@@ -396,8 +416,8 @@ export class ListHold<Options = unknown> {
+@@ -396,8 +423,8 @@ export class ListHold<Options = unknown> {
      const scroller = this.scroller;
      const row = scroller && findRow(scroller, place.id);
      if (!scroller || !row) return false;
@@ -124,7 +140,7 @@ index 1031019ea..5f2bbf81e 100644
      // A write of `scrollTop` lands on a whole pixel, so the fractions of
      // virtua's corrections add up: past half a pixel, one write takes them
      // back. Only where the list stands as our last write or look left it: a
-@@ -405,9 +425,34 @@ export class ListHold<Options = unknown> {
+@@ -405,9 +432,34 @@ export class ListHold<Options = unknown> {
      const ours = scroller.scrollTop === this.known;
      if (ours ? Math.abs(moved) > 0.5 : Math.abs(moved) >= 1)
        this.moveTo(scroller.scrollTop + moved);
@@ -159,7 +175,7 @@ index 1031019ea..5f2bbf81e 100644
    private putBack() {
      if (!this.place || this.restore(this.place)) return;
      const seek = this.seek;
-@@ -439,8 +484,9 @@ export class ListHold<Options = unknown> {
+@@ -439,8 +491,9 @@ export class ListHold<Options = unknown> {
      // The list may still be gliding for the jump before, too.
      if (same || this.glide) this.wait();
      this.busy = false;
@@ -170,7 +186,7 @@ index 1031019ea..5f2bbf81e 100644
      this.jump = {
        id,
        options,
-@@ -448,6 +494,7 @@ export class ListHold<Options = unknown> {
+@@ -448,6 +501,7 @@ export class ListHold<Options = unknown> {
        aimed: false,
        glided: false,
        again,
@@ -178,7 +194,7 @@ index 1031019ea..5f2bbf81e 100644
        fromEnd,
        saved,
      };
-@@ -630,6 +677,69 @@ export class ListHold<Options = unknown> {
+@@ -630,6 +684,69 @@ export class ListHold<Options = unknown> {
    private stopWaiting() {
      clearTimeout(this.timer);
      cancelAnimationFrame(this.frame);
@@ -248,7 +264,7 @@ index 1031019ea..5f2bbf81e 100644
    }
  
    /**
-@@ -669,8 +779,9 @@ export class ListHold<Options = unknown> {
+@@ -669,8 +786,9 @@ export class ListHold<Options = unknown> {
  
    /** Nothing is moving the list any more. */
    private settle() {
@@ -259,7 +275,7 @@ index 1031019ea..5f2bbf81e 100644
      if (jump?.aimed) {
        this.jump = null;
        // A jump that lands at the end leaves the reader at the end.
-@@ -678,6 +789,7 @@ export class ListHold<Options = unknown> {
+@@ -678,6 +796,7 @@ export class ListHold<Options = unknown> {
        // At the end of only what is loaded nothing else holds the place, and
        // what loads late above it would push it out of the reader's view.
        if (jump.saved && !this.follow) this.keepRow(jump.id);
@@ -267,7 +283,7 @@ index 1031019ea..5f2bbf81e 100644
        this.onJumpEnded();
      }
      this.rested();
-@@ -705,7 +817,7 @@ export class ListHold<Options = unknown> {
+@@ -705,7 +824,7 @@ export class ListHold<Options = unknown> {
      const to = options as ScrollToOptions | undefined;
      if (to?.behavior === "smooth") {
        const target = relative ? from + (to.top ?? 0) : (to.top ?? from);

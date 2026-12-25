@@ -2140,6 +2140,8 @@ const JUMPS = {
   },
   block: { from: 0.75, to: 345, change: "delete", blocked: true },
   "u345-delete": { from: 0.75, to: 345, change: "delete" },
+  // A press in the middle of the list while the jump glides.
+  "d552-press": { from: 0.3, to: 552, press: true },
 };
 
 // Under the picture in h-536, and going up under the one in h-352: 1 to 4 rows. `after`: that picture, like every
@@ -2417,9 +2419,35 @@ const askOnly = (target) => {
   );
 };
 
+/** A press on the list once it has started to move. */
+async function pressOnGlide(page, began) {
+  const box = await page
+    .locator("[data-message-scroller]")
+    .first()
+    .boundingBox();
+  await page.mouse.move(box.x + box.width * 0.8, box.y + box.height / 2);
+  await list(page, (l) =>
+    l.addEventListener(
+      "pointerdown",
+      (e) => {
+        const on = e.target === l ? "list" : "row";
+        window.__press = { top: l.scrollTop, on };
+        window.__tr?.say(`PRESS on ${on} at ${Math.round(l.scrollTop)}`);
+      },
+      { capture: true, once: true },
+    ),
+  );
+  for (let i = 0; i < 200; i++) {
+    if (Math.abs((await list(page, (l) => l.scrollTop)) - began) > 20) break;
+    await wait(10);
+  }
+  await page.mouse.down();
+  await page.mouse.up();
+}
+
 async function jumpTry(
   browser,
-  { from, to, small, late, after, change, blocked, again },
+  { from, to, small, late, after, change, blocked, again, press },
 ) {
   const { context, page, errors } = await open(
     browser,
@@ -2473,6 +2501,7 @@ async function jumpTry(
       forced: false,
       hidden: false,
     });
+  if (press) await pressOnGlide(page, began);
   if (after) {
     for (let i = 0; i < 100; i++) {
       if ((await list(page, (l) => l.scrollTop)) !== began) break;
@@ -2485,6 +2514,13 @@ async function jumpTry(
     page,
     late || after || process.env.PASS ? 2000 : 1000,
   );
+  // How far the list still went after the press, and what took it.
+  const pressed =
+    press &&
+    (await list(page, (l) => {
+      const p = window.__press;
+      return p ? `${p.on}:${Math.round(l.scrollTop - p.top)}` : "none";
+    }));
   const out = await list(
     page,
     (l, target) => {
@@ -2556,6 +2592,7 @@ async function jumpTry(
   return {
     target,
     ...out,
+    ...(press && { pressed }),
     rested: rested ? "yes" : "no",
     ...(errors.length && {
       pageerrors: errors.length,
