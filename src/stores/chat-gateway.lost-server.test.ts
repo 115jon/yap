@@ -32,6 +32,7 @@ vi.mock("@/lib/sfu-client", () => ({
     promoteStandbyEarly = vi.fn();
     getMicrophoneTrackName = () => null;
     republishTrack = () => false;
+    on = vi.fn(() => () => {});
     constructor() {
       sfus.push(this);
     }
