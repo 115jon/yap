@@ -2155,6 +2155,11 @@ for (const [to, from] of [537, 538, 539, 540, 353, 354, 355, 356].map((to) => [
   for (const after of [500, 1500])
     JUMPS[`${name}-a${after}`] = { from, to, after };
 }
+// Judged by the target's top edge (`topTry`). h-536 has a picture of no known size of its own; h-028 lies two rows
+// from the end of the page fetched round it.
+JUMPS["d536-own"] = { from: 0.3, to: 536, top: true, own: true };
+JUMPS["det-end"] = { to: 28, top: true, detached: true };
+
 // A sized picture just above the target.
 JUMPS.d550 = { from: 0.3, to: 550 };
 JUMPS.u346 = { from: 0.75, to: 346 };
@@ -2601,6 +2606,114 @@ async function jumpTry(
   };
 }
 
+/**
+ * A jump whose target is measured by its top edge, from the arrival on: `own`, the target's picture of no known size
+ * loads then; `detached`, a jump into the last half screen of a fetched page, whose newer page lands then.
+ */
+async function topTry(browser, { from, to, own, detached }) {
+  const { context, page, net, errors } = await open(
+    browser,
+    PORT,
+    SIZE[0],
+    SIZE[1],
+    { total: 600, initial: 300, serveAfter: !!detached },
+  );
+  const target = hid(to);
+  let release = () => {};
+  const gate = new Promise((resolve) => (release = resolve));
+  if (own)
+    await page.route(new RegExp(`/scroll-img/nodim-${to}\\.png`), async (r) => {
+      await gate;
+      await r.fulfill({ body: png, contentType: "image/png" }).catch(() => {});
+    });
+  if (detached) net.gate = gate;
+  else
+    await list(
+      page,
+      (l, from) => {
+        l.scrollTop = l.scrollHeight * from;
+      },
+      from,
+    );
+  await wait(800);
+  const began = await list(page, (l) => l.scrollTop);
+  await page.evaluate(askOnly, target);
+  if (own)
+    for (let i = 0; i < 100; i++) {
+      if ((await list(page, (l) => l.scrollTop)) !== began) break;
+      await wait(50);
+    }
+  await page.locator(`#message-${target}`).waitFor({ timeout: 8000 });
+  await quiet(page, 300);
+  // The list asks for the newer page at a rest after a scroll, and the jump's own scroll can come before it listens.
+  if (detached && !net.newer) {
+    await list(page, (l) => l.dispatchEvent(new Event("scroll")));
+    await wait(400);
+  }
+  const look = () =>
+    list(
+      page,
+      (l, target) => {
+        const view = l.getBoundingClientRect();
+        const row = l.querySelector(`[data-row-id="${target}"]`);
+        const message = document.getElementById(`message-${target}`);
+        const box = row?.parentElement.getBoundingClientRect();
+        const height =
+          l.clientHeight - parseFloat(getComputedStyle(l).paddingBottom);
+        return {
+          top: message ? message.getBoundingClientRect().top - view.top : NaN,
+          row: box ? box.height : NaN,
+          off: box ? box.top + box.height / 2 - view.top - height / 2 : NaN,
+          all: l.scrollHeight,
+          gap: l.scrollHeight - l.scrollTop - l.clientHeight,
+        };
+      },
+      target,
+    );
+  const was = await look();
+  const asked = net.newer;
+  release();
+  if (detached)
+    await page
+      .waitForFunction(
+        async () =>
+          (await import("/src/stores/chat-store.ts")).useChatStore
+            .getState()
+            .messages.some((m) => m.id === "h-030"),
+        null,
+        { timeout: 8000 },
+      )
+      .catch(() => {});
+  const rested = await quiet(page, 1000);
+  const now = await look();
+  await wait(1000);
+  const later = await look();
+  await context.close();
+  const r = (n) => Math.round(n * 10) / 10;
+  return {
+    target,
+    moved: r(now.top - was.top),
+    later: r(later.top - was.top),
+    at: r(was.top),
+    off: r(was.off),
+    // What was to happen did: the picture made the row taller, or rows landed below a list that stood at its end.
+    valid: (
+      own
+        ? now.row - was.row > 100
+        : asked > 0 && was.gap < 1 && now.all - was.all > 100
+    )
+      ? "yes"
+      : "no",
+    ...(own && { grew: r(now.row - was.row) }),
+    ...(detached && { gap: r(was.gap), asked, below: r(now.all - was.all) }),
+    rested: rested ? "yes" : "no",
+    ...(errors.length && {
+      pageerrors: errors.length,
+      pageerror: errors[0],
+    }),
+  };
+}
+
 /** An error's text without addresses or paths. */
 const scrub = (text) =>
   String(text)
@@ -2670,10 +2783,11 @@ for (const engine of ENGINES) {
       const offs = [];
       let traced = false;
       let held = 0;
+      let void_ = 0;
       for (let i = 1; i <= RUNS; i++) {
         const got = await guard(
           JUMPS[name]
-            ? jumpTry(browser, JUMPS[name])
+            ? (JUMPS[name].top ? topTry : jumpTry)(browser, JUMPS[name])
             : Promise.reject(new Error("unknown case")),
         );
         for (const c of browser.contexts()) await c.close().catch(() => {});
@@ -2684,6 +2798,13 @@ for (const engine of ENGINES) {
           console.log(`PAGEERROR ${tag}: ${scrub(pageerror)}`);
         }
         if (got.error) continue;
+        if (JUMPS[name].top) {
+          offs.push(out.moved);
+          if (out.valid !== "yes") void_++;
+          else if ([out.moved, out.later].every((o) => Math.abs(o) <= 1))
+            held++;
+          continue;
+        }
         offs.push(out.off);
         if ([out.off, out.later].every((o) => Math.abs(o) <= 8)) held++;
         // The first try, and the first that lands off.
@@ -2698,9 +2819,11 @@ for (const engine of ENGINES) {
       }
       const right = offs.filter((o) => o !== "gone" && Math.abs(o) <= 50);
       console.log(
-        `SUMMARY ${tag} ${name}: tries ${offs.length}/${RUNS}, right ${right.length}, off ${offs.join(",") || "-"}${process.env.PASS ? `, within 8 px twice ${held}` : ""}`,
+        JUMPS[name]?.top
+          ? `SUMMARY ${tag} ${name}: tries ${offs.length}/${RUNS}, top moved ${offs.join(",") || "-"}, within 1 px twice ${held}, void ${void_}`
+          : `SUMMARY ${tag} ${name}: tries ${offs.length}/${RUNS}, right ${right.length}, off ${offs.join(",") || "-"}${process.env.PASS ? `, within 8 px twice ${held}` : ""}`,
       );
-      if (offs.length < RUNS) process.exitCode = 1;
+      if (offs.length < RUNS || void_) process.exitCode = 1;
     }
   }
   if (MODE === "points")

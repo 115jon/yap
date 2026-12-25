@@ -11,6 +11,7 @@
 #            5 tries; the picture at once, or 500 ms / 1.5 s after the list first rested)
 #        ctl-<engine>-<build>    (no picture near, and a sized picture just above; 5 tries)
 #        shot-<engine>-<build>   (one clip of the target just under the picture, at once; $CLIPS/jump-*.webm)
+#        ctl-<engine>-<build>:d536-own,det-end (judged by the target's top edge after the arrival, within 1 px)
 # Prints TRY per try, TRACE for a case's first try and its first off by more than 50 px, SUMMARY per case,
 # PAGEERROR once. The list library of the released checkout is made to report what it decides (virtua-hook.cjs).
 # Exits 1 where a case is short of tries or a build is not the one asked for.
@@ -46,9 +47,10 @@ build() {
   esac
   # what the served and written files are after the patch
   case $1 in
-    fix | snap) FIXVML=efcf8bf14c08012236560ecabb3615a0bac563f7 FIXHOLD=536ff9f9979a2534be405daf1e5375245bac02b4 ;;
+    fix | snap) FIXVML=efcf8bf14c08012236560ecabb3615a0bac563f7 FIXHOLD=3fb908003306a4cce183b72536d10329b70a17de
+      FIXPLACE=fb331a7f2d424e384e56625230ab8b2bd1c4ca10 ;;
   esac
-  [ "$1" != snap ] || FIXHOLD=ae936883809a3c28fa18d6d03849b53ac3fe5daa
+  [ "$1" != snap ] || FIXHOLD=8d3b3567e9ce2d65c83672b71558ae228cb1559c
 }
 # $1: fix or snap
 patched() {
@@ -56,7 +58,8 @@ patched() {
   git -C "$r" apply "$SCRIPTS/fix.patch" || return 1
   [ "$1" != snap ] || node "$SCRIPTS/snap.cjs" "$r/src/components/chat/list-hold.ts" || return 1
   [ "$(git -C "$r" hash-object src/components/chat/VirtualMessageList.tsx)" = "$FIXVML" ] &&
-    [ "$(git -C "$r" hash-object src/components/chat/list-hold.ts)" = "$FIXHOLD" ]
+    [ "$(git -C "$r" hash-object src/components/chat/list-hold.ts)" = "$FIXHOLD" ] &&
+    [ "$(git -C "$r" hash-object src/components/chat/hold-place.tsx)" = "$FIXPLACE" ]
 }
 checkout() {
   local r=$RELEASED
