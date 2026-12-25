@@ -20,6 +20,7 @@ import { cn } from "@/lib/utils";
 import { handleVoiceCameraToggle } from "@/lib/voice/camera-toggle";
 import type { ActivityType } from "@/stores/useActivityStore";
 import { useVoiceSettingsStore } from "@/stores/useVoiceSettingsStore";
+import { useVoiceSessionStatus } from "./voice-session-status";
 
 const GifPickerModal = lazy(() => import("@/components/chat/GifPickerModal"));
 const SoundboardPicker = lazy(
@@ -165,6 +166,7 @@ export function VoiceControls({
   const isMobile = useIsMobile();
 
   const settings = useVoiceSettingsStore((s) => s.getSettings(settingsUserId));
+  const audioFailed = useVoiceSessionStatus((s) => s.audioFailed);
 
   const isCall = variant === "call";
   const handleCameraModalClose = useCallback(() => {
@@ -182,7 +184,7 @@ export function VoiceControls({
   // the account row reads, so the two surfaces can never disagree.
   const micOn = settingsUserId ? !settings.isMuted : isMicOn;
   const deafened = settingsUserId ? !!settings.isDeafened : isDeafened;
-  const isMicMuted = !micOn;
+  const isMicMuted = !micOn || audioFailed;
   const ownsMicDeafen = showMicDeafen ?? (isFullscreen || isMobile);
   const canFullscreen =
     !hideExtraControls &&
@@ -311,13 +313,15 @@ export function VoiceControls({
                   state={isMicMuted ? "muted" : "rest"}
                   icon="mic"
                   tooltip={
-                    micOn
-                      ? "Mute"
-                      : hasMicrophone
-                        ? "Unmute"
-                        : "No microphone detected"
+                    audioFailed
+                      ? "Couldn't connect your audio"
+                      : micOn
+                        ? "Mute"
+                        : hasMicrophone
+                          ? "Unmute"
+                          : "No microphone detected"
                   }
-                  disabled={!hasMicrophone && !micOn}
+                  disabled={audioFailed || (!hasMicrophone && !micOn)}
                   aria-pressed={isMicMuted}
                   onClick={toggleMic}
                 />

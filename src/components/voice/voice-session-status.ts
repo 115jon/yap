@@ -13,6 +13,8 @@ interface VoiceSessionStatus {
   connectionState: string;
   joinedAt: number | null;
   retry: (() => void) | null;
+  /** The call's audio could not be connected: its mic must not look live. */
+  audioFailed: boolean;
 }
 
 export const useVoiceSessionStatus = create<VoiceSessionStatus>(() => ({
@@ -20,6 +22,7 @@ export const useVoiceSessionStatus = create<VoiceSessionStatus>(() => ({
   connectionState: "new",
   joinedAt: null,
   retry: null,
+  audioFailed: false,
 }));
 
 export function publishVoiceSessionStatus(next: Partial<VoiceSessionStatus>) {

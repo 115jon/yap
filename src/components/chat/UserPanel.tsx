@@ -482,6 +482,7 @@ export default function UserPanel({
   // When a VC IS active, the prop overrides (it comes from the same store anyway).
   const globalDevices = useDeviceAvailability(!!user && !isMobile);
   const gameActivity = useGameActivity(user?.id);
+  const audioFailed = useVoiceSessionStatus((s) => s.audioFailed);
   const effectiveHasMic = hasMicrophone ?? globalDevices.hasMicrophone;
   const showIdentity =
     !sidebarWidthPx || sidebarWidthPx > USER_PANEL_IDENTITY_HIDE_WIDTH_PX;
@@ -495,7 +496,7 @@ export default function UserPanel({
   const userHandle = user.username || displayName;
   const currentStatusLabel = statusLabels[currentStatus] ?? "Online";
   const hasNameplate = nameplatePresentation.hasNameplate;
-  const isMicMuted = settings.isMuted || !effectiveHasMic;
+  const isMicMuted = settings.isMuted || !effectiveHasMic || audioFailed;
   const presenceStatus = normalizeUserStatus(currentStatus);
   // What you are playing takes the custom status's line, as others see it;
   // invisible shows it to no one, so not here either. "Playing Name", as
@@ -550,7 +551,7 @@ export default function UserPanel({
 
   const settingsUserId = voiceSettingsUserId ?? user?.id;
   const toggleMic = () => {
-    if (!effectiveHasMic) return;
+    if (!effectiveHasMic || audioFailed) return;
     // In a call, route through the call's toggle (it plays the sounds).
     const callToggle = useCallVoiceStore.getState().toggleMic;
     if (callActive && callToggle) callToggle();
@@ -565,11 +566,13 @@ export default function UserPanel({
     else setIsDeafened(!settings.isDeafened, settingsUserId);
   };
 
-  const micLabel = !effectiveHasMic
-    ? "No microphone detected"
-    : settings.isMuted
-      ? "Unmute"
-      : "Mute";
+  const micLabel = audioFailed
+    ? "Couldn't connect your audio"
+    : !effectiveHasMic
+      ? "No microphone detected"
+      : settings.isMuted
+        ? "Unmute"
+        : "Mute";
   const deafenLabel = settings.isDeafened ? "Undeafen" : "Deafen";
 
   const caret = (mode: "input" | "output") => {
@@ -821,7 +824,7 @@ export default function UserPanel({
               icon="mic"
               tooltip={micLabel}
               aria-pressed={isMicMuted}
-              disabled={!effectiveHasMic}
+              disabled={!effectiveHasMic || audioFailed}
               onClick={toggleMic}
             />
             {caret("input")}

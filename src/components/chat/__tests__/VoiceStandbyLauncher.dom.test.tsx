@@ -13,6 +13,7 @@ const { instances, FakeSFU, verified } = vi.hoisted(() => {
     readonly getPublishedTrack = vi.fn(() => null);
     readonly setPublishedTrackEnabled = vi.fn(() => true);
     readonly republishTrack = vi.fn(() => false);
+    readonly on = vi.fn(() => () => {});
     constructor(readonly roomSlug: string) {
       instances.push(this);
     }

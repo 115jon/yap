@@ -1,7 +1,31 @@
 diff --git a/dist/client/index.js b/dist/client/index.js
-index 030793c98d77b71e6d32020e35a4a9624ac8eed5..84879c4d7c74e47de9b04764acd21630e7bc9714 100644
+index 030793c98d77b71e6d32020e35a4a9624ac8eed5..20fa878e918946752623171f7ae4e626ed71e990 100644
 --- a/dist/client/index.js
 +++ b/dist/client/index.js
+@@ -1,4 +1,4 @@
+-import { BehaviorSubject, Observable, ReplaySubject, Subject, catchError, combineLatest, concat, defer, distinctUntilChanged, filter, forkJoin, from, fromEvent, map, merge, of, share, shareReplay, skip, switchMap, take, tap, throwError, timer, withLatestFrom } from "rxjs";
++import { BehaviorSubject, Observable, ReplaySubject, Subject, catchError, combineLatest, concat, defer, distinctUntilChanged, filter, forkJoin, from, fromEvent, map, merge, of, share, shareReplay, skip, switchMap, take, tap, throwError, timeout, timer, withLatestFrom } from "rxjs";
+ import invariant from "tiny-invariant";
+ import { retry } from "rxjs/operators";
+ import { innerFrom } from "rxjs/internal/observable/innerFrom";
+@@ -113,7 +113,7 @@ const configDefaults = {
+ 	resetOnSuccess: true
+ };
+ function retryWithBackoff(config = {}) {
+-	const { maxRetries = Number.POSITIVE_INFINITY, initialDelay = 250, maxDelay = 1e4, backoffFactor = 2, resetOnSuccess = true } = {
++	const { maxRetries = Number.POSITIVE_INFINITY, initialDelay = 250, maxDelay = 1e4, backoffFactor = 2, resetOnSuccess = true, jitter = () => 1 } = {
+ 		...configDefaults,
+ 		...config
+ 	};
+@@ -121,7 +121,7 @@ function retryWithBackoff(config = {}) {
+ 		count: maxRetries,
+ 		resetOnSuccess,
+ 		delay: (_err, count) => {
+-			return timer(Math.min(initialDelay * backoffFactor ** (count - 1), maxDelay));
++			return timer(Math.min(initialDelay * backoffFactor ** (count - 1), maxDelay) * jitter());
+ 		}
+ 	}));
+ }
 @@ -172,6 +172,8 @@ function fromFetch(input, initWithSelector = {}) {
  }
  //#endregion
@@ -11,8 +35,70 @@ index 030793c98d77b71e6d32020e35a4a9624ac8eed5..84879c4d7c74e47de9b04764acd21630
  var PartyTracks = class {
  	/**
  	Useful for logging/debugging purposes.
-@@ -287,15 +289,15 @@ var PartyTracks = class {
- 			})).then(({ tracks }) => {
+@@ -212,7 +214,8 @@ var PartyTracks = class {
+ 			fetch: (input, init) => this.#fetchWithRecordedHistory(input, init),
+ 			params: this.#params,
+ 			iceServers: this.#config.iceServers,
+-			prefix: this.#config.prefix ?? "/partytracks"
++			prefix: this.#config.prefix ?? "/partytracks",
++			firstExchange: this.#config.firstExchange
+ 		});
+ 		this.peerConnection$ = this.session$.pipe(map(({ peerConnection }) => peerConnection));
+ 		this.sessionError$ = this.session$.pipe(catchError((err) => of(err instanceof Error ? err.message : "Caught non-error")), filter((value) => typeof value === "string"));
+@@ -242,6 +245,7 @@ var PartyTracks = class {
+ 			headers,
+ 			redirect: "manual"
+ 		});
++		requestInit?.onStatus?.(response.status);
+ 		if (response.status === 0) {
+ 			alert("Access session is expired, reloading page.");
+ 			location.reload();
+@@ -254,13 +258,25 @@ var PartyTracks = class {
+ 		});
+ 		return response;
+ 	}
++	// Ralph Meet: runs a negotiating request as the session's first offer/answer,
++	// while it has none, so a failed one gets the session replaced (the
++	// firstExchange option; see session-recovery.ts in @ralph/voice-media).
++	async #firstExchange(peerConnection, kind, task) {
++		const attempt = this.#config.firstExchange?.begin(peerConnection, kind);
++		try {
++			return await task(attempt);
++		} catch (error) {
++			attempt?.failed();
++			throw error;
++		}
++	}
+ 	#pushTrackInBulk(peerConnection, transceiver, sessionId, trackName) {
+ 		return new Observable((subscriber) => {
+ 			logger.debug("📤 pushing track ", trackName);
+ 			this.#pushTrackDispatcher.doBulkRequest({
+ 				trackName,
+ 				transceiver
+-			}, (tracks) => this.#taskScheduler.schedule(async () => {
++			}, (tracks) => this.#taskScheduler.schedule(() => this.#firstExchange(peerConnection, "push", async (attempt) => {
+ 				const offer = await peerConnection.createOffer();
+ 				await peerConnection.setLocalDescription(offer);
+ 				const requestBody = {
+@@ -276,26 +292,30 @@ var PartyTracks = class {
+ 				};
+ 				const response = await this.#fetchWithRecordedHistory(`${this.#config.prefix}/sessions/${sessionId}/tracks/new?${this.#params}`, {
+ 					method: "POST",
+-					body: JSON.stringify(requestBody)
++					body: JSON.stringify(requestBody),
++					signal: attempt?.signal,
++					onStatus: attempt?.onStatus
+ 				}).then((res) => res.json());
++				if (response.errorCode) attempt?.failed(true);
+ 				invariant(response.tracks !== void 0);
+ 				if (!response.errorCode) {
+ 					await peerConnection.setRemoteDescription(new RTCSessionDescription(response.sessionDescription));
++					attempt?.done();
+ 					await signalingStateIsStable(peerConnection);
+ 				}
+ 				return { tracks: response.tracks };
+-			})).then(({ tracks }) => {
++			}))).then(({ tracks }) => {
  				const trackData = tracks.find((t) => t.mid === transceiver.mid);
  				if (trackData) {
 -					const cancelWait = waitForTransceiverToSendData(transceiver, () => {
@@ -34,10 +120,12 @@ index 030793c98d77b71e6d32020e35a4a9624ac8eed5..84879c4d7c74e47de9b04764acd21630
  						if (transceiver.mid) {
  							logger.debug("🔚 Closing pushed track ", trackName);
  							this.#closeTrackInBulk(peerConnection, transceiver.mid, sessionId);
-@@ -371,6 +373,13 @@ var PartyTracks = class {
+@@ -370,11 +390,21 @@ var PartyTracks = class {
+ 		trackMetadata = { ...trackMetadata };
  		return new Observable((subscriber) => {
  			logger.debug("📥 pulling track ", trackMetadata.trackName);
- 			this.#pullTrackDispatcher.doBulkRequest(trackMetadata, (tracks) => this.#taskScheduler.schedule(async () => {
+-			this.#pullTrackDispatcher.doBulkRequest(trackMetadata, (tracks) => this.#taskScheduler.schedule(async () => {
++			this.#pullTrackDispatcher.doBulkRequest(trackMetadata, (tracks) => this.#taskScheduler.schedule(() => this.#firstExchange(peerConnection, "pull", async (attempt) => {
 +				// Ralph Meet: a pull renegotiates. If it lands before the peer
 +				// connection first reaches "connected" (a pull queued behind the
 +				// push that negotiated it), the SFU never registers the pushed
@@ -47,8 +135,35 @@ index 030793c98d77b71e6d32020e35a4a9624ac8eed5..84879c4d7c74e47de9b04764acd21630
 +				await peerConnectionIsReadyForPull(peerConnection);
  				const newTrackResponse = await this.#fetchWithRecordedHistory(`${this.#config.prefix}/sessions/${sessionId}/tracks/new?${this.#params}`, {
  					method: "POST",
- 					body: JSON.stringify({ tracks })
-@@ -417,8 +426,20 @@ var PartyTracks = class {
+-					body: JSON.stringify({ tracks })
++					body: JSON.stringify({ tracks }),
++					signal: attempt?.signal,
++					onStatus: attempt?.onStatus
+ 				}).then((res) => res.json());
++				if (newTrackResponse.errorCode) attempt?.failed(true);
+ 				if (newTrackResponse.errorCode) throw new Error(newTrackResponse.errorDescription);
+ 				invariant(newTrackResponse.tracks);
+ 				const trackMap = tracks.reduce((acc, track) => {
+@@ -397,13 +427,16 @@ var PartyTracks = class {
+ 						body: JSON.stringify({ sessionDescription: {
+ 							type: "answer",
+ 							sdp: peerConnection.currentLocalDescription?.sdp
+-						} })
++						} }),
++						signal: attempt?.signal,
++						onStatus: attempt?.onStatus
+ 					}).then((res) => res.json());
+ 					if (renegotiationResponse.errorCode) throw new Error(renegotiationResponse.errorDescription);
+ 					else await signalingStateIsStable(peerConnection);
++					attempt?.done();
+ 				}
+ 				return { trackMap };
+-			})).then(({ trackMap }) => {
++			}))).then(({ trackMap }) => {
+ 				const trackInfo = trackMap.get(trackMetadata);
+ 				if (trackInfo) trackInfo.resolvedTrack.then((track) => {
+ 					subscriber.next({
+@@ -417,8 +450,20 @@ var PartyTracks = class {
  				}).catch((err) => subscriber.error(err));
  				else subscriber.error(/* @__PURE__ */ new Error("Missing Track Info"));
  				return trackMetadata.trackName;
@@ -70,7 +185,7 @@ index 030793c98d77b71e6d32020e35a4a9624ac8eed5..84879c4d7c74e47de9b04764acd21630
  	}
  	/**
  	Pulls a track from the Realtime SFU. If trackData$ emits new TrackMetadata
-@@ -435,6 +456,8 @@ var PartyTracks = class {
+@@ -435,6 +480,8 @@ var PartyTracks = class {
  			} : trackData);
  		}));
  		const subsequentPreferredRid$ = concat(of(void 0), preferredRid$.pipe(skip(1)));
@@ -79,7 +194,7 @@ index 030793c98d77b71e6d32020e35a4a9624ac8eed5..84879c4d7c74e47de9b04764acd21630
  		return combineLatest([
  			pulledTrack$,
  			this.session$,
-@@ -444,15 +467,31 @@ var PartyTracks = class {
+@@ -444,15 +491,31 @@ var PartyTracks = class {
  			logger.log(`🔧 Updating preferredRid (${preferredRid}) for trackName ${trackMetadata.trackName}`);
  			const transceiver = peerConnection.getTransceivers().find((t) => t.receiver.track === track);
  			if (!transceiver) return;
@@ -118,7 +233,7 @@ index 030793c98d77b71e6d32020e35a4a9624ac8eed5..84879c4d7c74e47de9b04764acd21630
  		}), map(([{ track }]) => track), shareReplay({
  			refCount: true,
  			bufferSize: 1
-@@ -530,6 +569,39 @@ function waitForTransceiverToSendData(transceiver, onDataSent) {
+@@ -530,6 +593,39 @@ function waitForTransceiverToSendData(transceiver, onDataSent) {
  		if (timeoutId !== void 0) clearTimeout(timeoutId);
  	};
  }
@@ -158,3 +273,42 @@ index 030793c98d77b71e6d32020e35a4a9624ac8eed5..84879c4d7c74e47de9b04764acd21630
  async function signalingStateIsStable(peerConnection) {
  	if (peerConnection.signalingState !== "stable") await new Promise((res, rej) => {
  		const timeout = setTimeout(() => {
+@@ -548,11 +644,16 @@ async function signalingStateIsStable(peerConnection) {
+ }
+ function makePeerConnectionSessionCombo(options) {
+ 	return forkJoin({
+-		sessionId: fromFetch(`${options.prefix}/sessions/new?${options.params}`, {
++		// Ralph Meet: a silent reply must not hold the session for ever, and a
++		// reply without a session id is retried, not used.
++		sessionId: defer(() => fromFetch(`${options.prefix}/sessions/new?${options.params}`, {
+ 			method: "POST",
+ 			fetchImpl: options.fetch,
+-			selector: (res) => res.json().then((body) => body.sessionId)
+-		}),
++			selector: (res) => res.json().then((body) => {
++				invariant(body.sessionId);
++				return body.sessionId;
++			})
++		}).pipe(options.firstExchange ? timeout(options.firstExchange.sessionLimitMs()) : (source) => source)),
+ 		iceServers: options.iceServers ? of(options.iceServers) : fromFetch(`${options.prefix}/generate-ice-servers`, { selector: (res) => res.json().then((body) => body.iceServers) })
+ 	}).pipe(switchMap(({ sessionId, iceServers }) => new Observable((subscriber) => {
+ 		let iceTimeout = -1;
+@@ -581,11 +682,17 @@ function makePeerConnectionSessionCombo(options) {
+ 				}, timeoutSeconds * 1e3);
+ 			}
+ 		});
++		// Ralph Meet: lets a session whose first offer/answer failed be replaced.
++		const unwatch = options.firstExchange?.watch(peerConnection, () => reconnect("The first offer/answer failed"));
++		if (unwatch) subscriber.add(unwatch);
+ 		subscriber.next({
+ 			peerConnection,
+ 			sessionId
+ 		});
+-	})), retryWithBackoff({ backoffFactor: 1.1 }), shareReplay({
++	})), retryWithBackoff({
++		backoffFactor: 1.1,
++		jitter: () => 1 - Math.random() / 2
++	}), shareReplay({
+ 		refCount: true,
+ 		bufferSize: 1
+ 	}));

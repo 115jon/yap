@@ -173,6 +173,11 @@ async function warm(
   record: StandbyRecord,
   profile: VoiceStandbyProfile,
 ): Promise<void> {
+  // A prepared session that cannot connect is not kept: the join makes its
+  // own. A claimed one belongs to the call, which shows its own state.
+  record.sfu.on("audio-recovery", ({ stage }) => {
+    if (stage === "gave-up" && !record.claimed) dispose(record);
+  });
   record.sfu.connect(
     profile.name,
     profile.avatarUrl,

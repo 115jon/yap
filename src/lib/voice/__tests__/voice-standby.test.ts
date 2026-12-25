@@ -69,6 +69,12 @@ const { instances, FakeSFU, micTrack, silenceTrack } = vi.hoisted(() => {
       },
     );
 
+    readonly handlers = new Map<string, (data: unknown) => void>();
+    readonly on = vi.fn((event: string, handler: (data: unknown) => void) => {
+      this.handlers.set(event, handler);
+      return () => this.handlers.delete(event);
+    });
+
     constructor() {
       instances.push(this);
     }
@@ -238,6 +244,28 @@ describe("voice standby", () => {
     second.release();
     expect(instances[0]?.disconnect).toHaveBeenCalledWith("component-unmount");
     expect(silenceTrack.stop).toHaveBeenCalled();
+  });
+
+  const recovery = (stage: string) =>
+    instances[0].handlers.get("audio-recovery")?.({ stage });
+
+  it("drops a prepared session that cannot connect", () => {
+    holdVoiceStandby(profile);
+    recovery("gave-up");
+
+    expect(instances[0].disconnect).toHaveBeenCalledOnce();
+    expect(claimVoiceStandby("channel", "server", "user-1", true)).toBeNull();
+  });
+
+  it("claims one that is being replaced, and leaves a claimed one to the call", () => {
+    holdVoiceStandby(profile);
+    recovery("still-trying");
+
+    expect(
+      claimVoiceStandby("channel", "server", "user-1", true),
+    ).not.toBeNull();
+    recovery("gave-up");
+    expect(instances[0].disconnect).not.toHaveBeenCalled();
   });
 
   it("claim keeps the session and leaves the silence for the join's capture", async () => {

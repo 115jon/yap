@@ -1,5 +1,6 @@
 import { GridItem } from "@/components/voice/types";
 import { toast } from "@/components/ui/toast";
+import { publishVoiceSessionStatus } from "@/components/voice/voice-session-status";
 import {
   createCameraBackgroundEffect,
   getCameraBackgroundEffectKey,
@@ -469,7 +470,11 @@ export function useVoiceChannel({
     (state: any, action: any) => {
       switch (action.type) {
         case "JOINED":
-          return { ...state, joined: true, connectionState: "connected" };
+          return {
+            ...state,
+            joined: true,
+            connectionState: action.connectionState,
+          };
         case "LEFT":
           return {
             ...state,
@@ -1924,7 +1929,10 @@ export function useVoiceChannel({
         }
 
         // Bumping participants immediately correctly sets initial call participants
-        voiceDispatch({ type: "JOINED" });
+        voiceDispatch({
+          type: "JOINED",
+          connectionState: sfu.getJoinedConnectionState(),
+        });
         markVoice("ui-joined", { channelId, participantId });
         onJoined?.();
 
@@ -2587,6 +2595,22 @@ export function useVoiceChannel({
       if (state === "connected") voiceSession.connectionRestored();
       else if (state === "disconnected" || state === "failed") {
         voiceSession.connectionLost();
+      }
+    });
+    publishVoiceSessionStatus({ audioFailed: false });
+    onSfu("audio-recovery", ({ stage }) => {
+      publishVoiceSessionStatus({
+        audioFailed: stage !== "recovered" && stage !== "restarted",
+      });
+      if (stage === "still-trying") {
+        toast.error(
+          "Couldn't connect your audio. Still trying. Leaving and joining again may help.",
+        );
+      } else if (stage === "gave-up") {
+        toast.error("Couldn't connect your audio. Leave and join again.");
+      } else if (stage === "recovered") {
+        // The mic is live again: say so.
+        playConnected();
       }
     });
     // The room socket closed on its own (it reconnects); Resumed brings it
@@ -3918,6 +3942,7 @@ export function useVoiceChannel({
             uuidToUserIdRef.current.clear();
             capturingThumbnails.current.clear();
             voiceDispatch({ type: "LEFT" });
+            publishVoiceSessionStatus({ audioFailed: false });
             if (plan.clearPresence && endedMode !== "room" && endedChannelId) {
               leavePresence(endedChannelId);
             }

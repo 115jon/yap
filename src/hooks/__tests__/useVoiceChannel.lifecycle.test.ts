@@ -186,6 +186,10 @@ const {
 
     joinedSnapshot: unknown = null;
 
+    getJoinedConnectionState(): string {
+      return "connected";
+    }
+
     emit(event: string, value: unknown): void {
       if (event === "joined") this.joinedSnapshot = value;
       this.handlers.get(event)?.forEach((handler) => handler(value));
@@ -422,7 +426,9 @@ import {
   resetStandbyGateForTests,
 } from "@/lib/voice/standby-gate";
 import { playAutomaticSoundboardTrigger } from "@/lib/voice/auto-soundboard";
+import { useVoiceSessionStatus } from "@/components/voice/voice-session-status";
 import {
+  playConnected,
   playDisconnect,
   playScreenShareStart,
   playScreenShareStop,
@@ -1057,6 +1063,112 @@ describe("useVoiceChannel SFU lifecycle", () => {
       hook.unmount();
     },
   );
+
+  it("says when audio that could not connect is back, and keeps the mute", async () => {
+    authUser.current = { id: "user-1" };
+    const mic = createTrack("audio", "recovered-mic");
+    vi.mocked(acquireLocalStream).mockResolvedValue(createStream([mic.track]));
+    const said = vi.spyOn(toast, "error");
+    const hook = renderHook(() =>
+      useVoiceChannel({ channelId: "channel", serverId: "server" }),
+    );
+    await act(async () => {
+      await hook.result.current.handleJoin();
+    });
+    const sfu = sfuInstances[0];
+    if (!sfu) throw new Error("SFU was not created");
+    await act(async () => {
+      sfu.emit("joined", { participantId: "self", participants: [] });
+    });
+    await waitFor(() => expect(hook.result.current.joined).toBe(true));
+    vi.mocked(playConnected).mockClear();
+
+    await act(async () => {
+      sfu.emit("audio-recovery", { stage: "still-trying" });
+    });
+    expect(useVoiceSessionStatus.getState().audioFailed).toBe(true);
+    expect(said).toHaveBeenCalledExactlyOnceWith(
+      "Couldn't connect your audio. Still trying. Leaving and joining again may help.",
+    );
+
+    // Muted while it was down (deafen or the command menu).
+    settingsState.getSettings().isMuted = true;
+    settingsState.setIsMuted.mockClear();
+    await act(async () => {
+      sfu.emit("audio-recovery", { stage: "recovered" });
+    });
+
+    expect(useVoiceSessionStatus.getState().audioFailed).toBe(false);
+    expect(playConnected).toHaveBeenCalledOnce();
+    expect(settingsState.getSettings().isMuted).toBe(true);
+    expect(settingsState.setIsMuted).not.toHaveBeenCalled();
+
+    said.mockRestore();
+    settingsState.getSettings().isMuted = false;
+    hook.unmount();
+  });
+
+  async function joinedCall(name: string) {
+    authUser.current = { id: "user-1" };
+    const mic = createTrack("audio", name);
+    vi.mocked(acquireLocalStream).mockResolvedValue(createStream([mic.track]));
+    const hook = renderHook(() =>
+      useVoiceChannel({ channelId: "channel", serverId: "server" }),
+    );
+    await act(async () => {
+      await hook.result.current.handleJoin();
+    });
+    const sfu = sfuInstances[0];
+    if (!sfu) throw new Error("SFU was not created");
+    await act(async () => {
+      sfu.emit("joined", { participantId: "self", participants: [] });
+    });
+    await waitFor(() => expect(hook.result.current.joined).toBe(true));
+    vi.mocked(playConnected).mockClear();
+    return { hook, sfu };
+  }
+
+  it("mutes the mic keys on a refused token, without a toast, until it is over", async () => {
+    const said = vi.spyOn(toast, "error");
+    const { hook, sfu } = await joinedCall("denied-mic");
+    const emit = (stage: string) =>
+      act(async () => {
+        sfu.emit("audio-recovery", { stage });
+      });
+    const flag = () => useVoiceSessionStatus.getState().audioFailed;
+
+    await emit("denied");
+    expect(flag()).toBe(true);
+    await emit("recovered");
+    expect(flag()).toBe(false);
+    expect(playConnected).toHaveBeenCalledOnce();
+
+    await emit("denied");
+    await emit("restarted");
+    expect(flag()).toBe(false);
+    expect(playConnected).toHaveBeenCalledOnce();
+    expect(said).not.toHaveBeenCalled();
+
+    said.mockRestore();
+    hook.unmount();
+  });
+
+  it("ignores a failed audio report from a call that was left", async () => {
+    const said = vi.spyOn(toast, "error");
+    const { hook, sfu } = await joinedCall("left-mic");
+    await act(async () => {
+      await hook.result.current.handleLeave();
+    });
+
+    await act(async () => {
+      sfu.emit("audio-recovery", { stage: "still-trying" });
+    });
+
+    expect(useVoiceSessionStatus.getState().audioFailed).toBe(false);
+    expect(said).not.toHaveBeenCalled();
+    said.mockRestore();
+    hook.unmount();
+  });
 
   it.each(["signing-out", "signed-out"] as const)(
     "ends the call without a notice when the account is %s",
