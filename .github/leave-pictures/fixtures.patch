@@ -1,0 +1,43 @@
+diff --git a/src/components/dev/UiFixtures.tsx b/src/components/dev/UiFixtures.tsx
+index 4bdc121..022abeb 100644
+--- a/src/components/dev/UiFixtures.tsx
++++ b/src/components/dev/UiFixtures.tsx
+@@ -1412,6 +1412,7 @@ function VoiceRoom({
+     onToggleWatch: () => {},
+   };
+ 
++  const cardRoom = useCardSeed();
+   useEffect(() => {
+     if (!listen) return;
+     const restoreFetch = installListenSearchStub();
+@@ -1455,6 +1456,7 @@ function VoiceRoom({
+                 voiceConnected
+                 voiceChannelId="ch-lounge"
+                 voiceChannelName="Lounge"
++                roomSlug={cardRoom}
+                 onVoiceDisconnect={() => {}}
+                 onVoiceNavigate={() => {}}
+                 isCameraActive={live}
+@@ -1754,7 +1756,22 @@ function seedDmCall(step: DmCallStep) {
+   });
+ }
+ 
++function useCardSeed() {
++  const card = fixtureParam("card");
++  useEffect(() => {
++    if (!card) return;
++    useListenTogetherStore.getState().setSnapshot(LISTEN_ROOM, {
++      ...listenSnapshot(Date.now()),
++      paused: card === "paused",
++    });
++    useCallVoiceStore.getState().update({ roomSlug: LISTEN_ROOM });
++    return () => useListenTogetherStore.getState().clearRoom(LISTEN_ROOM);
++  }, [card]);
++  return card ? LISTEN_ROOM : undefined;
++}
++
+ function DmCallFixture({ step }: { step: DmCallStep }) {
++  useCardSeed();
+   // Seed before the first paint so the region mounts in its final state;
+   // the surface is chosen once per page load.
+   useState(() => seedDmCall(step));

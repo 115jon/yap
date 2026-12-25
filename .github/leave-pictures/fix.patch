@@ -1,0 +1,599 @@
+diff --git a/src/components/chat/DMCallRegion.tsx b/src/components/chat/DMCallRegion.tsx
+index 5fb43525f..23eece428 100644
+--- a/src/components/chat/DMCallRegion.tsx
++++ b/src/components/chat/DMCallRegion.tsx
+@@ -38,6 +38,7 @@ import {
+ import { VoiceControls } from "@/components/voice/VoiceControls";
+ import { VoiceGrid } from "@/components/voice/VoiceGrid";
+ import { requestCallVideoJoin } from "./call-video-join";
++import { callControlsRef } from "./floating/call-controls";
+ 
+ const UnifiedScreenShareModal = lazy(() =>
+   import("@/components/UnifiedScreenShareModal").then((mod) => ({
+@@ -626,6 +627,7 @@ export function DMCallRegion({ channelId }: { channelId: string }) {
+ 
+       {/* Dock: the shared voice dock in the call, lobby actions before. */}
+       <div
++        ref={callControlsRef}
+         className={cn(
+           "shrink-0",
+           showVideoStage && "border-t border-line bg-ply-1",
+diff --git a/src/components/chat/VoiceDashboard.tsx b/src/components/chat/VoiceDashboard.tsx
+index 02baa8613..ebd93ed38 100644
+--- a/src/components/chat/VoiceDashboard.tsx
++++ b/src/components/chat/VoiceDashboard.tsx
+@@ -46,6 +46,7 @@ import { useVoiceSettingsStore } from "@/stores/useVoiceSettingsStore";
+ import { memo, useMemo, useRef, useState, Suspense } from "react";
+ import { lazy } from "@/lib/recoverable-lazy";
+ import { FloatingListenTogetherPlayer } from "./FloatingListenTogetherPlayer";
++import { callControlsRef } from "./floating/call-controls";
+ import { FloatingSoundboardManager } from "./FloatingSoundboardManager";
+ import { Icon } from "@/components/ui/icon";
+ import { NoiseReductionPanel } from "./NoiseReductionPanel";
+@@ -464,6 +465,7 @@ export const VoiceDashboard = memo(function VoiceDashboard({
+   return (
+     <TooltipProvider>
+       <section
++        ref={callControlsRef}
+         aria-label="Voice call"
+         data-call-strip=""
+         data-collapsed={collapsed ? "" : undefined}
+diff --git a/src/components/chat/__tests__/DMCallRegion.dom.test.tsx b/src/components/chat/__tests__/DMCallRegion.dom.test.tsx
+index 07ce885b3..835dad0c5 100644
+--- a/src/components/chat/__tests__/DMCallRegion.dom.test.tsx
++++ b/src/components/chat/__tests__/DMCallRegion.dom.test.tsx
+@@ -170,6 +170,7 @@ vi.mock("@/lib/voice-presence", () => ({
+ 
+ import { DMCallRegion } from "@/components/chat/DMCallRegion";
+ import { DMCallRegionHost } from "@/components/chat/ChatArea";
++import { callControlElements } from "@/components/chat/floating/call-controls";
+ 
+ describe("DMCallRegion preview actions", () => {
+   beforeEach(() => {
+@@ -184,6 +185,16 @@ describe("DMCallRegion preview actions", () => {
+     useCallVoiceStore.getState().update(mocks.callVoice);
+   });
+ 
++  it("tells floating players where its dock is, until it goes", () => {
++    const view = render(<DMCallRegion channelId="channel-1" />);
++    const own = () =>
++      callControlElements().filter((bar) => view.container.contains(bar));
++    expect(own()).toHaveLength(1);
++    const [dock] = own();
++    view.unmount();
++    expect(callControlElements()).not.toContain(dock);
++  });
++
+   it("forwards the preview state and toggle callback to VoiceGrid", async () => {
+     render(<DMCallRegion channelId="channel-1" />);
+ 
+diff --git a/src/components/chat/__tests__/VoiceDashboard.dom.test.tsx b/src/components/chat/__tests__/VoiceDashboard.dom.test.tsx
+index 6ded9654a..87825d337 100644
+--- a/src/components/chat/__tests__/VoiceDashboard.dom.test.tsx
++++ b/src/components/chat/__tests__/VoiceDashboard.dom.test.tsx
+@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
+ 
+ import { executeBackHandlers } from "@/hooks/useBackButton";
+ import { VoiceDashboard } from "../VoiceDashboard";
++import { callControlElements } from "../floating/call-controls";
+ 
+ vi.mock("@/hooks/useVoiceStats", () => ({
+   useVoiceStats: () => null,
+@@ -202,6 +203,13 @@ describe("VoiceDashboard call strip", () => {
+     expect(solids).toHaveLength(1);
+   });
+ 
++  it("tells floating players where it is, so they keep off its Leave", () => {
++    renderDashboard({ isScreenSharing: false });
++    expect(callControlElements()).toContain(
++      screen.getByRole("region", { name: "Voice call" }),
++    );
++  });
++
+   it("collapses to its status line while the call's stage is on screen", () => {
+     renderDashboard({ isScreenSharing: false, collapsed: true });
+     const strip = screen.getByRole("region", { name: "Voice call" });
+diff --git a/src/components/chat/floating/FloatingSurface.tsx b/src/components/chat/floating/FloatingSurface.tsx
+index 831ae4940..e766452ab 100644
+--- a/src/components/chat/floating/FloatingSurface.tsx
++++ b/src/components/chat/floating/FloatingSurface.tsx
+@@ -46,6 +46,11 @@ import {
+ } from "react";
+ import { createPortal } from "react-dom";
+ 
++import {
++  callControlElements,
++  callControlsVersion,
++  subscribeCallControls,
++} from "./call-controls";
+ import {
+   avoidInsetsForColumn,
+   clampWidth,
+@@ -53,6 +58,7 @@ import {
+   cornerPosition,
+   FLOATING_GAP,
+   type FloatingCorner,
++  insetClearOfControls,
+   isLeftCorner,
+   isTopCorner,
+   nextCorner,
+@@ -181,6 +187,7 @@ interface Layout {
+   viewport: Size;
+   safe: { top: number; right: number; bottom: number; left: number };
+   avoid: ReturnType<typeof readAvoidRects>;
++  controls: DOMRect[];
+ }
+ 
+ function readLayout(): Layout {
+@@ -190,7 +197,12 @@ function readLayout(): Layout {
+     bottom: readSafeArea("bottom"),
+     left: readSafeArea("left"),
+   };
+-  return { viewport: readViewport(), safe, avoid: readAvoidRects(safe.top) };
++  return {
++    viewport: readViewport(),
++    safe,
++    avoid: readAvoidRects(safe.top),
++    controls: callControlElements().map((el) => el.getBoundingClientRect()),
++  };
+ }
+ 
+ function positionFor(
+@@ -215,13 +227,23 @@ function positionFor(
+       bottom: layout.safe.bottom + edge,
+     },
+   );
+-  return cornerPosition(
+-    corner,
+-    size,
+-    layout.viewport,
+-    { top, right, bottom, left },
+-    stackOffset,
+-  );
++  const insets = { top, right, bottom, left };
++  const { x } = cornerPosition(corner, size, layout.viewport, insets);
++  const side = isTopCorner(corner) ? "top" : "bottom";
++  const clear = (inset: number) =>
++    insetClearOfControls(
++      corner,
++      inset,
++      { x, ...size },
++      layout.controls,
++      layout.viewport,
++    );
++  // Clear of the call's controls both on its own and after being lifted over
++  // the players already in this corner.
++  return cornerPosition(corner, size, layout.viewport, {
++    ...insets,
++    [side]: clear(clear(insets[side]) + stackOffset),
++  });
+ }
+ 
+ const INTERACTIVE =
+@@ -321,6 +343,11 @@ export function FloatingSurface({
+     () => stackVersion,
+     () => 0,
+   );
++  const controlsVersion = useSyncExternalStore(
++    subscribeCallControls,
++    callControlsVersion,
++    () => 0,
++  );
+ 
+   const desktopWidth = clampWidth(
+     prefs.width ?? widthRange.default,
+@@ -369,13 +396,24 @@ export function FloatingSurface({
+         ? null
+         : new ResizeObserver(refresh);
+     readAvoidElements().forEach((el) => observer?.observe(el));
++    // A control bar also moves, without resizing, when something around it
++    // changes size, so watch what holds it too.
++    for (const bar of callControlElements()) {
++      for (
++        let el: HTMLElement | null = bar;
++        el && el !== document.body;
++        el = el.parentElement
++      ) {
++        observer?.observe(el);
++      }
++    }
+     return () => {
+       cancelAnimationFrame(frame);
+       window.removeEventListener("resize", refresh);
+       window.visualViewport?.removeEventListener("resize", refresh);
+       observer?.disconnect();
+     };
+-  }, [mounted, mode, prefs.corner]);
++  }, [mounted, mode, prefs.corner, controlsVersion]);
+ 
+   useEffect(() => {
+     if (!size) return;
+diff --git a/src/components/chat/floating/__tests__/floating-geometry.test.ts b/src/components/chat/floating/__tests__/floating-geometry.test.ts
+index 3d8606e53..9b0611c50 100644
+--- a/src/components/chat/floating/__tests__/floating-geometry.test.ts
++++ b/src/components/chat/floating/__tests__/floating-geometry.test.ts
+@@ -7,6 +7,7 @@ import {
+   clampWidth,
+   cornerForArrow,
+   cornerPosition,
++  insetClearOfControls,
+   nextCorner,
+   projectMomentum,
+   readFloatingPrefs,
+@@ -162,6 +163,75 @@ describe("rubberBand and clampWidth", () => {
+   });
+ });
+ 
++describe("insetClearOfControls", () => {
++  const view = { width: 1280, height: 800 };
++  const card = { x: 924, width: 340, height: 202 };
++  const bar = (top: number, bottom: number, left = 336, right = 1280) => ({
++    top,
++    bottom,
++    left,
++    right,
++  });
++
++  it("lifts a bottom player above the dock under it", () => {
++    expect(
++      insetClearOfControls("bottom-right", 16, card, [bar(728, 800)], view),
++    ).toBe(800 - 728 + 8);
++  });
++
++  it("drops a top player below a dock near the top", () => {
++    expect(
++      insetClearOfControls("top-right", 64, card, [bar(120, 192)], view),
++    ).toBe(192 + 8);
++  });
++
++  it("leaves a player alone beside the dock or clear of it", () => {
++    const beside = bar(728, 800, 0, 924);
++    const after = bar(728, 800, 1264, 1280);
++    expect(
++      insetClearOfControls("bottom-right", 16, card, [beside, after], view),
++    ).toBe(16);
++    // Already past it: a player held up by the composer stays there.
++    expect(
++      insetClearOfControls("bottom-right", 90, card, [bar(728, 800)], view),
++    ).toBe(90);
++    // A dock further up the screen is no reason to move a bottom player,
++    // even one that ends exactly the gap short of it.
++    expect(
++      insetClearOfControls("bottom-right", 16, card, [bar(502, 574)], view),
++    ).toBe(16);
++  });
++
++  it("goes past every bar in the way, nearest the edge first", () => {
++    // The strip pushes the player into the dock listed before it.
++    const dock = bar(488, 560);
++    const strip = bar(728, 800);
++    expect(
++      insetClearOfControls("bottom-right", 16, card, [dock, strip], view),
++    ).toBe(800 - 488 + 8);
++  });
++
++  it("stays on the edge's side of a bar when only that side has room", () => {
++    expect(
++      insetClearOfControls("top-right", 120, card, [bar(260, 332)], {
++        width: 1280,
++        height: 420,
++      }),
++    ).toBe(260 - 8 - 202);
++    const short = { width: 1280, height: 380 };
++    expect(
++      insetClearOfControls("bottom-right", 100, card, [bar(30, 102)], short),
++    ).toBe(380 - 102 - 8 - 202);
++  });
++
++  it("goes past the bar when neither side has room", () => {
++    const tiny = { width: 1280, height: 300 };
++    expect(
++      insetClearOfControls("bottom-right", 16, card, [bar(100, 172)], tiny),
++    ).toBe(300 - 100 + 8);
++  });
++});
++
+ describe("prefs persistence", () => {
+   it("round-trips and rejects junk", () => {
+     const fallback = { corner: "bottom-right" as const, minimized: false };
+diff --git a/src/components/chat/floating/floating-geometry.ts b/src/components/chat/floating/floating-geometry.ts
+index acd046e31..89f6e6be6 100644
+--- a/src/components/chat/floating/floating-geometry.ts
++++ b/src/components/chat/floating/floating-geometry.ts
+@@ -85,6 +85,42 @@ export function avoidInsetsForColumn(
+   return { top, bottom };
+ }
+ 
++/**
++ * How far from its corner's edge a player sits so that it lies over none of
++ * the call's control bars. A clear player stays at `inset`. One that would
++ * cover a bar goes past it, towards the middle of the window, or stays on the
++ * edge's side when only that side has room.
++ */
++export function insetClearOfControls(
++  corner: FloatingCorner,
++  inset: number,
++  player: Size & { x: number },
++  controls: readonly AvoidRect[],
++  viewport: Size,
++): number {
++  const top = isTopCorner(corner);
++  // Each bar in the player's column, as distances from that same edge.
++  const bars = controls
++    .filter((bar) => bar.right > player.x && bar.left < player.x + player.width)
++    .map((bar) =>
++      top
++        ? { near: bar.top, far: bar.bottom }
++        : {
++            near: viewport.height - bar.bottom,
++            far: viewport.height - bar.top,
++          },
++    )
++    .sort((a, b) => a.near - b.near);
++  let at = inset;
++  for (const { near, far } of bars) {
++    const before = near - FLOATING_GAP - player.height;
++    const past = far + FLOATING_GAP;
++    if (at <= before || at >= past) continue;
++    at = past + player.height <= viewport.height || before < 0 ? past : before;
++  }
++  return at;
++}
++
+ /** Top-left point of a player of `size` parked in `corner`. */
+ export function cornerPosition(
+   corner: FloatingCorner,
+diff --git a/src/components/voice/VoiceControls.tsx b/src/components/voice/VoiceControls.tsx
+index 94edb19a0..36aa0f726 100644
+--- a/src/components/voice/VoiceControls.tsx
++++ b/src/components/voice/VoiceControls.tsx
+@@ -3,6 +3,7 @@ import { Suspense, useCallback, useMemo, useRef, useState } from "react";
+ import { lazy } from "@/lib/recoverable-lazy";
+ 
+ import { CameraSettingsModal } from "@/components/CameraSettingsModal";
++import { callControlsRef } from "@/components/chat/floating/call-controls";
+ import { ActionSheet } from "@/components/ui/action-sheet";
+ import { DOCK_LEAVE } from "@/components/ui/dock";
+ import { DockButton } from "@/components/ui/dock-button";
+@@ -289,7 +290,7 @@ export function VoiceControls({
+ 
+   return (
+     <>
+-      <div data-voice-dock className="@container w-full">
++      <div data-voice-dock ref={callControlsRef} className="@container w-full">
+         <div className="flex items-center gap-2 px-4 py-3 @min-[680px]:px-6">
+           {/* Leading: the call's chat toggle. Only in the full row. */}
+           <div className="hidden min-w-0 flex-1 basis-0 items-center gap-2 @min-[680px]:flex">
+diff --git a/src/components/chat/floating/__tests__/FloatingSurface.call-controls.dom.test.tsx b/src/components/chat/floating/__tests__/FloatingSurface.call-controls.dom.test.tsx
+new file mode 100644
+index 000000000..fd4324841
+--- /dev/null
++++ b/src/components/chat/floating/__tests__/FloatingSurface.call-controls.dom.test.tsx
+@@ -0,0 +1,182 @@
++// @vitest-environment jsdom
++
++import { cleanup, render, screen, waitFor } from "@testing-library/react";
++import {
++  afterEach,
++  beforeAll,
++  beforeEach,
++  describe,
++  expect,
++  it,
++  vi,
++} from "vitest";
++
++import { TooltipProvider } from "@/components/ui/tooltip";
++import { VoiceControls } from "@/components/voice/VoiceControls";
++
++import { FloatingSurface } from "../FloatingSurface";
++
++vi.mock("@/hooks/useMediaQuery", () => ({
++  useIsMobile: () => false,
++}));
++vi.mock("@/components/CameraSettingsModal", () => ({
++  CameraSettingsModal: () => null,
++}));
++
++const CARD = { width: 340, height: 202 };
++/** The call view's dock at 1280×800, beside the rail and the sidebar. */
++const DOCK = {
++  top: 728,
++  bottom: 800,
++  left: 336,
++  right: 1280,
++  width: 944,
++  height: 72,
++} as DOMRect;
++const NOWHERE = {
++  top: 0,
++  bottom: 0,
++  left: 0,
++  right: 0,
++  width: 0,
++  height: 0,
++} as DOMRect;
++
++let dockRect = DOCK;
++
++beforeAll(() => {
++  // Report the card's size for whatever is observed; only the card reads it.
++  vi.stubGlobal(
++    "ResizeObserver",
++    class {
++      constructor(private callback: ResizeObserverCallback) {}
++      observe(target: Element) {
++        this.callback(
++          [
++            {
++              target,
++              contentRect: CARD,
++              borderBoxSize: [
++                { inlineSize: CARD.width, blockSize: CARD.height },
++              ],
++            } as unknown as ResizeObserverEntry,
++          ],
++          this as unknown as ResizeObserver,
++        );
++      }
++      unobserve() {}
++      disconnect() {}
++    },
++  );
++});
++
++beforeEach(() => {
++  window.localStorage.clear();
++  dockRect = DOCK;
++  Object.defineProperty(window, "innerWidth", {
++    value: 1280,
++    configurable: true,
++  });
++  Object.defineProperty(window, "innerHeight", {
++    value: 800,
++    configurable: true,
++  });
++  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
++    function (this: HTMLElement) {
++      return this.hasAttribute("data-voice-dock") ? dockRect : NOWHERE;
++    },
++  );
++});
++
++afterEach(() => {
++  cleanup();
++  vi.restoreAllMocks();
++});
++
++function renderCard(id: string) {
++  render(
++    <FloatingSurface
++      id={id}
++      label="Now playing"
++      testId={id}
++      width={{ min: 280, max: 440, default: 340 }}
++      bubble={<span>art</span>}
++      compact={<p>Night Drive</p>}
++      sheet={<p>Full controls</p>}
++    >
++      <p>Desktop body</p>
++    </FloatingSurface>,
++  );
++  return screen.getByTestId(id);
++}
++
++function renderDock() {
++  const nothing = () => {};
++  return render(
++    <TooltipProvider>
++      <VoiceControls
++        hasMicrophone
++        isMicOn
++        toggleMic={nothing}
++        isDeafened={false}
++        toggleDeafen={nothing}
++        hasCamera
++        isCameraOn={false}
++        toggleCamera={nothing}
++        isScreenSharing={false}
++        toggleScreenShare={nothing}
++        setIsScreenModalOpen={nothing}
++        focusedItem={null}
++        setFocusedId={nothing}
++        handleLeave={nothing}
++        isFullscreen={false}
++        toggleFs={nothing}
++        fullscreenSupported
++        showMembers={false}
++        setShowMembers={nothing}
++      />
++    </TooltipProvider>,
++  );
++}
++
++async function topOf(root: HTMLElement, y: number) {
++  await waitFor(() =>
++    expect(root.style.transform).toBe(
++      `translate3d(${1280 - 16 - CARD.width}px, ${y}px, 0)`,
++    ),
++  );
++}
++
++const PARKED = 800 - 16 - CARD.height;
++const ABOVE_DOCK = DOCK.top - 8 - CARD.height;
++
++describe("a floating player and the call dock", () => {
++  it("gives way when the call view opens under it, and comes back", async () => {
++    const card = renderCard("player");
++    await topOf(card, PARKED);
++
++    const dock = renderDock();
++    await topOf(card, ABOVE_DOCK);
++
++    dock.unmount();
++    await topOf(card, PARKED);
++  });
++
++  it("keeps a second player above the first, both clear of the dock", async () => {
++    renderDock();
++    const first = renderCard("first");
++    const second = renderCard("second");
++    await topOf(first, ABOVE_DOCK);
++    await topOf(second, ABOVE_DOCK - 8 - CARD.height);
++  });
++
++  it("lifts a second player past a bar it would be stacked into", async () => {
++    // Higher up: the first player fits under it, two stacked do not.
++    dockRect = { ...DOCK, top: 500, bottom: 572 } as DOMRect;
++    renderDock();
++    const first = renderCard("first");
++    const second = renderCard("second");
++    await topOf(first, PARKED);
++    await topOf(second, 500 - 8 - CARD.height);
++  });
++});
+diff --git a/src/components/chat/floating/call-controls.ts b/src/components/chat/floating/call-controls.ts
+new file mode 100644
+index 000000000..cb0b16b86
+--- /dev/null
++++ b/src/components/chat/floating/call-controls.ts
+@@ -0,0 +1,39 @@
++/**
++ * The call's control bars. Floating players give way to them, because Leave
++ * has to be reachable however a player got there. A bar can appear under a
++ * player that is already parked, so each one says when it comes and goes.
++ */
++
++const bars = new Set<HTMLElement>();
++const listeners = new Set<() => void>();
++let version = 0;
++
++function publish() {
++  version += 1;
++  listeners.forEach((listener) => listener());
++}
++
++/** Callback ref for an element that holds call controls. */
++export function callControlsRef(
++  element: HTMLElement | null,
++): (() => void) | undefined {
++  if (!element) return undefined;
++  bars.add(element);
++  publish();
++  return () => {
++    bars.delete(element);
++    publish();
++  };
++}
++
++export function subscribeCallControls(listener: () => void) {
++  listeners.add(listener);
++  return () => {
++    listeners.delete(listener);
++  };
++}
++
++/** Changes whenever a bar mounts or unmounts. */
++export const callControlsVersion = () => version;
++
++export const callControlElements = () => [...bars];
