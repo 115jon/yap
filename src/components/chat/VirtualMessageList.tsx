@@ -845,6 +845,7 @@ const VirtualMessageList = memo(
       );
       useLayoutEffect(() => {
         hold.offset = () => virtualizerRef.current?.scrollOffset;
+        hold.aimOf = ({ align, offset = 0 }) => ({ align, offset });
         hold.onJumpEnded = () => heldPage.jumpEnded();
         // The rest that lets the rows go is not also one that asks for more.
         heldPage.onRelease = () => {
@@ -864,8 +865,8 @@ const VirtualMessageList = memo(
           // ended it.
           queueMicrotask(() => jump.options.onSettled?.());
         };
-        // Only the scroll: the highlight and `onSettled` had their turn at the
-        // first ask.
+        // Only the scroll, for a smooth one that never started or ended short:
+        // the highlight and `onSettled` had their turn at the first ask.
         hold.onAskAgain = ({ id, options }) => {
           const index = indexMapRef.current.get(id);
           if (index === undefined) return;
