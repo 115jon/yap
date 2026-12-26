@@ -1,8 +1,20 @@
 // @vitest-environment jsdom
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import { cleanup, render } from "@testing-library/react";
+import { createElement } from "react";
+import type { VirtualizerHandle } from "virtua";
 
-import { ListHold } from "../list-hold";
+import { HoldPlace } from "../hold-place";
+import { type Aimed, ListHold, type Place } from "../list-hold";
 
 /**
  * A list holding one row 100px below its top. Its `scrollTop` is kept as
@@ -1369,5 +1381,715 @@ describe("a saved place at the end of what is loaded", () => {
     list.grow(80);
 
     expect(list.y()).toBe(180);
+  });
+});
+
+/**
+ * A list 400px high, jumped toward its row "a": 100px high, `rowAt` down the
+ * rows. virtua is stood in for by `onAskAgain`, a scroll to where the row is
+ * then. A smooth one moves nothing until `glide`.
+ */
+function aiming({
+  align = "center" as Aimed["align"],
+  smooth = true,
+  follow = true,
+  rowAt = 2000,
+} = {}) {
+  let at = 0;
+  let view = 400;
+  let row = rowAt;
+  let height = 5000;
+  let tall = 100;
+  let to = 0;
+  /** Each position the hold itself wrote. */
+  const writes: number[] = [];
+  const scroller = document.createElement("div");
+  const content = scroller.appendChild(document.createElement("div"));
+  const target = content.appendChild(document.createElement("div"));
+  target.dataset.rowId = "a";
+  document.body.appendChild(scroller);
+  const within = (top: number) => Math.max(0, Math.min(top, height - view));
+  Object.defineProperties(scroller, {
+    scrollTop: {
+      get: () => at,
+      set: (top: number) => {
+        writes.push(top);
+        at = within(top);
+      },
+    },
+    scrollHeight: { get: () => height },
+    clientHeight: { get: () => view },
+    clientWidth: { get: () => 300 },
+  });
+  scroller.scrollTo = ((options: ScrollToOptions) => {
+    to = options.top ?? at;
+    if (options.behavior !== "smooth") at = within(to);
+  }) as typeof scroller.scrollTo;
+  scroller.getBoundingClientRect = () => ({ top: 0 }) as DOMRect;
+  target.getBoundingClientRect = () =>
+    ({ top: row - at, height: tall }) as DOMRect;
+
+  const atEnd = { current: false };
+  const hold = new ListHold<object>(atEnd, { current: false });
+  hold.setFollow(follow);
+  hold.aimOf = () => ({ align, offset: 0 });
+  const ask = vi.fn(() => {
+    const room = { start: 0, center: 0.5, end: 1 }[align] * (view - 100);
+    scroller.scrollTo({
+      top: within(row - room),
+      behavior: smooth ? "smooth" : "instant",
+    });
+  });
+  hold.onAskAgain = ask;
+  const detach = hold.attach(scroller, content);
+  onTestFinished(() => {
+    detach();
+    scroller.remove();
+  });
+
+  const list = {
+    hold,
+    atEnd,
+    scroller,
+    writes,
+    ask,
+    at: () => at,
+    /** How far below the top of the list the row is seen. */
+    y: () => row - at,
+    jump() {
+      hold.startJump("a", {}, smooth);
+      ask();
+      ask.mockClear();
+      hold.aimed();
+    },
+    /** A smooth scroll has moved all it will. */
+    glide(part = 1) {
+      at = within(at + (to - at) * part);
+      hold.scrolled();
+    },
+    /** The browser says so, and the next frame comes. */
+    ended() {
+      scroller.dispatchEvent(new Event("scrollend"));
+      vi.advanceTimersByTime(20);
+    },
+    /** A smooth jump, all the way to where it was first asked for. */
+    arrive() {
+      list.jump();
+      list.glide();
+      list.ended();
+    },
+    /** The row moves `by` down, as a picture above it loads. */
+    async grow(by: number) {
+      row += by;
+      height += by;
+      content.style.height = `${height}px`;
+      await Promise.resolve();
+    },
+    /** The target itself grows, as its own picture loads. */
+    async swell(by: number) {
+      tall += by;
+      height += by;
+      content.style.height = `${height}px`;
+      await Promise.resolve();
+    },
+    /** The target is rendered, or not. */
+    async render(there: boolean) {
+      if (there) {
+        content.appendChild(target);
+        // virtua positions the newly rendered row even if total height is unchanged.
+        target.style.top = `${row}px`;
+      } else target.remove();
+      content.style.height = `${height}px`;
+      await Promise.resolve();
+    },
+    /** Rows arrive below the row. */
+    async append(by: number) {
+      height += by;
+      content.style.height = `${height}px`;
+      await Promise.resolve();
+    },
+    /** The list is made shorter, as under a growing composer. */
+    async shorten(by: number) {
+      view -= by;
+      content.style.height = `${height}px`;
+      await Promise.resolve();
+    },
+  };
+  return list;
+}
+
+describe("a row that is not rendered", () => {
+  it("is asked of the virtualizer by the list's HoldPlace", () => {
+    const hold = new ListHold<object>({ current: false }, { current: false });
+    const scrollToIndex = vi.fn();
+    const virtualizer = { scrollToIndex, getItemOffset: () => 1900 };
+    render(
+      createElement(HoldPlace<object>, {
+        rows: new Map([["a", 3]]),
+        list: "l",
+        scrollerRef: { current: null },
+        virtualizerRef: {
+          current: virtualizer as unknown as VirtualizerHandle,
+        },
+        startMargin: 100,
+        hold,
+        readyRef: { current: true },
+        heldRef: { current: false },
+        onReaim: vi.fn(),
+      }),
+    );
+    onTestFinished(cleanup);
+
+    const aim = hold.seekRow("a");
+
+    expect(scrollToIndex).toHaveBeenCalledExactlyOnceWith(3, {
+      align: "start",
+      offset: -0,
+    });
+    expect(aim?.()).toEqual({ top: 2000, moved: false });
+  });
+});
+
+describe("a jump's target and what loads above it", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("is put where an instant jump asked for it, once that is at rest", async () => {
+    const list = aiming({ smooth: false });
+    list.jump();
+
+    await list.grow(300);
+    vi.advanceTimersByTime(1000);
+
+    expect(list.y()).toBe(150);
+    expect(list.writes).toHaveLength(1);
+  });
+
+  it("stays there while a row above it grows", async () => {
+    const list = aiming();
+    list.arrive();
+
+    await list.grow(300);
+
+    expect(list.y()).toBe(150);
+  });
+
+  it("is let go 3 s after it arrived, however often it was put back", async () => {
+    const list = aiming();
+    list.arrive();
+
+    vi.advanceTimersByTime(2000);
+    await list.grow(300);
+    expect(list.y()).toBe(150);
+    vi.advanceTimersByTime(1100);
+    await list.grow(300);
+
+    expect(list.y()).toBe(450);
+  });
+
+  it.each([
+    ["a wheel", () => new WheelEvent("wheel", { deltaY: 10 })],
+    ["a finger", () => new Event("touchstart")],
+    ["the scrollbar", () => new Event("pointerdown")],
+    [
+      "a key",
+      () => new KeyboardEvent("keydown", { key: "PageDown", bubbles: true }),
+    ],
+  ])("is let go at %s", async (_, input) => {
+    const list = aiming();
+    list.arrive();
+
+    const event = input();
+    (event.type === "keydown" ? document.body : list.scroller).dispatchEvent(
+      event,
+    );
+    await list.grow(300);
+    vi.advanceTimersByTime(1000);
+
+    expect(list.writes).toEqual([]);
+    expect(list.y()).toBe(450);
+  });
+
+  it("does not keep the row on top from being reported", () => {
+    const list = aiming();
+
+    list.arrive();
+
+    expect(list.hold.place).not.toBeNull();
+    expect(list.hold.keepingSaved).toBe(false);
+  });
+
+  it.each([
+    ["start", 0],
+    ["center", 150],
+    ["end", 300],
+  ] as const)("asked for at %s is held at that edge", async (align, y) => {
+    const list = aiming({ align });
+    list.arrive();
+
+    await list.grow(300);
+
+    expect(list.y()).toBe(y);
+  });
+
+  it("keeps its top where it was put when it grows itself", async () => {
+    const list = aiming();
+    list.arrive();
+
+    await list.swell(316);
+
+    expect(list.y()).toBe(150);
+    expect(list.writes).toEqual([]);
+  });
+
+  it("near the end of what is loaded stays when rows below arrive", async () => {
+    const list = aiming({ rowAt: 4900, follow: false });
+    list.arrive();
+    // As far as the list goes: nothing to ask or to write.
+    expect(list.ask).not.toHaveBeenCalled();
+
+    await list.append(1000);
+
+    expect(list.y()).toBe(300);
+    expect(list.writes).toEqual([]);
+  });
+
+  it("is not written, nor asked for again, while the glide runs", async () => {
+    const list = aiming();
+    list.jump();
+    list.glide(0.5);
+
+    await list.grow(300);
+
+    expect(list.writes).toEqual([]);
+    expect(list.ask).not.toHaveBeenCalled();
+  });
+
+  it("at the end of all messages leaves the reader following them", async () => {
+    const list = aiming({ rowAt: 4900 });
+    list.arrive();
+
+    await list.append(200);
+
+    expect(list.atEnd.current).toBe(true);
+    expect(list.at()).toBe(4800);
+  });
+
+  it("at the end of what was loaded is followed past, with nothing more to load", async () => {
+    const list = aiming({ rowAt: 4900, follow: false });
+    list.arrive();
+
+    list.hold.setFollow(true);
+    await list.append(200);
+
+    expect(list.at()).toBe(4800);
+  });
+
+  it("is glided on to, in the first frame after a glide that ends short, once", async () => {
+    const list = aiming();
+    list.jump();
+    await list.grow(300);
+    list.glide();
+
+    list.ended();
+    expect(list.ask).toHaveBeenCalledTimes(1);
+
+    await list.grow(100);
+    list.glide();
+    list.ended();
+
+    expect(list.ask).toHaveBeenCalledTimes(1);
+    expect(list.hold.jump).toBeNull();
+    expect(list.y()).toBe(150);
+  });
+
+  it("is not glided on to after the reader's input", async () => {
+    const list = aiming();
+    list.jump();
+    await list.grow(300);
+    list.glide();
+
+    list.scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: 10 }));
+    list.ended();
+    vi.advanceTimersByTime(1000);
+
+    expect(list.ask).not.toHaveBeenCalled();
+  });
+
+  it("gives up a going on that has not started at the reader's input", async () => {
+    const list = aiming();
+    const stopped = vi.fn();
+    list.hold.onJumpStopped = (jump) => stopped(jump.glided);
+    list.jump();
+    await list.grow(300);
+    list.glide();
+    // virtua is still measuring: nothing is written yet.
+    list.ask.mockImplementation(() => {});
+    list.ended();
+
+    list.scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: 10 }));
+
+    // Told as not glided, the list calls virtua's write off.
+    expect(stopped).toHaveBeenCalledExactlyOnceWith(false);
+  });
+
+  it("is put there at once under reduced motion", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: true }));
+    const list = aiming();
+    list.jump();
+    await list.grow(300);
+    list.glide();
+
+    list.ended();
+
+    expect(list.ask).not.toHaveBeenCalled();
+    expect(list.y()).toBe(150);
+  });
+
+  it("is not judged at the end of another glide", async () => {
+    const list = aiming();
+    list.jump();
+    await list.grow(300);
+    list.glide(0.5);
+
+    list.ended();
+
+    expect(list.ask).not.toHaveBeenCalled();
+    expect(list.hold.jump).not.toBeNull();
+  });
+
+  it("keeps its top where it was put when the view gets shorter", async () => {
+    const list = aiming();
+    list.arrive();
+
+    await list.shorten(100);
+
+    expect(list.y()).toBe(150);
+  });
+
+  it("is put by the view's height as it is at the arrival", async () => {
+    const list = aiming({ smooth: false });
+    list.jump();
+
+    await list.shorten(100);
+    vi.advanceTimersByTime(1000);
+
+    expect(list.y()).toBe(100);
+  });
+
+  it("is taken over by a removal's hold, which has no time limit", async () => {
+    const list = aiming();
+    list.arrive();
+
+    list.hold.keep(list.hold.place as Place, () => undefined);
+    vi.advanceTimersByTime(3100);
+    await list.grow(300);
+
+    expect(list.y()).toBe(150);
+  });
+
+  it("leaves a saved place saved through a removal", () => {
+    const list = aiming({ follow: false });
+    list.hold.startJump("a", {}, true, true);
+    list.ask();
+    list.hold.aimed();
+    list.glide();
+    list.ended();
+    expect(list.hold.keepingSaved).toBe(true);
+
+    list.hold.keep(list.hold.place as Place, () => undefined);
+
+    expect(list.hold.keepingSaved).toBe(true);
+  });
+
+  it.each([
+    [
+      "a press on a row",
+      (list: ReturnType<typeof aiming>) =>
+        list.scroller.firstElementChild?.dispatchEvent(
+          new Event("pointerdown", { bubbles: true }),
+        ),
+    ],
+    [
+      "a wheel",
+      (list: ReturnType<typeof aiming>) =>
+        list.scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: 10 })),
+    ],
+    [
+      "its time limit",
+      () => {
+        vi.advanceTimersByTime(3000);
+      },
+    ],
+  ])(
+    "let go by %s at the end of what was loaded leaves the reader following",
+    async (_, drop) => {
+      const list = aiming({ rowAt: 4900, follow: false });
+      list.arrive();
+
+      drop(list);
+      vi.advanceTimersByTime(1000);
+      list.hold.setFollow(true);
+      await list.append(200);
+
+      expect(list.at()).toBe(4800);
+    },
+  );
+
+  it("let go by a glide to the newest message leaves that counted as the end", () => {
+    const list = aiming();
+    list.arrive();
+
+    list.atEnd.current = true;
+    list.scroller.scrollTo({ top: 4600, behavior: "smooth" });
+
+    expect(list.atEnd.current).toBe(true);
+  });
+
+  it("is not at the end once a newer jump begins there", () => {
+    const list = aiming({ rowAt: 4900, follow: false });
+    list.arrive();
+
+    list.hold.startJump("a", {}, true);
+
+    expect(list.atEnd.current).toBe(false);
+  });
+
+  it.each([
+    ["over the content", 100, 2150],
+    // Where the second glide was to start from: the jump is the reader's now.
+    ["beside it", 300, 1850],
+  ])(
+    "with a going on still to start takes a press %s for what it is",
+    async (_, offsetX, at) => {
+      const list = aiming();
+      list.jump();
+      await list.grow(300);
+      list.glide();
+      list.ask.mockImplementation(() => {});
+      list.ended();
+
+      // The rows take no presses while the list scrolls: the scroller does.
+      const press = new Event("pointerdown");
+      Object.defineProperty(press, "offsetX", { value: offsetX });
+      list.scroller.dispatchEvent(press);
+      vi.advanceTimersByTime(1000);
+
+      expect(list.at()).toBe(at);
+    },
+  );
+
+  /**
+   * The jump is given up on with its target not rendered. virtua's scroll to it
+   * is made at once, or, `measuring` still, only when the test calls `virtua`.
+   */
+  async function unrendered({ measuring = false } = {}) {
+    const list = aiming();
+    list.ask.mockImplementation(() => {});
+    const virtua = () =>
+      list.scroller.scrollTo({ top: 2000, behavior: "instant" });
+    const seekRow = vi.fn((_id: string) => {
+      if (!measuring) virtua();
+      return () => ({ top: 2000, moved: false });
+    });
+    list.hold.seekRow = seekRow;
+    list.hold.startJump("a", {}, true);
+    list.hold.aimed();
+    await list.render(false);
+    // Past both waits, and not so long that virtua's target is forgotten.
+    vi.advanceTimersByTime(650);
+    expect(seekRow).toHaveBeenCalledExactlyOnceWith("a");
+    return { list, virtua };
+  }
+
+  it("not rendered at the arrival is scrolled to, then put where asked", async () => {
+    const { list, virtua } = await unrendered();
+
+    await list.render(true);
+
+    expect(list.y()).toBe(150);
+    // virtua, measuring on, writes its own target again.
+    virtua();
+    expect(list.at()).toBe(1850);
+  });
+
+  it.each([
+    [
+      "a press on a row",
+      (list: ReturnType<typeof aiming>) =>
+        list.scroller.firstElementChild?.dispatchEvent(
+          new Event("pointerdown", { bubbles: true }),
+        ),
+    ],
+    [
+      "a wheel",
+      (list: ReturnType<typeof aiming>) =>
+        list.scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: 10 })),
+    ],
+  ])(
+    "not rendered at the arrival is not scrolled to after %s",
+    async (_, input) => {
+      const { list, virtua } = await unrendered({ measuring: true });
+
+      input(list);
+      virtua();
+      await list.render(true);
+
+      expect(list.at()).toBe(0);
+    },
+  );
+
+  it("of a second jump is not let go by the first one's limit", async () => {
+    const list = aiming();
+    list.arrive();
+    vi.advanceTimersByTime(2000);
+    list.arrive();
+    vi.advanceTimersByTime(1500);
+
+    await list.grow(300);
+
+    expect(list.y()).toBe(150);
+  });
+});
+
+describe("a jump whose scroll never starts", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** virtua has dropped the ask and the one more, and is not yet given up on. */
+  function dropped() {
+    const list = aiming();
+    list.ask.mockImplementation(() => {});
+    list.hold.startJump("a", {}, true);
+    list.hold.aimed();
+    vi.advanceTimersByTime(450);
+    expect(list.ask).toHaveBeenCalledTimes(1);
+    expect(list.hold.jump).not.toBeNull();
+    return list;
+  }
+
+  it("is put at its target once it is given up on", () => {
+    const list = dropped();
+
+    vi.advanceTimersByTime(1000);
+
+    expect(list.at()).toBe(1850);
+  });
+
+  it.each([
+    ["a wheel", () => new WheelEvent("wheel", { deltaY: 10 })],
+    ["a finger", () => new Event("touchstart")],
+    ["the scrollbar", () => new Event("pointerdown")],
+    [
+      "a key",
+      () => new KeyboardEvent("keydown", { key: "PageDown", bubbles: true }),
+    ],
+  ])("is called off by %s", async (_, input) => {
+    const list = dropped();
+
+    const event = input();
+    (event.type === "keydown" ? document.body : list.scroller).dispatchEvent(
+      event,
+    );
+    await list.grow(300);
+    vi.advanceTimersByTime(5000);
+
+    expect(list.hold.jump).toBeNull();
+    expect(list.writes).toEqual([]);
+    expect(list.at()).toBe(0);
+  });
+
+  it("gives way to a newer jump, and only that target is gone to", () => {
+    const list = dropped();
+    const newer = document.createElement("div");
+    newer.dataset.rowId = "b";
+    newer.getBoundingClientRect = () =>
+      ({ top: 3000 - list.at(), height: 100 }) as DOMRect;
+    list.scroller.firstElementChild?.appendChild(newer);
+
+    list.hold.startJump("b", {}, true);
+    list.hold.aimed();
+    vi.advanceTimersByTime(5000);
+
+    expect(list.writes).toEqual([2850]);
+  });
+
+  /** On a row, as a click or the opening of a menu begins. */
+  const press = (list: ReturnType<typeof aiming>) =>
+    list.scroller
+      .querySelector('[data-row-id="a"]')
+      ?.dispatchEvent(new Event("pointerdown"));
+
+  it("is called off by a press on a row", async () => {
+    const list = dropped();
+
+    press(list);
+    await list.grow(300);
+    vi.advanceTimersByTime(5000);
+
+    expect(list.hold.jump).toBeNull();
+    expect(list.writes).toEqual([]);
+    expect(list.at()).toBe(0);
+  });
+
+  it("is not called off by the press that asked for it", () => {
+    const list = aiming();
+    list.ask.mockImplementation(() => {});
+
+    press(list);
+    list.hold.startJump("a", {}, true);
+    list.hold.aimed();
+    vi.advanceTimersByTime(1000);
+
+    expect(list.at()).toBe(1850);
+  });
+
+  it("does not touch a glide that runs under a press on a row", () => {
+    const list = aiming();
+    list.jump();
+    list.glide(0.5);
+
+    press(list);
+
+    expect(list.hold.jump).not.toBeNull();
+    list.glide();
+    list.ended();
+    expect(list.at()).toBe(1850);
+  });
+
+  it("leaves a jump that has glided once to go on, under a press", async () => {
+    const list = aiming();
+    list.jump();
+    await list.grow(300);
+    list.glide();
+    list.ask.mockImplementation(() => {});
+    list.ended();
+
+    press(list);
+    vi.advanceTimersByTime(1000);
+
+    expect(list.at()).toBe(2150);
+  });
+
+  it("leaves a newer jump alone while the glide before it runs", () => {
+    const list = aiming();
+    list.jump();
+    list.glide(0.5);
+    list.ask.mockImplementation(() => {});
+    list.hold.startJump("a", {}, true);
+    list.hold.aimed();
+
+    press(list);
+
+    expect(list.hold.jump).not.toBeNull();
   });
 });

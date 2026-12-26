@@ -10,6 +10,10 @@ const NO_FRAME_MS = 1000;
 /** A glide that has not moved for this many frames, and this long, is over. */
 const STILL_FRAMES = 5;
 const STILL_MS = 80;
+/** A jump's target is held this long after it arrived. */
+const AIM_HOLD_MS = 3000;
+/** A glide that ends further than this from that place goes on. */
+const AIM_SLACK_PX = 8;
 const SCROLL_KEYS = new Set([
   "ArrowUp",
   "ArrowDown",
@@ -22,8 +26,14 @@ const SCROLL_KEYS = new Set([
 
 const TYPING = "input, textarea, select, [contenteditable]";
 
-/** A row and how far below the top of the list the reader sees it. */
-export type Place = { id: string; y: number };
+/** Where in the list a jump was asked to put its target. */
+export type Aimed = { align: "start" | "center" | "end"; offset: number };
+
+/**
+ * A row and how far below the top of the list the reader sees it. `jumped`: a
+ * jump's arrival holds it, for a while.
+ */
+export type Place = { id: string; y: number; jumped?: true };
 
 /**
  * Where a scroll to a row points now. `moved`: its row number has gone to
@@ -45,6 +55,8 @@ export interface Jump<Options> {
   glided: boolean;
   /** Its scroll has been asked for once more. */
   again: boolean;
+  /** Its glide ended short of the target and it was asked to go on. */
+  continued: boolean;
   /** The reader was at the end when it, or the jump it replaced, began. */
   fromEnd: boolean;
   /** To a saved place, fetched: see `keepRow`. */
@@ -87,7 +99,6 @@ export function boxOf(row: HTMLElement) {
  * `scrollBy`, watched while attached).
  */
 export class ListHold<Options = unknown> {
-  place: Place | null = null;
   jump: Jump<Options> | null = null;
   /** False while newer messages are not loaded: their end is not the end. */
   follow = true;
@@ -99,18 +110,27 @@ export class ListHold<Options = unknown> {
   onAskAgain: (jump: Jump<Options>) => void = () => {};
   /** The position virtua works from, which it adds a correction to. */
   offset: () => number | undefined = () => undefined;
+  /** Where a jump asks for its target to be; none, and it is not held. */
+  aimOf: (options: Options) => Aimed | undefined = () => undefined;
+  /** Has the virtualizer scroll to a row that is not rendered. */
+  seekRow: (id: string) => ReturnType<Seek> = () => undefined;
 
+  private held: Place | null = null;
+  /** Where the arriving jump's target is still to be put. */
+  private placing: Aimed | undefined;
   private scroller: HTMLElement | null = null;
   /** The place held since a jump to a saved one settled. */
   private saved: Place | null = null;
   /** Where a script, or the last look, left the list. */
   private known = 0;
-  private glide: { up: boolean } | null = null;
+  private glide: { up: boolean; to: number } | null = null;
   /** A wheel, key or scrollbar is in use. */
   private busy = false;
   private skipped = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private frame = 0;
+  private endFrame = 0;
+  private aimHold: ReturnType<typeof setTimeout> | undefined;
   /** Asks the virtualizer for the held row; once for each hold. */
   private seek: Seek | null = null;
   /** That scroll has not been made yet. */
@@ -134,6 +154,20 @@ export class ListHold<Options = unknown> {
     readonly atEnd: RefObject<boolean>,
     private readonly touching: RefObject<boolean>,
   ) {}
+
+  get place() {
+    return this.held;
+  }
+
+  set place(next: Place | null) {
+    // However a jump's hold is dropped, its scroll is not to land later, and a
+    // reader it leaves at the end follows again.
+    if (this.held?.jumped && next !== this.held) {
+      this.overruled = true;
+      this.atEnd.current ||= this.atTheEnd();
+    }
+    this.held = next;
+  }
 
   /** True while a saved place's row is kept. */
   get keepingSaved() {
@@ -234,19 +268,29 @@ export class ListHold<Options = unknown> {
       this.input(!steps);
     });
     listen(scroller, "touchstart", () => this.input());
+    // Sooner than the wait below, where the browser says that a glide ended.
+    listen(scroller, "scrollend", () => this.glideEnded());
     // A press on the list itself may be on its scrollbar, which lies beside the
-    // content or, as an overlay, over it. Under a glide only one beside it is
-    // taken for that: the rows take no presses while the list scrolls, so one
-    // inside is a row's. It is the reader's too: what it opens is not to be
-    // pushed out of view.
+    // content or, as an overlay, over it. Under a glide, or a jump asked to go
+    // on, only one beside it is taken for that: the rows take no presses while
+    // the list scrolls, so one inside is a row's. It is the reader's too: what
+    // it opens is not to be pushed out of view.
     listen(scroller, "pointerdown", (event) => {
+      const scrolling = this.glide || this.jump?.continued;
       const bar =
         event.target === scroller &&
-        (!this.glide ||
+        (!scrolling ||
           event.offsetX < 0 ||
           event.offsetX >= scroller.clientWidth);
       if (bar) this.input();
-      else this.place = null;
+      else {
+        this.place = null;
+        // A jump still waiting to scroll would move the list, well after,
+        // under what was pressed. One that glides, or has, goes on.
+        if (this.unstarted && !this.jump?.continued && !this.glide) {
+          this.stopJump();
+        }
+      }
     });
     listen(window, "keydown", (event) => {
       if (scrollsList(scroller, event)) this.input();
@@ -255,6 +299,7 @@ export class ListHold<Options = unknown> {
     return () => {
       this.stopWaiting();
       this.forget();
+      clearTimeout(this.aimHold);
       for (const step of undo) step();
       this.scroller = null;
       this.glide = null;
@@ -287,7 +332,8 @@ export class ListHold<Options = unknown> {
       this.atEnd.current &&= there;
       // Nothing came with it: the kept row is at the end of everything after
       // all, and the reader there follows what is sent next.
-      if (there && this.keepingSaved) {
+      // A jump's held target there is the same.
+      if (there && (this.keepingSaved || this.place?.jumped)) {
         this.atEnd.current = true;
         this.place = null;
       }
@@ -350,7 +396,9 @@ export class ListHold<Options = unknown> {
 
   /** Hold the reader on a row. `seek` brings it back if it is not rendered. */
   keep(place: Place, seek: Seek) {
-    this.place = place;
+    // A removal's hold lasts until the reader acts: a jump's is taken over, not
+    // dropped, under an object its time limit does not know.
+    this.held = place.jumped ? { id: place.id, y: place.y } : place;
     this.seek = seek;
     this.putBack();
   }
@@ -396,8 +444,11 @@ export class ListHold<Options = unknown> {
     const scroller = this.scroller;
     const row = scroller && findRow(scroller, place.id);
     if (!scroller || !row) return false;
-    const moved =
-      boxOf(row).top - scroller.getBoundingClientRect().top - place.y;
+    const y = () => boxOf(row).top - scroller.getBoundingClientRect().top;
+    // A jump's arrival puts its target where it was asked for, once. From then
+    // on its top is held, as any row's.
+    const asked = place.jumped ? this.placing : undefined;
+    const moved = asked ? this.shortBy(row, asked) : y() - place.y;
     // A write of `scrollTop` lands on a whole pixel, so the fractions of
     // virtua's corrections add up: past half a pixel, one write takes them
     // back. Only where the list stands as our last write or look left it: a
@@ -405,7 +456,36 @@ export class ListHold<Options = unknown> {
     const ours = scroller.scrollTop === this.known;
     if (ours ? Math.abs(moved) > 0.5 : Math.abs(moved) >= 1)
       this.moveTo(scroller.scrollTop + moved);
+    if (asked) {
+      this.placing = undefined;
+      // The scroll that brought the target in is done with.
+      this.overruled = true;
+      place.y = y();
+    }
     return true;
+  }
+
+  /**
+   * How far the list is from having `row` where a jump asked for it, as far as
+   * it can go: by its height now, and with the padding virtua leaves out.
+   */
+  private shortBy(row: HTMLElement, { align, offset }: Aimed) {
+    const scroller = this.scroller;
+    if (!scroller) return 0;
+    const { paddingTop, paddingBottom } = getComputedStyle(scroller);
+    const view =
+      scroller.clientHeight -
+      (Number.parseFloat(paddingTop) || 0) -
+      (Number.parseFloat(paddingBottom) || 0);
+    const box = row.getBoundingClientRect();
+    const room =
+      align === "start"
+        ? 0
+        : (view - box.height) * (align === "center" ? 0.5 : 1);
+    const by = box.top - scroller.getBoundingClientRect().top - (room - offset);
+    const { scrollTop, scrollHeight, clientHeight } = scroller;
+    const end = Math.max(0, scrollHeight - clientHeight);
+    return Math.min(Math.max(scrollTop + by, 0), end) - scrollTop;
   }
 
   private putBack() {
@@ -428,8 +508,8 @@ export class ListHold<Options = unknown> {
     // By position too: a list opening at a message still has the flag set.
     const fromEnd =
       this.jump?.fromEnd ?? (this.atEnd.current && this.atTheEnd());
-    this.atEnd.current = false;
     this.place = null;
+    this.atEnd.current = false;
     this.seek = null;
     this.sought = false;
     this.forget();
@@ -439,8 +519,9 @@ export class ListHold<Options = unknown> {
     // The list may still be gliding for the jump before, too.
     if (same || this.glide) this.wait();
     this.busy = false;
-    // One more ask for a jump, however often it is started over.
+    // One more ask for a jump, and one going on, however often it starts over.
     const again = same?.again ?? false;
+    const continued = same?.continued ?? false;
     this.jump = {
       id,
       options,
@@ -448,6 +529,7 @@ export class ListHold<Options = unknown> {
       aimed: false,
       glided: false,
       again,
+      continued,
       fromEnd,
       saved,
     };
@@ -630,6 +712,72 @@ export class ListHold<Options = unknown> {
   private stopWaiting() {
     clearTimeout(this.timer);
     cancelAnimationFrame(this.frame);
+    cancelAnimationFrame(this.endFrame);
+  }
+
+  /**
+   * The browser says a scroll has ended. It is a jump's glide only where the list
+   * stands where that glide was written to, looked at in the next frame callback,
+   * after whatever else hears of this end.
+   */
+  private glideEnded() {
+    const jump = this.jump;
+    if (!jump?.aimed || !jump.glided || !this.glide) return;
+    cancelAnimationFrame(this.endFrame);
+    this.endFrame = requestAnimationFrame(() => {
+      const { scroller, glide } = this;
+      if (!scroller || !glide || this.jump !== jump || this.moving) return;
+      const { scrollTop, scrollHeight, clientHeight } = scroller;
+      const to = Math.min(Math.max(glide.to, 0), scrollHeight - clientHeight);
+      // Another glide's end, or one that was cut short: the wait judges those.
+      if (Math.abs(scrollTop - to) >= 2) return;
+      this.look();
+      this.stopWaiting();
+      this.settle();
+    });
+  }
+
+  /**
+   * A glide is over with its target elsewhere than asked, as when a picture above
+   * it loaded on the way: the list is asked once more, to glide the rest. Under
+   * reduced motion the hold puts it there at once.
+   */
+  private goOn(jump: Jump<Options>) {
+    const aim = this.aimOf(jump.options);
+    if (!aim || !jump.smooth || !jump.glided || jump.continued) return false;
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      return false;
+    }
+    const scroller = this.scroller;
+    const row = scroller && findRow(scroller, jump.id);
+    if (row && Math.abs(this.shortBy(row, aim)) <= AIM_SLACK_PX) return false;
+    jump.continued = true;
+    jump.again = true;
+    jump.glided = false;
+    this.glide = null;
+    this.onAskAgain(jump);
+    this.wait();
+    return true;
+  }
+
+  /**
+   * Put a jump's target where it was asked for and hold it there for as long as
+   * pictures take. A target that is not rendered is scrolled to first.
+   */
+  private holdAim(jump: Jump<Options>) {
+    const aim = this.aimOf(jump.options);
+    // At the end of everything the end is held, as for any reader there.
+    if (!aim || (this.follow && this.atEnd.current)) return;
+    const place: Place = { id: jump.id, y: 0, jumped: true };
+    this.atEnd.current = false;
+    this.place = place;
+    this.placing = aim;
+    this.seek = () => this.seekRow(jump.id);
+    this.aimHold = setTimeout(() => {
+      // Not where something since has taken the reader, or another jump.
+      if (this.place === place) this.place = null;
+    }, AIM_HOLD_MS);
+    this.hold();
   }
 
   /**
@@ -669,8 +817,9 @@ export class ListHold<Options = unknown> {
 
   /** Nothing is moving the list any more. */
   private settle() {
-    this.glide = null;
     const jump = this.jump;
+    if (jump?.aimed && this.goOn(jump)) return;
+    this.glide = null;
     if (jump?.aimed) {
       this.jump = null;
       // A jump that lands at the end leaves the reader at the end.
@@ -678,6 +827,7 @@ export class ListHold<Options = unknown> {
       // At the end of only what is loaded nothing else holds the place, and
       // what loads late above it would push it out of the reader's view.
       if (jump.saved && !this.follow) this.keepRow(jump.id);
+      else this.holdAim(jump);
       this.onJumpEnded();
     }
     this.rested();
@@ -705,7 +855,7 @@ export class ListHold<Options = unknown> {
     const to = options as ScrollToOptions | undefined;
     if (to?.behavior === "smooth") {
       const target = relative ? from + (to.top ?? 0) : (to.top ?? from);
-      this.glide = { up: target < from };
+      this.glide = { up: target < from, to: target };
       this.place = null;
       if (this.jump) this.jump.glided = true;
       this.wait();

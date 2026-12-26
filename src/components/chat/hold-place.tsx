@@ -76,6 +76,10 @@ function readPlace(
  * Render it after the virtualizer, so virtua has done its part first.
  */
 export class HoldPlace<Options> extends Component<Props<Options>> {
+  componentDidMount() {
+    this.props.hold.seekRow = (id) => this.seek({ id, y: 0 });
+  }
+
   getSnapshotBeforeUpdate(previous: Props<Options>): Before {
     const { rows, list, scrollerRef, hold, readyRef, heldRef } = this.props;
     heldRef.current = false;

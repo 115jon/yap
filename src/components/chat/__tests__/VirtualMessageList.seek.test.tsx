@@ -884,6 +884,8 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
       }));
       view.rerender(listOf([...older, ...without(rows, "j125")]));
       // virtua has heard of the delete's scroll by then, and not ended it.
+      // The fake frame sends no scroll event ahead of its callbacks, as a
+      // visible page would.
       act(() => frame());
       await lapse();
       await arrives();
@@ -893,6 +895,7 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
       const { held, lapse } = await waiting();
       await jump("j40");
       await until(() => held.length === 2);
+      // As "older rows load": no scroll event ahead of the callbacks.
       act(() => frame());
       // virtua gives a scroll up after 150 ms with nothing measured, and the
       // hold would then ask a second time.
@@ -984,10 +987,9 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
       expect(inWindow()).toBe(true);
     });
 
-    // A guard, not proof: it passes without `endShift` too. A scroll of the
-    // delete's own ends before the row grows, so virtua has left by then the
-    // mode `endShift` put it in.
-    it("jump: guard, given up after a delete moves the reader as one without", async () => {
+    // A jump that never starts is still one the reader asked for: they end at
+    // its target and stay as steady there, whether or not a row went just before.
+    it("jump: never started, arrives with a delete before it as without", async () => {
       const run = async (remove: boolean) => {
         const rows = await atEnd();
         await wheel(-2000);
@@ -997,17 +999,13 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
           view.rerender(listOf(without(rows, "j110")));
         }
         await jump("j40");
-        // Long enough without a measured row for virtua to give up the scroll,
-        // and the one asked for again.
-        await frames(50);
-        const gaveUp = off("j40") !== 0;
-        const ids = channel("j", 151).map((m) => m.id);
-        const height = (id: string) => heightFor(Number(id.slice(1)));
-        const top = ids.find((id) => {
-          const y = yOf(id);
-          return y !== undefined && y < 0 && y + height(id) > 0;
-        }) as string;
-        const below = `j${Number(top.slice(1)) + 1}`;
+        // No row is measured, so virtua drops the scroll, and the one more.
+        for (let i = 0; i < 150 && off("j40") !== 0; i++) await frames(1);
+        const at = Math.abs(Number(off("j40")));
+        // Guessed heights can put a different row at the top before measuring.
+        // Follow the jump target itself as the row immediately above it grows.
+        const top = "j39";
+        const below = "j40";
         /** Where the row below went, each place in turn, from `expected`. */
         const places = async (expected: number) => {
           const seen: number[] = [];
@@ -1036,11 +1034,11 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
         view.unmount();
         unmeasured.clear();
         heard = 0;
-        return { gaveUp, measured, grown, scrolled };
+        return { at, measured, grown, scrolled };
       };
       const ordinary = await run(false);
       const removed = await run(true);
-      expect([ordinary.gaveUp, removed.gaveUp]).toEqual([true, true]);
+      expect([ordinary.at, removed.at]).toEqual([0, 0]);
       const far = (seen: number[]) => Math.max(...seen.map(Math.abs));
       expect(far(removed.measured)).toBeLessThanOrEqual(far(ordinary.measured));
       expect(far(removed.grown)).toBeLessThanOrEqual(far(ordinary.grown));
@@ -1312,6 +1310,42 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
       view.rerender(listOf(without(rows, "j104")));
       await settle(700);
       expect(yOf("j149")).toBeCloseTo(seen, 0);
+    });
+
+    describe("a row above the target that grows as a picture loads", () => {
+      /** The row before the target, partly in view once the jump is there. */
+      function grow() {
+        const above = list.querySelector('[data-row-id="j103"]') as Element;
+        heightFor = (n) => tall(n) + (n === 103 ? 300 : 0);
+        for (const observer of unmeasured.keys()) observer.measureAgain(above);
+      }
+
+      it("jump: during the glide, glides on to the target", async () => {
+        await gliding();
+        for (
+          let i = 0;
+          i < 80 && !list.querySelector('[data-row-id="j103"]');
+          i++
+        ) {
+          await frames(1);
+        }
+        expect(glide).not.toBeNull();
+        grow();
+        await arrives();
+        expect(smooths()).toBe(2);
+      });
+
+      it("jump: after it has arrived, the target stays put", async () => {
+        await gliding();
+        for (let i = 0; i < 80 && (glide || off() !== 0); i++) await frames(1);
+        // Long enough for the jump to be over, well inside its hold.
+        await settle(300);
+        expect(off()).toBe(0);
+        grow();
+        await settle();
+        expect(off()).toBe(0);
+        expect(smooths()).toBe(1);
+      });
     });
 
     describe("an older page that lands during a jump", () => {
@@ -1865,6 +1899,11 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
         for (const observer of unmeasured.keys()) observer.measureAgain(row);
         await settle(400);
         expect(topRow()).toBe(top);
+        // It is sent at the list's next rest, which a busy machine can put off
+        // past the quiet above.
+        for (let i = 0; i < 100 && !reported.mock.calls.length; i++) {
+          await frames(1);
+        }
         expect(reported.mock.lastCall).toEqual([top]);
       });
 
