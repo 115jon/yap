@@ -1,6 +1,12 @@
 const SOCKET_TICKET_VERSION = "rt1";
 /** The realtime subprotocol every socket negotiates (the ticket rides beside it). */
 export const SOCKET_PROTOCOL_NAME = "ralph.realtime.v1";
+/**
+ * How long the web client waits for `POST /api/voice/admission`, from each
+ * send (the native app waits 30 s). The server logs what it still waits on
+ * just before this.
+ */
+export const VOICE_ADMISSION_TIMEOUT_MS = 8_000;
 const SOCKET_TICKET_PROTOCOL_PREFIX = "ralph.ticket.";
 const textEncoder = new TextEncoder();
 const ticketTokenPattern = /^[A-Za-z0-9_-]+$/;

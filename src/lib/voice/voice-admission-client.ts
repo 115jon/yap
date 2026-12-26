@@ -8,7 +8,10 @@ import { accountIsCurrent, accountSignal } from "@/lib/auth-state";
 
 import { getApiBaseUrl } from "@/lib/platform";
 import type { IceServer } from "@/lib/types";
-import { buildSocketTicketProtocols } from "@/lib/voice/socket-ticket";
+import {
+  VOICE_ADMISSION_TIMEOUT_MS,
+  buildSocketTicketProtocols,
+} from "@/lib/voice/socket-ticket";
 import { SocketTicketError } from "@/lib/voice/socket-ticket-client";
 import { voiceMoveGrantFor } from "@/lib/voice/voice-move-grants";
 
@@ -91,7 +94,7 @@ export async function requestVoiceAdmission(
     (token, deadline) => postAdmission(body, token, deadline),
     () => new SocketTicketError(401),
     signal,
-    8_000,
+    VOICE_ADMISSION_TIMEOUT_MS,
   );
   if (!response.ok) throw new SocketTicketError(response.status);
   const admission = parseAdmission(await response.json(), options);

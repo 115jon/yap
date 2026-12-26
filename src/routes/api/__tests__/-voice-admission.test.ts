@@ -2,7 +2,15 @@
 // and test layers for Kova and the rate limiter. No module mocks.
 
 import { Effect, Layer } from "effect";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type MockInstance,
+} from "vitest";
 
 import { createMockD1, type MockD1 } from "@/lib/__tests__/mock-d1";
 import { PERMISSIONS } from "@/lib/permissions";
@@ -11,8 +19,16 @@ import { issueVoiceMoveGrant } from "@/lib/voice/voice-move-grant";
 import type { WorkerBindings } from "@/server/bindings";
 import { Unauthenticated } from "@/server/errors";
 import { KovaAuth } from "@/server/kova-auth";
-import { voiceAdmissionRoutes } from "@/server/routes/voice-admission";
+import {
+  logSlowAdmission,
+  voiceAdmissionRoutes,
+} from "@/server/routes/voice-admission";
 import { kovaWithoutAppSessions, testServices } from "@/server/testing";
+import { serveWithTiming } from "@/server/timing";
+import {
+  clearTurnCredentialCacheForTests,
+  TURN_CREDENTIAL_CACHE_MS,
+} from "../../../../realtime/meeting-room/turn-credentials";
 import { verifyVoiceToken } from "../../../../realtime/voice-token";
 
 const ticketSecret = "test-realtime-ticket-secret";
@@ -412,5 +428,303 @@ describe("voice admission route", () => {
     await expect(reservedSlug.json()).resolves.toMatchObject({
       code: "DEMO_ROOM_NOT_ALLOWED",
     });
+  });
+});
+
+describe("voice admission: slow requests and TURN", () => {
+  const STUN = [{ urls: ["stun:stun.cloudflare.com:3478"] }];
+  const URL_ = "https://meet.test/api/voice/admission";
+  let warn: MockInstance<typeof console.warn>;
+
+  beforeEach(() => {
+    env = {
+      CALLS_APP_SECRET: callsSecret,
+      REALTIME_TICKET_SECRET: ticketSecret,
+      TURN_TOKEN_ID: "turn-key",
+      TURN_TOKEN_SECRET: "turn-secret",
+    };
+    db = createMockD1();
+    voiceChannel();
+    clearTurnCredentialCacheForTests();
+    warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    // The lines' own clock follows the fake one.
+    vi.spyOn(performance, "now").mockImplementation(() => Date.now());
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  /** The lines about a slow admission, in order. */
+  const slowLines = () =>
+    warn.mock.calls
+      .map(([line]) => String(line))
+      .filter((line) => /still open|slow request ended/.test(line));
+
+  const turnAnswer = (username: string) =>
+    Response.json({
+      iceServers: [
+        {
+          urls: ["turn:one.example:3478?transport=udp"],
+          username,
+          credential: "credential",
+        },
+      ],
+    });
+
+  /** A call that never answers, and a promise for when it is made. */
+  function neverAnswers() {
+    let asked!: () => void;
+    const firstCall = new Promise<void>((resolve) => (asked = resolve));
+    const call = vi.fn(() => {
+      asked();
+      return new Promise<Response>(() => {});
+    });
+    return { call, firstCall };
+  }
+
+  const usernames = async (response: Response) =>
+    (
+      (await response.json()) as {
+        media: { ice_servers: Array<{ username?: string }> };
+      }
+    ).media.ice_servers.map((server) => server.username);
+
+  it("writes no line for a fast join and leaves no timer", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => turnAnswer("user-1")),
+    );
+
+    const response = await admit(join);
+
+    expect(response.status).toBe(200);
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(slowLines()).toEqual([]);
+  });
+
+  it("names the TURN step at 2 s, then says how the join ended", async () => {
+    const turn = neverAnswers();
+    vi.stubGlobal("fetch", turn.call);
+    const pending = admit(join);
+    await turn.firstCall;
+
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(slowLines()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(slowLines()).toHaveLength(1);
+    expect(slowLines()[0]).toMatch(
+      /^\[voice-admission\] still open after 2000 ms, open: turn \{/,
+    );
+    expect(slowLines()[0]).not.toMatch(/user-123|channel-1|server-1|Bearer/);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    const response = await pending;
+    expect(response.status).toBe(200);
+    expect(
+      ((await response.json()) as AdmissionBody).media?.ice_servers,
+    ).toEqual(STUN);
+    expect(slowLines()).toHaveLength(2);
+    expect(slowLines()[1]).toMatch(
+      /slow request ended: status 200 at 3000 ms$/,
+    );
+    // Ended between the two looks: the later one never comes.
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(slowLines()).toHaveLength(2);
+  });
+
+  /** A join whose body arrives only when `finish` is called. */
+  function joinWithBodyHeld(payload: unknown) {
+    let finish!: () => void;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        finish = () => {
+          controller.enqueue(new TextEncoder().encode(JSON.stringify(payload)));
+          controller.close();
+        };
+      },
+    });
+    const pending = voiceAdmissionRoutes(
+      testServices({ auth: countingAuth, db, env }),
+    ).POST({
+      request: new Request(URL_, {
+        method: "POST",
+        headers: { authorization: TOKEN },
+        body,
+        duplex: "half",
+      } as RequestInit),
+    });
+    return { pending, finish };
+  }
+
+  it("names a request body that never ends in both lines, with no end line", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => turnAnswer("user-1")),
+    );
+    const { pending, finish } = joinWithBodyHeld(join);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(slowLines()).toEqual([
+      expect.stringContaining("still open after 2000 ms, open: body {"),
+      expect.stringContaining("still open after 7500 ms, open: body {"),
+    ]);
+
+    finish();
+    expect((await pending).status).toBe(200);
+    expect(slowLines()).toHaveLength(3);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  /** A moved user's join whose grant spend never answers. */
+  async function movedJoinNeverSpent() {
+    db = createMockD1();
+    voiceChannel(PERMISSIONS.VIEW_CHANNELS);
+    const spend = neverAnswers();
+    env = {
+      ...env,
+      MEETING_ROOM: {
+        idFromName: (name: string) => name,
+        get: () => ({ fetch: spend.call }),
+      },
+    } as unknown as Partial<WorkerBindings>;
+    const moveGrant = await issueVoiceMoveGrant(
+      {
+        jti: "move-c",
+        subject: "user-123",
+        serverId: "server-1",
+        channelId: "channel-1",
+        expiresAt: Date.now() + 60_000,
+      },
+      ticketSecret,
+    );
+    return { payload: { ...join, moveGrant }, spend };
+  }
+
+  it("names the same step in both lines when a join is stuck there", async () => {
+    const { payload, spend } = await movedJoinNeverSpent();
+
+    void admit(payload);
+    await spend.firstCall;
+    await vi.advanceTimersByTimeAsync(7_499);
+    expect(slowLines()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(slowLines()).toEqual([
+      expect.stringContaining("still open after 2000 ms, open: do {"),
+      expect.stringContaining("still open after 7500 ms, open: do {"),
+    ]);
+  });
+
+  it("names the step open at each line when a join has moved on", async () => {
+    const { payload, spend } = await movedJoinNeverSpent();
+    const { finish } = joinWithBodyHeld(payload);
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    finish();
+    await spend.firstCall;
+    await vi.advanceTimersByTimeAsync(5_500);
+
+    expect(slowLines()).toEqual([
+      expect.stringContaining("still open after 2000 ms, open: body {"),
+      expect.stringContaining("still open after 7500 ms, open: do {"),
+    ]);
+  });
+
+  it("reads the collector of the Worker entry, as in production", async () => {
+    const turn = neverAnswers();
+    vi.stubGlobal("fetch", turn.call);
+    const request = new Request(URL_, {
+      method: "POST",
+      headers: { authorization: TOKEN },
+      body: JSON.stringify(join),
+    });
+    // The entry has the request 500 ms before the route's handler does.
+    const served = serveWithTiming(request, async () => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      return voiceAdmissionRoutes(
+        testServices({ auth: countingAuth, db, env }),
+      ).POST({ request });
+    });
+
+    await vi.advanceTimersByTimeAsync(500);
+    await turn.firstCall;
+    await vi.advanceTimersByTimeAsync(2_000);
+    // Timed from the handler, with the entry's numbers.
+    expect(slowLines()).toEqual([
+      expect.stringMatching(
+        /still open after 2000 ms, open: turn \{.*"totalMs":2500/,
+      ),
+    ]);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect((await served).headers.get("Server-Timing")).toContain("turn;dur=");
+  });
+
+  it("clears the timer when the answer throws", async () => {
+    await expect(
+      logSlowAdmission(new Request(URL_), async () => {
+        throw new Error("boom");
+      }),
+    ).rejects.toThrow("boom");
+
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(slowLines()).toEqual([]);
+  });
+
+  it("says a slow request that threw did so", async () => {
+    const answer = logSlowAdmission(
+      new Request(URL_),
+      () =>
+        new Promise<Response>((_resolve, reject) => {
+          setTimeout(() => reject(new Error("boom")), 2_500);
+        }),
+    );
+    const rejected = expect(answer).rejects.toThrow("boom");
+    await vi.advanceTimersByTimeAsync(2_500);
+    await rejected;
+
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(slowLines()).toEqual([
+      expect.stringContaining("open: none open {"),
+      expect.stringMatching(/slow request ended: threw at 2500 ms$/),
+    ]);
+  });
+
+  it("does not hold a join on another join's unanswered TURN request", async () => {
+    const first = neverAnswers();
+    const turnFetch = vi
+      .fn()
+      .mockImplementationOnce(first.call)
+      .mockImplementation(async () => turnAnswer("user-2"));
+    vi.stubGlobal("fetch", turnFetch);
+    const stuck = admit(join);
+    await first.firstCall;
+
+    // No time passes: the second join asks for itself.
+    expect(await usernames(await admit(join))).toEqual(["user-2"]);
+
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(await usernames(await stuck)).toEqual(["user-2"]);
+  });
+
+  it("keeps a join's TURN servers when the API fails", async () => {
+    const turnFetch = vi
+      .fn()
+      .mockImplementationOnce(async () => turnAnswer("user-1"))
+      .mockImplementation(async () => new Response("no", { status: 503 }));
+    vi.stubGlobal("fetch", turnFetch);
+    await admit(join);
+
+    vi.setSystemTime(Date.now() + TURN_CREDENTIAL_CACHE_MS);
+    expect(await usernames(await admit(join))).toEqual(["user-1"]);
   });
 });
