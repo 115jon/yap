@@ -32,6 +32,7 @@ import {
   signedInUserId,
   type KovaAuth,
 } from "@/server/kova-auth";
+import { held } from "@/server/timing";
 import {
   BLOCK_CALL_COPY,
   blockBetween,
@@ -213,13 +214,16 @@ function authorizeChannel(
       );
       if (grant) {
         const env = yield* WorkerEnv;
-        canConnect = yield* Effect.promise(() =>
-          spendVoiceMoveGrant(env, {
-            user_id: userId,
-            jti: grant.jti,
-            channel_id: channelId,
-            use: moveGrantUse,
-          }),
+        canConnect = yield* held(
+          "do",
+          Effect.promise(() =>
+            spendVoiceMoveGrant(env, {
+              user_id: userId,
+              jti: grant.jti,
+              channel_id: channelId,
+              use: moveGrantUse,
+            }),
+          ),
         );
       }
     }

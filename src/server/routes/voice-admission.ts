@@ -11,12 +11,14 @@ import { apiError } from "@/lib/api-helpers";
 import { looseStruct } from "@/lib/schema";
 import { validateBody } from "@/lib/validate-body";
 import {
+  VOICE_ADMISSION_TIMEOUT_MS,
   isParticipantId,
   issueSocketTicket,
   type SocketTicketClaims,
 } from "@/lib/voice/socket-ticket";
 import { WorkerEnv } from "@/server/bindings";
 import { runRoute, type RouteServices } from "@/server/edge";
+import { held, timingFor } from "@/server/timing";
 import {
   mintVoiceMedia,
   turnServersFrom,
@@ -67,8 +69,11 @@ const admit = Effect.fn("voice.admission")(function* (request: Request) {
     );
   }
 
-  const body = yield* Effect.promise(() =>
-    validateBody(request, voiceAdmissionRequestBodySchema, request),
+  const body = yield* held(
+    "body",
+    Effect.promise(() =>
+      validateBody(request, voiceAdmissionRequestBodySchema, request),
+    ),
   );
   if (body instanceof Response) return body;
 
@@ -139,7 +144,11 @@ const admit = Effect.fn("voice.admission")(function* (request: Request) {
               roomSlug: admission.roomSlug,
               subject: admission.subject,
               callsSecret,
-              turn: turnServersFrom(env, turnLog),
+              turn: () =>
+                timingFor(request).measure(
+                  "turn",
+                  turnServersFrom(env, admissionLog),
+                ),
             })
           : null,
       ]),
@@ -226,7 +235,7 @@ export function parseAdmissionRequest(body: {
   };
 }
 
-const turnLog = {
+const admissionLog = {
   info(message: string) {
     console.info(`[voice-admission] ${message}`);
   },
@@ -235,12 +244,63 @@ const turnLog = {
   },
 };
 
+/** An admission still open after this long is logged, with what it waits on. */
+export const SLOW_ADMISSION_MS = 2_000;
+
+/**
+ * And once more just before the web client gives up: the same step in both
+ * lines points at where it is stuck, another one that it is only slow. A hint,
+ * not proof: `kv` or `live` beside another step may be a leftover from a wait
+ * already given up on.
+ */
+export const LAST_LOOK_ADMISSION_MS = VOICE_ADMISSION_TIMEOUT_MS - 500;
+
+/**
+ * `answer`, with a line at each of the two times above that finds it open, and
+ * one more if it ends after that. A request that never ends, or that the
+ * caller leaves, writes no end line. Times and step names only, never who or
+ * where.
+ */
+export async function logSlowAdmission(
+  request: Request,
+  answer: () => Promise<Response>,
+): Promise<Response> {
+  const timing = timingFor(request);
+  const startedAt = timing.now();
+  let slow = false;
+  const stillOpen = () => {
+    slow = true;
+    admissionLog.warn(
+      `still open after ${Math.round(timing.now() - startedAt)} ms, open: ${
+        timing.openSteps().join(",") || "none open"
+      } ${JSON.stringify(timing.fields())}`,
+    );
+  };
+  const timers = [SLOW_ADMISSION_MS, LAST_LOOK_ADMISSION_MS].map((after) =>
+    setTimeout(stillOpen, after),
+  );
+  let outcome = "threw";
+  try {
+    const response = await answer();
+    outcome = `status ${response.status}`;
+    return response;
+  } finally {
+    for (const timer of timers) clearTimeout(timer);
+    if (slow) {
+      const ms = Math.round(timing.now() - startedAt);
+      admissionLog.warn(`slow request ended: ${outcome} at ${ms} ms`);
+    }
+  }
+}
+
 /** The handlers, on the given services (the live ones by default). */
 export function voiceAdmissionRoutes(services?: Layer.Layer<RouteServices>) {
   return {
     POST: async ({ request }: { request: Request }) =>
       noStore(
-        await runRoute("voice.admission", request, admit(request), services),
+        await logSlowAdmission(request, () =>
+          runRoute("voice.admission", request, admit(request), services),
+        ),
       ),
   };
 }

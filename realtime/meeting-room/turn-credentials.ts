@@ -22,21 +22,37 @@ const STUN_SERVER: IceServer = {
 
 const TURN_TTL_SECONDS = 48 * 60 * 60;
 
-export async function generateTurnCredentials(
+/** A request with no full answer, body included, by now is given up. */
+export const TURN_REQUEST_TIMEOUT_MS = 1_500;
+
+/** One request for TURN servers: null when it failed or ran over the limit. */
+async function requestTurnCredentials(
   input: GenerateTurnCredentialsInput,
-): Promise<IceServer[]> {
-  return (await requestTurnCredentials(input)) ?? [STUN_SERVER];
+): Promise<IceServer[] | null> {
+  const abort = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  // Raced as well as aborted, so the limit holds even if the abort does not
+  // end the read.
+  const limit = new Promise<null>((resolve) => {
+    timer = setTimeout(() => {
+      input.log.warn(
+        `TURN credential request reached the ${TURN_REQUEST_TIMEOUT_MS} ms limit`,
+      );
+      resolve(null);
+      abort.abort();
+    }, TURN_REQUEST_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([askTurnApi(input, abort.signal), limit]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
-/** The TURN servers, or null when only the STUN fallback is available. */
-async function requestTurnCredentials({
-  tokenId,
-  tokenSecret,
-  fetch,
-  log,
-}: GenerateTurnCredentialsInput): Promise<IceServer[] | null> {
-  if (!tokenId || !tokenSecret) return null;
-
+async function askTurnApi(
+  { tokenId, tokenSecret, fetch, log }: GenerateTurnCredentialsInput,
+  signal: AbortSignal,
+): Promise<IceServer[] | null> {
   try {
     const url = `https://rtc.live.cloudflare.com/v1/turn/keys/${tokenId}/credentials/generate-ice-servers`;
     const response = await fetch(url, {
@@ -46,9 +62,16 @@ async function requestTurnCredentials({
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ ttl: TURN_TTL_SECONDS }),
+      signal,
     });
 
-    if (!response.ok) return null;
+    if (!response.ok) {
+      // A wrong or rotated key would otherwise hide behind the last good set.
+      log.warn(`TURN credential request answered ${response.status}`);
+      // Not awaited: the join does not depend on how this ends.
+      void response.body?.cancel().catch(() => undefined);
+      return null;
+    }
 
     const data = (await response.json()) as {
       iceServers?: Array<{
@@ -87,7 +110,7 @@ async function requestTurnCredentials({
     );
     return servers.length > 0 ? servers : null;
   } catch {
-    log.warn("Failed generating TURN credentials, falling back to STUN");
+    // The caller logs what it serves instead.
     return null;
   }
 }
@@ -102,35 +125,80 @@ async function requestTurnCredentials({
  */
 export const TURN_CREDENTIAL_CACHE_MS = 60 * 60 * 1000;
 
-const turnCredentialCache = new Map<
-  string,
-  { servers: Promise<IceServer[] | null>; expiresAt: number }
->();
+/**
+ * When a new set cannot be had, the last one is still handed out up to this
+ * age, which leaves its holder at least 24 h.
+ */
+export const TURN_LAST_GOOD_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+/** After a failure the last good set is served this long without asking. */
+export const TURN_RETRY_AFTER_FAILURE_MS = 30_000;
 
 /**
- * {@link generateTurnCredentials}, shared per isolate for
- * {@link TURN_CREDENTIAL_CACHE_MS}. Concurrent callers share one request.
- * A STUN fallback (TURN not configured, or the API failed) is not kept, so
- * the next join asks again.
+ * Finished values only, never a pending request: a request's I/O belongs to
+ * it, and waiting on another's may never end.
+ */
+interface TurnCacheEntry {
+  /** The newest set generated, dated by when it was asked for. */
+  good?: { servers: IceServer[]; askedAt: number };
+  failedAt?: number;
+}
+
+const turnCredentialCache = new Map<string, TurnCacheEntry>();
+
+function lastGood(entry: TurnCacheEntry) {
+  const good = entry.good;
+  return good && Date.now() - good.askedAt <= TURN_LAST_GOOD_MAX_AGE_MS
+    ? good
+    : undefined;
+}
+
+/**
+ * The TURN servers for a join, the result kept per isolate for
+ * {@link TURN_CREDENTIAL_CACHE_MS}. Callers that find nothing fresh each ask
+ * for themselves. If that fails they get the last good set, and STUN when
+ * there is none or TURN is not configured.
  */
 export async function getCachedTurnCredentials(
   input: GenerateTurnCredentialsInput,
-  now = Date.now(),
 ): Promise<IceServer[]> {
   if (!input.tokenId || !input.tokenSecret) return [STUN_SERVER];
-  const key = input.tokenId;
-  const cached = turnCredentialCache.get(key);
-  if (cached && cached.expiresAt > now) {
-    return (await cached.servers) ?? [STUN_SERVER];
+  let entry = turnCredentialCache.get(input.tokenId);
+  if (!entry) turnCredentialCache.set(input.tokenId, (entry = {}));
+
+  const now = Date.now();
+  if (entry.good && now - entry.good.askedAt < TURN_CREDENTIAL_CACHE_MS) {
+    return entry.good.servers;
   }
-  const servers = requestTurnCredentials(input);
-  const entry = { servers, expiresAt: now + TURN_CREDENTIAL_CACHE_MS };
-  turnCredentialCache.set(key, entry);
-  const resolved = await servers;
-  if (!resolved && turnCredentialCache.get(key) === entry) {
-    turnCredentialCache.delete(key);
+  const justFailed =
+    entry.failedAt !== undefined &&
+    now - entry.failedAt < TURN_RETRY_AFTER_FAILURE_MS;
+  if (!justFailed || !lastGood(entry)) {
+    let askedAt = now;
+    let servers = await requestTurnCredentials(input);
+    // Nothing to fall back on: one more try.
+    if (!servers && !lastGood(entry)) {
+      askedAt = Date.now();
+      servers = await requestTurnCredentials(input);
+    }
+    if (servers) {
+      // An older answer arriving late does not replace a newer one.
+      if (!entry.good || askedAt >= entry.good.askedAt) {
+        entry.good = { servers, askedAt };
+      }
+      return servers;
+    }
+    entry.failedAt = Date.now();
   }
-  return resolved ?? [STUN_SERVER];
+
+  const good = lastGood(entry);
+  if (good) {
+    const age = Math.round((Date.now() - good.askedAt) / 1000);
+    input.log.warn(`Serving the last good TURN credentials, age ${age} s`);
+    return good.servers;
+  }
+  input.log.warn("Serving STUN only: no TURN credentials");
+  return [STUN_SERVER];
 }
 
 export function clearTurnCredentialCacheForTests(): void {

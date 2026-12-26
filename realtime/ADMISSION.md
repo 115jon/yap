@@ -62,8 +62,10 @@ session check.
   is the room ticket's nonce, the id the room's `Ready` will carry. Without
   it, the `participantId` the client sent (absent if it sent none).
 - `media`: present when `media` was true. The same object the removed
-  `media_bootstrap` was. `ice_servers` falls back to public STUN when TURN is
-  not configured.
+  `media_bootstrap` was. `ice_servers` is public STUN alone when TURN is not
+  configured, or when the TURN API fails (1.5 s a try, two tries) and there
+  is no set from the last 24 h to hand out. That set is kept per isolate, so a
+  new isolate may still hand out STUN.
 - Public demo rooms also get `Set-Cookie` for the demo session.
 
 Errors are the socket-ticket route's: `401` (no Kova session; retry once

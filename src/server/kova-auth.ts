@@ -37,7 +37,7 @@ import {
   liveSessionCache,
   type SessionCache,
 } from "@/server/kova-session-cache";
-import { RequestTiming } from "@/server/timing";
+import { held, RequestTiming } from "@/server/timing";
 
 export interface KovaAuthUser {
   id: string;
@@ -286,7 +286,7 @@ function cachedLookup(
     return Effect.fail(new Unauthenticated());
   }
 
-  return Effect.gen(function* () {
+  const answer = Effect.gen(function* () {
     const timing = Option.getOrUndefined(
       yield* Effect.serviceOption(RequestTiming),
     );
@@ -295,7 +295,11 @@ function cachedLookup(
       Effect.sync(() => timing?.record("kova", timing.now() - start, desc));
 
     const hash = yield* Effect.promise(() => hashCredentials(headers));
-    const cached = yield* Effect.promise(() => cache.get(hash, timing));
+    // The edge-cache read has no limit of its own.
+    const cached = yield* held(
+      "session-cache",
+      Effect.promise(() => cache.get(hash, timing)),
+    );
     if (cached) {
       yield* record("hit");
       return cached;
@@ -319,6 +323,7 @@ function cachedLookup(
       Effect.ensuring(record("miss")),
     );
   });
+  return held("kova", answer);
 }
 
 /**
@@ -337,7 +342,10 @@ function jwtLookup(
       yield* Effect.serviceOption(RequestTiming),
     );
     const start = timing?.now() ?? 0;
-    const outcome = yield* Effect.promise(() => verifier.verify(token)).pipe(
+    const outcome = yield* held(
+      "kova",
+      Effect.promise(() => verifier.verify(token)),
+    ).pipe(
       Effect.timeoutOrElse({
         duration: options.timeout,
         orElse: () =>

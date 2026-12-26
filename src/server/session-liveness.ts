@@ -266,6 +266,7 @@ export function createLiveness(deps: LivenessDeps): Liveness {
           live = true;
           desc = "memo";
         } else {
+          const done = timing?.hold("live");
           try {
             const found = await deps.edge()?.match(url);
             if (found) {
@@ -275,6 +276,8 @@ export function createLiveness(deps: LivenessDeps): Liveness {
             }
           } catch {
             // A cache that cannot be read says nothing: ask the registry.
+          } finally {
+            done?.();
           }
         }
       }

@@ -17,7 +17,8 @@
 // Segments: kova (with desc hit|miss), d1 (desc "N queries", plus ", M
 // statements" when a route counted the statements of its batches), kv, live
 // (the session liveness entry, desc memo|hit|miss: server/session-liveness), do,
-// r2, pg (Postgres via Hyperdrive), then the message send's own phases (perm: naming a refusal, insert: the
+// turn (TURN servers at voice admission), r2, pg (Postgres via Hyperdrive),
+// then the message send's own phases (perm: naming a refusal, insert: the
 // one batch that checks and stores, fanout; each contains the d1/kv/do time
 // spent inside it), then total. A segment shows only when something recorded
 // it. Never put tokens, cookies, user ids or SQL in a segment.
@@ -43,6 +44,7 @@ export const TIMING_SEGMENTS = [
   "kv",
   "live",
   "do",
+  "turn",
   "r2",
   "pg",
   "perm",
@@ -75,6 +77,7 @@ function round(ms: number): number {
 export class TimingCollector {
   private readonly segments = new Map<TimingSegment, Segment>();
   private readonly phases = new Map<string, number>();
+  private readonly held = new Map<string, number>();
   private d1Statements = 0;
   private readonly startedAt: number;
 
@@ -150,6 +153,33 @@ export class TimingCollector {
     } finally {
       end();
     }
+  }
+
+  /**
+   * Marks a wait that no segment shows while it runs (`kova` and `live` are
+   * recorded once done), and returns the function that ends it. Only
+   * `openSteps` reads it.
+   */
+  hold(name: string): () => void {
+    this.held.set(name, (this.held.get(name) ?? 0) + 1);
+    let ended = false;
+    return () => {
+      if (ended) return;
+      ended = true;
+      const left = (this.held.get(name) ?? 1) - 1;
+      if (left > 0) this.held.set(name, left);
+      else this.held.delete(name);
+    };
+  }
+
+  /** The segments and held waits in progress now, each name once. */
+  openSteps(): string[] {
+    const open = new Set<string>();
+    for (const [name, segment] of this.segments) {
+      if (segment.open > 0) open.add(name);
+    }
+    for (const name of this.held.keys()) open.add(name);
+    return [...open];
   }
 
   /**
@@ -292,6 +322,24 @@ export function timed<A, E, R>(
       onSome: (timing) =>
         Effect.suspend(() => {
           const end = timing.begin(name);
+          return Effect.ensuring(effect, Effect.sync(end));
+        }),
+    }),
+  );
+}
+
+/** `effect`, listed as `name` in the request's `openSteps` while it runs. */
+export function held<A, E, R>(
+  name: string,
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> {
+  return Effect.flatMap(
+    Effect.serviceOption(RequestTiming),
+    Option.match({
+      onNone: () => effect,
+      onSome: (timing) =>
+        Effect.suspend(() => {
+          const end = timing.hold(name);
           return Effect.ensuring(effect, Effect.sync(end));
         }),
     }),
