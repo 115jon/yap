@@ -94,13 +94,13 @@ index 6ded9654a..87825d337 100644
      renderDashboard({ isScreenSharing: false, collapsed: true });
      const strip = screen.getByRole("region", { name: "Voice call" });
 diff --git a/src/components/chat/floating/FloatingSurface.tsx b/src/components/chat/floating/FloatingSurface.tsx
-index 831ae4940..e766452ab 100644
+index 831ae4940..63b7bfb47 100644
 --- a/src/components/chat/floating/FloatingSurface.tsx
 +++ b/src/components/chat/floating/FloatingSurface.tsx
 @@ -46,6 +46,11 @@ import {
  } from "react";
  import { createPortal } from "react-dom";
- 
+
 +import {
 +  callControlElements,
 +  callControlsVersion,
@@ -117,15 +117,63 @@ index 831ae4940..e766452ab 100644
    isLeftCorner,
    isTopCorner,
    nextCorner,
-@@ -181,6 +187,7 @@ interface Layout {
+@@ -69,13 +75,12 @@ import {
+ /* Corner stacking: players sharing a corner sit one above the other    */
+ /* ------------------------------------------------------------------ */
+
+-type StackEntry = { corner: FloatingCorner; height: number; order: number };
++type StackEntry = Size & { corner: FloatingCorner };
+ const stack = new Map<string, StackEntry>();
+ const stackListeners = new Set<() => void>();
+-let stackOrder = 0;
+ let stackVersion = 0;
+
+-function publishStack(id: string, entry: Omit<StackEntry, "order"> | null) {
++function publishStack(id: string, entry: StackEntry | null) {
+   const current = stack.get(id);
+   if (!entry) {
+     if (!current) return;
+@@ -84,11 +89,12 @@ function publishStack(id: string, entry: Omit<StackEntry, "order"> | null) {
+     if (
+       current &&
+       current.corner === entry.corner &&
++      current.width === entry.width &&
+       current.height === entry.height
+     ) {
+       return;
+     }
+-    stack.set(id, { ...entry, order: current?.order ?? stackOrder++ });
++    stack.set(id, entry);
+   }
+   stackVersion += 1;
+   stackListeners.forEach((listener) => listener());
+@@ -99,17 +105,6 @@ function subscribeStack(listener: () => void) {
+   return () => stackListeners.delete(listener);
+ }
+
+-function stackOffsetFor(id: string, corner: FloatingCorner) {
+-  const self = stack.get(id);
+-  if (!self) return 0;
+-  let offset = 0;
+-  for (const [otherId, other] of stack) {
+-    if (otherId === id || other.corner !== corner) continue;
+-    if (other.order < self.order) offset += other.height + FLOATING_GAP;
+-  }
+-  return offset;
+-}
+-
+ /* ------------------------------------------------------------------ */
+ /* Viewport, safe areas and chrome to avoid                             */
+ /* ------------------------------------------------------------------ */
+@@ -181,6 +176,7 @@ interface Layout {
    viewport: Size;
    safe: { top: number; right: number; bottom: number; left: number };
    avoid: ReturnType<typeof readAvoidRects>;
 +  controls: DOMRect[];
  }
- 
+
  function readLayout(): Layout {
-@@ -190,7 +197,12 @@ function readLayout(): Layout {
+@@ -190,38 +186,57 @@ function readLayout(): Layout {
      bottom: readSafeArea("bottom"),
      left: readSafeArea("left"),
    };
@@ -137,12 +185,30 @@ index 831ae4940..e766452ab 100644
 +    controls: callControlElements().map((el) => el.getBoundingClientRect()),
 +  };
  }
- 
+
  function positionFor(
-@@ -215,13 +227,23 @@ function positionFor(
-       bottom: layout.safe.bottom + edge,
-     },
-   );
++  id: string,
+   corner: FloatingCorner,
+   size: Size,
+   layout: Layout,
+   phone: boolean,
+-  stackOffset: number,
+ ): Point {
+   const edge = phone ? EDGE.phone : EDGE.desktop;
+-  const left = layout.safe.left + edge;
+-  const right = layout.safe.right + edge;
+-  const columnLeft = isLeftCorner(corner)
+-    ? left
+-    : layout.viewport.width - right - size.width;
+-  const { top, bottom } = avoidInsetsForColumn(
+-    layout.avoid,
+-    { left: columnLeft, right: columnLeft + size.width },
+-    layout.viewport,
+-    {
+-      top: layout.safe.top + readAppChromeTop() + BASE_TOP,
+-      bottom: layout.safe.bottom + edge,
+-    },
+-  );
 -  return cornerPosition(
 -    corner,
 -    size,
@@ -150,27 +216,45 @@ index 831ae4940..e766452ab 100644
 -    { top, right, bottom, left },
 -    stackOffset,
 -  );
-+  const insets = { top, right, bottom, left };
-+  const { x } = cornerPosition(corner, size, layout.viewport, insets);
++  const insets = {
++    left: layout.safe.left + edge,
++    right: layout.safe.right + edge,
++    top: layout.safe.top + readAppChromeTop() + BASE_TOP,
++    bottom: layout.safe.bottom + edge,
++  };
 +  const side = isTopCorner(corner) ? "top" : "bottom";
-+  const clear = (inset: number) =>
-+    insetClearOfControls(
++  const clear = (at: number, player: Size) => {
++    const { x } = cornerPosition(corner, player, layout.viewport, insets);
++    const column = avoidInsetsForColumn(
++      layout.avoid,
++      { left: x, right: x + player.width },
++      layout.viewport,
++      insets,
++    );
++    return insetClearOfControls(
 +      corner,
-+      inset,
-+      { x, ...size },
++      Math.max(at, column[side]),
++      { x, ...player },
 +      layout.controls,
 +      layout.viewport,
 +    );
-+  // Clear of the call's controls both on its own and after being lifted over
-+  // the players already in this corner.
++  };
++  // Map updates preserve insertion order. A taller or wider player ahead
++  // of us may have crossed a bar that we would clear on our own.
++  let at = insets[side];
++  for (const [otherId, other] of stack) {
++    if (otherId === id) break;
++    if (other.corner !== corner) continue;
++    at = clear(at, other) + other.height + FLOATING_GAP;
++  }
 +  return cornerPosition(corner, size, layout.viewport, {
 +    ...insets,
-+    [side]: clear(clear(insets[side]) + stackOffset),
++    [side]: clear(at, size),
 +  });
  }
- 
+
  const INTERACTIVE =
-@@ -321,6 +343,11 @@ export function FloatingSurface({
+@@ -321,6 +336,11 @@ export function FloatingSurface({
      () => stackVersion,
      () => 0,
    );
@@ -179,10 +263,10 @@ index 831ae4940..e766452ab 100644
 +    callControlsVersion,
 +    () => 0,
 +  );
- 
+
    const desktopWidth = clampWidth(
      prefs.width ?? widthRange.default,
-@@ -369,13 +396,24 @@ export function FloatingSurface({
+@@ -369,30 +389,33 @@ export function FloatingSurface({
          ? null
          : new ResizeObserver(refresh);
      readAvoidElements().forEach((el) => observer?.observe(el));
@@ -205,9 +289,28 @@ index 831ae4940..e766452ab 100644
      };
 -  }, [mounted, mode, prefs.corner]);
 +  }, [mounted, mode, prefs.corner, controlsVersion]);
- 
+
    useEffect(() => {
      if (!size) return;
+-    publishStack(id, { corner: prefs.corner, height: size.height });
++    publishStack(id, { corner: prefs.corner, ...size });
+   }, [id, prefs.corner, size]);
+   useEffect(() => () => publishStack(id, null), [id]);
+
+   const position =
+-    size && layout
+-      ? positionFor(
+-          prefs.corner,
+-          size,
+-          layout,
+-          phone,
+-          stackOffsetFor(id, prefs.corner),
+-        )
+-      : null;
++    size && layout ? positionFor(id, prefs.corner, size, layout, phone) : null;
+
+   useEffect(() => {
+     if (!position || placed) return;
 diff --git a/src/components/chat/floating/__tests__/floating-geometry.test.ts b/src/components/chat/floating/__tests__/floating-geometry.test.ts
 index 3d8606e53..9b0611c50 100644
 --- a/src/components/chat/floating/__tests__/floating-geometry.test.ts
@@ -297,13 +400,13 @@ index 3d8606e53..9b0611c50 100644
    it("round-trips and rejects junk", () => {
      const fallback = { corner: "bottom-right" as const, minimized: false };
 diff --git a/src/components/chat/floating/floating-geometry.ts b/src/components/chat/floating/floating-geometry.ts
-index acd046e31..89f6e6be6 100644
+index acd046e31..c1485302e 100644
 --- a/src/components/chat/floating/floating-geometry.ts
 +++ b/src/components/chat/floating/floating-geometry.ts
-@@ -85,6 +85,42 @@ export function avoidInsetsForColumn(
+@@ -85,6 +85,45 @@ export function avoidInsetsForColumn(
    return { top, bottom };
  }
- 
+
 +/**
 + * How far from its corner's edge a player sits so that it lies over none of
 + * the call's control bars. A clear player stays at `inset`. One that would
@@ -320,15 +423,18 @@ index acd046e31..89f6e6be6 100644
 +  const top = isTopCorner(corner);
 +  // Each bar in the player's column, as distances from that same edge.
 +  const bars = controls
-+    .filter((bar) => bar.right > player.x && bar.left < player.x + player.width)
-+    .map((bar) =>
-+      top
-+        ? { near: bar.top, far: bar.bottom }
-+        : {
-+            near: viewport.height - bar.bottom,
-+            far: viewport.height - bar.top,
-+          },
-+    )
++    .flatMap((bar) => {
++      if (bar.right <= player.x || bar.left >= player.x + player.width)
++        return [];
++      return top
++        ? [{ near: bar.top, far: bar.bottom }]
++        : [
++            {
++              near: viewport.height - bar.bottom,
++              far: viewport.height - bar.top,
++            },
++          ];
++    })
 +    .sort((a, b) => a.near - b.near);
 +  let at = inset;
 +  for (const { near, far } of bars) {

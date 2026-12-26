@@ -58,7 +58,7 @@ diff --git a/src/components/dev/UiFixtures.tsx b/src/components/dev/UiFixtures.t
              }
            >
              <VoiceGrid
-@@ -1754,10 +1765,70 @@ function seedDmCall(step: DmCallStep) {
+@@ -1754,10 +1765,78 @@ function seedDmCall(step: DmCallStep) {
    });
  }
  
@@ -75,7 +75,13 @@ diff --git a/src/components/dev/UiFixtures.tsx b/src/components/dev/UiFixtures.t
 +}
 +
 +function useCardSeed() {
-+  const card = fixtureParam("card");
++  const [shown, setShown] = useState(fixtureParam("card") !== "mixed");
++  useEffect(() => {
++    const show = () => setShown(true);
++    window.addEventListener("fixture-card", show);
++    return () => window.removeEventListener("fixture-card", show);
++  }, []);
++  const card = shown ? fixtureParam("card") : null;
 +  useEffect(() => {
 +    if (!card) return;
 +    useListenTogetherStore.getState().setSnapshot(LISTEN_ROOM, {
@@ -93,7 +99,9 @@ diff --git a/src/components/dev/UiFixtures.tsx b/src/components/dev/UiFixtures.t
 +  useEffect(() => {
 +    if (!on) return;
 +    const store = useVoiceSoundboardStore.getState();
-+    for (const name of ["Airhorn", "Sad trombone", "Drumroll"]) {
++    const names = ["Airhorn", "Sad trombone", "Drumroll"];
++    if (fixtureParam("card") === "mixed") names.push("Bell", "Chime", "Click");
++    for (const name of names) {
 +      store.upsertPlayback({
 +        playbackId: `lp-${name}`,
 +        ownerId: "u-me",

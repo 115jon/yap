@@ -121,6 +121,24 @@ for (const engine of ["chromium", "firefox"]) {
       together: true,
     });
   }
+  // Leave both players in their default corners on a short laptop screen.
+  cases.push({
+    engine,
+    size: sizes[1],
+    surface: "dm-call-active",
+    card: "playing",
+    together: true,
+  });
+  // The soundboard is tall enough to cross the DM video dock. The bubble
+  // mounts second, after the soundboard has taken the top-right corner.
+  cases.push({
+    engine,
+    size: { name: "1280x1000", width: 1280, height: 1000 },
+    surface: "dm-call-video",
+    card: "mixed",
+    saved: { corner: "top-right" },
+    together: true,
+  });
   // The stage's dock mounts while the card is up, then goes. The card kept top
   // right is clear of it and should not move at all.
   for (const size of [sizes[0], sizes[2]]) {
@@ -427,7 +445,7 @@ for (const c of cases) {
             `rm:floating:v1:${PLAYERS[who]}`,
             JSON.stringify({
               corner: "bottom-right",
-              minimized: false,
+              minimized: c.card === "mixed" && who === "card",
               ...c.saved,
             }),
           ],
@@ -437,6 +455,13 @@ for (const c of cases) {
     page = await context.newPage();
     page.on("pageerror", (error) => errors.push(error.message.split("\n")[0]));
     await page.goto(base + query);
+    if (c.card === "mixed") {
+      await page.locator(second).waitFor();
+      await settle(page, [second, anchor]);
+      await page.evaluate(() =>
+        window.dispatchEvent(new Event("fixture-card")),
+      );
+    }
     await page.locator(selector).waitFor({ timeout: 60_000 });
     if (second) await page.locator(second).waitFor();
     if (!c.appears) await page.locator(anchor).first().waitFor();
@@ -504,6 +529,16 @@ for (const c of cases) {
       const pair = await pairing(page, [selector, second]);
       if (!pair.inside || pair.shared) misplaced += 1;
       const [x, y, width, height] = pair.other;
+      if (c.card === "mixed") {
+        const bar = await page.locator(anchor).first().boundingBox();
+        if (height < 312 || box[2] !== 48 || box[3] !== 48 || !bar)
+          throw new Error("expected a tall soundboard, bubble and DM dock");
+        if (
+          side === "after" &&
+          (y < bar.y + bar.height || box[1] < y + height + 8)
+        )
+          misplaced += 1;
+      }
       placed =
         `; with soundboard ${width}x${height} at ${x},${y}` +
         `; both inside the window ${pair.inside ? "yes" : "NO"}` +
