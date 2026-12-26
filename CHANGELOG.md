@@ -1,5 +1,26 @@
 # Changelog
 
+## [4.13.2](https://github.com/115jon/yap/compare/v4.13.1...v4.13.2) (2026-12-26)
+
+
+### Bug Fixes
+
+* **auth:** 🐛 give session checks one five-second deadline ([#554](https://github.com/115jon/yap/issues/554)) ([cbd655b](https://github.com/115jon/yap/commit/cbd655b9f700bf7221cb4e31ace53ae30ddfb0e0))
+* **voice:** 🐛 bound TURN waits and log slow voice joins ([#553](https://github.com/115jon/yap/issues/553)) ([46deb21](https://github.com/115jon/yap/commit/46deb21316a7ff4d99ba7e260f980223591eb431))
+* **voice:** a call no longer stays silent when its audio connection fails to start ([#552](https://github.com/115jon/yap/issues/552)) ([fe4d2cb](https://github.com/115jon/yap/commit/fe4d2cb442d2c30357d8bd6da16fc3781d69d1e1))
+* **voice:** recover sooner when someone's mic never arrives ([#538](https://github.com/115jon/yap/issues/538)) ([9171ab7](https://github.com/115jon/yap/commit/9171ab718967fc9f0eecb2cfbdfb2fe3989dbb0c))
+* **web:** 🐛 keep a saved place still while pictures load above ([#550](https://github.com/115jon/yap/issues/550)) ([610e01c](https://github.com/115jon/yap/commit/610e01cdb932afc173e356a3f753d31e5f853416))
+* **web:** 🐛 keep older messages in view as pictures load ([#556](https://github.com/115jon/yap/issues/556)) ([9e53781](https://github.com/115jon/yap/commit/9e537811c3c4669f41e00840224f361f594e6488))
+* **web:** a click on a reply's quote no longer hits the hover bar ([#544](https://github.com/115jon/yap/issues/544)) ([04a0c5b](https://github.com/115jon/yap/commit/04a0c5ba084c4260e8506250bace3e7111f25018))
+* **web:** deleted messages no longer move the chat away from where you were reading ([#540](https://github.com/115jon/yap/issues/540)) ([39c548e](https://github.com/115jon/yap/commit/39c548ec32d25585b2c3cea1e766bacd88d3db06))
+* **web:** Firefox can start the camera and screen share after receiving video ([#536](https://github.com/115jon/yap/issues/536)) ([8385c6d](https://github.com/115jon/yap/commit/8385c6df500c935ccd6fc6f5ce5a402ff8a42428))
+* **web:** go back to the newest message when a jump's target is deleted ([#542](https://github.com/115jon/yap/issues/542)) ([e15795c](https://github.com/115jon/yap/commit/e15795c4b573d529fe5829effc7c1e31264cd441))
+* **web:** older messages loading mid-jump no longer stop it short ([#548](https://github.com/115jon/yap/issues/548)) ([dc4ebb5](https://github.com/115jon/yap/commit/dc4ebb533853e9cdf333d38f057260833234f0ca))
+* **web:** say so when a jump to a message fails ([#545](https://github.com/115jon/yap/issues/545)) ([f55978a](https://github.com/115jon/yap/commit/f55978aef33949e7c52f9ae0519399f2278528cc))
+* **web:** say when messages fail to load, with a retry ([#543](https://github.com/115jon/yap/issues/543)) ([e8e77fe](https://github.com/115jon/yap/commit/e8e77fe8636e293d285f0f88d395b83f44453514))
+* **web:** the hover bar no longer goes missing after a time was hovered ([#546](https://github.com/115jon/yap/issues/546)) ([25cc80d](https://github.com/115jon/yap/commit/25cc80d42ed1e93dd49dd6761df129f4a8620d8a))
+* **web:** your own scrolling ends a jump and is undone less often ([#547](https://github.com/115jon/yap/issues/547)) ([936c04d](https://github.com/115jon/yap/commit/936c04d958159112e36e32847c145351231f3fa5))
+
 ## [4.13.1](https://github.com/115jon/yap/compare/v4.13.0...v4.13.1) (2026-12-23)
 
 
