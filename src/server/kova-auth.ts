@@ -132,9 +132,10 @@ function isKovaUnavailableStatus(status: number): boolean {
 export class KovaAuth extends Context.Service<
   KovaAuth,
   {
-    /** One get-session call with these headers. */
+    /** One deadline, including the optional bearer-only retry. */
     readonly lookup: (
       headers: SessionHeaders,
+      fallback?: "bearer",
     ) => Effect.Effect<KovaIdentity, Unauthenticated | AuthUnavailable>;
     /**
      * The caller's sessions for this app. `None`: this Kova has no such
@@ -186,14 +187,39 @@ export class KovaAuth extends Context.Service<
 }
 
 function kovaOver(options: KovaOptions, cache?: SessionCache) {
+  const session = (headers: SessionHeaders) =>
+    cache
+      ? cachedLookup(options, cache, headers)
+      : lookupSession(options, headers);
+
+  function lookup(headers: SessionHeaders, fallback?: "bearer") {
+    const jwt = options.jwt && bearerJwt(headers.authorization);
+    if (options.jwt && jwt) return jwtLookup(options.jwt, jwt);
+
+    const first = session(headers);
+    // Only retry when removing the cookie changes what Kova sees.
+    if (!fallback || !headers.cookie || !bearerToken(headers.authorization)) {
+      return first;
+    }
+    return first.pipe(
+      Effect.catch((error) =>
+        session({ authorization: headers.authorization, cookie: null }).pipe(
+          Effect.catchTag("Unauthenticated", () => Effect.fail(error)),
+        ),
+      ),
+    );
+  }
+
   return KovaAuth.of({
-    lookup: (headers) => {
-      const token = options.jwt ? bearerJwt(headers.authorization) : null;
-      if (options.jwt && token) return jwtLookup(options, options.jwt, token);
-      return cache
-        ? cachedLookup(options, cache, headers)
-        : lookupSession(options, headers);
-    },
+    lookup: (headers, fallback) =>
+      lookup(headers, fallback).pipe(
+        // Include cache reads, liveness, response bodies and any fallback.
+        // A timeout interrupts the whole check, so it cannot start a retry.
+        Effect.timeoutOrElse({
+          duration: options.timeout,
+          orElse: () => Effect.fail(new AuthUnavailable({ reason: "timeout" })),
+        }),
+      ),
     listAppSessions: (headers) => listAppSessions(options, headers),
     revokeAppSessions: (headers, revocation) =>
       revokeAppSessions(options, headers, revocation),
@@ -255,7 +281,8 @@ function liveJwtVerifier(
           typeof caches === "undefined"
             ? null
             : ((caches as unknown as { default?: Cache }).default ?? null),
-        revoked: (token) => liveSessionCache().tokenRevoked(token),
+        revoked: (token, signal) =>
+          liveSessionCache().tokenRevoked(token, signal),
       }),
     };
   }
@@ -298,7 +325,7 @@ function cachedLookup(
     // The edge-cache read has no limit of its own.
     const cached = yield* held(
       "session-cache",
-      Effect.promise(() => cache.get(hash, timing)),
+      Effect.promise((signal) => cache.get(hash, timing, signal)),
     );
     if (cached) {
       yield* record("hit");
@@ -310,7 +337,7 @@ function cachedLookup(
       // not reach Kova): where the liveness layer is on, Yap's own records
       // decide before the identity is served or cached.
       Effect.flatMap((identity) =>
-        Effect.promise(() => cache.admit(identity)).pipe(
+        Effect.promise((signal) => cache.admit(identity, signal)).pipe(
           Effect.flatMap((admitted) =>
             admitted
               ? Effect.promise(() => cache.set(hash, identity)).pipe(
@@ -333,7 +360,6 @@ function cachedLookup(
  * `AuthUnavailable`, so the client retries instead of signing out.
  */
 function jwtLookup(
-  options: KovaOptions,
   verifier: KovaJwtVerifier,
   token: string,
 ): Effect.Effect<KovaIdentity, Unauthenticated | AuthUnavailable> {
@@ -344,13 +370,8 @@ function jwtLookup(
     const start = timing?.now() ?? 0;
     const outcome = yield* held(
       "kova",
-      Effect.promise(() => verifier.verify(token)),
+      Effect.promise((signal) => verifier.verify(token, signal)),
     ).pipe(
-      Effect.timeoutOrElse({
-        duration: options.timeout,
-        orElse: () =>
-          Effect.succeed({ kind: "unavailable", why: "timeout" } as const),
-      }),
       Effect.ensuring(
         Effect.sync(() => timing?.record("kova", timing.now() - start, "jwt")),
       ),
@@ -382,15 +403,26 @@ function lookupSession(
   }
 
   return Effect.gen(function* () {
-    const res = yield* Effect.tryPromise({
-      try: (signal) =>
-        options.fetch(`${options.url}/api/auth/get-session`, {
+    // Keep the fetch signal attached until the body has finished too.
+    let readingBody = false;
+    const { res, body } = yield* Effect.tryPromise({
+      try: async (signal) => {
+        const res = await options.fetch(`${options.url}/api/auth/get-session`, {
           headers: request,
           signal,
-        }),
+        });
+        readingBody = true;
+        const body: unknown =
+          res.ok && !signal.aborted ? await res.json() : null;
+        return { res, body };
+      },
       catch: (error) =>
         new AuthUnavailable({
-          reason: error instanceof Error ? error.name : "fetch failed",
+          reason: readingBody
+            ? "unreadable body"
+            : error instanceof Error
+              ? error.name
+              : "fetch failed",
         }),
     });
 
@@ -400,12 +432,6 @@ function lookupSession(
 
     // Any other refusal (401, 403, 400...) is Kova's answer: no session.
     if (!res.ok) return yield* new Unauthenticated();
-
-    // A 2xx that is not JSON is a proxy or edge error page, not an answer.
-    const body: unknown = yield* Effect.tryPromise({
-      try: () => res.json(),
-      catch: () => new AuthUnavailable({ reason: "unreadable body" }),
-    });
 
     const decoded = decodeSessionBody(body);
 
@@ -417,13 +443,7 @@ function lookupSession(
       user: decoded.value.user as KovaAuthUser,
       session: decoded.value.session as KovaAuthSession,
     };
-  }).pipe(
-    // Covers the body read too: a hung stream is as bad as a hung connect.
-    Effect.timeoutOrElse({
-      duration: options.timeout,
-      orElse: () => Effect.fail(new AuthUnavailable({ reason: "timeout" })),
-    }),
-  );
+  });
 }
 
 // ── The caller's app sessions ────────────────────────────────────────────────
@@ -596,30 +616,15 @@ function credentialsOf(request: Request): Credentials {
 }
 
 /**
- * Who is calling. First the request's own headers; when Kova finds no
- * session there, the desktop app's bearer token alone. Either
- * lookup finding a session wins. If neither does and either could not reach
- * Kova, the answer is `AuthUnavailable`, not `Unauthenticated`.
+ * Allow a bearer-only retry after a failed cookie + bearer check. Either
+ * success wins. If neither succeeds and either check was unavailable, the
+ * caller must retry rather than sign out.
  */
 export const authenticate = Effect.fn("kova.authenticate")(function* (
   credentials: Credentials,
 ) {
   const kova = yield* KovaAuth;
-  const token = bearerToken(credentials.authorization);
-
-  const byToken = token
-    ? kova.lookup({ authorization: `Bearer ${token}`, cookie: null })
-    : Effect.fail(new Unauthenticated());
-
-  return yield* kova
-    .lookup(credentials)
-    .pipe(
-      Effect.catch((first) =>
-        byToken.pipe(
-          Effect.catchTag("Unauthenticated", () => Effect.fail(first)),
-        ),
-      ),
-    );
+  return yield* kova.lookup(credentials, "bearer");
 });
 
 /**

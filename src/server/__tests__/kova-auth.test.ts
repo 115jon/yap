@@ -36,7 +36,7 @@ function fakeKova(...answers: Array<Response | Error | "hang">) {
     fetch,
   };
 
-  return { calls, layer: KovaAuth.layerWith(options) };
+  return { calls, layer: KovaAuth.layerWith(options), options };
 }
 
 const cookieOnly: Credentials = {
@@ -125,19 +125,98 @@ describe("KovaAuth.lookup", () => {
 });
 
 describe("authenticate", () => {
-  it("tries the bearer token alone when the request headers find no session", async () => {
-    const kova = fakeKova(Response.json(null), Response.json(SIGNED_IN));
-    const result = await run(
-      { authorization: "Bearer desktop", cookie: "stale=1" },
-      kova,
-    );
+  const both = { authorization: "Bearer desktop", cookie: "stale=1" };
 
-    expect(result).toEqual({ ok: true, identity: SIGNED_IN });
-    expect(Object.fromEntries(kova.calls[1].headers)).toEqual({
-      authorization: "Bearer desktop",
-      "x-publishable-key": "pk_test",
-    });
+  it.each([401, 503])(
+    "asks once for a bearer alone on HTTP %i",
+    async (status) => {
+      const kova = fakeKova(
+        new Response(null, { status }),
+        Response.json(SIGNED_IN),
+      );
+      const result = await run({ ...both, cookie: null }, kova);
+      expect(kova.calls).toHaveLength(1);
+      expect(!result.ok && result.error).toBeInstanceOf(
+        status === 401 ? Unauthenticated : AuthUnavailable,
+      );
+    },
+  );
+
+  it("does not opt a direct lookup into the bearer fallback", async () => {
+    const kova = fakeKova(Response.json(null), Response.json(SIGNED_IN));
+    const error = await Effect.runPromise(
+      Effect.flatMap(KovaAuth, (service) => service.lookup(both)).pipe(
+        Effect.flip,
+        Effect.provide(kova.layer),
+      ),
+    );
+    expect(error).toBeInstanceOf(Unauthenticated);
+    expect(kova.calls).toHaveLength(1);
   });
+
+  it("does not start the fallback after the first lookup times out", async () => {
+    const kova = fakeKova("hang", Response.json(SIGNED_IN));
+    const result = await run(both, kova);
+    expect(!result.ok && result.error).toMatchObject({ reason: "timeout" });
+    expect(kova.calls).toHaveLength(1);
+    expect(kova.calls[0].signal?.aborted).toBe(true);
+  });
+
+  it("gives the fallback only the time left after the first 401", async () => {
+    vi.useFakeTimers();
+    try {
+      const kova = fakeKova("hang");
+      const first = Promise.withResolvers<Response>();
+      vi.mocked(kova.options.fetch).mockReturnValueOnce(first.promise);
+      const pending = run(both, kova);
+      await vi.advanceTimersByTimeAsync(15);
+      first.resolve(new Response(null, { status: 401 }));
+      await vi.advanceTimersByTimeAsync(4);
+      expect(kova.calls).toHaveLength(1);
+      expect(kova.calls[0].headers.has("cookie")).toBe(false);
+      expect(kova.calls[0].signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(kova.calls[0].signal?.aborted).toBe(true);
+      const result = await pending;
+      expect(!result.ok && result.error).toMatchObject({ reason: "timeout" });
+      expect(!result.ok && result.error).toBeInstanceOf(AuthUnavailable);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("includes a stalled response body in the deadline", async () => {
+    const kova = fakeKova("hang");
+    vi.mocked(kova.options.fetch).mockResolvedValueOnce(
+      new Response(new ReadableStream()),
+    );
+    const result = await run(both, kova);
+    expect(!result.ok && result.error).toMatchObject({ reason: "timeout" });
+    expect(kova.options.fetch).toHaveBeenCalledTimes(1);
+    expect(
+      vi.mocked(kova.options.fetch).mock.calls[0][1]?.signal?.aborted,
+    ).toBe(true);
+  });
+
+  it.each([401, 503])(
+    "tries the bearer token alone when both headers get HTTP %i",
+    async (status) => {
+      const kova = fakeKova(
+        new Response(null, { status }),
+        Response.json(SIGNED_IN),
+      );
+      const result = await run(
+        { authorization: "Bearer desktop", cookie: "stale=1" },
+        kova,
+      );
+
+      expect(result).toEqual({ ok: true, identity: SIGNED_IN });
+      expect(Object.fromEntries(kova.calls[1].headers)).toEqual({
+        authorization: "Bearer desktop",
+        "x-publishable-key": "pk_test",
+      });
+    },
+  );
 
   it("never reads a session token from the query string", async () => {
     const kova = fakeKova(Response.json(SIGNED_IN));
@@ -167,30 +246,22 @@ describe("authenticate", () => {
       new Response("down", { status: 503 }),
       Response.json(null),
     );
-    const result = await run(
-      { authorization: "Bearer desktop", cookie: null },
-      kova,
-    );
+    const result = await run(both, kova);
+    expect(kova.calls).toHaveLength(2);
 
     expect(!result.ok && result.error).toBeInstanceOf(AuthUnavailable);
   });
 
   it("is AuthUnavailable when only the token check cannot reach Kova", async () => {
     const kova = fakeKova(Response.json(null), new TypeError("fetch failed"));
-    const result = await run(
-      { authorization: "Bearer desktop", cookie: null },
-      kova,
-    );
+    const result = await run(both, kova);
 
     expect(!result.ok && result.error).toBeInstanceOf(AuthUnavailable);
   });
 
   it("is Unauthenticated when both checks say no", async () => {
     const kova = fakeKova(Response.json(null));
-    const result = await run(
-      { authorization: "Bearer desktop", cookie: null },
-      kova,
-    );
+    const result = await run(both, kova);
 
     expect(!result.ok && result.error).toBeInstanceOf(Unauthenticated);
     expect(kova.calls).toHaveLength(2);

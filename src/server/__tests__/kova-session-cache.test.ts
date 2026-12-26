@@ -1,3 +1,4 @@
+import { waitUntil } from "cloudflare:workers";
 import { Effect } from "effect";
 import { describe, expect, it, vi } from "vitest";
 
@@ -15,6 +16,10 @@ import {
   KOVA_SESSION_CACHE_TTL_S,
   type SessionCacheDeps,
 } from "@/server/kova-session-cache";
+import type { CheckResult } from "@/server/revocation-protocol";
+import { RequestTiming, TimingCollector } from "@/server/timing";
+
+vi.mock("cloudflare:workers", () => ({ env: {}, waitUntil: vi.fn() }));
 
 const SIGNED_IN = {
   user: { id: "user-1" },
@@ -56,7 +61,7 @@ function fakeWorld() {
       kv.set(key, value);
     },
   };
-  return { clock, store, kv, deps };
+  return { clock, edge, store, kv, deps };
 }
 
 /** A fake Kova: answers each call in turn, the last one forever. */
@@ -91,6 +96,162 @@ function lookup(
 }
 
 describe("session cache", () => {
+  it.each([SIGNED_IN, { ...SIGNED_IN, session: {} }])(
+    "a delayed put cannot restore an evicted session %j",
+    async (identity) => {
+      const w = fakeWorld();
+      const cache = createSessionCache(w.deps);
+      const release = Promise.withResolvers<void>();
+      const put = w.edge.put.bind(w.edge);
+      const delayed = vi
+        .spyOn(w.edge, "put")
+        .mockImplementationOnce(async (url, response) => {
+          await release.promise;
+          await put(url, response);
+        });
+      const background = vi.mocked(waitUntil).mockClear();
+      await cache.set("session", identity);
+      expect(delayed).toHaveBeenCalledOnce();
+      await cache.evict("session");
+      release.resolve();
+      await Promise.all(background.mock.calls.map(([work]) => work));
+      expect(await createSessionCache(w.deps).get("session")).toBeNull();
+    },
+  );
+
+  it.each(["edge", "live", "registry"])(
+    "starts no liveness work after the %s wait reaches the deadline",
+    async (stage) => {
+      const w = fakeWorld();
+      const edge = Promise.withResolvers<Response>();
+      const live = Promise.withResolvers<boolean>();
+      const registry = Promise.withResolvers<CheckResult>();
+      const isLive = vi.fn(async () =>
+        stage === "live" ? live.promise : false,
+      );
+      const check = vi.fn(async () => registry.promise);
+      const markLive = vi.fn(async () => {});
+      const cache = createSessionCache({
+        ...w.deps,
+        liveness: () => ({ isLive, check, markLive, revoke: async () => {} }),
+      });
+      const match = vi.spyOn(w.edge, "match");
+      if (stage === "edge") match.mockReturnValueOnce(edge.promise);
+      const kova = fakeKova(Response.json(SIGNED_IN));
+      const result = await lookup(
+        { ...kova.options, timeout: "100 millis" },
+        cache,
+      );
+      expect(!result.ok && result.error).toMatchObject({ reason: "timeout" });
+      expect(match).toHaveBeenCalledOnce();
+      edge.resolve(
+        Response.json({ identity: SIGNED_IN, cachedAt: w.clock.ms }),
+      );
+      live.resolve(false);
+      registry.resolve({});
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(isLive).toHaveBeenCalledTimes(stage === "edge" ? 0 : 1);
+      expect(check).toHaveBeenCalledTimes(stage === "registry" ? 1 : 0);
+      expect(markLive).not.toHaveBeenCalled();
+      expect(kova.fetch).toHaveBeenCalledTimes(stage === "edge" ? 0 : 1);
+      expect(w.store.size).toBe(0);
+    },
+  );
+
+  it("keeps an accepted session in memory while the edge write hangs", async () => {
+    const w = fakeWorld();
+    const put = vi.spyOn(w.edge, "put").mockReturnValue(new Promise(() => {}));
+    const kova = fakeKova(Response.json(SIGNED_IN));
+    const cache = createSessionCache(w.deps);
+    vi.mocked(waitUntil).mockClear();
+    for (let i = 0; i < 2; i++) {
+      expect(await lookup(kova.options, cache)).toMatchObject({
+        ok: true,
+        identity: SIGNED_IN,
+      });
+    }
+    expect(put).toHaveBeenCalledOnce();
+    expect(waitUntil).toHaveBeenCalledOnce();
+    expect(kova.fetch).toHaveBeenCalledOnce();
+  });
+
+  it("does not remember an edge entry after the marker read timed out", async () => {
+    const w = fakeWorld();
+    const hash = await hashCredentials(bearer);
+    await createSessionCache(w.deps).set(hash, SIGNED_IN);
+    const markers = Promise.withResolvers<null>();
+    const kvGet = vi.fn(() => markers.promise);
+    const cache = createSessionCache({ ...w.deps, kvGet });
+    const kova = fakeKova(Response.json(SIGNED_IN));
+    const result = await lookup(
+      { ...kova.options, timeout: "100 millis" },
+      cache,
+    );
+    expect(!result.ok && result.error).toMatchObject({ reason: "timeout" });
+    expect(kvGet).toHaveBeenCalledTimes(2);
+    w.store.clear();
+    markers.resolve(null);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(await cache.get(hash)).toBeNull();
+    expect(kova.fetch).not.toHaveBeenCalled();
+  });
+
+  it("keeps the answer if the edge write fails outside a request", async () => {
+    const w = fakeWorld();
+    vi.spyOn(w.edge, "put").mockRejectedValue(new Error("no space"));
+    vi.mocked(waitUntil).mockImplementationOnce(() => {
+      throw new Error("no request");
+    });
+    const kova = fakeKova(Response.json(SIGNED_IN));
+    expect(
+      await lookup(kova.options, createSessionCache(w.deps)),
+    ).toMatchObject({ ok: true });
+  });
+
+  it.each(["get", "fetch", "admit"] as const)(
+    "does not resume a session check after %s runs out of time",
+    async (where) => {
+      const cache = createSessionCache(fakeWorld().deps);
+      const kova = fakeKova(Response.json(SIGNED_IN));
+      const read = Promise.withResolvers<null>();
+      const answer = Promise.withResolvers<Response>();
+      const live = Promise.withResolvers<boolean>();
+      const get = vi.spyOn(cache, "get");
+      const admit = vi.spyOn(cache, "admit");
+      const set = vi.spyOn(cache, "set");
+      if (where === "get") get.mockReturnValueOnce(read.promise);
+      if (where === "fetch") kova.fetch.mockReturnValueOnce(answer.promise);
+      if (where === "admit") admit.mockReturnValueOnce(live.promise);
+
+      const timing = new TimingCollector();
+      const error = await Effect.runPromise(
+        authenticate({ ...bearer, cookie: "stale=1" }).pipe(
+          Effect.flip,
+          Effect.provide(
+            KovaAuth.layerWith(
+              { ...kova.options, timeout: "100 millis" },
+              { cached: cache },
+            ),
+          ),
+          Effect.provideService(RequestTiming, timing),
+        ),
+      );
+      expect(error).toBeInstanceOf(AuthUnavailable);
+      expect(error).toMatchObject({ reason: "timeout" });
+      expect(timing.openSteps()).toEqual([]);
+      read.resolve(null);
+      answer.resolve(Response.json(SIGNED_IN));
+      live.resolve(true);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(get).toHaveBeenCalledOnce();
+      expect(kova.fetch).toHaveBeenCalledTimes(where === "get" ? 0 : 1);
+      if (where === "fetch")
+        expect(kova.fetch.mock.calls[0][1]?.signal?.aborted).toBe(true);
+      expect(admit).toHaveBeenCalledTimes(where === "admit" ? 1 : 0);
+      expect(set).not.toHaveBeenCalled();
+    },
+  );
+
   it("answers a repeat lookup without asking Kova", async () => {
     const world = fakeWorld();
     const kova = fakeKova(Response.json(SIGNED_IN));
@@ -170,8 +331,7 @@ describe("session cache", () => {
       const result = await lookup(kova.options, cache);
 
       expect(result.ok).toBe(false);
-      // Asked again (twice: the bearer-alone retry follows a refusal).
-      expect(kova.fetch).toHaveBeenCalledTimes(3);
+      expect(kova.fetch).toHaveBeenCalledTimes(2);
     });
 
     it("is a miss in the colo layer, and the entry is dropped", async () => {
@@ -188,8 +348,7 @@ describe("session cache", () => {
       const result = await lookup(kova.options, createSessionCache(world.deps));
 
       expect(result.ok).toBe(false);
-      // Asked again (twice: the bearer-alone retry follows a refusal).
-      expect(kova.fetch).toHaveBeenCalledTimes(3);
+      expect(kova.fetch).toHaveBeenCalledTimes(2);
       expect(world.store.size).toBe(0);
     });
 

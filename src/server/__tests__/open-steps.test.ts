@@ -56,7 +56,8 @@ describe("open steps", () => {
 
   it("names an edge-cache read of a session that does not answer", async () => {
     const cache = { get: () => hangs() } as unknown as SessionCache;
-    const { timing } = lookUp(options, "Bearer session-token", cache);
+    const { timing, done } = lookUp(options, "Bearer session-token", cache);
+    void done.catch(() => {});
 
     await vi.waitFor(() =>
       expect(open(timing)).toEqual(["kova", "session-cache"]),
@@ -80,7 +81,7 @@ describe("open steps", () => {
     const part = (value: Record<string, string>) =>
       btoa(JSON.stringify(value)).replace(/=+$/, "");
     const token = `${part({ alg: "RS256" })}.${part({})}.sig`;
-    const { timing } = lookUp(
+    const { timing, done } = lookUp(
       {
         ...options,
         jwt: { verify: () => hangs() } as unknown as NonNullable<
@@ -89,6 +90,7 @@ describe("open steps", () => {
       },
       `Bearer ${token}`,
     );
+    void done.catch(() => {});
 
     await vi.waitFor(() => expect(open(timing)).toEqual(["kova"]));
   });
