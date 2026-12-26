@@ -139,6 +139,15 @@ for (const engine of ["chromium", "firefox"]) {
     saved: { corner: "top-right" },
     together: true,
   });
+  // Bubble first. A five-row panel cannot fit below the dock on a short screen.
+  cases.push({
+    engine,
+    size: { name: "1280x720", width: 1280, height: 720 },
+    surface: "dm-call-video",
+    card: "reverse",
+    saved: { corner: "top-right" },
+    together: true,
+  });
   // The stage's dock mounts while the card is up, then goes. The card kept top
   // right is clear of it and should not move at all.
   for (const size of [sizes[0], sizes[2]]) {
@@ -445,7 +454,8 @@ for (const c of cases) {
             `rm:floating:v1:${PLAYERS[who]}`,
             JSON.stringify({
               corner: "bottom-right",
-              minimized: c.card === "mixed" && who === "card",
+              minimized:
+                (c.card === "mixed" || c.card === "reverse") && who === "card",
               ...c.saved,
             }),
           ],
@@ -463,6 +473,12 @@ for (const c of cases) {
       );
     }
     await page.locator(selector).waitFor({ timeout: 60_000 });
+    if (c.card === "reverse") {
+      await settle(page, [selector, anchor]);
+      await page.evaluate(() =>
+        window.dispatchEvent(new Event("fixture-sound")),
+      );
+    }
     if (second) await page.locator(second).waitFor();
     if (!c.appears) await page.locator(anchor).first().waitFor();
     await settle(page, shown);
@@ -529,6 +545,11 @@ for (const c of cases) {
       const pair = await pairing(page, [selector, second]);
       if (!pair.inside || pair.shared) misplaced += 1;
       const [x, y, width, height] = pair.other;
+      if (c.card === "reverse") {
+        if (height !== 292 || box[2] !== 48 || box[3] !== 48)
+          throw new Error("expected a bubble and five-row soundboard");
+        if (side === "after" && x + width + 8 > box[0]) misplaced += 1;
+      }
       if (c.card === "mixed") {
         const bar = await page.locator(anchor).first().boundingBox();
         if (height < 312 || box[2] !== 48 || box[3] !== 48 || !bar)

@@ -94,7 +94,7 @@ index 6ded9654a..87825d337 100644
      renderDashboard({ isScreenSharing: false, collapsed: true });
      const strip = screen.getByRole("region", { name: "Voice call" });
 diff --git a/src/components/chat/floating/FloatingSurface.tsx b/src/components/chat/floating/FloatingSurface.tsx
-index 831ae4940..63b7bfb47 100644
+index 831ae4940..e29893b82 100644
 --- a/src/components/chat/floating/FloatingSurface.tsx
 +++ b/src/components/chat/floating/FloatingSurface.tsx
 @@ -46,6 +46,11 @@ import {
@@ -117,7 +117,15 @@ index 831ae4940..63b7bfb47 100644
    isLeftCorner,
    isTopCorner,
    nextCorner,
-@@ -69,13 +75,12 @@ import {
+@@ -60,6 +66,7 @@ import {
+   readFloatingPrefs,
+   releaseVelocity,
+   rubberBand,
++  separatePlayers,
+   type Size,
+   snapCorner,
+   writeFloatingPrefs,
+@@ -69,13 +76,12 @@ import {
  /* Corner stacking: players sharing a corner sit one above the other    */
  /* ------------------------------------------------------------------ */
 
@@ -133,7 +141,7 @@ index 831ae4940..63b7bfb47 100644
    const current = stack.get(id);
    if (!entry) {
      if (!current) return;
-@@ -84,11 +89,12 @@ function publishStack(id: string, entry: Omit<StackEntry, "order"> | null) {
+@@ -84,11 +90,12 @@ function publishStack(id: string, entry: Omit<StackEntry, "order"> | null) {
      if (
        current &&
        current.corner === entry.corner &&
@@ -147,7 +155,7 @@ index 831ae4940..63b7bfb47 100644
    }
    stackVersion += 1;
    stackListeners.forEach((listener) => listener());
-@@ -99,17 +105,6 @@ function subscribeStack(listener: () => void) {
+@@ -99,17 +106,6 @@ function subscribeStack(listener: () => void) {
    return () => stackListeners.delete(listener);
  }
 
@@ -165,7 +173,7 @@ index 831ae4940..63b7bfb47 100644
  /* ------------------------------------------------------------------ */
  /* Viewport, safe areas and chrome to avoid                             */
  /* ------------------------------------------------------------------ */
-@@ -181,6 +176,7 @@ interface Layout {
+@@ -181,6 +177,7 @@ interface Layout {
    viewport: Size;
    safe: { top: number; right: number; bottom: number; left: number };
    avoid: ReturnType<typeof readAvoidRects>;
@@ -173,7 +181,7 @@ index 831ae4940..63b7bfb47 100644
  }
 
  function readLayout(): Layout {
-@@ -190,38 +186,57 @@ function readLayout(): Layout {
+@@ -190,38 +187,57 @@ function readLayout(): Layout {
      bottom: readSafeArea("bottom"),
      left: readSafeArea("left"),
    };
@@ -254,7 +262,7 @@ index 831ae4940..63b7bfb47 100644
  }
 
  const INTERACTIVE =
-@@ -321,6 +336,11 @@ export function FloatingSurface({
+@@ -321,6 +337,11 @@ export function FloatingSurface({
      () => stackVersion,
      () => 0,
    );
@@ -266,7 +274,7 @@ index 831ae4940..63b7bfb47 100644
 
    const desktopWidth = clampWidth(
      prefs.width ?? widthRange.default,
-@@ -369,30 +389,33 @@ export function FloatingSurface({
+@@ -369,30 +390,44 @@ export function FloatingSurface({
          ? null
          : new ResizeObserver(refresh);
      readAvoidElements().forEach((el) => observer?.observe(el));
@@ -290,14 +298,15 @@ index 831ae4940..63b7bfb47 100644
 -  }, [mounted, mode, prefs.corner]);
 +  }, [mounted, mode, prefs.corner, controlsVersion]);
 
-   useEffect(() => {
+-  useEffect(() => {
++  useLayoutEffect(() => {
      if (!size) return;
 -    publishStack(id, { corner: prefs.corner, height: size.height });
 +    publishStack(id, { corner: prefs.corner, ...size });
    }, [id, prefs.corner, size]);
-   useEffect(() => () => publishStack(id, null), [id]);
-
-   const position =
+-  useEffect(() => () => publishStack(id, null), [id]);
+-
+-  const position =
 -    size && layout
 -      ? positionFor(
 -          prefs.corner,
@@ -307,10 +316,55 @@ index 831ae4940..63b7bfb47 100644
 -          stackOffsetFor(id, prefs.corner),
 -        )
 -      : null;
++  useLayoutEffect(() => () => publishStack(id, null), [id]);
++
++  let position =
 +    size && layout ? positionFor(id, prefs.corner, size, layout, phone) : null;
++  if (layout && size && !phone && stack.size > 0) {
++    const entries = new Map(stack).set(id, { ...size, corner: prefs.corner });
++    const players = Array.from(entries, ([key, p]) => ({
++      ...p,
++      ...positionFor(key, p.corner, p, layout, phone),
++    }));
++    position = separatePlayers(players, layout.viewport, [
++      ...layout.controls,
++      ...layout.avoid,
++    ])[[...entries.keys()].indexOf(id)]!;
++  }
 
    useEffect(() => {
      if (!position || placed) return;
+@@ -414,6 +449,11 @@ export function FloatingSurface({
+
+   /* ---------------- drag ---------------- */
+
++  const parked = useRef(position);
++  useLayoutEffect(() => {
++    parked.current = position;
++  }, [position]);
++
+   const drag = useRef<{
+     pointerId: number;
+     startX: number;
+@@ -483,7 +523,7 @@ export function FloatingSurface({
+     }, 0);
+     setDragging(false);
+     if (cancelled) {
+-      if (position) writeTransform(position);
++      if (parked.current) writeTransform(parked.current);
+       return;
+     }
+     const corner = snapCorner(
+@@ -495,7 +535,8 @@ export function FloatingSurface({
+     updatePrefs({ corner });
+     // Re-read chrome: the target corner may sit over a different column.
+     setLayout(readLayout());
+-    if (corner === prefs.corner && position) writeTransform(position);
++    if (corner === prefs.corner && parked.current)
++      writeTransform(parked.current);
+   };
+
+   const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
 diff --git a/src/components/chat/floating/__tests__/floating-geometry.test.ts b/src/components/chat/floating/__tests__/floating-geometry.test.ts
 index 3d8606e53..9b0611c50 100644
 --- a/src/components/chat/floating/__tests__/floating-geometry.test.ts
@@ -400,10 +454,10 @@ index 3d8606e53..9b0611c50 100644
    it("round-trips and rejects junk", () => {
      const fallback = { corner: "bottom-right" as const, minimized: false };
 diff --git a/src/components/chat/floating/floating-geometry.ts b/src/components/chat/floating/floating-geometry.ts
-index acd046e31..c1485302e 100644
+index acd046e31..044f5fc87 100644
 --- a/src/components/chat/floating/floating-geometry.ts
 +++ b/src/components/chat/floating/floating-geometry.ts
-@@ -85,6 +85,45 @@ export function avoidInsetsForColumn(
+@@ -85,6 +85,105 @@ export function avoidInsetsForColumn(
    return { top, bottom };
  }
 
@@ -422,28 +476,88 @@ index acd046e31..c1485302e 100644
 +): number {
 +  const top = isTopCorner(corner);
 +  // Each bar in the player's column, as distances from that same edge.
-+  const bars = controls
-+    .flatMap((bar) => {
-+      if (bar.right <= player.x || bar.left >= player.x + player.width)
-+        return [];
-+      return top
-+        ? [{ near: bar.top, far: bar.bottom }]
-+        : [
-+            {
-+              near: viewport.height - bar.bottom,
-+              far: viewport.height - bar.top,
-+            },
-+          ];
-+    })
-+    .sort((a, b) => a.near - b.near);
-+  let at = inset;
-+  for (const { near, far } of bars) {
-+    const before = near - FLOATING_GAP - player.height;
-+    const past = far + FLOATING_GAP;
-+    if (at <= before || at >= past) continue;
-+    at = past + player.height <= viewport.height || before < 0 ? past : before;
-+  }
-+  return at;
++  const bars = controls.flatMap((bar) => {
++    if (bar.right <= player.x || bar.left >= player.x + player.width) return [];
++    return top
++      ? [{ near: bar.top, far: bar.bottom }]
++      : [
++          {
++            near: viewport.height - bar.bottom,
++            far: viewport.height - bar.top,
++          },
++        ];
++  });
++  const end = viewport.height - player.height;
++  const clamp = (at: number) => Math.max(0, Math.min(at, end));
++  const start = clamp(inset);
++  const clear = (at: number) =>
++    bars.every(
++      ({ near, far }) =>
++        at + player.height + FLOATING_GAP <= near || at >= far + FLOATING_GAP,
++    );
++  if (clear(start)) return start;
++  // A place before one bar can cover another. Check both edges against all bars.
++  const edges = bars.flatMap(({ near, far }) => [
++    near - FLOATING_GAP - player.height,
++    far + FLOATING_GAP,
++  ]);
++  const places = edges
++    .filter((at) => at >= 0 && at <= end && clear(at))
++    .sort((a, b) => a - b);
++  // Try towards the middle first, then back towards the edge.
++  if (places.length) return places.find((at) => at > start) ?? places.at(-1)!;
++  const covered = (at: number) =>
++    bars.reduce(
++      (sum, { near, far }) =>
++        sum +
++        Math.max(0, Math.min(at + player.height, far) - Math.max(at, near)),
++      0,
++    );
++  const flush = bars.flatMap(({ near, far }) => [near - player.height, far]);
++  const candidates = [start, ...edges.map(clamp), ...flush.map(clamp)];
++  return candidates.sort(
++    (a, b) =>
++      covered(a) - covered(b) || Math.abs(a - start) - Math.abs(b - start),
++  )[0]!;
++}
++
++type ParkedPlayer = Point & Size & { corner: FloatingCorner };
++
++export function separatePlayers(
++  players: readonly ParkedPlayer[],
++  viewport: Size,
++  avoid: readonly AvoidRect[],
++) {
++  const boxes = players.map(({ x, y, width, height }) => ({
++    left: x,
++    right: x + width,
++    top: y,
++    bottom: y + height,
++  }));
++  return players.map((p, i) => {
++    const box = boxes[i]!;
++    const hits = (r: AvoidRect) =>
++      r.top < box.bottom &&
++      r.bottom > box.top &&
++      r.left < box.right &&
++      r.right > box.left;
++    const earlier = boxes.find((r, j) => j < i && hits(r));
++    if (!earlier) return p;
++    // Only the later player can move. Reserve its new place for later ones.
++    const x = isLeftCorner(p.corner)
++      ? earlier.right + FLOATING_GAP
++      : earlier.left - FLOATING_GAP - p.width;
++    if (x < 0 || x + p.width > viewport.width || box.bottom > viewport.height)
++      return p;
++    box.left = x;
++    box.right = x + p.width;
++    if (avoid.some(hits) || boxes.some((r) => r !== box && hits(r))) {
++      box.left = p.x;
++      box.right = p.x + p.width;
++      return p;
++    }
++    return { ...p, x };
++  });
 +}
 +
  /** Top-left point of a player of `size` parked in `corner`. */

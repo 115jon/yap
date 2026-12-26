@@ -58,7 +58,7 @@ diff --git a/src/components/dev/UiFixtures.tsx b/src/components/dev/UiFixtures.t
              }
            >
              <VoiceGrid
-@@ -1754,10 +1765,78 @@ function seedDmCall(step: DmCallStep) {
+@@ -1754,10 +1765,85 @@ function seedDmCall(step: DmCallStep) {
    });
  }
  
@@ -95,12 +95,19 @@ diff --git a/src/components/dev/UiFixtures.tsx b/src/components/dev/UiFixtures.t
 +}
 +
 +function useSoundSeed(serverKey: string) {
-+  const on = fixtureParam("player") === "soundboard";
++  const [shown, setShown] = useState(fixtureParam("card") !== "reverse");
++  useEffect(() => {
++    const show = () => setShown(true);
++    window.addEventListener("fixture-sound", show);
++    return () => window.removeEventListener("fixture-sound", show);
++  }, []);
++  const on = shown && fixtureParam("player") === "soundboard";
 +  useEffect(() => {
 +    if (!on) return;
 +    const store = useVoiceSoundboardStore.getState();
 +    const names = ["Airhorn", "Sad trombone", "Drumroll"];
 +    if (fixtureParam("card") === "mixed") names.push("Bell", "Chime", "Click");
++    if (fixtureParam("card") === "reverse") names.push("Bell", "Chime");
 +    for (const name of names) {
 +      store.upsertPlayback({
 +        playbackId: `lp-${name}`,
