@@ -2,7 +2,8 @@
 // ONLY=<regular expression> runs the cases whose name matches. WARM=1 loads one
 // case per browser and page, to warm the server up.
 // Takes the pictures and asks the browser what is at the centre of every call
-// control. Exit 6: "after" left a control covered. Exit 1: a case did not run.
+// control. Exit 6: "after" left a control covered, or a "keyboard", "appears" or
+// "together" case placed a player wrongly. Exit 1: a case did not run.
 import { mkdirSync } from "node:fs";
 import { chromium, firefox } from "playwright-core";
 
@@ -98,6 +99,42 @@ for (const engine of ["chromium", "firefox"]) {
     surface: "voice",
     card: "playing",
   });
+  // The window a phone's keyboard leaves. It is a shortened window: no real
+  // keyboard is involved.
+  for (const surface of ["voice", "dm-call-active", "dm-call-video"]) {
+    cases.push({
+      engine,
+      size: sizes[2],
+      surface,
+      card: "playing",
+      keyboard: { width: 390, height: 500 },
+    });
+  }
+  // Two players open in the same corner: the card and the soundboard's.
+  for (const size of [sizes[0], sizes[2]]) {
+    cases.push({
+      engine,
+      size,
+      surface: "voice",
+      card: "playing",
+      saved: { corner: "bottom-right" },
+      together: true,
+    });
+  }
+  // The stage's dock mounts while the card is up, then goes. The card kept top
+  // right is clear of it and should not move at all.
+  for (const size of [sizes[0], sizes[2]]) {
+    for (const saved of [undefined, { corner: "top-right" }]) {
+      cases.push({
+        engine,
+        size,
+        surface: "voice",
+        card: "playing",
+        appears: true,
+        ...(saved && { saved }),
+      });
+    }
+  }
 }
 
 function nameOf(c) {
@@ -108,7 +145,10 @@ function nameOf(c) {
     (c.engine === "firefox" ? "firefox-" : "") +
     `${c.size.name}-${c.where ?? c.surface}-${c.card ?? c.player}${kept}` +
     (c.region ? `-${c.region}` : "") +
-    (c.from ? "-resized" : "")
+    (c.from ? "-resized" : "") +
+    (c.keyboard ? "-keyboard" : "") +
+    (c.appears ? "-appears" : "") +
+    (c.together ? "-together" : "")
   );
 }
 const only = process.env.ONLY ? new RegExp(process.env.ONLY) : null;
@@ -191,6 +231,7 @@ const probe = (page, selector) =>
           document.elementFromPoint((left + right) / 2, (top + bottom) / 2),
         );
       rows.push({
+        blocked: player.contains(hit),
         name: button.getAttribute("aria-label") || button.textContent.trim(),
         where: button.closest("[data-voice-dock]")
           ? "dock"
@@ -205,10 +246,120 @@ const probe = (page, selector) =>
     return { box, rows };
   }, selector);
 
+/** Whether the player is inside the window, and what it takes of the composer. */
+async function placement(page, selector) {
+  const { width, height } = page.viewportSize();
+  return page.evaluate(
+    ([selector, width, height]) => {
+      const at = document.querySelector(selector).getBoundingClientRect();
+      const input = document.querySelector("[data-floating-avoid] textarea");
+      const composer = input
+        ?.closest("[data-floating-avoid]")
+        .getBoundingClientRect();
+      const span = (a, b, c, d) => Math.max(0, Math.min(b, d) - Math.max(a, c));
+      return {
+        inside:
+          at.left >= 0 &&
+          at.top >= 0 &&
+          at.right <= width &&
+          at.bottom <= height,
+        composer: composer
+          ? Math.round(
+              span(at.left, at.right, composer.left, composer.right) *
+                span(at.top, at.bottom, composer.top, composer.bottom),
+            )
+          : null,
+        focused: !!input && document.activeElement === input,
+      };
+    },
+    [selector, width, height],
+  );
+}
+
+/**
+ * Switches the stage's dock on or off and follows the player for 1.5 s, frame
+ * by frame. "sent" counts new places it was given, "positions" the heights it
+ * was drawn at on the way, "back" the times it changed direction.
+ */
+const follow = (page, selector, on) =>
+  page.evaluate(
+    ([selector, on]) =>
+      new Promise((done) => {
+        const player = document.querySelector(selector);
+        const top = () => Math.round(player.getBoundingClientRect().y);
+        const styles = [];
+        const note = (batch) =>
+          styles.push(...batch.map((record) => record.oldValue));
+        const watch = new MutationObserver(note);
+        watch.observe(player, {
+          attributeFilter: ["style"],
+          attributeOldValue: true,
+        });
+        const ys = [top()];
+        const start = performance.now();
+        const frame = () => {
+          ys.push(top());
+          if (performance.now() - start < 1500)
+            return requestAnimationFrame(frame);
+          note(watch.takeRecords());
+          watch.disconnect();
+          const places = [...styles, player.getAttribute("style")].map(
+            (style) => /translate3d\([^,]+,[^,]+/.exec(style ?? "")?.[0],
+          );
+          let back = 0;
+          let way = 0;
+          for (let i = 1; i < ys.length; i++) {
+            const step = Math.sign(ys[i] - ys[i - 1]);
+            if (step && way && step !== way) back += 1;
+            way = step || way;
+          }
+          done({
+            sent: places.filter((place, i) => i && place !== places[i - 1])
+              .length,
+            positions: new Set(ys).size,
+            first: ys[0],
+            last: ys[ys.length - 1],
+            back,
+          });
+        };
+        window.dispatchEvent(new CustomEvent("fixture-bar", { detail: on }));
+        requestAnimationFrame(frame);
+      }),
+    [selector, on],
+  );
+/** Both players' boxes, whether each is inside the window, and what they share. */
+async function pairing(page, selectors) {
+  const { width, height } = page.viewportSize();
+  return page.evaluate(
+    ([selectors, width, height]) => {
+      const [a, b] = selectors.map((q) =>
+        document.querySelector(q).getBoundingClientRect(),
+      );
+      const inside = (r) =>
+        r.left >= 0 && r.top >= 0 && r.right <= width && r.bottom <= height;
+      const span = (from, to, start, end) =>
+        Math.max(0, Math.min(to, end) - Math.max(from, start));
+      return {
+        inside: inside(a) && inside(b),
+        other: [b.x, b.y, b.width, b.height].map(Math.round),
+        shared: Math.round(
+          span(a.left, a.right, b.left, b.right) *
+            span(a.top, a.bottom, b.top, b.bottom),
+        ),
+      };
+    },
+    [selectors, width, height],
+  );
+}
+
+const told = (move) =>
+  `sent ${move.sent}x, ${move.positions} positions, y ${move.first} -> ${move.last}, turned back ${move.back}x`;
+
 mkdirSync(out, { recursive: true });
 const engines = { chromium, firefox };
 const browsers = {};
 let covered = 0;
+let misplaced = 0;
 let broken = 0;
 for (const c of cases) {
   const name = nameOf(c);
@@ -218,19 +369,23 @@ for (const c of cases) {
   const context = await browsers[c.engine].newContext({
     viewport: c.from ?? { width: c.size.width, height: c.size.height },
     ...(phone && { hasTouch: true, isMobile: true }),
-    reducedMotion: "reduce",
+    // The moves themselves are what "appears" looks at.
+    reducedMotion: c.appears ? "no-preference" : "reduce",
   });
   let page;
   const errors = [];
   const player = c.player ?? "card";
   const selector = selectorOf(player);
   const anchor = c.anchor ?? "[data-voice-dock]";
-  const shown = [selector, anchor];
+  const second = c.together ? selectorOf("soundboard") : null;
+  const shown = c.appears ? [selector] : [selector, anchor];
+  if (second) shown.push(second);
   const query =
     `?surface=${c.surface}&theme=dark` +
     (c.card ? `&card=${c.card}` : "") +
-    (player === "soundboard" ? "&player=soundboard" : "") +
-    (player === "preview" ? "&call=1" : "");
+    (player === "soundboard" || c.together ? "&player=soundboard" : "") +
+    (player === "preview" ? "&call=1" : "") +
+    (c.appears ? "&bar=off" : "");
   try {
     // The local page only, and another name for the fixture's signed-in user.
     await context.route(/^/, (route) =>
@@ -265,24 +420,40 @@ for (const c of cases) {
       });
     });
     if (c.saved) {
-      await context.addInitScript(
-        ([key, prefs]) => localStorage.setItem(key, prefs),
-        [
-          `rm:floating:v1:${PLAYERS[player]}`,
-          JSON.stringify({
-            corner: "bottom-right",
-            minimized: false,
-            ...c.saved,
-          }),
-        ],
-      );
+      for (const who of c.together ? [player, "soundboard"] : [player]) {
+        await context.addInitScript(
+          ([key, prefs]) => localStorage.setItem(key, prefs),
+          [
+            `rm:floating:v1:${PLAYERS[who]}`,
+            JSON.stringify({
+              corner: "bottom-right",
+              minimized: false,
+              ...c.saved,
+            }),
+          ],
+        );
+      }
     }
     page = await context.newPage();
     page.on("pageerror", (error) => errors.push(error.message.split("\n")[0]));
     await page.goto(base + query);
     await page.locator(selector).waitFor({ timeout: 60_000 });
-    await page.locator(anchor).first().waitFor();
+    if (second) await page.locator(second).waitFor();
+    if (!c.appears) await page.locator(anchor).first().waitFor();
     await settle(page, shown);
+    let comes = null;
+    if (c.appears) {
+      if (await page.locator(anchor).count())
+        throw new Error("the dock was up before it was switched on");
+      comes = await follow(page, selector, true);
+      await page.locator(anchor).first().waitFor({ timeout: 5_000 });
+    }
+    if (c.keyboard) {
+      const input = page.locator("[data-floating-avoid] textarea");
+      if (await input.count()) await input.first().focus();
+      await page.setViewportSize(c.keyboard);
+      await settle(page, shown);
+    }
     if (c.press) {
       await press(page, c.press);
       await page.locator(`[data-call-region="${c.region}"]`).waitFor();
@@ -298,10 +469,65 @@ for (const c of cases) {
     const words = await page.locator("body").innerText();
     if (!renamed || new RegExp(`\\b(${renamed.join("|")})\\b`, "i").test(words))
       throw new Error("the fixture's own name is on screen");
-    const { box, rows } = await probe(page, selector);
+    const probed = await probe(page, selector);
+    const { box } = probed;
+    let { rows } = probed;
+    if (second) {
+      // A control counts as covered whichever of the two lies on it.
+      const other = await probe(page, second);
+      rows = rows.map((row, i) => ({
+        ...row,
+        under: row.under + other.rows[i].under,
+      }));
+    }
     await page.screenshot({ path: `${out}/${side}-${name}.png` });
-    const bad = rows.filter((row) => !row.reached || row.under);
+    // In a shortened window a control can be out of reach for reasons of its
+    // own, so there only what the player takes counts.
+    const bad = rows.filter((row) =>
+      c.keyboard ? row.blocked || row.under : !row.reached || row.under,
+    );
     covered += bad.length;
+    let placed = "";
+    if (c.keyboard) {
+      const at = await placement(page, selector);
+      if (!at.inside || at.composer) misplaced += 1;
+      const missed = rows.filter((row) => !row.reached && !row.blocked);
+      placed =
+        `; window ${c.keyboard.width}x${c.keyboard.height} (shortened, no real keyboard)` +
+        `, inside it ${at.inside ? "yes" : "NO"}` +
+        (at.composer === null
+          ? ", no composer"
+          : `, ${at.composer}px2 over the composer (${at.focused ? "focused" : "not focused"})`) +
+        `, ${missed.length} controls out of reach without the ${player}`;
+    }
+    if (second) {
+      const pair = await pairing(page, [selector, second]);
+      if (!pair.inside || pair.shared) misplaced += 1;
+      const [x, y, width, height] = pair.other;
+      placed =
+        `; with soundboard ${width}x${height} at ${x},${y}` +
+        `; both inside the window ${pair.inside ? "yes" : "NO"}` +
+        `; ${pair.shared}px2 shared between them`;
+    }
+    if (comes) {
+      const goes = await follow(page, selector, false);
+      if (await page.locator(anchor).count())
+        throw new Error("the dock stayed after it was switched off");
+      // A card kept top right stays still. The default moves at most once
+      // each way, straight there and home again.
+      if (
+        [comes, goes].some((move) =>
+          c.saved
+            ? move.sent !== 0 ||
+              move.positions !== 1 ||
+              move.first !== move.last
+            : move.sent > 1 || move.back,
+        ) ||
+        goes.last !== comes.first
+      )
+        misplaced += 1;
+      placed = `; dock comes: ${told(comes)}; dock goes: ${told(goes)}`;
+    }
     const leave = rows.filter((row) => row.name === "Leave call");
     if (!leave.length) throw new Error("no Leave button found");
     console.log(
@@ -311,9 +537,10 @@ for (const c of cases) {
         bad
           .map(
             (row) =>
-              ` | ${row.where} "${row.name}" centre ${row.reached ? "ok" : "MISSED"}, ${row.under}px2 under the ${player}`,
+              ` | ${row.where} "${row.name}" centre ${row.reached ? "ok" : "MISSED"}, ${row.under}px2 under ${second ? "a player" : `the ${player}`}`,
           )
-          .join(""),
+          .join("") +
+        placed,
     );
   } catch (error) {
     broken += 1;
@@ -352,6 +579,6 @@ for (const c of cases) {
 }
 for (const browser of Object.values(browsers)) await browser.close();
 console.log(
-  `${side}: ${cases.length} cases, ${broken} did not run, ${covered} covered controls`,
+  `${side}: ${cases.length} cases, ${broken} did not run, ${covered} covered controls, ${misplaced} misplaced`,
 );
-process.exit(broken ? 1 : side === "after" && covered ? 6 : 0);
+process.exit(broken ? 1 : side === "after" && (covered || misplaced) ? 6 : 0);

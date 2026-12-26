@@ -7,7 +7,7 @@ diff --git a/src/components/dev/UiFixtures.tsx b/src/components/dev/UiFixtures.t
  import { useListenTogetherStore } from "@/stores/useListenTogetherStore";
 +import { useVoiceSoundboardStore } from "@/stores/useVoiceSoundboardStore";
  import {
-@@ -889,9 +890,13 @@
+@@ -889,9 +890,13 @@ function Shell({ surface }: { surface: string }) {
                  user={users.me!}
                  serverId="s-1"
                  serverName="Yap HQ"
@@ -24,16 +24,17 @@ diff --git a/src/components/dev/UiFixtures.tsx b/src/components/dev/UiFixtures.t
                  onVoiceDisconnect={() => {}}
                  onVoiceNavigate={() => {}}
                  sfu={null}
-@@ -1412,6 +1417,8 @@
+@@ -1412,6 +1417,9 @@ function VoiceRoom({
      onToggleWatch: () => {},
    };
  
 +  const cardRoom = useCardSeed();
 +  useSoundSeed("s-1");
++  const dockOn = useDockSwitch();
    useEffect(() => {
      if (!listen) return;
      const restoreFetch = installListenSearchStub();
-@@ -1455,6 +1462,7 @@
+@@ -1455,6 +1463,7 @@ function VoiceRoom({
                  voiceConnected
                  voiceChannelId="ch-lounge"
                  voiceChannelName="Lounge"
@@ -41,10 +42,38 @@ diff --git a/src/components/dev/UiFixtures.tsx b/src/components/dev/UiFixtures.t
                  onVoiceDisconnect={() => {}}
                  onVoiceNavigate={() => {}}
                  isCameraActive={live}
-@@ -1754,10 +1762,58 @@
+@@ -1509,6 +1518,7 @@ function VoiceRoom({
+               ) : null
+             }
+             dock={
++              dockOn && (
+               <VoiceControls
+                 hasMicrophone
+                 isMicOn={!live}
+@@ -1533,6 +1543,7 @@ function VoiceRoom({
+                 settingsUserId="u-me"
+                 soundboard={{ serverId: "s-1", channelId: "ch-lounge" }}
+               />
++              )
+             }
+           >
+             <VoiceGrid
+@@ -1754,10 +1765,70 @@ function seedDmCall(step: DmCallStep) {
    });
  }
  
++/** ?bar=off starts the stage without its dock; an event switches it. */
++function useDockSwitch() {
++  const [on, setOn] = useState(fixtureParam("bar") !== "off");
++  useEffect(() => {
++    const listen = (event: Event) =>
++      setOn((event as CustomEvent<boolean>).detail);
++    window.addEventListener("fixture-bar", listen);
++    return () => window.removeEventListener("fixture-bar", listen);
++  }, []);
++  return on;
++}
++
 +function useCardSeed() {
 +  const card = fixtureParam("card");
 +  useEffect(() => {
