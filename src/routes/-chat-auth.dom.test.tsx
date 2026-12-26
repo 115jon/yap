@@ -203,7 +203,7 @@ describe("/chat when the route context changes under a mounted shell", () => {
     mocks.token = "tok";
     const { rerender } = render(<ChatRoute />);
     expect(await screen.findByTestId("chat")).toHaveTextContent("web");
-    expect(mocks.layoutMounted).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(mocks.layoutMounted).toHaveBeenCalledTimes(1));
 
     // The client reruns beforeLoad and finds the stored token.
     mocks.context = { userId: "web", deferAuth: false };
