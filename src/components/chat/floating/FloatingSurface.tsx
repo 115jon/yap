@@ -47,12 +47,18 @@ import {
 import { createPortal } from "react-dom";
 
 import {
+  callControlElements,
+  callControlsVersion,
+  subscribeCallControls,
+} from "./call-controls";
+import {
   avoidInsetsForColumn,
   clampWidth,
   cornerForArrow,
   cornerPosition,
   FLOATING_GAP,
   type FloatingCorner,
+  insetClearOfControls,
   isLeftCorner,
   isTopCorner,
   nextCorner,
@@ -60,6 +66,7 @@ import {
   readFloatingPrefs,
   releaseVelocity,
   rubberBand,
+  separatePlayers,
   type Size,
   snapCorner,
   writeFloatingPrefs,
@@ -69,13 +76,12 @@ import {
 /* Corner stacking: players sharing a corner sit one above the other    */
 /* ------------------------------------------------------------------ */
 
-type StackEntry = { corner: FloatingCorner; height: number; order: number };
+type StackEntry = Size & { corner: FloatingCorner };
 const stack = new Map<string, StackEntry>();
 const stackListeners = new Set<() => void>();
-let stackOrder = 0;
 let stackVersion = 0;
 
-function publishStack(id: string, entry: Omit<StackEntry, "order"> | null) {
+function publishStack(id: string, entry: StackEntry | null) {
   const current = stack.get(id);
   if (!entry) {
     if (!current) return;
@@ -84,11 +90,12 @@ function publishStack(id: string, entry: Omit<StackEntry, "order"> | null) {
     if (
       current &&
       current.corner === entry.corner &&
+      current.width === entry.width &&
       current.height === entry.height
     ) {
       return;
     }
-    stack.set(id, { ...entry, order: current?.order ?? stackOrder++ });
+    stack.set(id, entry);
   }
   stackVersion += 1;
   stackListeners.forEach((listener) => listener());
@@ -97,17 +104,6 @@ function publishStack(id: string, entry: Omit<StackEntry, "order"> | null) {
 function subscribeStack(listener: () => void) {
   stackListeners.add(listener);
   return () => stackListeners.delete(listener);
-}
-
-function stackOffsetFor(id: string, corner: FloatingCorner) {
-  const self = stack.get(id);
-  if (!self) return 0;
-  let offset = 0;
-  for (const [otherId, other] of stack) {
-    if (otherId === id || other.corner !== corner) continue;
-    if (other.order < self.order) offset += other.height + FLOATING_GAP;
-  }
-  return offset;
 }
 
 /* ------------------------------------------------------------------ */
@@ -181,6 +177,7 @@ interface Layout {
   viewport: Size;
   safe: { top: number; right: number; bottom: number; left: number };
   avoid: ReturnType<typeof readAvoidRects>;
+  controls: DOMRect[];
 }
 
 function readLayout(): Layout {
@@ -190,38 +187,57 @@ function readLayout(): Layout {
     bottom: readSafeArea("bottom"),
     left: readSafeArea("left"),
   };
-  return { viewport: readViewport(), safe, avoid: readAvoidRects(safe.top) };
+  return {
+    viewport: readViewport(),
+    safe,
+    avoid: readAvoidRects(safe.top),
+    controls: callControlElements().map((el) => el.getBoundingClientRect()),
+  };
 }
 
 function positionFor(
+  id: string,
   corner: FloatingCorner,
   size: Size,
   layout: Layout,
   phone: boolean,
-  stackOffset: number,
 ): Point {
   const edge = phone ? EDGE.phone : EDGE.desktop;
-  const left = layout.safe.left + edge;
-  const right = layout.safe.right + edge;
-  const columnLeft = isLeftCorner(corner)
-    ? left
-    : layout.viewport.width - right - size.width;
-  const { top, bottom } = avoidInsetsForColumn(
-    layout.avoid,
-    { left: columnLeft, right: columnLeft + size.width },
-    layout.viewport,
-    {
-      top: layout.safe.top + readAppChromeTop() + BASE_TOP,
-      bottom: layout.safe.bottom + edge,
-    },
-  );
-  return cornerPosition(
-    corner,
-    size,
-    layout.viewport,
-    { top, right, bottom, left },
-    stackOffset,
-  );
+  const insets = {
+    left: layout.safe.left + edge,
+    right: layout.safe.right + edge,
+    top: layout.safe.top + readAppChromeTop() + BASE_TOP,
+    bottom: layout.safe.bottom + edge,
+  };
+  const side = isTopCorner(corner) ? "top" : "bottom";
+  const clear = (at: number, player: Size) => {
+    const { x } = cornerPosition(corner, player, layout.viewport, insets);
+    const column = avoidInsetsForColumn(
+      layout.avoid,
+      { left: x, right: x + player.width },
+      layout.viewport,
+      insets,
+    );
+    return insetClearOfControls(
+      corner,
+      Math.max(at, column[side]),
+      { x, ...player },
+      layout.controls,
+      layout.viewport,
+    );
+  };
+  // Map updates preserve insertion order. A taller or wider player ahead
+  // of us may have crossed a bar that we would clear on our own.
+  let at = insets[side];
+  for (const [otherId, other] of stack) {
+    if (otherId === id) break;
+    if (other.corner !== corner) continue;
+    at = clear(at, other) + other.height + FLOATING_GAP;
+  }
+  return cornerPosition(corner, size, layout.viewport, {
+    ...insets,
+    [side]: clear(at, size),
+  });
 }
 
 const INTERACTIVE =
@@ -321,6 +337,11 @@ export function FloatingSurface({
     () => stackVersion,
     () => 0,
   );
+  const controlsVersion = useSyncExternalStore(
+    subscribeCallControls,
+    callControlsVersion,
+    () => 0,
+  );
 
   const desktopWidth = clampWidth(
     prefs.width ?? widthRange.default,
@@ -369,30 +390,44 @@ export function FloatingSurface({
         ? null
         : new ResizeObserver(refresh);
     readAvoidElements().forEach((el) => observer?.observe(el));
+    // A control bar also moves, without resizing, when something around it
+    // changes size, so watch what holds it too.
+    for (const bar of callControlElements()) {
+      for (
+        let el: HTMLElement | null = bar;
+        el && el !== document.body;
+        el = el.parentElement
+      ) {
+        observer?.observe(el);
+      }
+    }
     return () => {
       cancelAnimationFrame(frame);
       window.removeEventListener("resize", refresh);
       window.visualViewport?.removeEventListener("resize", refresh);
       observer?.disconnect();
     };
-  }, [mounted, mode, prefs.corner]);
+  }, [mounted, mode, prefs.corner, controlsVersion]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!size) return;
-    publishStack(id, { corner: prefs.corner, height: size.height });
+    publishStack(id, { corner: prefs.corner, ...size });
   }, [id, prefs.corner, size]);
-  useEffect(() => () => publishStack(id, null), [id]);
+  useLayoutEffect(() => () => publishStack(id, null), [id]);
 
-  const position =
-    size && layout
-      ? positionFor(
-          prefs.corner,
-          size,
-          layout,
-          phone,
-          stackOffsetFor(id, prefs.corner),
-        )
-      : null;
+  let position =
+    size && layout ? positionFor(id, prefs.corner, size, layout, phone) : null;
+  if (layout && size && !phone && stack.size > 0) {
+    const entries = new Map(stack).set(id, { ...size, corner: prefs.corner });
+    const players = Array.from(entries, ([key, p]) => ({
+      ...p,
+      ...positionFor(key, p.corner, p, layout, phone),
+    }));
+    position = separatePlayers(players, layout.viewport, [
+      ...layout.controls,
+      ...layout.avoid,
+    ])[[...entries.keys()].indexOf(id)]!;
+  }
 
   useEffect(() => {
     if (!position || placed) return;
@@ -413,6 +448,11 @@ export function FloatingSurface({
   }, [mode]);
 
   /* ---------------- drag ---------------- */
+
+  const parked = useRef(position);
+  useLayoutEffect(() => {
+    parked.current = position;
+  }, [position]);
 
   const drag = useRef<{
     pointerId: number;
@@ -483,7 +523,7 @@ export function FloatingSurface({
     }, 0);
     setDragging(false);
     if (cancelled) {
-      if (position) writeTransform(position);
+      if (parked.current) writeTransform(parked.current);
       return;
     }
     const corner = snapCorner(
@@ -495,7 +535,8 @@ export function FloatingSurface({
     updatePrefs({ corner });
     // Re-read chrome: the target corner may sit over a different column.
     setLayout(readLayout());
-    if (corner === prefs.corner && position) writeTransform(position);
+    if (corner === prefs.corner && parked.current)
+      writeTransform(parked.current);
   };
 
   const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {

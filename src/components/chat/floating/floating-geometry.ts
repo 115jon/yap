@@ -85,6 +85,105 @@ export function avoidInsetsForColumn(
   return { top, bottom };
 }
 
+/**
+ * How far from its corner's edge a player sits so that it lies over none of
+ * the call's control bars. A clear player stays at `inset`. One that would
+ * cover a bar goes past it, towards the middle of the window, or stays on the
+ * edge's side when only that side has room.
+ */
+export function insetClearOfControls(
+  corner: FloatingCorner,
+  inset: number,
+  player: Size & { x: number },
+  controls: readonly AvoidRect[],
+  viewport: Size,
+): number {
+  const top = isTopCorner(corner);
+  // Each bar in the player's column, as distances from that same edge.
+  const bars = controls.flatMap((bar) => {
+    if (bar.right <= player.x || bar.left >= player.x + player.width) return [];
+    return top
+      ? [{ near: bar.top, far: bar.bottom }]
+      : [
+          {
+            near: viewport.height - bar.bottom,
+            far: viewport.height - bar.top,
+          },
+        ];
+  });
+  const end = viewport.height - player.height;
+  const clamp = (at: number) => Math.max(0, Math.min(at, end));
+  const start = clamp(inset);
+  const clear = (at: number) =>
+    bars.every(
+      ({ near, far }) =>
+        at + player.height + FLOATING_GAP <= near || at >= far + FLOATING_GAP,
+    );
+  if (clear(start)) return start;
+  // A place before one bar can cover another. Check both edges against all bars.
+  const edges = bars.flatMap(({ near, far }) => [
+    near - FLOATING_GAP - player.height,
+    far + FLOATING_GAP,
+  ]);
+  const places = edges
+    .filter((at) => at >= 0 && at <= end && clear(at))
+    .sort((a, b) => a - b);
+  // Try towards the middle first, then back towards the edge.
+  if (places.length) return places.find((at) => at > start) ?? places.at(-1)!;
+  const covered = (at: number) =>
+    bars.reduce(
+      (sum, { near, far }) =>
+        sum +
+        Math.max(0, Math.min(at + player.height, far) - Math.max(at, near)),
+      0,
+    );
+  const flush = bars.flatMap(({ near, far }) => [near - player.height, far]);
+  const candidates = [start, ...edges.map(clamp), ...flush.map(clamp)];
+  return candidates.sort(
+    (a, b) =>
+      covered(a) - covered(b) || Math.abs(a - start) - Math.abs(b - start),
+  )[0]!;
+}
+
+type ParkedPlayer = Point & Size & { corner: FloatingCorner };
+
+export function separatePlayers(
+  players: readonly ParkedPlayer[],
+  viewport: Size,
+  avoid: readonly AvoidRect[],
+) {
+  const boxes = players.map(({ x, y, width, height }) => ({
+    left: x,
+    right: x + width,
+    top: y,
+    bottom: y + height,
+  }));
+  return players.map((p, i) => {
+    const box = boxes[i]!;
+    const hits = (r: AvoidRect) =>
+      r.top < box.bottom &&
+      r.bottom > box.top &&
+      r.left < box.right &&
+      r.right > box.left;
+    const earlier = boxes.find((r, j) => j < i && hits(r));
+    if (!earlier) return p;
+    // Only the later player can move. Reserve its new place for later ones.
+    const x = isLeftCorner(p.corner)
+      ? earlier.right + FLOATING_GAP
+      : earlier.left - FLOATING_GAP - p.width;
+    if (x < 0 || x + p.width > viewport.width || box.bottom > viewport.height)
+      return p;
+    box.left = x;
+    box.right = x + p.width;
+    if (avoid.some(hits) || boxes.some((r) => r !== box && hits(r))) {
+      box.left = p.x;
+      box.right = p.x + p.width;
+      return p;
+    }
+    return { ...p, x };
+  });
+}
+
 /** Top-left point of a player of `size` parked in `corner`. */
 export function cornerPosition(
   corner: FloatingCorner,

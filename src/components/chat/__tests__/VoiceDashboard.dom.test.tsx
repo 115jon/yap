@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { executeBackHandlers } from "@/hooks/useBackButton";
 import { VoiceDashboard } from "../VoiceDashboard";
+import { callControlElements } from "../floating/call-controls";
 
 vi.mock("@/hooks/useVoiceStats", () => ({
   useVoiceStats: () => null,
@@ -200,6 +201,13 @@ describe("VoiceDashboard call strip", () => {
       (button) => button.className.includes("bg-danger-fill"),
     );
     expect(solids).toHaveLength(1);
+  });
+
+  it("tells floating players where it is, so they keep off its Leave", () => {
+    renderDashboard({ isScreenSharing: false });
+    expect(callControlElements()).toContain(
+      screen.getByRole("region", { name: "Voice call" }),
+    );
   });
 
   it("collapses to its status line while the call's stage is on screen", () => {

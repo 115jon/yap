@@ -170,6 +170,7 @@ vi.mock("@/lib/voice-presence", () => ({
 
 import { DMCallRegion } from "@/components/chat/DMCallRegion";
 import { DMCallRegionHost } from "@/components/chat/ChatArea";
+import { callControlElements } from "@/components/chat/floating/call-controls";
 
 describe("DMCallRegion preview actions", () => {
   beforeEach(() => {
@@ -182,6 +183,16 @@ describe("DMCallRegion preview actions", () => {
       endCall: useCallStore.getInitialState().endCall,
     });
     useCallVoiceStore.getState().update(mocks.callVoice);
+  });
+
+  it("tells floating players where its dock is, until it goes", () => {
+    const view = render(<DMCallRegion channelId="channel-1" />);
+    const own = () =>
+      callControlElements().filter((bar) => view.container.contains(bar));
+    expect(own()).toHaveLength(1);
+    const [dock] = own();
+    view.unmount();
+    expect(callControlElements()).not.toContain(dock);
   });
 
   it("forwards the preview state and toggle callback to VoiceGrid", async () => {

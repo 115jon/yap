@@ -38,6 +38,7 @@ import {
 import { VoiceControls } from "@/components/voice/VoiceControls";
 import { VoiceGrid } from "@/components/voice/VoiceGrid";
 import { requestCallVideoJoin } from "./call-video-join";
+import { callControlsRef } from "./floating/call-controls";
 
 const UnifiedScreenShareModal = lazy(() =>
   import("@/components/UnifiedScreenShareModal").then((mod) => ({
@@ -626,6 +627,7 @@ export function DMCallRegion({ channelId }: { channelId: string }) {
 
       {/* Dock: the shared voice dock in the call, lobby actions before. */}
       <div
+        ref={callControlsRef}
         className={cn(
           "shrink-0",
           showVideoStage && "border-t border-line bg-ply-1",
