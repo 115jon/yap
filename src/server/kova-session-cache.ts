@@ -43,6 +43,7 @@ import type {
   KovaIdentity,
   SessionHeaders,
 } from "@/server/kova-auth";
+import { putKovaCache } from "@/server/kova-edge-cache";
 import { JWT_CLOCK_SKEW_S } from "@/server/kova-jwt";
 import {
   KOVA_REVOCATION_TTL_S,
@@ -167,6 +168,7 @@ export interface SessionCache {
   readonly get: (
     hash: string,
     timing?: TimingCollector,
+    signal?: AbortSignal,
   ) => Promise<KovaIdentity | null>;
   /**
    * Whether an identity Kova just returned may be served and cached. False
@@ -174,7 +176,10 @@ export interface SessionCache {
    * session (or its user's sessions) was signed out here. A registry that
    * cannot answer is a yes, as without the layer.
    */
-  readonly admit: (identity: KovaIdentity) => Promise<boolean>;
+  readonly admit: (
+    identity: KovaIdentity,
+    signal?: AbortSignal,
+  ) => Promise<boolean>;
   readonly set: (hash: string, identity: KovaIdentity) => Promise<void>;
   /** Drops one key from both layers. */
   readonly evict: (hash: string) => Promise<void>;
@@ -194,11 +199,14 @@ export interface SessionCache {
    * time is this Worker's, so a token issued up to `JWT_CLOCK_SKEW_S` after a
    * user marker still counts as issued before it.
    */
-  readonly tokenRevoked: (token: {
-    readonly sub: string;
-    readonly sid: string;
-    readonly issuedAtMs: number;
-  }) => Promise<boolean>;
+  readonly tokenRevoked: (
+    token: {
+      readonly sub: string;
+      readonly sid: string;
+      readonly issuedAtMs: number;
+    },
+    signal?: AbortSignal,
+  ) => Promise<boolean>;
 }
 
 /** SHA-256 hex of `authorization + "\n" + cookie`. */
@@ -247,6 +255,9 @@ export function createSessionCache(
   // Insertion order is recency: a hit moves the entry to the end.
   const memory = new Map<string, MemoryEntry>();
   const markers = new Map<string, Marker>();
+  // Track explicit evictions independently of memory's LRU. Only small
+  // markers cross requests, never another request's pending write.
+  const writes = new Set<{ hash: string; evicted: boolean }>();
 
   function remember(hash: string, entry: Entry) {
     memory.delete(hash);
@@ -344,15 +355,19 @@ export function createSessionCache(
     ids: LivenessIds,
     refuses: (found: Markers) => boolean,
     timing?: TimingCollector,
+    signal?: AbortSignal,
   ): Promise<"live" | "refused" | "unknown"> {
     if (await liveness.isLive(ids, timing)) return "live";
+    if (signal?.aborted) return "unknown";
     const checkedAt = deps.now();
     const kv = settle(readKvMarkers(ids, timing));
     const registry = await settle(liveness.check(ids));
+    if (signal?.aborted) return "unknown";
     if (registry.ok && refuses(registry.value)) return "refused";
     const backstop = registry.ok
       ? await Promise.race([kv, deps.wait(KV_BACKSTOP_WAIT_MS)])
       : await kv;
+    if (signal?.aborted) return "unknown";
     if (backstop?.ok && refuses(backstop.value)) return "refused";
     if (registry.ok && backstop?.ok) {
       await liveness.markLive(ids, checkedAt);
@@ -370,6 +385,7 @@ export function createSessionCache(
   async function liveVerdict(
     entry: Entry,
     timing?: TimingCollector,
+    signal?: AbortSignal,
   ): Promise<"live" | "refused" | "unknown" | "unchecked"> {
     const liveness = deps.liveness();
     if (!liveness || !entry.identity.session.id) return "unchecked";
@@ -378,6 +394,7 @@ export function createSessionCache(
       { sid: entry.identity.session.id, uid: entry.identity.user.id },
       (found) => refusedBy(entry, found.session, found.user),
       timing,
+      signal,
     );
   }
 
@@ -413,10 +430,13 @@ export function createSessionCache(
     }
   }
 
-  async function readEdge(hash: string): Promise<Entry | null> {
+  async function readEdge(
+    hash: string,
+    signal?: AbortSignal,
+  ): Promise<Entry | null> {
     try {
       const response = await deps.edge()?.match(edgeUrl(hash));
-      if (!response) return null;
+      if (!response || signal?.aborted) return null;
       const body: unknown = await response.json();
       if (
         typeof body !== "object" ||
@@ -458,7 +478,7 @@ export function createSessionCache(
   }
 
   return {
-    async get(hash, timing) {
+    async get(hash, timing, signal) {
       const now = deps.now();
 
       const hot = memory.get(hash);
@@ -471,7 +491,9 @@ export function createSessionCache(
           memory.delete(hash);
           return null;
         }
-        if ((await liveVerdict(hot, timing)) === "refused") {
+        const verdict = await liveVerdict(hot, timing, signal);
+        if (signal?.aborted) return null;
+        if (verdict === "refused") {
           memory.delete(hash);
           await evictEdge(hash);
           return null;
@@ -481,8 +503,8 @@ export function createSessionCache(
         return structuredClone(hot.identity);
       }
 
-      const warm = await readEdge(hash);
-      if (!warm) return null;
+      const warm = await readEdge(hash, signal);
+      if (!warm || signal?.aborted) return null;
       if (
         now >= warm.cachedAt + ttlMs ||
         sessionEnded(warm.identity, now) ||
@@ -491,7 +513,8 @@ export function createSessionCache(
         await evictEdge(hash);
         return null;
       }
-      const verdict = await liveVerdict(warm, timing);
+      const verdict = await liveVerdict(warm, timing, signal);
+      if (signal?.aborted) return null;
       if (verdict === "refused") {
         await evictEdge(hash);
         return null;
@@ -508,6 +531,7 @@ export function createSessionCache(
           // for when the markers can be read again.
           return null;
         }
+        if (signal?.aborted) return null;
         if (refused) {
           await evictEdge(hash);
           return null;
@@ -517,7 +541,7 @@ export function createSessionCache(
       return structuredClone(warm.identity);
     },
 
-    async admit(identity) {
+    async admit(identity, signal) {
       const liveness = deps.liveness();
       if (!liveness) return true;
       // Kova's answer is new, so a marker's time says nothing about the entry;
@@ -535,34 +559,37 @@ export function createSessionCache(
         { sid: identity.session.id, uid: identity.user.id },
         refuses,
         currentTiming(),
+        signal,
       );
-      return verdict !== "refused";
+      return !signal?.aborted && verdict !== "refused";
     },
 
     async set(hash, given) {
       const entry: Entry = { identity: storable(given), cachedAt: deps.now() };
       remember(hash, entry);
-      try {
-        await deps.edge()?.put(
-          edgeUrl(hash),
-          new Response(JSON.stringify(entry), {
-            headers: {
-              "content-type": "application/json",
-              "cache-control": `max-age=${KOVA_SESSION_CACHE_TTL_S}`,
-            },
-          }),
-        );
-      } catch {
-        // Layer 1 still serves this isolate.
-      }
+      // Even permanently stalled writes cannot grow this set without bound.
+      // At 5,000 such writes this isolate stops caching sessions at the edge.
+      if (writes.size >= KOVA_SESSION_CACHE_MAX_ENTRIES) return;
+      const write = { hash, evicted: false };
+      writes.add(write);
+      void putKovaCache(
+        deps.edge,
+        edgeUrl(hash),
+        entry,
+        KOVA_SESSION_CACHE_TTL_S,
+        () => (write.evicted ? null : entry),
+      ).then(() => writes.delete(write));
     },
 
     async evict(hash) {
       memory.delete(hash);
+      for (const write of writes) {
+        if (write.hash === hash) write.evicted = true;
+      }
       await evictEdge(hash);
     },
 
-    async tokenRevoked({ sub, sid, issuedAtMs }) {
+    async tokenRevoked({ sub, sid, issuedAtMs }, signal) {
       // A signed-out session never comes back, whenever the token was made;
       // a user marker refuses what was made before it, bar its excepted session.
       const refused = (
@@ -589,7 +616,9 @@ export function createSessionCache(
           { sid, uid: sub },
           (found) => refused(found.session, found.user),
           currentTiming(),
+          signal,
         );
+        if (signal?.aborted) return true;
         if (verdict !== "unknown") return verdict === "refused";
         // Neither could answer: KV is read once more below, and its error is
         // the caller's.

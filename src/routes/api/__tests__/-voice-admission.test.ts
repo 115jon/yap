@@ -45,8 +45,6 @@ const countingAuth = Layer.succeed(
   KovaAuth,
   KovaAuth.of({
     ...kovaWithoutAppSessions,
-    // Counted when run, not when built: authenticate() builds its fallback
-    // lookup up front and runs it only if the first finds no session.
     lookup: (headers) =>
       Effect.suspend(() => {
         kovaLookups += 1;
@@ -295,6 +293,30 @@ describe("voice admission route", () => {
     const response = await admit(join, { authorization: "Bearer expired" });
     expect(response.status).toBe(401);
     expect(response.headers.get("Cache-Control")).toBe("no-store");
+  });
+
+  it("answers 503 when the sign-in deadline cuts off the bearer fallback", async () => {
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockImplementation(() => new Promise<Response>(() => {}));
+    const auth = KovaAuth.layerWith({
+      url: "https://kova.test",
+      publishableKey: "pk_test",
+      timeout: "50 millis",
+      fetch,
+    });
+    const response = await voiceAdmissionRoutes(
+      testServices({ auth, db, env }),
+    ).POST({
+      request: new Request("https://meet.test/api/voice/admission", {
+        method: "POST",
+        headers: { authorization: TOKEN, cookie: "stale=1" },
+        body: JSON.stringify(join),
+      }),
+    });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(response.status).toBe(503);
   });
 
   it("fails closed without the ticket or media secret", async () => {

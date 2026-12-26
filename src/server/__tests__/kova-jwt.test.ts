@@ -1,6 +1,8 @@
+import { waitUntil } from "cloudflare:workers";
 import { Effect } from "effect";
 import { describe, expect, it, vi } from "vitest";
 
+import { runRoute } from "@/server/edge";
 import { AuthUnavailable, Unauthenticated } from "@/server/errors";
 import { authenticate, KovaAuth, type KovaOptions } from "@/server/kova-auth";
 import {
@@ -15,7 +17,10 @@ import {
   looksLikeJwt,
 } from "@/server/kova-jwt";
 import { createSessionCache } from "@/server/kova-session-cache";
+import { testServices } from "@/server/testing";
 import { RequestTiming, TimingCollector } from "@/server/timing";
+
+vi.mock("cloudflare:workers", () => ({ env: {}, waitUntil: vi.fn() }));
 
 const KOVA = "https://kova.test";
 const PK = "pk_test";
@@ -139,7 +144,25 @@ function world(initial: ReadonlyArray<TestKey>) {
     edge: () => edge,
     revoked: (token) => cache.tokenRevoked(token),
   });
-  return { clock, served, fetchMock, kv, cache, verifier, store };
+  return { clock, served, fetchMock, kv, cache, verifier, store, edge };
+}
+
+function verifyRequest(w: ReturnType<typeof world>, token: string) {
+  const auth = KovaAuth.layerWith({
+    url: KOVA,
+    publishableKey: PK,
+    timeout: "1 second",
+    fetch: vi.fn<typeof fetch>(),
+    jwt: w.verifier,
+  });
+  return runRoute(
+    "test.session",
+    new Request("https://yap.test/"),
+    authenticate({ authorization: `Bearer ${token}`, cookie: null }).pipe(
+      Effect.map((identity) => Response.json(identity)),
+    ),
+    testServices({ auth }),
+  );
 }
 
 describe("looksLikeJwt", () => {
@@ -156,6 +179,294 @@ describe("looksLikeJwt", () => {
 });
 
 describe("createJwtVerifier", () => {
+  it("serves keys from memory while the edge write hangs", async () => {
+    const key = await makeKey("k1");
+    const w = world([key]);
+    const put = vi.spyOn(w.edge, "put").mockReturnValue(new Promise(() => {}));
+    vi.mocked(waitUntil).mockClear();
+    const token = await sign(key, claims());
+    expect((await w.verifier.verify(token)).kind).toBe("valid");
+    expect((await w.verifier.verify(token)).kind).toBe("valid");
+    expect(put).toHaveBeenCalledOnce();
+    expect(waitUntil).toHaveBeenCalledOnce();
+    expect(w.fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("repairs the edge when an earlier put finishes after a rotation", async () => {
+    const old = await makeKey("k1");
+    const rotated = await makeKey("k2");
+    const w = world([old]);
+    const release = Promise.withResolvers<void>();
+    const put = w.edge.put.bind(w.edge);
+    vi.spyOn(w.edge, "put").mockImplementationOnce(async (url, response) => {
+      await release.promise;
+      await put(url, response);
+    });
+    const background = vi.mocked(waitUntil).mockClear();
+    expect((await w.verifier.verify(await sign(old, claims()))).kind).toBe(
+      "valid",
+    );
+    w.served.keys = [rotated.jwk];
+    const token = await sign(rotated, claims());
+    expect((await w.verifier.verify(token)).kind).toBe("valid");
+    expect(w.store.size).toBe(1);
+    release.resolve();
+    await Promise.all(background.mock.calls.map(([work]) => work));
+    const [entry] = w.store.values();
+    expect(await entry.json()).toMatchObject({ keys: [rotated.jwk] });
+    expect((await w.verifier.verify(token)).kind).toBe("valid");
+    expect(w.fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("dates keys from the start of the request and ignores a failed edge write", async () => {
+    const key = await makeKey("k1");
+    const w = world([key]);
+    const put = vi
+      .spyOn(w.edge, "put")
+      .mockRejectedValue(new Error("no space"));
+    w.fetchMock.mockImplementationOnce(async () => {
+      w.clock.ms += 800;
+      return Response.json({ keys: [key.jwk] });
+    });
+    expect((await w.verifier.verify(await sign(key, claims()))).kind).toBe(
+      "valid",
+    );
+    expect(await put.mock.calls[0][1].json()).toMatchObject({
+      fetchedAt: NOW_MS,
+    });
+  });
+
+  it.each([0, 1])(
+    "keeps the later fetch in memory and on the edge when it starts %i ms later",
+    async (gap) => {
+      const old = await makeKey("k1");
+      const key = await makeKey("k1");
+      const token = await sign(key, claims());
+      const w = world([key]);
+      const first = Promise.withResolvers<Response>();
+      w.fetchMock.mockReturnValueOnce(first.promise);
+      const waiting = w.verifier.verify(token);
+      await vi.waitFor(() => expect(w.fetchMock).toHaveBeenCalledOnce());
+      w.clock.ms += gap;
+      expect((await w.verifier.verify(token)).kind).toBe("valid");
+      w.clock.ms += 10;
+      first.resolve(Response.json({ keys: [old.jwk] }));
+      await waiting;
+      expect((await w.verifier.verify(token)).kind).toBe("valid");
+      expect(w.fetchMock).toHaveBeenCalledTimes(2);
+      const [entry] = w.store.values();
+      expect(await entry.json()).toMatchObject({
+        fetchedAt: NOW_MS + gap,
+        keys: [key.jwk],
+      });
+    },
+  );
+
+  it("does not cool down after a late failure if a later request succeeded", async () => {
+    const key = await makeKey("k1");
+    const rotated = await makeKey("k2");
+    const token = await sign(key, claims());
+    const w = world([key]);
+    const first = Promise.withResolvers<Response>();
+    w.fetchMock.mockReturnValueOnce(first.promise);
+    const waiting = w.verifier.verify(token);
+    await vi.waitFor(() => expect(w.fetchMock).toHaveBeenCalledOnce());
+    expect((await w.verifier.verify(token)).kind).toBe("valid");
+    first.reject(new Error("offline"));
+    expect((await waiting).kind).toBe("valid");
+    w.served.keys = [rotated.jwk];
+    expect((await w.verifier.verify(await sign(rotated, claims()))).kind).toBe(
+      "valid",
+    );
+    expect(w.fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("compares an edge read with memory when the read finishes", async () => {
+    const old = await makeKey("k1");
+    const key = await makeKey("k1");
+    const token = await sign(key, claims());
+    const w = world([key]);
+    const first = Promise.withResolvers<Response>();
+    const match = vi.spyOn(w.edge, "match").mockReturnValueOnce(first.promise);
+    const waiting = w.verifier.verify(token);
+    await vi.waitFor(() => expect(match).toHaveBeenCalledOnce());
+    expect((await w.verifier.verify(token)).kind).toBe("valid");
+    first.resolve(Response.json({ keys: [old.jwk], fetchedAt: NOW_MS - 1 }));
+    expect((await waiting).kind).toBe("valid");
+    expect((await w.verifier.verify(token)).kind).toBe("valid");
+    expect(w.fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("never waits for another request's import and reuses a completed import", async () => {
+    const key = await makeKey("k1");
+    const w = world([key]);
+    const token = await sign(key, claims());
+    const importing = vi
+      .spyOn(crypto.subtle, "importKey")
+      .mockReturnValueOnce(new Promise(() => {}));
+    try {
+      void w.verifier.verify(token);
+      await vi.waitFor(() => expect(importing).toHaveBeenCalledOnce());
+      expect((await w.verifier.verify(token)).kind).toBe("valid");
+      expect((await w.verifier.verify(token)).kind).toBe("valid");
+      expect(importing).toHaveBeenCalledTimes(2);
+    } finally {
+      importing.mockRestore();
+    }
+  });
+
+  it("uses a replacement key when the first import fails", async () => {
+    const key = await makeKey("k1");
+    const w = world([key]);
+    const importing = vi
+      .spyOn(crypto.subtle, "importKey")
+      .mockRejectedValueOnce(new Error("bad key"));
+    try {
+      const response = await verifyRequest(w, await sign(key, claims()));
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ user: { id: "user-1" } });
+      expect(importing).toHaveBeenCalledTimes(2);
+      expect(w.fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      importing.mockRestore();
+    }
+  });
+
+  it("can import again after the forced refresh also failed to import", async () => {
+    const key = await makeKey("k1");
+    const token = await sign(key, claims());
+    const w = world([key]);
+    const importing = vi
+      .spyOn(crypto.subtle, "importKey")
+      .mockRejectedValueOnce(new Error("bad key"))
+      .mockRejectedValueOnce(new Error("still broken"));
+    try {
+      expect((await verifyRequest(w, token)).status).toBe(503);
+      const recovered = await verifyRequest(w, token);
+      expect(recovered.status).toBe(200);
+      expect(await recovered.json()).toMatchObject({ user: { id: "user-1" } });
+      expect(w.fetchMock).toHaveBeenCalledTimes(2);
+      expect(importing).toHaveBeenCalledTimes(3);
+    } finally {
+      importing.mockRestore();
+    }
+  });
+
+  it("answers unavailable for broken keys with one forced fetch per cooldown", async () => {
+    const key = await makeKey("k1");
+    const w = world([key]);
+    const token = await sign(key, claims());
+    const importing = vi
+      .spyOn(crypto.subtle, "importKey")
+      .mockRejectedValue(new Error("bad key"));
+    try {
+      expect((await verifyRequest(w, token)).status).toBe(503);
+      w.clock.ms += JWKS_REFETCH_COOLDOWN_MS - 1;
+      expect((await verifyRequest(w, token)).status).toBe(503);
+      expect(w.fetchMock).toHaveBeenCalledTimes(2);
+      expect(importing).toHaveBeenCalledTimes(3);
+      w.clock.ms++;
+      expect((await w.verifier.verify(token)).kind).toBe("unavailable");
+      expect(w.fetchMock).toHaveBeenCalledTimes(3);
+    } finally {
+      importing.mockRestore();
+    }
+  });
+
+  it.each([{ e: undefined }, { kty: undefined }, { kty: 7 }])(
+    "keeps a known kid with a malformed field %j through both caches",
+    async (broken) => {
+      const key = await makeKey("k1");
+      const w = world([key]);
+      const keys = [{ ...key.jwk, ...broken }];
+      const token = await sign(key, claims());
+      vi.spyOn(w.edge, "match").mockResolvedValueOnce(
+        Response.json({ keys, fetchedAt: NOW_MS }),
+      );
+      w.fetchMock.mockImplementation(async () => Response.json({ keys }));
+      expect((await verifyRequest(w, token)).status).toBe(503);
+      expect(w.fetchMock).toHaveBeenCalledOnce();
+      const [entry] = w.store.values();
+      expect(await entry.json()).toMatchObject({ keys: [{ kid: "k1" }] });
+    },
+  );
+
+  it.each(["edge", "fetch"])(
+    "starts no further work when the deadline interrupts the JWKS %s",
+    async (stage) => {
+      const key = await makeKey("k1");
+      const w = world([key]);
+      const token = await sign(key, claims());
+      const read = Promise.withResolvers<Response | undefined>();
+      const fetch = Promise.withResolvers<Response>();
+      const match = vi.spyOn(w.edge, "match");
+      const put = vi.spyOn(w.edge, "put");
+      if (stage === "edge") match.mockReturnValueOnce(read.promise);
+      if (stage === "fetch") w.fetchMock.mockReturnValueOnce(fetch.promise);
+      const layer = KovaAuth.layerWith({
+        url: KOVA,
+        publishableKey: PK,
+        timeout: "100 millis",
+        fetch: vi.fn<typeof globalThis.fetch>(),
+        jwt: w.verifier,
+      });
+      const error = await Effect.runPromise(
+        authenticate({
+          authorization: `Bearer ${token}`,
+          cookie: "stale=1",
+        }).pipe(Effect.flip, Effect.provide(layer)),
+      );
+      expect(error).toMatchObject({ reason: "timeout" });
+      expect(match).toHaveBeenCalledOnce();
+      if (stage === "fetch")
+        expect(w.fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(true);
+      read.resolve(undefined);
+      fetch.resolve(Response.json({ keys: [key.jwk] }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(w.fetchMock).toHaveBeenCalledTimes(stage === "fetch" ? 1 : 0);
+      expect(put).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["fetch", "import"])(
+    "refuses stale keys that expire during %s",
+    async (stage) => {
+      const key = await makeKey("k1");
+      const w = world([key]);
+      const token = await sign(
+        key,
+        claims({ exp: NOW_S + JWKS_STALE_MAX_S + 300 }),
+      );
+      w.clock.ms += JWKS_STALE_MAX_S * 1000 - 1;
+      vi.spyOn(w.edge, "match").mockResolvedValueOnce(
+        Response.json({ keys: [key.jwk], fetchedAt: NOW_MS }),
+      );
+      w.fetchMock.mockImplementationOnce(async () => {
+        if (stage === "fetch") w.clock.ms++;
+        return new Response(null, { status: 503 });
+      });
+      const imported = await crypto.subtle.importKey(
+        "jwk",
+        key.jwk,
+        { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+        false,
+        ["verify"],
+      );
+      const importing = vi
+        .spyOn(crypto.subtle, "importKey")
+        .mockImplementationOnce(async () => {
+          if (stage === "import") w.clock.ms++;
+          return imported;
+        });
+      try {
+        expect((await w.verifier.verify(token)).kind).toBe("unavailable");
+        expect(importing).toHaveBeenCalledTimes(stage === "import" ? 1 : 0);
+      } finally {
+        importing.mockRestore();
+      }
+    },
+  );
+
   it("accepts a valid token and maps it to the identity shape", async () => {
     const key = await makeKey("k1");
     const w = world([key]);
@@ -572,8 +883,9 @@ describe("KovaAuth with JWT verification on", () => {
     authorization: string,
     layer: ReturnType<typeof KovaAuth.layerWith>,
     timing?: TimingCollector,
+    cookie: string | null = null,
   ) {
-    const effect = authenticate({ authorization, cookie: null }).pipe(
+    const effect = authenticate({ authorization, cookie }).pipe(
       Effect.map((identity) => ({ ok: true as const, identity })),
       Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
       Effect.provide(layer),
@@ -607,12 +919,16 @@ describe("KovaAuth with JWT verification on", () => {
     const w = world([key]);
     const { getSession, layer } = await layerFor(w);
 
+    const verify = vi.spyOn(w.verifier, "verify");
     const result = await run(
       `Bearer ${await sign(key, claims({ exp: NOW_S - 600 }))}`,
       layer,
+      undefined,
+      "stale=1",
     );
 
     expect(!result.ok && result.error).toBeInstanceOf(Unauthenticated);
+    expect(verify).toHaveBeenCalledOnce();
     expect(getSession).not.toHaveBeenCalled();
   });
 
