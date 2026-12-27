@@ -325,10 +325,11 @@ export class ListHold<Options = unknown> {
   /**
    * Whether the newer messages are all loaded. With the last page the end moves
    * away from a reader at the end of what was loaded, who does not go with it.
+   * Only then return whether the reader is at the new end.
    */
   setFollow(follow: boolean) {
-    if (follow && !this.follow) {
-      const there = this.atTheEnd();
+    const there = follow && !this.follow ? this.atTheEnd() : undefined;
+    if (there !== undefined) {
       this.atEnd.current &&= there;
       // Nothing came with it: the kept row is at the end of everything after
       // all, and the reader there follows what is sent next.
@@ -339,6 +340,7 @@ export class ListHold<Options = unknown> {
       }
     }
     this.follow = follow;
+    return there;
   }
 
   /**
@@ -667,7 +669,7 @@ export class ListHold<Options = unknown> {
     this.wait();
   }
 
-  private atTheEnd() {
+  atTheEnd() {
     const scroller = this.scroller;
     if (!scroller) return this.atEnd.current;
     const left =

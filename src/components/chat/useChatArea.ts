@@ -34,7 +34,10 @@ import type { BanTarget } from "./BanMemberDialog";
 import { clearJumpToast, sayJumpFailed } from "./jumpToast";
 import type { KickTarget } from "./KickMemberDialog";
 import { canRemoveMember } from "./removable-member";
-import type { VirtualMessageListHandle } from "./VirtualMessageList";
+import type {
+  BottomChangeSource,
+  VirtualMessageListHandle,
+} from "./VirtualMessageList";
 
 function messageHistoryCursor(message: Pick<Message, "created_at" | "id">) {
   return `${message.created_at}|${message.id}`;
@@ -341,7 +344,9 @@ export function useChatArea({
     [markNotificationsForMessage],
   );
 
-  const isAtBottomRef = useRef(true);
+  // A saved row or the first unread can be clamped at the end. Only the
+  // list knows where the reader actually landed.
+  const isAtBottomRef = useRef<boolean | null>(null);
   const isUnmountingRef = useRef(false);
   const lastTopIdRef = useRef<string | null>(null);
   const lastPersistedScrollIdRef = useRef<string | null>(null);
@@ -447,6 +452,8 @@ export function useChatArea({
   }, []);
 
   useEffect(() => {
+    // Retrying a failed load can reuse a list already showing live rows.
+    isAtBottomRef.current = null;
     lastPersistedScrollIdRef.current = null;
     lastTopIdRef.current = null;
     return () => {
@@ -464,7 +471,7 @@ export function useChatArea({
     }
     if (isUnmountingRef.current || !channelId) return;
     if (isDetached && useChatStore.getState().jumpAnchors[channelId]) return;
-    if (isAtBottomRef.current || placeHoldRef.current) return;
+    if (isAtBottomRef.current !== false || placeHoldRef.current) return;
     const id = lastTopIdRef.current;
     if (id == null || id === lastPersistedScrollIdRef.current) return;
     if (!isStored(id)) return;
@@ -487,7 +494,7 @@ export function useChatArea({
   }, [markReadAtEnd]);
 
   const handleAtBottom = useCallback(
-    (isAtBottom: boolean) => {
+    (isAtBottom: boolean, source: BottomChangeSource = "scroll") => {
       if (isUnmountingRef.current) return;
 
       isAtBottomRef.current = isAtBottom;
@@ -495,6 +502,17 @@ export function useChatArea({
         atEndWhileFetchingRef.current = isAtBottom;
         return;
       }
+
+      // Measuring the opening isn't a scroll. Keep the saved place even
+      // when the list couldn't put its row at the top.
+      if (source === "opened") {
+        if (isAtBottom && !isDetached) markReadAtEnd();
+        return;
+      }
+
+      // The last page moved the end. Keep the reader's jump target until
+      // they scroll instead of saving the top row of the old page.
+      if (!isAtBottom && source === "last-page") return;
 
       // Only lock scroll position in detached mode with an active jump anchor.
       // Scroll-up detached mode (no jump anchor) saves positions normally.
@@ -572,7 +590,7 @@ export function useChatArea({
       });
 
       if (isDetached && hasJumpAnchor) return;
-      if (isAtBottomRef.current) return;
+      if (isAtBottomRef.current !== false) return;
 
       if (scrollPersistTimerRef.current != null) {
         clearTimeout(scrollPersistTimerRef.current);
@@ -1131,8 +1149,11 @@ export function useChatArea({
           return;
         }
 
+        isAtBottomRef.current = null;
         setLocalState({
           hasMore: result.hasMoreBefore,
+          hasMoreAfterAnchor: result.hasMoreAfter,
+          isDetached: result.hasMoreAfter,
           loading: false,
           anchorScrollId: msgId,
           openedChannelId: channelId,
@@ -1238,7 +1259,12 @@ export function useChatArea({
 
         // Compute unread separator — only if NOT landing at the bottom
         // while the window is focused (user sees everything immediately)
-        const landingAtBottom = !targetId || targetAlign === "end";
+        // A cached window from a jump may end before the channel does.
+        // Aim at its last row if there is no more specific target.
+        if (result.hasMoreAfter) targetId ??= msgs.at(-1)?.id ?? null;
+        if (targetId) isAtBottomRef.current = null;
+        const landingAtBottom =
+          !result.hasMoreAfter && (!targetId || targetAlign === "end");
         const windowFocused =
           typeof document !== "undefined" &&
           document.hasFocus() &&
@@ -1272,7 +1298,8 @@ export function useChatArea({
           openedChannelId: channelId,
           initialScrollAlign: targetAlign,
           initialScrollBehavior: "auto",
-          isDetached: false,
+          isDetached: result.hasMoreAfter,
+          hasMoreAfterAnchor: result.hasMoreAfter,
           restoreInProgress: true,
           restoresSavedPlace: savedPlace,
           unreadSeparatorId: separatorId,
