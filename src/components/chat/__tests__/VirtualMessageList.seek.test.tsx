@@ -1,10 +1,18 @@
 // @vitest-environment jsdom
 
 // The real virtualizer, with just enough layout for it to scroll and measure.
-import { act, createEvent, fireEvent, render } from "@testing-library/react";
-import { createRef } from "react";
+import {
+  act,
+  createEvent,
+  fireEvent,
+  render,
+  renderHook,
+} from "@testing-library/react";
+import { createRef, useLayoutEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Message } from "@/lib/types";
+import { useChatStore } from "@/stores/chat-store";
+import { useChatArea } from "../useChatArea";
 
 import { HoldPlace } from "../hold-place";
 import { ListHold } from "../list-hold";
@@ -1823,6 +1831,295 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
         .find((row) => row.getBoundingClientRect().bottom > 0)
         ?.getAttribute("data-row-id");
 
+    it.each(["no rows", "rows awaiting a target", "first own message"])(
+      "a bottom restore cannot settle the next channel (%s)",
+      async (opening) => {
+        guess = 40;
+        heightFor = () => 40;
+        vi.spyOn(document, "hasFocus").mockReturnValue(true);
+        vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+        const before = useChatStore.getState();
+        const rows = channel("b", 60);
+        const id = rows[0].channel_id;
+        const own = opening === "first own message";
+        const markChannelRead = vi.fn();
+        const sendMessage = vi.fn(async () => {
+          useChatStore.setState({ messages: [rows[0]] });
+        });
+        let answer!: () => void;
+        const page = {
+          messages: own ? [] : rows,
+          hasMoreBefore: false,
+          hasMoreAfter: false,
+        };
+        const loadMessages = () =>
+          new Promise<typeof page>((resolve) => {
+            answer = () => resolve(page);
+          });
+        useChatStore.setState({
+          user: { id: rows[0].author_id, username: "reader" },
+          activeChannelId: id,
+          messages: opening === "rows awaiting a target" ? rows : [],
+          messagesLoadedByChannelId: {},
+          scrollPositions: own ? {} : { [id]: "b12" },
+          actions: {
+            ...before.actions,
+            markChannelRead,
+            sendMessage,
+            loadMessages,
+          },
+        });
+        const hook = renderHook(() => useChatArea({ channelId: id }));
+        const reports = vi.fn();
+        const settled = vi.fn();
+        const next = () => {
+          const chat = hook.result.current;
+          return listOf(chat.state.messages, {
+            currentUserId: chat.state.user?.id,
+            initialScrollMessageId: chat.anchorScrollId,
+            initialScrollAlign: chat.localState.initialScrollAlign,
+            awaitingTarget: chat.localState.openedChannelId !== id,
+            restoreInProgress: chat.restoreInProgress,
+            onAtBottom: (atEnd, source) => {
+              reports(atEnd, source);
+              chat.handleAtBottom(atEnd, source);
+            },
+            onInitialScrollSettled: () => {
+              settled();
+              chat.handleInitialScrollSettled();
+              chat.setLocalState({ restoreInProgress: false });
+            },
+          });
+        };
+        try {
+          view = render(
+            listOf(channel("a", 60), {
+              initialScrollMessageId: "a12",
+              initialScrollAlign: "start",
+            }),
+          );
+          act(() => {
+            handle.current!.scrollToBottom("auto");
+            view.rerender(next());
+          });
+          await act(async () => {
+            await new Promise<void>((resolve) =>
+              requestAnimationFrame(() =>
+                requestAnimationFrame(() => resolve()),
+              ),
+            );
+          });
+          expect.soft(reports).not.toHaveBeenCalled();
+          expect.soft(markChannelRead).not.toHaveBeenCalled();
+          expect.soft(settled).not.toHaveBeenCalled();
+          await act(async () => {
+            useChatStore.setState({ messages: page.messages });
+            answer();
+          });
+          view.rerender(next());
+          if (own) {
+            // An empty channel has no scroller. Its composer still sends.
+            expect(
+              view.container.querySelector("[data-message-scroller]"),
+            ).toBeNull();
+            expect(reports).not.toHaveBeenCalled();
+            act(() => hook.result.current.handleSend("hello"));
+            expect(sendMessage).toHaveBeenCalledTimes(1);
+            view.rerender(next());
+          }
+          list = view.container.querySelector(
+            "[data-message-scroller]",
+          ) as HTMLElement;
+          await settle(400);
+          expect(reports).toHaveBeenCalledExactlyOnceWith(own, "opened");
+          expect(settled).toHaveBeenCalledTimes(1);
+          expect(hook.result.current.restoreInProgress).toBe(false);
+          if (own) expect(fromEnd()).toBeLessThan(1);
+          else {
+            expect(Math.abs(yOf("b12") ?? Infinity)).toBeLessThanOrEqual(1);
+            expect(markChannelRead).not.toHaveBeenCalled();
+          }
+        } finally {
+          view?.unmount();
+          hook.unmount();
+          useChatStore.setState(before, true);
+        }
+      },
+    );
+
+    describe("focused opening with the complete first page", () => {
+      // The shared channel fixture normally gives every row the same time.
+      const dated = (prefix: string) =>
+        channel(prefix, 60).map((row, i) => ({
+          ...row,
+          created_at: new Date(Date.UTC(2026, 11, 20, 12, 0, i)).toISOString(),
+        }));
+      const a = dated("a");
+      const b = dated("b");
+      const first = a[0].channel_id;
+      const next = b[0].channel_id;
+
+      it.each([
+        { from: "fresh", target: "first unread" },
+        { from: "fresh", target: "saved row" },
+        { from: "end", target: "first unread" },
+        { from: "above", target: "first unread" },
+        { from: "fresh", target: "last screen" },
+        { from: "above", target: "last screen" },
+        { from: "fresh", target: "BOTTOM" },
+        { from: "above", target: "BOTTOM" },
+      ] as const)("opens on $target from $from", async ({ from, target }) => {
+        guess = 40;
+        heightFor = () => 40;
+        const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+        vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+        const before = useChatStore.getState();
+        const unread = target === "last screen" ? 57 : 12;
+        const saved = target === "saved row" ? "b4" : undefined;
+        const bottom = target === "BOTTOM";
+        const markChannelRead = vi.fn((channelId: string) => {
+          const rows = useChatStore.getState().messagesByChannelId[channelId];
+          before.dispatch({
+            type: "UPDATE_READ_STATE",
+            channelId,
+            timestamp: rows[rows.length - 1].created_at,
+          });
+        });
+        const loadMessages = vi.fn(async () => ({
+          messages: [],
+          hasMoreBefore: false,
+          hasMoreAfter: false,
+          failed: true,
+        }));
+        const loadMessagesAround = vi.fn(async () => ({
+          hasMoreBefore: false,
+          hasMoreAfter: false,
+          failed: true,
+        }));
+        useChatStore.setState({
+          activeChannelId: from === "fresh" ? next : first,
+          messages: from === "fresh" ? b : a,
+          messagesByChannelId: { [first]: a, [next]: b },
+          messagesLoadedByChannelId: { [first]: true, [next]: true },
+          messageHasMoreBeforeByChannelId: { [first]: false, [next]: false },
+          messageHasMoreAfterByChannelId: { [first]: false, [next]: false },
+          readStates: {
+            [first]: a[59].created_at,
+            [next]: b[unread - 1].created_at,
+          },
+          scrollPositions:
+            bottom || saved
+              ? { [first]: "BOTTOM", [next]: saved ?? "BOTTOM" }
+              : { [first]: "BOTTOM" },
+          jumpAnchors: {},
+          actions: {
+            ...before.actions,
+            markChannelRead,
+            loadMessages,
+            loadMessagesAround,
+          },
+        });
+
+        // Mount the list and hook together. The hook's passive effects must
+        // not be given an extra turn before the child lays out its rows.
+        const banners: number[] = [];
+        const opened = vi.fn();
+        function Chat() {
+          const channelId = useChatStore((state) => state.activeChannelId);
+          const chat = useChatArea({ channelId });
+          const { localState } = chat;
+          useLayoutEffect(() => {
+            if (channelId === next) banners.push(chat.unreadCount);
+          });
+          return listOf(chat.state.messages, {
+            ref: chat.virtualListRef,
+            hasMore: chat.hasMore,
+            loading: chat.loading,
+            isDetached: chat.isDetached,
+            initialScrollMessageId: chat.anchorScrollId,
+            awaitingTarget: localState.openedChannelId !== channelId,
+            initialScrollAlign: localState.initialScrollAlign,
+            initialScrollBehavior: chat.initialScrollBehavior,
+            restoreInProgress: chat.restoreInProgress,
+            restoresSavedPlace: localState.restoresSavedPlace,
+            unreadSeparatorId: chat.unreadSeparatorId,
+            onAtBottom: chat.handleAtBottom,
+            onScrollRangeChange: chat.handleScrollRangeChange,
+            onInitialScrollSettled: () => {
+              opened(channelId, chat.anchorScrollId, chat.isDetached);
+              chat.handleInitialScrollSettled();
+              chat.setLocalState({ restoreInProgress: false });
+            },
+          });
+        }
+        async function settleOpening() {
+          list = view.container.querySelector(
+            "[data-message-scroller]",
+          ) as HTMLElement;
+          heard = 0;
+          await settle(400);
+          expect(list.isConnected).toBe(true);
+        }
+
+        try {
+          view = render(<Chat />);
+          await settleOpening();
+          if (from !== "fresh") {
+            expect(fromEnd()).toBeLessThan(1);
+            if (from === "above") {
+              await wheel(-2 * VIEW);
+              await settle(400);
+              expect(fromEnd()).toBeGreaterThan(VIEW);
+            }
+            markChannelRead.mockClear();
+            act(() =>
+              useChatStore.setState({ activeChannelId: next, messages: b }),
+            );
+            await settleOpening();
+          }
+          expect(loadMessages).not.toHaveBeenCalled();
+          expect(loadMessagesAround).not.toHaveBeenCalled();
+          const anchor = bottom ? "BOTTOM" : (saved ?? b[unread].id);
+          expect(opened).toHaveBeenLastCalledWith(next, anchor, false);
+          expect(banners.length).toBeGreaterThan(0);
+          expect(useChatStore.getState().scrollPositions[next]).toBe(
+            bottom ? "BOTTOM" : saved,
+          );
+          if (bottom || target === "last screen") {
+            expect(fromEnd()).toBeLessThan(1);
+            if (bottom) {
+              expect(banners.every((count) => count === 0)).toBe(true);
+            } else {
+              expect(yOf("b57")).toBeGreaterThan(0);
+              expect(yOf("b57")).toBeLessThan(VIEW);
+            }
+          } else {
+            expect(fromEnd()).toBeGreaterThan(VIEW);
+            expect(Math.abs(yOf(anchor) ?? Infinity)).toBeLessThanOrEqual(1);
+            expect.soft(banners.at(-1)).toBe(b.length - unread);
+            expect.soft(markChannelRead).not.toHaveBeenCalled();
+            expect
+              .soft(useChatStore.getState().readStates[next])
+              .toBe(b[unread - 1].created_at);
+            focus.mockReturnValue(false);
+            fireEvent(window, new Event("blur"));
+            focus.mockReturnValue(true);
+            fireEvent(window, new Event("focus"));
+            expect.soft(banners.at(-1)).toBe(b.length - unread);
+            expect.soft(markChannelRead).not.toHaveBeenCalled();
+            await wheel(heightOf(list));
+            await settle(400);
+            expect(fromEnd()).toBeLessThan(1);
+          }
+          expect(banners.at(-1)).toBe(0);
+          expect(markChannelRead).toHaveBeenCalledExactlyOnceWith(next);
+        } finally {
+          view?.unmount();
+          useChatStore.setState(before, true);
+        }
+      });
+    });
+
     describe("back at a saved row too near the end of its page", () => {
       const page = channel("s", 30);
       const saved = {
@@ -1855,6 +2152,144 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
         }
         await settle(400);
       }
+
+      it.each([
+        "saved row",
+        "jump",
+        "scroll after jump",
+        "following",
+        "empty page",
+      ])(
+        "checks the reader's position on focus after the last page (%s)",
+        async (place) => {
+          const before = useChatStore.getState();
+          const channelId = page[0].channel_id;
+          const latest = place === "empty page" ? page : channel("s", 60);
+          const initial = latest.slice(-1);
+          const other = channel("a", 1);
+          const otherId = other[0].channel_id;
+          const jump = place === "jump" || place === "scroll after jump";
+          const markChannelRead = vi.fn();
+          const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+          useChatStore.setState({
+            activeChannelId: otherId,
+            messages: other,
+            messagesByChannelId: { [otherId]: other, [channelId]: initial },
+            messagesLoadedByChannelId: { [otherId]: true, [channelId]: true },
+            scrollPositions: jump ? {} : { [channelId]: "s27" },
+            jumpAnchors: {},
+            actions: {
+              ...before.actions,
+              markChannelRead,
+              loadMessagesAround: async () => {
+                useChatStore.setState({ messages: page });
+                return { hasMoreBefore: false, hasMoreAfter: true };
+              },
+              loadMessagesAfter: async () => {
+                useChatStore.setState({ messages: latest });
+                return { hasMoreAfter: false };
+              },
+            },
+          });
+          const hook = renderHook(
+            (id: string) => useChatArea({ channelId: id }),
+            { initialProps: otherId },
+          );
+          const savedId = () =>
+            useChatStore.getState().scrollPositions[channelId];
+          const props = () => ({
+            ...saved,
+            initialScrollMessageId:
+              hook.result.current.localState.anchorScrollId,
+            initialScrollAlign:
+              hook.result.current.localState.initialScrollAlign,
+            restoresSavedPlace:
+              hook.result.current.localState.restoresSavedPlace,
+            isDetached: hook.result.current.localState.isDetached,
+            onAtBottom: hook.result.current.handleAtBottom,
+            onScrollRangeChange: hook.result.current.handleScrollRangeChange,
+            onInitialScrollSettled:
+              hook.result.current.handleInitialScrollSettled,
+          });
+          try {
+            // The same chat view was at the end in the previous channel.
+            act(() => hook.result.current.handleAtBottom(true));
+            await act(async () => {
+              useChatStore.setState({
+                activeChannelId: channelId,
+                messages: initial,
+              });
+              hook.rerender(channelId);
+            });
+            if (jump) {
+              await act(async () => {
+                await hook.result.current.handleJumpToMessage("s27");
+              });
+            }
+            expect(props().isDetached).toBe(true);
+            await openSaved(props());
+            expect(fromEnd()).toBeLessThan(1);
+            const y = yOf("s27");
+            expect(y).toBeGreaterThan(100);
+            expect(savedId()).toBe("s27");
+            await act(async () => {
+              await hook.result.current.handleLoadAfter();
+            });
+            expect(props().isDetached).toBe(false);
+            await act(async () => view.rerender(listOf(latest, props())));
+            expect(savedId()).toBe("s27");
+            if (place === "scroll after jump") {
+              // No quiet frame between the last page and the reader's wheel.
+              // Go four rows and one pixel, clear of either row boundary.
+              await wheel(4 * 40 + 1);
+              await settle(400);
+              expect(topRow()).toBe("s24");
+              // Rest and the chat's delayed save can run late on a busy tab.
+              for (let i = 0; i < 100 && savedId() === "s27"; i++) {
+                await frames(1);
+              }
+              expect(savedId()).toBe("s24");
+            } else {
+              await settle();
+              expect(yOf("s27")).toBe(y);
+            }
+            if (place === "empty page") expect(fromEnd()).toBeLessThan(1);
+            else expect(fromEnd()).toBeGreaterThan(VIEW);
+            const reachEnd = async () => {
+              await wheel(heightOf(list));
+              await settle();
+              expect(fromEnd()).toBeLessThan(1);
+            };
+            if (place === "following") await reachEnd();
+            markChannelRead.mockClear();
+            focus.mockReturnValue(false);
+            fireEvent(window, new Event("blur"));
+            const rows = channel("s", latest.length + 1);
+            act(() => useChatStore.setState({ messages: rows }));
+            await act(async () => view.rerender(listOf(rows, props())));
+            await settle();
+            expect(hook.result.current.localState.unreadCount).toBe(1);
+            expect(markChannelRead).not.toHaveBeenCalled();
+            focus.mockReturnValue(true);
+            fireEvent(window, new Event("focus"));
+            if (place === "saved row" || jump) {
+              expect(fromEnd()).toBeGreaterThan(VIEW);
+              expect.soft(hook.result.current.localState.unreadCount).toBe(1);
+              expect.soft(markChannelRead).not.toHaveBeenCalled();
+              expect(savedId()).toBe(
+                place === "scroll after jump" ? "s24" : "s27",
+              );
+              await reachEnd();
+            } else expect(fromEnd()).toBeLessThan(1);
+            expect(hook.result.current.localState.unreadCount).toBe(0);
+            expect(markChannelRead).toHaveBeenCalledExactlyOnceWith(channelId);
+          } finally {
+            view?.unmount();
+            hook.unmount();
+            useChatStore.setState(before, true);
+          }
+        },
+      );
 
       it("keeps the row through late loads", async () => {
         const reported = vi.fn();

@@ -1043,14 +1043,14 @@ describe("VirtualMessageList holding the reader", () => {
   /** A list that has another channel open, and the hold it keeps readers with. */
   async function onAnotherChannel() {
     const attach = vi.spyOn(ListHold.prototype, "attach");
-    const { update } = await renderAt("bottom");
+    const { update, list } = await renderAt("bottom");
     const hold = attach.mock.contexts[0] as ListHold<unknown>;
     await update({
       messages: rows(20, 21).map((m) => ({ ...m, channel_id: "channel-2" })),
     });
     const toEnd = vi.spyOn(ListHold.prototype, "toEnd");
     virtuaCallbacks.scrollToIndex.mockClear();
-    return { update, hold, toEnd };
+    return { update, hold, toEnd, list };
   }
   const saved = {
     messages: rows(...all),
@@ -1111,6 +1111,79 @@ describe("VirtualMessageList holding the reader", () => {
   const settle = async () => {
     for (let frame = 0; frame < 4; frame++) await flushRestore();
   };
+
+  it.each([false, true])(
+    "reports only the final placement without a scroll event (replacement jump: %s)",
+    async (replace) => {
+      const { update, list } = await onAnotherChannel();
+      await flushRestore();
+      const onAtBottom = vi.fn();
+      await update({ ...restored, onAtBottom });
+      await flushRestore();
+      // A scroll while the target is still being placed isn't the arrival.
+      act(() => virtuaCallbacks.onScroll?.(0));
+      expect(onAtBottom).not.toHaveBeenCalled();
+      if (replace) {
+        act(() =>
+          list.current!.scrollToMessageId("m3", "start", "auto", false),
+        );
+      }
+      const scroller = screen.getByTestId("virtualizer").parentElement!;
+      Object.defineProperties(scroller, {
+        clientHeight: { get: () => 400 },
+        scrollHeight: { get: () => 1100 },
+        scrollTop: { value: 400, writable: true },
+      });
+      await settle();
+      expect(onAtBottom).toHaveBeenCalledExactlyOnceWith(false, "opened");
+      scroller.scrollTop = 700;
+      act(() => virtuaCallbacks.onScroll?.(700));
+      expect(onAtBottom).toHaveBeenLastCalledWith(true, "scroll");
+    },
+  );
+
+  it.each([true, false])(
+    "a move to the bottom finishes the opening (jump timer fired: %s)",
+    async (timerFired) => {
+      const { update, list, hold } = await onAnotherChannel();
+      await flushRestore();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const onAtBottom = vi.fn();
+      const onInitialScrollSettled = vi.fn();
+      await update({ ...restored, onAtBottom, onInitialScrollSettled });
+      await flushRestore();
+      await flushRestore();
+      expect(hold.jump?.aimed).toBe(true);
+      // On a busy page the quiet timer can beat the two remaining frames.
+      if (timerFired) {
+        act(() => {
+          vi.advanceTimersByTime(200);
+        });
+        expect(hold.jump).toBeNull();
+      }
+      const scroller = screen.getByTestId("virtualizer").parentElement!;
+      Object.defineProperties(scroller, {
+        clientHeight: { get: () => 400 },
+        scrollHeight: { get: () => 1100 },
+        scrollTop: { value: 400, writable: true },
+      });
+      // The first ask lands short. Only the repeat reaches the end.
+      virtuaCallbacks.scrollToIndex
+        .mockImplementationOnce(() => {})
+        .mockImplementationOnce(() => {
+          scroller.scrollTop = 700;
+        });
+      await act(async () => list.current!.scrollToBottom("auto"));
+      expect(onAtBottom).not.toHaveBeenCalled();
+      await settle();
+      expect(onAtBottom).toHaveBeenCalledExactlyOnceWith(true, "opened");
+      expect(onInitialScrollSettled).toHaveBeenCalledTimes(1);
+      act(() => virtuaCallbacks.onScroll?.(700));
+      scroller.scrollTop = 400;
+      act(() => virtuaCallbacks.onScroll?.(400));
+      expect(onAtBottom).toHaveBeenLastCalledWith(false, "scroll");
+    },
+  );
 
   it("aims a saved place 1 px into its row, on every attempt", async () => {
     const { update } = await onAnotherChannel();

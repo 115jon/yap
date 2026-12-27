@@ -85,6 +85,8 @@ export interface VirtualMessageListHandle {
 
 // ── Props ──────────────────────────────────────────────────────────────────
 
+export type BottomChangeSource = "opened" | "scroll" | "last-page";
+
 interface Props {
   messages: Message[];
   currentUserId?: string;
@@ -115,7 +117,7 @@ interface Props {
   onKick?: (userId: string, username: string) => void;
   onBan?: (userId: string, username: string) => void;
   onThread?: (messageId: string) => void;
-  onAtBottom?: (isAtBottom: boolean) => void;
+  onAtBottom?: (isAtBottom: boolean, source: BottomChangeSource) => void;
   onScrollRangeChange?: (messageId: string) => void;
   onMessageVisible?: (messageId: string) => void;
   unreadSeparatorId?: string | null;
@@ -452,19 +454,12 @@ const VirtualMessageList = memo(
       const allMessagesRef = useRef(allMessages);
       allMessagesRef.current = allMessages;
 
-      const prevIsAtBottomRef = useRef(true);
-      const restoreSettledRef = useRef(false);
+      const prevIsAtBottomRef = useRef<boolean | null>(null);
       const scrollRunIdRef = useRef(0);
 
       // Gate to prevent loadMore from firing during initial scroll setup.
       // Enabled after the first render cycle settles via requestAnimationFrame.
       const canLoadMoreRef = useRef(false);
-
-      const finishInitialRestore = useCallback(() => {
-        if (restoreSettledRef.current) return;
-        restoreSettledRef.current = true;
-        onInitialScrollSettled?.();
-      }, [onInitialScrollSettled]);
 
       // ── Track which indices should always stick around (e.g. playing media) ──
       const [activeMediaMessageIds, setActiveMediaMessageIds] = useState<
@@ -643,7 +638,7 @@ const VirtualMessageList = memo(
         shiftedRef.current = false;
         setMountKey((k) => k + 1);
         initialScrollDoneRef.current = false;
-        restoreSettledRef.current = false;
+        prevIsAtBottomRef.current = null;
         canLoadMoreRef.current = false;
         hold.reset();
       }
@@ -665,10 +660,43 @@ const VirtualMessageList = memo(
         // The virtualizer is the last element in the scroller.
         return hold.attach(scroller, scroller.lastElementChild);
       }, [hold, hasRows, mountKey]);
+      // A page can arrive while the list is still opening. Report to the
+      // current chat view without restarting the scroll on each render.
+      const callbacks = useRef({ onAtBottom, onInitialScrollSettled });
+      useLayoutEffect(() => {
+        callbacks.current = { onAtBottom, onInitialScrollSettled };
+      });
+      const finishInitialRestore = useCallback(() => {
+        if (
+          prevIsAtBottomRef.current !== null ||
+          awaitedRef.current ||
+          !scrollContainerRef.current
+        )
+          return;
+        const atBottom = hold.atTheEnd();
+        prevIsAtBottomRef.current = atBottom;
+        callbacks.current.onAtBottom?.(atBottom, "opened");
+        callbacks.current.onInitialScrollSettled?.();
+      }, [hold]);
+      const reportBottom = useCallback(
+        (atBottom: boolean, source: "scroll" | "last-page") => {
+          const previous = prevIsAtBottomRef.current;
+          if (previous === null || atBottom === previous) return false;
+          prevIsAtBottomRef.current = atBottom;
+          callbacks.current.onAtBottom?.(atBottom, source);
+          return true;
+        },
+        [],
+      );
+
       // A remount resets the hold, so it is told again then.
       useLayoutEffect(() => {
-        hold.setFollow(!isDetached);
-      }, [hold, isDetached, mountKey]);
+        // The last page can move the end without causing a scroll event.
+        const atBottom = hold.setFollow(!isDetached);
+        if (atBottom !== undefined && reportBottom(atBottom, "last-page")) {
+          debugChatScroll("at bottom changed", { atBottom, lastPage: true });
+        }
+      }, [hold, isDetached, mountKey, reportBottom]);
 
       useEffect(() => {
         const activeMediaCounts = activeMediaCountsRef.current;
@@ -737,6 +765,23 @@ const VirtualMessageList = memo(
 
       const scrollToVirtualIndex = useCallback(
         (targetIndex: number, options: JumpOptions) => {
+          // A jump can replace the initial target before its last attempt.
+          // Whichever jump finishes is the one that reports the opening.
+          if (
+            prevIsAtBottomRef.current === null &&
+            !awaitedRef.current &&
+            !options.onSettled
+          ) {
+            const opened = scrollContainerRef.current;
+            options = {
+              ...options,
+              onSettled: () => {
+                if (scrollContainerRef.current !== opened) return;
+                initialScrollDoneRef.current = true;
+                finishInitialRestore();
+              },
+            };
+          }
           const {
             align,
             behavior = "smooth",
@@ -832,7 +877,7 @@ const VirtualMessageList = memo(
 
           runAttempt(1);
         },
-        [endShift, heldPage, highlightMessage, hold],
+        [endShift, finishInitialRestore, heldPage, highlightMessage, hold],
       );
 
       /** After rows were removed, send a running jump to its target again. */
@@ -852,7 +897,7 @@ const VirtualMessageList = memo(
           pendingStartReachedRef.current = false;
         };
         hold.onJumpStopped = (jump) => {
-          scrollRunIdRef.current += 1;
+          const runId = ++scrollRunIdRef.current;
           const virtualizer = virtualizerRef.current;
           // virtua may still be measuring its way to the target: call it off.
           if (!jump.glided) {
@@ -861,9 +906,10 @@ const VirtualMessageList = memo(
             hold.callOff(jump.smooth, top);
             if (!jump.smooth) virtualizer?.scrollTo?.(top);
           }
-          // An opening jump is over either way. Not during the commit that
-          // ended it.
-          queueMicrotask(() => jump.options.onSettled?.());
+          // Finish outside the commit, unless another scroll took over.
+          queueMicrotask(() => {
+            if (scrollRunIdRef.current === runId) jump.options.onSettled?.();
+          });
         };
         // Only the scroll, for a smooth one that never started or ended short:
         // the highlight and `onSettled` had their turn at the first ask.
@@ -920,16 +966,17 @@ const VirtualMessageList = memo(
             });
           });
         } else if (!canLoadMoreRef.current) {
+          const opened = scrollContainerRef.current;
           requestAnimationFrame(() => {
+            if (scrollContainerRef.current !== opened) return;
             canLoadMoreRef.current = true;
-            debugChatScroll("initial restore settled without bottom stick", {
-              messageCount: messages.length,
-              safeMessageCount: safeMessages.length,
-              isDetached,
-              scrollHeight: scrollContainerRef.current?.scrollHeight ?? null,
-              scrollTop: scrollContainerRef.current?.scrollTop ?? null,
-            });
-            finishInitialRestore();
+            // A target has its own completion after the scroll attempts.
+            if (
+              !initialScrollMessageId ||
+              !indexMapRef.current.has(initialScrollMessageId)
+            ) {
+              finishInitialRestore();
+            }
           });
         } else if (
           !isDetached &&
@@ -1006,10 +1053,6 @@ const VirtualMessageList = memo(
                 : undefined,
             // A later jump can find the restore flag still set, but it centres.
             saved: restoresSavedPlace && initialScrollAlign === "start",
-            onSettled: () => {
-              initialScrollDoneRef.current = true;
-              finishInitialRestore();
-            },
           });
         }
       }, [
@@ -1022,7 +1065,6 @@ const VirtualMessageList = memo(
         highlightInitialScroll,
         restoresSavedPlace,
         mountKey,
-        finishInitialRestore,
         scrollToVirtualIndex,
       ]);
 
@@ -1062,14 +1104,32 @@ const VirtualMessageList = memo(
         () => ({
           scrollToBottom(behavior: ScrollBehavior = "smooth") {
             heldJumpRef.current = null;
-            scrollRunIdRef.current += 1;
+            const opened = scrollContainerRef.current;
             hold.stopJump();
+            const runId = ++scrollRunIdRef.current;
+            // The jump's timer may have cleared it before its placement
+            // frames ran. Finish this opening as a normal bottom restore.
+            const opening =
+              prevIsAtBottomRef.current === null && !awaitedRef.current;
+            if (opening) initialScrollDoneRef.current = true;
             shouldStickToBottom.current = true;
-            scrollToBottomIndex(behavior === "smooth");
+            const smooth = behavior === "smooth" && !opening;
+            scrollToBottomIndex(smooth);
             // Re-run once after measurement settles for dynamic-height rows.
-            if (behavior !== "smooth") {
+            if (!smooth && opened) {
+              // A channel with no rows removes the scroller without
+              // starting a new run until its first rows arrive.
+              const current = () =>
+                scrollRunIdRef.current === runId &&
+                scrollContainerRef.current === opened;
               requestAnimationFrame(() => {
+                if (!current()) return;
                 scrollToBottomIndex(false);
+                if (opening) {
+                  requestAnimationFrame(() => {
+                    if (current()) finishInitialRestore();
+                  });
+                }
               });
             }
           },
@@ -1095,6 +1155,7 @@ const VirtualMessageList = memo(
         }),
         // eslint-disable-next-line react-hooks/exhaustive-deps
         [
+          finishInitialRestore,
           heldPage,
           hold,
           jumpToMessage,
@@ -1204,20 +1265,14 @@ const VirtualMessageList = memo(
             shouldStickToBottom.current ||
             actualDistanceFromBottom <= BOTTOM_LOCK_THRESHOLD_PX;
 
-          // Don't export scroll state during initial settling — intermediate
-          // positions would overwrite "BOTTOM" in the parent's saved state.
-          if (canLoadMoreRef.current) {
-            if (atBottom !== prevIsAtBottomRef.current) {
-              prevIsAtBottomRef.current = atBottom;
-              debugChatScroll("at bottom changed", {
-                atBottom,
-                offset,
-                scrollSize,
-                viewportSize,
-                distanceFromBottom: actualDistanceFromBottom,
-              });
-              onAtBottom?.(atBottom);
-            }
+          if (reportBottom(atBottom, "scroll")) {
+            debugChatScroll("at bottom changed", {
+              atBottom,
+              offset,
+              scrollSize,
+              viewportSize,
+              distanceFromBottom: actualDistanceFromBottom,
+            });
           }
 
           pendingStartReachedRef.current =
@@ -1254,7 +1309,7 @@ const VirtualMessageList = memo(
           hasMore,
           heldPage,
           hold,
-          onAtBottom,
+          reportBottom,
           onLoadAfter,
           onScrollRangeChange,
           restoreInProgress,

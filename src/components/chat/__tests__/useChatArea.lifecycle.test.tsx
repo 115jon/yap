@@ -103,6 +103,7 @@ describe("useChatArea lifecycle", () => {
     mocks.state.messagesByChannelId = {};
     mocks.state.messagesLoadedByChannelId = {};
     mocks.state.messageHasMoreBeforeByChannelId = {};
+    mocks.state.messageHasMoreAfterByChannelId = {};
     mocks.state.scrollPositions = {};
     mocks.state.readStates = {};
     mocks.state.messages = [];
@@ -583,10 +584,14 @@ describe("useChatArea lifecycle", () => {
 
     it("reads what came unseen when the window returns mid-jump", async () => {
       const hook = opened();
+      // The reader was at the end before the jump started.
+      act(() => hook.result.current.handleAtBottom(true, "opened"));
+      mocks.actions.markChannelRead.mockClear();
       const answers = held(mocks.actions.loadMessagesAround);
       act(() => void hook.result.current.handleJumpToMessage("msg-far"));
       arriveUnseen(hook);
       windowReturns();
+      expect(writes()).toEqual([]);
       await act(async () => answers[0](failed));
       expect(hook.result.current.localState.unreadCount).toBe(0);
       expect(mocks.actions.markChannelRead).toHaveBeenCalledWith("channel-1");
@@ -928,6 +933,48 @@ describe("useChatArea lifecycle", () => {
       expect(writes()).toEqual([]);
     });
 
+    it("keeps the measured end when a retry reuses the live rows", async () => {
+      mocks.state.scrollPositions = { "channel-1": "BOTTOM" };
+      mocks.state.readStates = { "channel-1": older.created_at };
+      const hook = await unloaded();
+      vi.mocked(document.hasFocus).mockReturnValue(false);
+      act(() => void window.dispatchEvent(new Event("blur")));
+      mocks.state.messages = [newest] as never[];
+      await act(async () => hook.rerender({ channelId: "channel-1" }));
+      act(() => hook.result.current.handleAtBottom(true, "opened"));
+      mocks.state.messagesByChannelId = { "channel-1": [newest] };
+      mocks.state.messagesLoadedByChannelId = { "channel-1": true };
+      await act(async () => hook.rerender({ channelId: "channel-1" }));
+      expect(hook.result.current.localState.unreadCount).toBe(1);
+      expect(writes()).toEqual([]);
+      windowReturns();
+      expect(writes()).toEqual([["channel-1"]]);
+      expect(hook.result.current.localState.unreadCount).toBe(0);
+    });
+
+    it.each(["msg-1", "msg-9", "BOTTOM"])(
+      "does not read the loaded end of a cached window at %s",
+      (place) => {
+        mocks.state.scrollPositions = { "channel-1": place };
+        mocks.state.messageHasMoreAfterByChannelId = { "channel-1": true };
+        mocks.state.readStates = { "channel-1": older.created_at };
+        const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+        onTestFinished(() => focus.mockRestore());
+        mocks.state.messages = [older, newest] as never[];
+        mocks.state.messagesByChannelId = { "channel-1": [older, newest] };
+        mocks.state.messagesLoadedByChannelId = { "channel-1": true };
+        const hook = openOn("channel-1");
+        act(() => hook.result.current.handleAtBottom(true, "opened"));
+        expect(hook.result.current.localState).toMatchObject({
+          isDetached: true,
+          hasMoreAfterAnchor: true,
+          anchorScrollId: place === "BOTTOM" ? newest.id : place,
+          unreadCount: 1,
+        });
+        expect(writes()).toEqual([]);
+      },
+    );
+
     it("at opening is made good when the messages arrive", async () => {
       mocks.state.scrollPositions = { "channel-1": "msg-1" };
       const hook = await unloaded();
@@ -1155,6 +1202,11 @@ describe("useChatArea lifecycle", () => {
       mocks.state.activeChannelId = "channel-2";
       mocks.state.messages = [row("msg-8")] as never[];
       hook.rerender({ channelId: "channel-2" });
+      // The previous channel's position says nothing about this one.
+      report(hook, "msg-8");
+      expect(stored()).toEqual([]);
+      act(() => hook.result.current.handleAtBottom(false, "opened"));
+      expect(stored()).toEqual([]);
       report(hook, "msg-8");
       expect(stored()).toEqual(["msg-8"]);
     });
