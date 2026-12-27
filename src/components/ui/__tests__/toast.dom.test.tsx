@@ -29,6 +29,7 @@ import {
   toast,
 } from "../toast";
 import { ChatJumpToPresent } from "@/components/chat/ChatJumpToPresent";
+import { callControlsRef } from "@/components/chat/floating/call-controls";
 
 afterEach(() => {
   act(() => {
@@ -168,6 +169,200 @@ describe("toast", () => {
     marked("data-floating-avoid", vh / 2 - 40, vh / 2);
 
     expect(measureToastClearance()).toBe(0);
+  });
+
+  function dock(top: number, bottom: number) {
+    const el = document.createElement("div");
+    document.body.appendChild(el);
+    placeAt(el, top, bottom);
+    const remove = callControlsRef(el)!;
+    onTestFinished(() => {
+      remove();
+      el.remove();
+    });
+    return { el, remove };
+  }
+
+  function stack(...heights: number[]) {
+    const list = document.createElement("ol");
+    list.className = "rm-toaster";
+    list.setAttribute("data-sonner-toaster", "");
+    placeAt(list, window.innerHeight, window.innerHeight);
+    for (const height of heights) {
+      const item = document.createElement("li");
+      item.setAttribute("data-sonner-toast", "");
+      item.dataset.visible = "true";
+      const face = document.createElement("div");
+      face.dataset.kind = "error";
+      Object.defineProperty(face, "offsetHeight", { value: height });
+      item.appendChild(face);
+      list.appendChild(item);
+    }
+    document.body.appendChild(list);
+    onTestFinished(() => {
+      list.remove();
+    });
+    return list;
+  }
+
+  it("measures a dock including its safe area without moving the controls", () => {
+    const h = window.innerHeight;
+    stack(68);
+    const style = document.documentElement.style;
+    const old = style.getPropertyValue("--safe-area-bottom");
+    onTestFinished(() => {
+      style.setProperty("--safe-area-bottom", old);
+    });
+    dock(h - 165, h - 93);
+    expect(measureToastClearance()).toBe(0);
+    style.setProperty("--safe-area-bottom", "34px");
+    expect(measureToastClearance()).toBe(165);
+  });
+
+  it("clears a higher bar when clearing a lower one would land on it", () => {
+    const h = window.innerHeight;
+    stack(68);
+    dock(h - 160, h - 88);
+    dock(h - 72, h);
+    expect(measureToastClearance()).toBe(160);
+    expect(measureToastClearance()).toBe(160);
+  });
+
+  it("keeps a clear DM toast by the composer, but clears the lower video dock", () => {
+    const h = window.innerHeight;
+    stack(68);
+    marked("data-floating-avoid", h - 66, h);
+    const { el } = dock(h - 276, h - 204);
+    expect(measureToastClearance()).toBe(66);
+    placeAt(el, h - 195, h - 123);
+    expect(measureToastClearance()).toBe(195);
+  });
+
+  it("reserves the height of a description and all three expanded cards, including gaps", () => {
+    const h = window.innerHeight;
+    const list = stack(68, 68, 110);
+    dock(h - 330, h - 268);
+    expect(measureToastClearance()).toBe(330);
+    expect(list.children[1]).not.toHaveAttribute("data-toast-overflow");
+    expect(list.children[2]).toHaveAttribute("data-toast-overflow");
+    list.lastElementChild!.setAttribute("data-removed", "true");
+    expect(measureToastClearance()).toBe(0);
+    list.lastElementChild!.removeAttribute("data-removed");
+    list.lastElementChild!.setAttribute("data-visible", "false");
+    expect(measureToastClearance()).toBe(0);
+  });
+
+  it("does not lift a desktop toast for controls in another column", () => {
+    const h = window.innerHeight;
+    const list = stack(68);
+    list.getBoundingClientRect = () =>
+      ({ left: 400, right: 760, width: 360 }) as DOMRect;
+    dock(h - 72, h);
+    expect(measureToastClearance()).toBe(0);
+  });
+
+  it("keeps the top of a tall toast reachable if neither side has room", () => {
+    const h = window.innerHeight;
+    stack(h - 40);
+    dock(h - 72, h);
+    expect(measureToastClearance()).toBe(28);
+  });
+
+  it("keeps the expanded stack below the status bar on a short DM screen", () => {
+    vi.stubGlobal("innerHeight", 500);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const h = window.innerHeight;
+    const style = document.documentElement.style;
+    const old = style.getPropertyValue("--safe-area-top");
+    onTestFinished(() => {
+      style.setProperty("--safe-area-top", old);
+    });
+    stack(68, 68, 68);
+    marked("data-floating-avoid", h - 66, h);
+    dock(h - 276, h - 204);
+    style.setProperty("--safe-area-top", "44px");
+    expect(measureToastClearance()).toBe(224);
+  });
+
+  function showStickyError() {
+    const heights = vi
+      .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+      .mockReturnValue(68);
+    const rects = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue({
+        left: 0,
+        right: 390,
+        width: 390,
+        height: 0,
+      } as DOMRect);
+    onTestFinished(() => {
+      heights.mockRestore();
+      rects.mockRestore();
+    });
+    render(<Toaster />);
+    act(() => {
+      toast.error("Couldn't connect your audio. Leave and join again.");
+    });
+    return screen.findByText(
+      "Couldn't connect your audio. Leave and join again.",
+    );
+  }
+
+  const clearance = () =>
+    document.documentElement.style.getPropertyValue("--rm-toast-clearance");
+
+  it("measures the error once Sonner inserts it over a mounted dock", async () => {
+    const h = window.innerHeight;
+    dock(h - 72, h);
+    await showStickyError();
+    await waitFor(() => expect(clearance()).toBe("72px"));
+  });
+
+  it("rechecks a sticky error when the dock appears and disappears without resizing", async () => {
+    const h = window.innerHeight;
+    await showStickyError();
+    expect(clearance()).toBe("0px");
+    const { remove } = dock(h - 72, h);
+    await waitFor(() => expect(clearance()).toBe("72px"));
+    remove();
+    await waitFor(() => expect(clearance()).toBe("0px"));
+  });
+
+  it("follows a mounted DM dock when the stage grows for video and shrinks again", async () => {
+    const h = window.innerHeight;
+    const stage = document.createElement("section");
+    document.body.appendChild(stage);
+    onTestFinished(() => {
+      stage.remove();
+      vi.unstubAllGlobals();
+    });
+    const observed = new Map<Element, () => void>();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private notify: () => void) {}
+        observe(el: Element) {
+          observed.set(el, this.notify);
+        }
+        disconnect() {
+          observed.clear();
+        }
+      },
+    );
+    marked("data-floating-avoid", h - 66, h);
+    const { el } = dock(h - 276, h - 204);
+    stage.appendChild(el);
+    await showStickyError();
+    expect(clearance()).toBe("66px");
+    placeAt(el, h - 195, h - 123);
+    observed.get(stage)?.();
+    expect(clearance()).toBe("195px");
+    placeAt(el, h - 276, h - 204);
+    observed.get(stage)?.();
+    expect(clearance()).toBe("66px");
   });
 
   it("copyToClipboard confirms success and reports a blocked clipboard", async () => {

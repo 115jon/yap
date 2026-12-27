@@ -15,13 +15,17 @@
  * Placement: bottom-centre below md, bottom-right from md. Either way the
  * stack sits above whatever marks itself `data-floating-avoid` (composer, tab
  * bar, voice dock) or `data-toast-avoid` (a control the toast must not cover
- * and the floating player need not move for), measured when a toast is shown,
- * and above the home indicator.
+ * and the floating player need not move for) and the home indicator. If it
+ * would cover call controls there, it moves above them when space allows.
  */
 
 import * as React from "react";
 import { toast as sonner, Toaster as SonnerToaster } from "sonner";
 
+import {
+  callControlElements,
+  subscribeCallControls,
+} from "@/components/chat/floating/call-controls";
 import { DitherDots } from "@/components/ui/dither";
 import { Icon } from "@/components/ui/icon";
 import { HIT } from "@/components/ui/interaction";
@@ -200,6 +204,58 @@ const joinRevisions = new Map<string | number, number>();
 
 const CLEARANCE_VAR = "--rm-toast-clearance";
 const GAP_PX = 12;
+const STACK_GAP = 8;
+
+// A DM dock can be well above the composer. Start at the ordinary position
+// every time, so a dock that's already clear doesn't lift the toast (or
+// alternate between lifting and dropping it on successive measurements).
+function clearCallControls(clearance: number, vh: number) {
+  const bars = callControlElements();
+  const list = document.querySelector(".rm-toaster[data-sonner-toaster]");
+  if (!list) return clearance;
+
+  // Reserve the expanded stack even when collapsed. The cards themselves
+  // keep their layout height while Sonner scales and moves their wrappers.
+  const cards = list.querySelectorAll<HTMLElement>(
+    '[data-sonner-toast][data-visible="true"]:not([data-removed="true"]) [data-kind]',
+  );
+  if (!cards.length) return clearance;
+  let height = (cards.length - 1) * STACK_GAP;
+  const frontHeight = cards[0].offsetHeight;
+  for (const card of cards) {
+    const size = card.offsetHeight;
+    height += size;
+    // Leave the entire shadow intact on cards that fit Sonner's wrapper.
+    card
+      .closest("[data-sonner-toast]")
+      ?.toggleAttribute(
+        "data-toast-overflow",
+        bars.length > 0 && size > frontHeight,
+      );
+  }
+  if (!bars.length) return clearance;
+
+  const { left, right } = list.getBoundingClientRect();
+  const style = getComputedStyle(document.documentElement);
+  const safe = parseFloat(style.getPropertyValue("--safe-area-bottom")) || 0;
+  const top = parseFloat(style.getPropertyValue("--safe-area-top")) || 0;
+  const docks = bars
+    .map((bar) => bar.getBoundingClientRect())
+    .sort((a, b) => b.top - a.top);
+  for (const dock of docks) {
+    if (!dock.width || !dock.height || dock.right <= left || dock.left >= right)
+      continue;
+    const bottom = vh - Math.max(clearance, safe) - GAP_PX;
+    if (bottom < dock.top || bottom - height > dock.bottom) continue;
+    // If there isn't room above, keep Dismiss on screen even at the
+    // cost of overlapping the dock.
+    clearance = Math.max(
+      0,
+      Math.min(vh - dock.top, vh - height - GAP_PX - top),
+    );
+  }
+  return clearance;
+}
 
 /**
  * Height from the viewport's bottom edge to the top of the highest visible
@@ -222,6 +278,7 @@ export function measureToastClearance(): number {
       if (high && !el.hasAttribute("data-toast-avoid")) return;
       clearance = Math.max(clearance, vh - rect.top);
     });
+  clearance = clearCallControls(clearance, vh);
   document.documentElement.style.setProperty(CLEARANCE_VAR, `${clearance}px`);
   return clearance;
 }
@@ -560,25 +617,71 @@ export async function copyToClipboard(
 /* Toaster                                                              */
 /* ------------------------------------------------------------------ */
 
-/** Viewport gap below the stack: clearance + safe area + 12. */
+/** The larger of the clearance and safe area, plus the viewport gap. */
 const BOTTOM = `calc(max(var(${CLEARANCE_VAR}, 0px), var(--safe-area-bottom, 0px)) + ${GAP_PX}px)`;
 
 export function Toaster() {
   const isMobile = useIsMobile();
 
-  // Re-measure when the layout changes under a visible stack (keyboard,
-  // rotation, a composer that grows).
+  const region = React.useRef<HTMLElement>(null);
+
+  // show() runs before Sonner inserts a card. Watch the stack, never the
+  // offset we write or the transforms Sonner animates.
   React.useEffect(() => {
-    const onResize = () => measureToastClearance();
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
+    const measure = () => measureToastClearance();
+    const root = region.current;
+    if (!root) return;
+    const sizes =
+      typeof ResizeObserver === "undefined"
+        ? null
+        : new ResizeObserver(measure);
+    const refresh = () => {
+      sizes?.disconnect();
+      if (!root.isConnected) return;
+      const bars = callControlElements();
+      const cards = root.querySelectorAll<HTMLElement>(
+        "[data-sonner-toast] [data-kind]",
+      );
+      if (!cards.length) return;
+      if (sizes && bars.length) {
+        cards.forEach((card) => sizes.observe(card));
+        // An audio DM becoming a video call moves the same dock without
+        // resizing it. Observe the containers that determine its position.
+        for (const bar of bars) {
+          for (
+            let el: HTMLElement | null = bar;
+            el && el !== document.body;
+            el = el.parentElement
+          ) {
+            sizes.observe(el);
+          }
+        }
+      }
+      measure();
+    };
+    const observer = new MutationObserver(refresh);
+    observer.observe(root, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributeFilter: ["data-visible", "data-removed"],
+    });
+    const unsubscribe = subscribeCallControls(() => queueMicrotask(refresh));
+    window.addEventListener("resize", measure);
+    return () => {
+      observer.disconnect();
+      sizes?.disconnect();
+      unsubscribe();
+      window.removeEventListener("resize", measure);
+    };
   }, []);
 
   return (
     <SonnerToaster
+      ref={region}
       position={isMobile ? "bottom-center" : "bottom-right"}
       visibleToasts={3}
-      gap={8}
+      gap={STACK_GAP}
       offset={{ bottom: BOTTOM, right: 16, left: 16 }}
       // sonner's own phone layout (< 600px) reads these.
       mobileOffset={{ bottom: BOTTOM, right: 12, left: 12 }}

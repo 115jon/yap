@@ -253,6 +253,12 @@ html {
 }
 .rm-toaster [data-sonner-toast][data-removed="true"] {
   transition-duration: var(--dur-3-exit) !important;
+  pointer-events: none;
+}
+/* Sonner gives collapsed cards the front card's height. Cut off only the
+   excess below it, leaving room for the 24px blur of shadow-2 elsewhere. */
+.rm-toaster [data-toast-overflow][data-expanded="false"][data-front="false"] {
+  clip-path: inset(-48px -48px 0);
 }
 
 /* ---------- Dither (components/ui/dither.tsx) ----------
