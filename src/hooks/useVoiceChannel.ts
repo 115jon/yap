@@ -6,7 +6,7 @@ import {
   getCameraBackgroundEffectKey,
   type CameraBackgroundEffect,
 } from "@/lib/camera-background-effects";
-import { readAuthState } from "@/lib/auth-state";
+import { accountSignal, readAuthState } from "@/lib/auth-state";
 import { clog } from "@/lib/console-logger";
 import {
   VOICE_MOVE_EVENT,
@@ -155,6 +155,7 @@ const screenLog = clog("ScreenShare");
 const devicesLog = clog("Voice:Devices");
 const previewLog = clog("Preview");
 const ROOM_GUEST_SETTINGS_USER_ID = "room-guest";
+const AUDIO_RECOVERY_NOTICE = { id: "voice-audio-recovery", account: true };
 const STREAM_PREVIEW_CAPTURE_WIDTH = 224;
 const STREAM_PREVIEW_CAPTURE_QUALITY = 0.4;
 const STREAM_PREVIEW_CAPTURE_INTERVAL_MS = 8000;
@@ -1651,6 +1652,7 @@ export function useVoiceChannel({
       );
       return;
     }
+    const callAccount = accountSignal();
     // Keep this claim before any microphone acquisition or permission prompt,
     // so a prompt cannot run out an early promote's backstop timer.
     const claimedStandby =
@@ -2598,19 +2600,30 @@ export function useVoiceChannel({
       }
     });
     publishVoiceSessionStatus({ audioFailed: false });
+    toast.dismiss(AUDIO_RECOVERY_NOTICE.id);
+    // A repeat of the same failure must respect a manual dismissal.
+    let lastStage: SFUEventMap["audio-recovery"]["stage"] | undefined;
     onSfu("audio-recovery", ({ stage }) => {
-      publishVoiceSessionStatus({
-        audioFailed: stage !== "recovered" && stage !== "restarted",
-      });
+      // This can be the first read after an account change in another tab.
+      if (accountSignal() !== callAccount || !lease.active) return;
+      const cleared = stage === "recovered" || stage === "restarted";
+      publishVoiceSessionStatus({ audioFailed: !cleared });
+      if (!cleared && stage === lastStage) return;
+      lastStage = stage;
       if (stage === "still-trying") {
         toast.error(
           "Couldn't connect your audio. Still trying. Leaving and joining again may help.",
+          AUDIO_RECOVERY_NOTICE,
         );
       } else if (stage === "gave-up") {
-        toast.error("Couldn't connect your audio. Leave and join again.");
-      } else if (stage === "recovered") {
+        toast.error(
+          "Couldn't connect your audio. Leave and join again.",
+          AUDIO_RECOVERY_NOTICE,
+        );
+      } else if (cleared) {
+        toast.dismiss(AUDIO_RECOVERY_NOTICE.id);
         // The mic is live again: say so.
-        playConnected();
+        if (stage === "recovered") playConnected();
       }
     });
     // The room socket closed on its own (it reconnects); Resumed brings it
@@ -3943,6 +3956,7 @@ export function useVoiceChannel({
             capturingThumbnails.current.clear();
             voiceDispatch({ type: "LEFT" });
             publishVoiceSessionStatus({ audioFailed: false });
+            toast.dismiss(AUDIO_RECOVERY_NOTICE.id);
             if (plan.clearPresence && endedMode !== "room" && endedChannelId) {
               leavePresence(endedChannelId);
             }

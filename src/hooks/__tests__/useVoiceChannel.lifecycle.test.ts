@@ -1,7 +1,15 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import { toast } from "@/components/ui/toast";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  waitFor,
+} from "@testing-library/react";
+import { createElement } from "react";
+import { toast, Toaster } from "@/components/ui/toast";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createCameraBackgroundEffect,
@@ -41,6 +49,7 @@ const {
     };
     activeGateController: LocalAudioGateController | null = null;
     readonly vad = {
+      resumeContext: vi.fn(),
       setGateController: vi.fn(
         (controller: LocalAudioGateController | null) => {
           this.activeGateController = controller;
@@ -419,7 +428,10 @@ vi.mock("@/stores/useSoundSettingsStore", () => ({
 }));
 
 import { mergeVoiceState, useVoiceChannel } from "@/hooks/useVoiceChannel";
-import { resetVoiceStandbyForTests } from "@/lib/voice/voice-standby";
+import {
+  holdVoiceStandby,
+  resetVoiceStandbyForTests,
+} from "@/lib/voice/voice-standby";
 import { hasVoiceSessionOn } from "@/lib/voice/voice-server";
 import {
   noteStandbyInteraction,
@@ -1087,7 +1099,8 @@ describe("useVoiceChannel SFU lifecycle", () => {
       sfu.emit("audio-recovery", { stage: "still-trying" });
     });
     expect(useVoiceSessionStatus.getState().audioFailed).toBe(true);
-    expect(said).toHaveBeenCalledExactlyOnceWith(
+    expect(said).toHaveBeenCalledTimes(1);
+    expect(said.mock.calls[0]?.[0]).toBe(
       "Couldn't connect your audio. Still trying. Leaving and joining again may help.",
     );
 
@@ -1112,8 +1125,9 @@ describe("useVoiceChannel SFU lifecycle", () => {
     authUser.current = { id: "user-1" };
     const mic = createTrack("audio", name);
     vi.mocked(acquireLocalStream).mockResolvedValue(createStream([mic.track]));
-    const hook = renderHook(() =>
-      useVoiceChannel({ channelId: "channel", serverId: "server" }),
+    const hook = renderHook(
+      (channelId: string) => useVoiceChannel({ channelId, serverId: "server" }),
+      { initialProps: "channel" },
     );
     await act(async () => {
       await hook.result.current.handleJoin();
@@ -1127,6 +1141,170 @@ describe("useVoiceChannel SFU lifecycle", () => {
     vi.mocked(playConnected).mockClear();
     return { hook, sfu };
   }
+
+  describe("audio recovery notices", () => {
+    const trying =
+      "Couldn't connect your audio. Still trying. Leaving and joining again may help.";
+    const failed = "Couldn't connect your audio. Leave and join again.";
+
+    async function advance(ms: number) {
+      for (let left = ms; left > 0; left -= 16) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(Math.min(16, left));
+        });
+      }
+    }
+
+    async function callWithNotices() {
+      toast.dismiss();
+      const { hook, sfu } = await joinedCall("recovery");
+      vi.setTimerTickMode("manual");
+      const view = render(createElement(Toaster));
+      const report = (stage: string) =>
+        act(() => sfu.emit("audio-recovery", { stage }));
+      async function errors() {
+        await advance(350);
+        return Array.from(
+          view.container.querySelectorAll(
+            '[data-sonner-toast][data-visible="true"]:not([data-removed="true"]) [data-kind="error"]',
+          ),
+          (card) => card.textContent,
+        );
+      }
+      return { hook, view, report, errors };
+    }
+
+    afterEach(() => {
+      act(() => {
+        toast.dismiss();
+      });
+    });
+
+    it.each([0, 50, 150, 300])(
+      "reopens one error %i ms after restart or recovery",
+      async (delay) => {
+        const { report, errors } = await callWithNotices();
+        report("still-trying");
+        expect(await errors()).toEqual([trying]);
+        report("gave-up");
+        expect(await errors()).toEqual([failed]);
+        report("restarted");
+        await advance(delay);
+        report("still-trying");
+        expect(await errors()).toEqual([trying]);
+        report("recovered");
+        await advance(delay);
+        report("gave-up");
+        expect(await errors()).toEqual([failed]);
+        report("restarted");
+        expect(await errors()).toEqual([]);
+        report("still-trying");
+        expect(await errors()).toEqual([trying]);
+        report("recovered");
+        expect(await errors()).toEqual([]);
+      },
+    );
+
+    it("respects Dismiss until the stage changes", async () => {
+      const { view, report, errors } = await callWithNotices();
+      report("still-trying");
+      expect(await errors()).toEqual([trying]);
+      fireEvent.click(view.getByRole("button", { name: "Dismiss" }));
+      report("still-trying");
+      expect(await errors()).toEqual([]);
+      report("gave-up");
+      expect(await errors()).toEqual([failed]);
+    });
+
+    it("clears only the call's error on leave, channel change and a fresh join", async () => {
+      const { hook, report, errors } = await callWithNotices();
+      act(() => {
+        toast.error("Another error");
+      });
+      report("gave-up");
+      expect(await errors()).toContain(failed);
+      await act(async () => {
+        await hook.result.current.handleLeave();
+      });
+      expect(await errors()).toEqual(["Another error"]);
+      // A notice still present when the join starts, independent of leave cleanup.
+      act(() => {
+        toast.error(failed, { id: "voice-audio-recovery", account: true });
+      });
+      expect(await errors()).toContain(failed);
+      await act(async () => {
+        await hook.result.current.handleJoin();
+      });
+      expect(await errors()).toEqual(["Another error"]);
+      const next = sfuInstances.at(-1)!;
+      act(() => next.emit("audio-recovery", { stage: "gave-up" }));
+      expect(await errors()).toContain(failed);
+      hook.rerender("elsewhere");
+      expect(await errors()).toEqual(["Another error"]);
+    });
+
+    it.each(["this tab", "another tab"])(
+      "drops the error when the account changes in %s",
+      async (where) => {
+        const state = await import("@/lib/auth-state");
+        const first = await state.transition(0, {
+          state: "signed-in",
+          userId: "user-1",
+          token: "tok_a",
+        });
+        expect(first.ok).toBe(true);
+        try {
+          const { report, errors } = await callWithNotices();
+          report("still-trying");
+          expect(await errors()).toEqual([trying]);
+          const next = {
+            state: "signed-in",
+            userId: "other",
+            token: "tok_b",
+          } as const;
+          const rev = state.readAuthState()!.rev;
+          if (where === "another tab") {
+            // The old call reports before this tab gets its storage event.
+            localStorage.setItem(
+              state.AUTH_STORAGE_KEY,
+              JSON.stringify({ ...next, rev: rev + 1, nonce: "new-account" }),
+            );
+            report("gave-up");
+          } else {
+            await act(async () => {
+              expect((await state.transition(rev, next)).ok).toBe(true);
+            });
+          }
+          expect(await errors()).toEqual([]);
+        } finally {
+          localStorage.removeItem(state.AUTH_STORAGE_KEY);
+          state.resetAuthStateForTests();
+        }
+      },
+    );
+
+    it("ignores an unclaimed standby's failures and recovery beside the live call", async () => {
+      const { report, errors } = await callWithNotices();
+      const warm = holdVoiceStandby({
+        channelId: "other",
+        serverId: "server",
+        roomSlug: "other",
+        userId: "user-1",
+        name: "Guest",
+      });
+      const standby = sfuInstances[1]!;
+      expect(warm.session?.sfu).toBe(standby);
+      act(() => standby.emit("audio-recovery", { stage: "still-trying" }));
+      expect(await errors()).toEqual([]);
+      report("gave-up");
+      expect(await errors()).toEqual([failed]);
+      for (const stage of ["recovered", "restarted", "gave-up"]) {
+        act(() => standby.emit("audio-recovery", { stage }));
+        expect(await errors()).toEqual([failed]);
+      }
+      warm.release();
+    });
+  });
 
   it("mutes the mic keys on a refused token, without a toast, until it is over", async () => {
     const said = vi.spyOn(toast, "error");
