@@ -453,10 +453,7 @@ export function createChatGateway(
           actions.loadDmChannels();
         }
 
-        if (msg.channel_id === state.activeChannelId) {
-          actions.markChannelRead(msg.channel_id, msg.created_at);
-        }
-
+        // Only the mounted chat view knows whether the reader saw this row.
         break;
       }
       case "MESSAGE_UPDATE":

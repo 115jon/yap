@@ -74,6 +74,8 @@ const HIGHLIGHT_FADE_MS = 300;
 // ── Public ref API ─────────────────────────────────────────────────────────
 
 export interface VirtualMessageListHandle {
+  /** Verify the measured end and report it again if a move is still settling. */
+  atReadEnd(): boolean;
   scrollToBottom(behavior?: ScrollBehavior): void;
   scrollToMessageId(
     messageId: string,
@@ -85,7 +87,7 @@ export interface VirtualMessageListHandle {
 
 // ── Props ──────────────────────────────────────────────────────────────────
 
-export type BottomChangeSource = "opened" | "scroll" | "last-page";
+export type BottomChangeSource = "opened" | "scroll" | "last-page" | "settled";
 
 interface Props {
   messages: Message[];
@@ -455,6 +457,7 @@ const VirtualMessageList = memo(
       allMessagesRef.current = allMessages;
 
       const prevIsAtBottomRef = useRef<boolean | null>(null);
+      const checkEndRef = useRef(false);
       const scrollRunIdRef = useRef(0);
 
       // Gate to prevent loadMore from firing during initial scroll setup.
@@ -639,6 +642,7 @@ const VirtualMessageList = memo(
         setMountKey((k) => k + 1);
         initialScrollDoneRef.current = false;
         prevIsAtBottomRef.current = null;
+        checkEndRef.current = false;
         canLoadMoreRef.current = false;
         hold.reset();
       }
@@ -688,6 +692,22 @@ const VirtualMessageList = memo(
         },
         [],
       );
+
+      // Following the end is a preference, not a measurement. If a read
+      // arrived during a jump or before virtua caught up, a move to the
+      // actual end can leave the reported bottom flag unchanged.
+      const checkEnd = useCallback(() => {
+        if (
+          !checkEndRef.current ||
+          !prevIsAtBottomRef.current ||
+          !scrollContainerRef.current ||
+          hold.jump ||
+          !hold.atTheEnd()
+        )
+          return;
+        checkEndRef.current = false;
+        callbacks.current.onAtBottom?.(true, "settled");
+      }, [hold]);
 
       // A remount resets the hold, so it is told again then.
       useLayoutEffect(() => {
@@ -891,7 +911,10 @@ const VirtualMessageList = memo(
       useLayoutEffect(() => {
         hold.offset = () => virtualizerRef.current?.scrollOffset;
         hold.aimOf = ({ align, offset = 0 }) => ({ align, offset });
-        hold.onJumpEnded = () => heldPage.jumpEnded();
+        hold.onJumpEnded = () => {
+          heldPage.jumpEnded();
+          if (checkEndRef.current) queueMicrotask(checkEnd);
+        };
         // The rest that lets the rows go is not also one that asks for more.
         heldPage.onRelease = () => {
           pendingStartReachedRef.current = false;
@@ -923,7 +946,7 @@ const VirtualMessageList = memo(
             offset: options.offset,
           });
         };
-      }, [endShift, heldPage, hold]);
+      }, [checkEnd, endShift, heldPage, hold]);
 
       // ── Stick-to-bottom: auto-scroll when items change ─────────────────────
       // ListHeader is Virtualizer child index 0, so the last message is at
@@ -1102,6 +1125,18 @@ const VirtualMessageList = memo(
       useImperativeHandle(
         ref,
         () => ({
+          atReadEnd() {
+            if (
+              !scrollContainerRef.current ||
+              awaitedRef.current ||
+              prevIsAtBottomRef.current !== true
+            )
+              return false;
+            checkEndRef.current =
+              !!heldJumpRef.current || !!hold.jump || !hold.atTheEnd();
+            return !checkEndRef.current;
+          },
+
           scrollToBottom(behavior: ScrollBehavior = "smooth") {
             heldJumpRef.current = null;
             const opened = scrollContainerRef.current;
@@ -1275,6 +1310,7 @@ const VirtualMessageList = memo(
             });
           }
 
+          checkEnd();
           pendingStartReachedRef.current =
             offset < HISTORY_FETCH_PX && hasMore && canLoadMoreRef.current;
           const distanceFromBottom = scrollSize - offset - viewportSize;
@@ -1306,6 +1342,7 @@ const VirtualMessageList = memo(
           }
         },
         [
+          checkEnd,
           hasMore,
           heldPage,
           hold,

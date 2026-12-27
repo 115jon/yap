@@ -94,6 +94,7 @@ export function useChatArea({
       onlineUsers: s.onlineUsers,
       jumpAnchors: s.jumpAnchors,
       readStates: s.readStates,
+      lastConfirmedSend: s.lastConfirmedSend,
     })),
   );
   const {
@@ -214,10 +215,20 @@ export function useChatArea({
     };
   }, []);
 
+  const scheduledJumpRef = useRef<string | null>(null);
   const scheduleVirtualListJump = useCallback((messageId: string) => {
     placeHoldRef.current = null;
+    scheduledJumpRef.current = messageId;
     const run = () => {
-      virtualListRef.current?.scrollToMessageId(messageId);
+      if (scheduledJumpRef.current !== messageId) return;
+      scheduledJumpRef.current = null;
+      const list = virtualListRef.current;
+      if (list) {
+        list.scrollToMessageId(messageId);
+        // An arrival may have waited for this jump to start. Ask again
+        // once the list can report its end, even if it never moves.
+        markReadAtEndRef.current();
+      }
     };
 
     if (
@@ -276,15 +287,6 @@ export function useChatArea({
       playMessageReceived();
     }
   }, [channelId, currentChannelMessagesLoaded, state.messages, state.user?.id]);
-  // Only call markChannelRead when there are actually new unread messages
-  const hasUnreadMessages = useCallback(() => {
-    if (!channelId) return false;
-    const lastMsg = state.messages[state.messages.length - 1];
-    if (!lastMsg) return false;
-    const lastRead = state.readStates[channelId];
-    if (!lastRead) return true; // Never read → has unreads
-    return lastMsg.created_at > lastRead;
-  }, [channelId, state.messages, state.readStates]);
 
   const markNotificationsForMessage = useCallback(
     (messageId: string) => {
@@ -316,6 +318,7 @@ export function useChatArea({
    * clear it, or the two refs below.
    */
   const loadingOwnerRef = useRef(0);
+  const olderOwnerRef = useRef<number | null>(null);
   /** A jump to a message is fetching. */
   const fetchingJumpRef = useRef(false);
   /** A jump to the present is fetching: the list is still where it was. */
@@ -361,6 +364,51 @@ export function useChatArea({
   const prevMessageCountRef = useRef(state.messages.length);
   const separatorLockedRef = useRef(false);
 
+  // A bottom report can predate an append, a queued jump or a change of
+  // channel. Check the list again before acknowledging what is on screen.
+  const markReadAtEnd = useCallback(
+    (beforePaint = false) => {
+      if (
+        !channelId ||
+        !isAtBottomRef.current ||
+        isDocumentHiddenRef.current ||
+        isDetached ||
+        fetchingTargetRef.current ||
+        fetchingJumpRef.current ||
+        fetchingPresentRef.current ||
+        olderOwnerRef.current === loadingOwnerRef.current ||
+        loadingNewerRef.current ||
+        scheduledJumpRef.current ||
+        virtualListRef.current?.atReadEnd() === false
+      )
+        return;
+
+      const live = useChatStore.getState();
+      if (live.activeChannelId !== channelId) return;
+      const last = live.messages.at(-1);
+      // The messages and read-state requests race on reconnect. The channel
+      // summary may still name the old row when the new one is on screen.
+      if (
+        last &&
+        !last.pending &&
+        last.channel_id === channelId &&
+        (!live.readStates[channelId] ||
+          last.created_at > live.readStates[channelId])
+      ) {
+        const read = () => markChannelRead(channelId, last.created_at);
+        // Only a measured arrival in its animation frame needs to commit
+        // before paint. The other paths may run during React's own commit.
+        if (beforePaint) flushSync(read);
+        else read();
+      }
+      if (unreadCount > 0) {
+        setLocalState({ unreadCount: 0, unreadSince: null });
+        separatorLockedRef.current = true;
+      }
+    },
+    [channelId, isDetached, markChannelRead, unreadCount],
+  );
+
   // Track document visibility AND window focus
   useEffect(() => {
     const updateHidden = () => {
@@ -371,22 +419,7 @@ export function useChatArea({
       const wasHidden = isDocumentHiddenRef.current;
       updateHidden();
 
-      // Returning to visible + at bottom: clear banner, keep separator,
-      // mark as read so new messages will get a fresh separator position.
-      if (
-        wasHidden &&
-        !isDocumentHiddenRef.current &&
-        isAtBottomRef.current &&
-        channelId &&
-        !isDetached &&
-        !fetchingTargetRef.current &&
-        !fetchingJumpRef.current
-      ) {
-        if (hasUnreadMessages()) markChannelRead(channelId);
-        setLocalState({ unreadCount: 0, unreadSince: null });
-        // Lock the separator — next unfocused batch will replace it
-        separatorLockedRef.current = true;
-      }
+      if (wasHidden && !isDocumentHiddenRef.current) markReadAtEnd();
     };
 
     const onLeave = () => {
@@ -401,7 +434,7 @@ export function useChatArea({
       window.removeEventListener("focus", onReturn);
       window.removeEventListener("blur", onLeave);
     };
-  }, [channelId, isDetached, markChannelRead, hasUnreadMessages]);
+  }, [markReadAtEnd]);
 
   // Set unread separator when new messages arrive while tab is hidden
   useEffect(() => {
@@ -479,19 +512,54 @@ export function useChatArea({
     dispatch({ type: "SET_SCROLL_POSITION", channelId, messageId: id });
   }, [channelId, dispatch, isDetached]);
 
-  /** An arrival at the end: read, unless nobody is looking. */
-  const markReadAtEnd = useCallback(() => {
-    // Don't mark as read while tab is hidden — keep readState stale
-    // so the separator/banner can identify unreads correctly.
-    if (!channelId || isDocumentHiddenRef.current) return;
-    if (hasUnreadMessages()) markChannelRead(channelId);
-    // Clear the banner but keep the separator line
-    setLocalState({ unreadCount: 0, unreadSince: null });
-  }, [channelId, markChannelRead, hasUnreadMessages]);
   const markReadAtEndRef = useRef(markReadAtEnd);
   useEffect(() => {
     markReadAtEndRef.current = markReadAtEnd;
   }, [markReadAtEnd]);
+
+  // History can end with an old message of ours. Only a confirmed send
+  // counts, even if its nonce replaced a pending row above the latest one.
+  const send = state.lastConfirmedSend;
+  const previousSend = useRef(send);
+  useEffect(() => {
+    if (previousSend.current === send) return;
+    previousSend.current = send;
+    if (send && send.channelId === channelId)
+      markChannelRead(channelId, send.at);
+  }, [channelId, send, markChannelRead]);
+
+  // Following the conversation does not change the bottom flag. Watch the
+  // confirmed tail, including a reconnect that replaces the whole page.
+  const tail = state.messages.at(-1);
+  const at = tail?.created_at;
+  const tailChannel = tail?.channel_id;
+  const opened = localState.openedChannelId === channelId;
+  const previousTail = useRef({ channelId, at });
+  useEffect(() => {
+    if (loading || tail?.pending) return;
+    const previous = previousTail.current;
+    if (
+      !opened ||
+      !channelId ||
+      previous.channelId !== channelId ||
+      !at ||
+      tailChannel !== channelId ||
+      (previous.at && previous.at >= at)
+    ) {
+      previousTail.current = { channelId, at };
+      return;
+    }
+
+    // An intervening fetch can cancel the frame. Only consume the arrival
+    // when the list has had its chance to follow and measure the new end.
+    const frame = requestAnimationFrame(() => {
+      if (useChatStore.getState().messages.at(-1)?.created_at === at) {
+        previousTail.current = { channelId, at };
+        markReadAtEndRef.current(true);
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [channelId, at, tailChannel, opened, tail?.pending, loading]);
 
   const handleAtBottom = useCallback(
     (isAtBottom: boolean, source: BottomChangeSource = "scroll") => {
@@ -505,7 +573,7 @@ export function useChatArea({
 
       // Measuring the opening isn't a scroll. Keep the saved place even
       // when the list couldn't put its row at the top.
-      if (source === "opened") {
+      if (source === "opened" || source === "settled") {
         if (isAtBottom && !isDetached) markReadAtEnd();
         return;
       }
@@ -610,6 +678,7 @@ export function useChatArea({
     const oldest = state.messages[0];
     if (!oldest) return;
     const owner = ++loadingOwnerRef.current;
+    olderOwnerRef.current = owner;
     setLocalState((s: any) => ({
       loading: true,
       olderLoad: s.olderLoad && "retrying",
@@ -624,6 +693,7 @@ export function useChatArea({
       owner !== loadingOwnerRef.current
     )
       return;
+    olderOwnerRef.current = null;
     // Neither says anything of what is older: it is asked for again the next
     // time the reader gets there.
     if (older.stale || older.failed) {
@@ -1032,6 +1102,8 @@ export function useChatArea({
       openLoad: null,
     });
     pendingScrollId.current = null;
+    scheduledJumpRef.current = null;
+    olderOwnerRef.current = null;
     fetchingTargetRef.current = false;
     fetchingJumpRef.current = false;
     fetchingPresentRef.current = false;
@@ -1393,23 +1465,10 @@ export function useChatArea({
     }
   }, [channelId, localState.openLoad, loadMessages]);
 
-  // Clear unread banner if showing while at bottom + focused.
-  // Covers the case where initChannel computes unreads but the user
-  // lands at the bottom — no scroll event fires to clear it.
+  // A banner can appear after the list reported its opening position.
   useEffect(() => {
-    if (
-      unreadCount > 0 &&
-      isAtBottomRef.current &&
-      !isDocumentHiddenRef.current &&
-      channelId &&
-      !isDetached &&
-      !fetchingTargetRef.current &&
-      !fetchingJumpRef.current
-    ) {
-      if (hasUnreadMessages()) markChannelRead(channelId);
-      setLocalState({ unreadCount: 0, unreadSince: null });
-    }
-  }, [unreadCount, channelId, isDetached, markChannelRead, hasUnreadMessages]);
+    if (unreadCount > 0 && !loading) markReadAtEnd();
+  }, [unreadCount, loading, markReadAtEnd]);
 
   useEffect(
     function fulfillPendingJump() {

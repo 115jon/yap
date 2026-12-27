@@ -530,6 +530,28 @@ describe("VirtualMessageList holding the reader", () => {
     };
   }
 
+  it("waits for the measured end when following a late append", async () => {
+    const { list, update, end, readerAt } = await renderAt("bottom");
+    const onAtBottom = vi.fn();
+    expect(list.current!.atReadEnd()).toBe(true);
+    await update({ messages: rows(...all, 12), onAtBottom });
+    // The virtualizer received scrollToIndex but hasn't moved yet.
+    expect(list.current!.atReadEnd()).toBe(false);
+    expect(onAtBottom).not.toHaveBeenCalled();
+    readerAt(end());
+    expect(list.current!.atReadEnd()).toBe(true);
+    readerAt(end());
+    expect(onAtBottom).toHaveBeenCalledExactlyOnceWith(true, "settled");
+  });
+
+  it("does not read the old end at the start of a jump", async () => {
+    const { list, readerAt } = await renderAt("bottom");
+    act(() => list.current!.scrollToMessageId("m3"));
+    expect(list.current!.atReadEnd()).toBe(false);
+    readerAt(200);
+    expect(list.current!.atReadEnd()).toBe(false);
+  });
+
   it("holds the row in view when a message above is deleted", async () => {
     const { scroller, told, update } = await renderAt(500);
 

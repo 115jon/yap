@@ -249,7 +249,7 @@ describe("useChatArea lifecycle", () => {
       expect(hook.result.current.localState.restoreInProgress).toBeFalsy();
       expect(onJumped).toHaveBeenCalledTimes(target === "saved place" ? 0 : 1);
       // The arrival at the end is read, once. The saved place is not touched.
-      expect(writes()).toEqual([["channel-1"]]);
+      expect(writes()).toEqual([["channel-1", newest.created_at]]);
 
       // A real scroll saves as usual.
       act(() => {
@@ -319,7 +319,7 @@ describe("useChatArea lifecycle", () => {
 
       // Failed: the reader is at the end after all, and the banner goes.
       await answer(false);
-      expect(writes()).toEqual([["channel-1"]]);
+      expect(writes()).toEqual([["channel-1", newest.created_at]]);
       expect(hook.result.current.localState.unreadCount).toBe(0);
     },
   );
@@ -335,7 +335,7 @@ describe("useChatArea lifecycle", () => {
       expect(hook.result.current.localState.unreadCount).toBe(1);
 
       windowReturns();
-      expect(writes()).toEqual([["channel-1"]]);
+      expect(writes()).toEqual([["channel-1", newest.created_at]]);
       expect(hook.result.current.localState.unreadCount).toBe(0);
     },
   );
@@ -594,7 +594,10 @@ describe("useChatArea lifecycle", () => {
       expect(writes()).toEqual([]);
       await act(async () => answers[0](failed));
       expect(hook.result.current.localState.unreadCount).toBe(0);
-      expect(mocks.actions.markChannelRead).toHaveBeenCalledWith("channel-1");
+      expect(mocks.actions.markChannelRead).toHaveBeenCalledWith(
+        "channel-1",
+        newest.created_at,
+      );
     });
 
     it("to a message away from the present reads nothing", async () => {
@@ -686,7 +689,10 @@ describe("useChatArea lifecycle", () => {
       expect(writes()).toEqual([]);
 
       await act(async () => answers[1](answer));
-      expect(mocks.actions.markChannelRead).toHaveBeenCalledWith("channel-1");
+      expect(mocks.actions.markChannelRead).toHaveBeenCalledWith(
+        "channel-1",
+        newest.created_at,
+      );
       expect(mocks.actions.dispatch).toHaveBeenCalledWith({
         type: "SET_SCROLL_POSITION",
         channelId: "channel-1",
@@ -948,7 +954,7 @@ describe("useChatArea lifecycle", () => {
       expect(hook.result.current.localState.unreadCount).toBe(1);
       expect(writes()).toEqual([]);
       windowReturns();
-      expect(writes()).toEqual([["channel-1"]]);
+      expect(writes()).toEqual([["channel-1", newest.created_at]]);
       expect(hook.result.current.localState.unreadCount).toBe(0);
     });
 
@@ -1191,7 +1197,10 @@ describe("useChatArea lifecycle", () => {
       report(hook, "msg-0");
       mocks.actions.markChannelRead.mockClear();
       act(() => hook.result.current.handleAtBottom(true));
-      expect(mocks.actions.markChannelRead).toHaveBeenCalledWith("channel-1");
+      expect(mocks.actions.markChannelRead).toHaveBeenCalledWith(
+        "channel-1",
+        rows[3].created_at,
+      );
       act(() => hook.result.current.handleAtBottom(false));
       expect(stored()).toEqual(["BOTTOM", "msg-0"]);
     });
