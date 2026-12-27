@@ -3,6 +3,7 @@ import { Suspense, useCallback, useMemo, useRef, useState } from "react";
 import { lazy } from "@/lib/recoverable-lazy";
 
 import { CameraSettingsModal } from "@/components/CameraSettingsModal";
+import { callControlsRef } from "@/components/chat/floating/call-controls";
 import { ActionSheet } from "@/components/ui/action-sheet";
 import { DOCK_LEAVE } from "@/components/ui/dock";
 import { DockButton } from "@/components/ui/dock-button";
@@ -289,7 +290,7 @@ export function VoiceControls({
 
   return (
     <>
-      <div data-voice-dock className="@container w-full">
+      <div data-voice-dock ref={callControlsRef} className="@container w-full">
         <div className="flex items-center gap-2 px-4 py-3 @min-[680px]:px-6">
           {/* Leading: the call's chat toggle. Only in the full row. */}
           <div className="hidden min-w-0 flex-1 basis-0 items-center gap-2 @min-[680px]:flex">

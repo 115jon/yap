@@ -46,6 +46,7 @@ import { useVoiceSettingsStore } from "@/stores/useVoiceSettingsStore";
 import { memo, useMemo, useRef, useState, Suspense } from "react";
 import { lazy } from "@/lib/recoverable-lazy";
 import { FloatingListenTogetherPlayer } from "./FloatingListenTogetherPlayer";
+import { callControlsRef } from "./floating/call-controls";
 import { FloatingSoundboardManager } from "./FloatingSoundboardManager";
 import { Icon } from "@/components/ui/icon";
 import { NoiseReductionPanel } from "./NoiseReductionPanel";
@@ -464,6 +465,7 @@ export const VoiceDashboard = memo(function VoiceDashboard({
   return (
     <TooltipProvider>
       <section
+        ref={callControlsRef}
         aria-label="Voice call"
         data-call-strip=""
         data-collapsed={collapsed ? "" : undefined}
