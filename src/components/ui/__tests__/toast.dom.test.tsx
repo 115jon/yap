@@ -496,6 +496,297 @@ describe("join toast", () => {
   });
 });
 
+describe("reopening a fixed toast id", () => {
+  // Let React commit at each frame so Sonner starts its 200 ms exit
+  // timer when it removes the card, not at the end of the whole wait.
+  async function advance(ms: number) {
+    for (let left = ms; left > 0; left -= 16) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(Math.min(16, left));
+      });
+    }
+  }
+  function mount() {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    render(<Toaster />);
+  }
+
+  for (const kind of ["error", "join"] as const) {
+    it.each([0, 50, 150, 300])(
+      `reopens a dismissed ${kind} after %i ms and closes each showing once`,
+      async (ms) => {
+        mount();
+        const id = "audio";
+        const first = vi.fn();
+        const second = vi.fn();
+        const display = (message: string, onClose: () => void) => {
+          act(() => {
+            expect(
+              toast[kind](message, { id, account: kind === "join", onClose }),
+            ).toBe(id);
+          });
+        };
+        display("First notice", first);
+        await advance(48);
+        expect(screen.getByText("First notice")).toBeInTheDocument();
+        act(() => {
+          toast.dismiss(id);
+        });
+        await advance(ms);
+        display("Second notice", second);
+        await advance(350);
+        expect(screen.getByText("Second notice")).toBeInTheDocument();
+        expect(screen.queryByText("First notice")).toBeNull();
+        expect(first).toHaveBeenCalledOnce();
+        expect(second).not.toHaveBeenCalled();
+        act(() => {
+          toast.dismiss(id);
+        });
+        await advance(350);
+        expect(screen.queryByText("Second notice")).toBeNull();
+        expect(second).toHaveBeenCalledOnce();
+      },
+    );
+  }
+
+  it("clears every card and keeps the replacements separate from old exits", async () => {
+    mount();
+    const id = "again";
+    act(() => {
+      toast.error("One", { id });
+      toast.info("Other");
+    });
+    await advance(48);
+    act(() => {
+      toast.dismiss();
+    });
+    await advance(50);
+    act(() => {
+      toast.error("Two", { id });
+    });
+    await advance(350);
+    expect(screen.getByText("Two")).toBeInTheDocument();
+    expect(screen.queryByText("Other")).toBeNull();
+    act(() => {
+      toast.dismiss();
+    });
+    await advance(350);
+    expect(screen.queryByText("Two")).toBeNull();
+  });
+
+  it("reopens after the card's X, action and timeout, then updates in place", async () => {
+    mount();
+    const id = "action";
+    const clicked = vi.fn();
+    const closed = vi.fn();
+    act(() => {
+      toast.error("First", { id, onClose: closed });
+    });
+    await advance(48);
+    act(() => screen.getByRole("button", { name: "Dismiss" }).click());
+    await advance(50);
+    act(() => {
+      toast.error("Second", {
+        id,
+        onClose: closed,
+        action: { label: "Retry", onClick: clicked },
+      });
+    });
+    await advance(350);
+    act(() => screen.getByRole("button", { name: "Retry" }).click());
+    expect(clicked).toHaveBeenCalledOnce();
+    await advance(50);
+    act(() => {
+      toast.info("Timed", { id, duration: 100, onClose: closed });
+    });
+    await advance(160);
+    act(() => {
+      toast.error("New", { id, onClose: closed });
+    });
+    await advance(350);
+    const card = screen.getByText("New").closest("[data-sonner-toast]");
+    act(() => {
+      toast.error("Updated", { id, onClose: closed });
+    });
+    await advance(48);
+    expect(screen.getByText("Updated").closest("[data-sonner-toast]")).toBe(
+      card,
+    );
+    expect(document.querySelectorAll("[data-sonner-toast]")).toHaveLength(1);
+    expect(closed).toHaveBeenCalledTimes(3);
+    act(() => {
+      toast.dismiss(id);
+    });
+    await advance(350);
+    expect(closed).toHaveBeenCalledTimes(4);
+  });
+
+  async function mountAccount() {
+    const state = await import("@/lib/auth-state");
+    localStorage.clear();
+    state.resetAuthStateForTests();
+    await state.transition(0, {
+      state: "signed-in",
+      token: "tok_a",
+      userId: "user-a",
+    });
+    mount();
+    return state;
+  }
+
+  function switchInAnotherTab(state: Awaited<ReturnType<typeof mountAccount>>) {
+    const current = state.readAuthState()!;
+    localStorage.setItem(
+      "yap:auth",
+      JSON.stringify({
+        state: "signed-in",
+        token: "tok_b",
+        userId: "user-b",
+        rev: current.rev + 1,
+        nonce: crypto.randomUUID(),
+        epoch: current.rev + 1,
+      }),
+    );
+  }
+
+  it("does not replay a private rewrite if its account ended at the deadline", async () => {
+    const state = await mountAccount();
+    const id = "account-deadline";
+    const closed = vi.fn();
+    act(() => {
+      toast.info("Expiring", { id, duration: 100, account: true });
+    });
+    setTimeout(() => {
+      toast.join("Private replacement", { id, account: true, onClose: closed });
+      switchInAnotherTab(state);
+    }, 100);
+    await advance(450);
+    expect(screen.queryByText("Private replacement")).toBeNull();
+    expect(closed).toHaveBeenCalledOnce();
+  });
+
+  it("does not show a dismissed account card queued before the first frame", async () => {
+    const state = await mountAccount();
+    act(() => {
+      toast.join("Old account", { id: "private", account: true });
+      toast.dismiss("private");
+    });
+    await act(async () => {
+      await state.transition(state.readAuthState()!.rev, {
+        state: "signed-in",
+        token: "tok_b",
+        userId: "user-b",
+      });
+    });
+    await advance(16);
+    expect(screen.queryByText("Old account")).toBeNull();
+  });
+
+  it("starts a new card when reusing a key discovers another tab's account switch", async () => {
+    const state = await mountAccount();
+    const opts = { id: "same", account: true };
+    const first = vi.fn(),
+      second = vi.fn();
+    act(() => {
+      toast.join("Old account", { ...opts, onClose: first });
+    });
+    await advance(48);
+    switchInAnotherTab(state);
+    act(() => {
+      toast.join("New account", { ...opts, onClose: second });
+    });
+    await advance(350);
+    expect(first).toHaveBeenCalledOnce();
+    expect(second).not.toHaveBeenCalled();
+    expect(screen.queryByText("Old account")).toBeNull();
+    expect(screen.getByText("New account")).toBeInTheDocument();
+  });
+
+  it("keeps a rewrite queued at the old card's deadline", async () => {
+    mount();
+    const id = "deadline";
+    const closed = vi.fn();
+    act(() => {
+      toast.info("Expiring", { id, duration: 100, onClose: closed });
+    });
+    // Sonner inserts the first card on a zero-delay task. Queue our
+    // rewrite first so the expiry fires before Sonner commits the update.
+    setTimeout(() => {
+      toast.error("Replacement", { id, onClose: closed });
+    }, 100);
+    await advance(450);
+    expect(screen.getByText("Replacement")).toBeInTheDocument();
+    expect(closed).not.toHaveBeenCalled();
+    act(() => {
+      toast.dismiss(id);
+    });
+    await advance(350);
+    expect(closed).toHaveBeenCalledOnce();
+  });
+
+  it("releases old ids after repeated reopens and account cleanup", async () => {
+    const { toast: sonner } = await import("sonner");
+    mount();
+    const closed = vi.fn();
+    for (let i = 0; i < 20; i++) {
+      act(() => {
+        toast.join("Notice", { id: "repeat", account: true, onClose: closed });
+      });
+      await advance(48);
+      act(() => {
+        toast.dismiss("repeat");
+      });
+      await advance(50);
+    }
+    await advance(350);
+    expect(closed).toHaveBeenCalledTimes(20);
+    const dismiss = vi.spyOn(sonner, "dismiss");
+    try {
+      act(() => {
+        toast.dismiss("repeat");
+        window.dispatchEvent(
+          new PageTransitionEvent("pagehide", { persisted: true }),
+        );
+      });
+      expect(dismiss).not.toHaveBeenCalled();
+    } finally {
+      dismiss.mockRestore();
+    }
+  });
+
+  it("hides both the exiting and reopened card on an account switch", async () => {
+    const state = await mountAccount();
+    const opts = { id: "account", account: true };
+    act(() => {
+      toast.join("Earlier", opts);
+    });
+    await advance(48);
+    act(() => {
+      toast.dismiss(opts.id);
+    });
+    await advance(50);
+    act(() => {
+      toast.join("Later", opts);
+    });
+    await advance(48);
+    expect(screen.getByText("Later")).toBeInTheDocument();
+    await act(async () => {
+      await state.transition(state.readAuthState()!.rev, {
+        state: "signed-in",
+        token: "tok_b",
+        userId: "user-b",
+      });
+    });
+    expect(screen.queryByText("Earlier")).toBeNull();
+    expect(screen.queryByText("Later")).toBeNull();
+    await advance(350);
+    expect(document.querySelectorAll("[data-kind]")).toHaveLength(0);
+  });
+});
+
 describe("join toast under the pointer", () => {
   it("refills the time on a rewrite even after a hover paused it", async () => {
     vi.useFakeTimers();

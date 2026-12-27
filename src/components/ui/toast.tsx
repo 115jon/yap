@@ -66,7 +66,10 @@ export type ToastOptions = {
   account?: boolean;
   /** `join`: the face stack, drawn between the LED and the text. */
   media?: React.ReactNode;
-  /** The toast went away, by itself or dismissed (not when replaced by a repeat). */
+  /**
+   * The toast went away, by itself or dismissed (not when replaced by a repeat).
+   * With an id, dismiss runs this synchronously. Do not set React state directly.
+   */
   onClose?: () => void;
   /** `join`: the whole card opens this. */
   onOpen?: () => void;
@@ -82,8 +85,8 @@ const accountToasts = new Map<string | number, AbortSignal>();
 /** The latest account generation watched. */
 let watchedAccount: AbortSignal | undefined;
 
-/** Account toasts taken down: they draw nothing while sonner removes them. */
-const goneToasts = new Set<string | number>();
+// An account card may still be waiting for Sonner's first render when
+// the account changes. Only a card with a live tag may draw its contents.
 const goneListeners = new Set<() => void>();
 /** Each shown account toast's wrapper, hidden directly as the account goes. */
 const accountToastNodes = new Map<string | number, HTMLElement>();
@@ -103,7 +106,7 @@ function AccountToast({
 }) {
   const gone = React.useSyncExternalStore(
     subscribeGone,
-    () => goneToasts.has(id),
+    () => !accountToasts.has(id),
     () => false,
   );
   const wrapper = React.useCallback(
@@ -117,10 +120,11 @@ function AccountToast({
     },
     [id],
   );
-  // Removed for good: the id may come back as a new toast.
+  // A closing card still carries account content until Sonner unmounts it.
   React.useEffect(
     () => () => {
-      goneToasts.delete(id);
+      if (!sonner.getToasts().some((toast) => toast.id === id))
+        accountToasts.delete(id);
     },
     [id],
   );
@@ -147,7 +151,7 @@ function dismissAccountToasts(ended?: AbortSignal, duringRender = false) {
   );
   if (!ids.length) return;
   for (const id of ids) {
-    goneToasts.add(id);
+    accountToasts.delete(id);
     const node = accountToastNodes.get(id);
     if (node) node.hidden = true;
   }
@@ -156,10 +160,7 @@ function dismissAccountToasts(ended?: AbortSignal, duringRender = false) {
   };
   if (duringRender) queueMicrotask(emptyCards);
   else emptyCards();
-  for (const id of ids) {
-    sonner.dismiss(id);
-    accountToasts.delete(id);
-  }
+  for (const id of ids) dismiss(id);
 }
 
 /**
@@ -191,12 +192,29 @@ const KIND: Record<ToastKind, { led: LedState; duration: number }> = {
   join: { led: "talk", duration: JOIN_TOAST_DURATION_MS },
 };
 
-/**
- * How many times each visible join card has been shown under its id. The
- * time bar is keyed on it, so a repeat restarts the bar without remounting
- * the card.
- */
-const joinRevisions = new Map<string | number, number>();
+// A caller's key stays stable. Reuse Sonner's id only while the card is
+// active: an exiting card keeps its React state and a pending removal timer.
+const active = new Map<
+  string,
+  {
+    id: string | number;
+    revision: number;
+    close: () => void;
+    reopen: () => void;
+  }
+>();
+
+function dismiss(key?: string | number) {
+  // Callers use the public key. The card's buttons have Sonner's numeric id.
+  const id = typeof key === "string" ? active.get(key)?.id : key;
+  if (key !== undefined && id === undefined) return key;
+  sonner.dismiss(id);
+  // Retire it before another show(), even in this same frame.
+  for (const card of [...active.values()]) {
+    if (id === undefined || card.id === id) card.close();
+  }
+  return key;
+}
 
 /* ------------------------------------------------------------------ */
 /* Clearance                                                            */
@@ -396,7 +414,7 @@ export function ToastCard({
               type="button"
               onClick={() => {
                 action.onClick();
-                sonner.dismiss(id);
+                dismiss(id);
               }}
               className={cn(
                 "silkscreen relative mt-2 inline-flex min-h-8 items-center border-b-2 transition-colors duration-(--dur-1) ease-out pointer-fine:hover:border-accent-ink",
@@ -414,7 +432,7 @@ export function ToastCard({
         <button
           type="button"
           aria-label="Dismiss"
-          onClick={() => sonner.dismiss(id)}
+          onClick={() => dismiss(id)}
           className={cn(
             "relative grid size-8 shrink-0 place-items-center rounded-[2px] transition-[color,background-color,opacity] duration-(--dur-1) ease-out pointer-fine:opacity-0 pointer-fine:group-hover/toast:opacity-100 pointer-fine:group-focus-within/toast:opacity-100",
             inverted
@@ -486,7 +504,7 @@ function JoinCard({
               aria-label={openLabel}
               onClick={() => {
                 onOpen();
-                sonner.dismiss(id);
+                dismiss(id);
               }}
               className="block w-full min-w-0 text-left outline-none select-none [-webkit-tap-highlight-color:transparent] after:absolute after:inset-0 after:content-[''] focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-focus active:after:bg-tint-3"
             >
@@ -502,7 +520,7 @@ function JoinCard({
           type="button"
           onClick={() => {
             action.onClick();
-            sonner.dismiss(id);
+            dismiss(id);
           }}
           className={cn(
             "silkscreen absolute right-3 bottom-[15px] z-10 inline-flex min-h-[18px] items-center border-b-2 border-ink-1 text-ink-1 transition-colors duration-(--dur-1) ease-out pointer-fine:hover:border-accent-ink",
@@ -515,7 +533,7 @@ function JoinCard({
       <button
         type="button"
         aria-label="Dismiss"
-        onClick={() => sonner.dismiss(id)}
+        onClick={() => dismiss(id)}
         className={cn(
           "absolute top-1 right-1 z-10 grid size-8 place-items-center rounded-[2px] text-ink-3 transition-[color,background-color,opacity] duration-(--dur-1) ease-out pointer-fine:opacity-0 pointer-fine:group-hover/toast:opacity-100 pointer-fine:group-focus-within/toast:opacity-100 pointer-fine:hover:bg-tint-2 pointer-fine:hover:text-ink-1 [[data-preview-hover]_&]:pointer-fine:opacity-100",
           HIT,
@@ -531,17 +549,30 @@ function JoinCard({
 function show(kind: ToastKind, message: React.ReactNode, opts?: ToastOptions) {
   measureToastClearance();
   const duration = opts?.duration ?? KIND[kind].duration;
-  const forget = (t: { id: string | number }) => {
-    accountToasts.delete(t.id);
-    joinRevisions.delete(t.id);
+  // Reading the account may itself end the previous showing.
+  const account = opts?.account ? watchAccount() : undefined;
+  const key = opts?.id;
+  const current = key !== undefined ? active.get(key) : undefined;
+  const revision =
+    kind === "join" && key !== undefined ? (current?.revision ?? 0) + 1 : 0;
+  let closed = false;
+  const forget = () => {
+    if (closed) return;
+    closed = true;
+    if (key !== undefined) {
+      const latest = active.get(key);
+      if (latest?.id !== id) return;
+      active.delete(key);
+      // Sonner applies rewrites on its next task. If the old timer fired
+      // in between, this id is leaving with the update still queued.
+      if (latest.close !== forget) {
+        latest.reopen();
+        return;
+      }
+    }
+    if (!accountToastNodes.has(id)) accountToasts.delete(id);
     opts?.onClose?.();
   };
-  if (opts?.id !== undefined) goneToasts.delete(opts.id);
-  let revision = 0;
-  if (kind === "join" && opts?.id !== undefined) {
-    revision = (joinRevisions.get(opts.id) ?? 0) + 1;
-    joinRevisions.set(opts.id, revision);
-  }
   const id = sonner.custom(
     (id) => {
       const card = (
@@ -562,7 +593,7 @@ function show(kind: ToastKind, message: React.ReactNode, opts?: ToastOptions) {
       return opts?.account ? <AccountToast id={id}>{card}</AccountToast> : card;
     },
     {
-      id: opts?.id,
+      id: current?.id,
       // Sonner restarts a repeat's timer only from what is left of its
       // duration, and keeps that unless the duration changes. A join refills
       // the time, so the value alternates by a millisecond per revision.
@@ -571,10 +602,24 @@ function show(kind: ToastKind, message: React.ReactNode, opts?: ToastOptions) {
       onAutoClose: forget,
     },
   );
+  if (key !== undefined)
+    active.set(key, {
+      id,
+      revision,
+      close: forget,
+      reopen: () => {
+        // A deferred rewrite still belongs to the original account.
+        if (account && accountSignal() !== account) {
+          opts?.onClose?.();
+          return;
+        }
+        show(kind, message, opts);
+      },
+    });
   // A repeat under the same id takes the new toast's tag.
-  if (opts?.account) accountToasts.set(id, watchAccount());
+  if (account) accountToasts.set(id, account);
   else accountToasts.delete(id);
-  return id;
+  return key ?? id;
 }
 
 export const toast = {
@@ -590,7 +635,7 @@ export const toast = {
   /** Someone joined a voice channel; a repeat of `id` rewrites it in place. */
   join: (message: React.ReactNode, opts?: ToastOptions) =>
     show("join", message, opts),
-  dismiss: (id?: string | number) => sonner.dismiss(id),
+  dismiss,
 };
 
 /**
