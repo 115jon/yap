@@ -47,11 +47,19 @@ jobs:
           set -eu
           P="$RUNNER_TEMP/scripts/.github/leave-pictures"
           git apply "$P/fixtures.patch"
-          setsid env CI=true RALPH_AUTH=dev node node_modules/vite/bin/vite.js dev --host 127.0.0.1 --port "$PORT" --strictPort > "$RUNNER_TEMP/vite.log" 2>&1 &
-          server=$!
-          trap 'kill -- -"$server" 2>/dev/null || true' EXIT
-          curl -fsS --retry 45 --retry-connrefused --retry-delay 1 --max-time 90 "http://127.0.0.1:$PORT/ui-fixtures?surface=voice" > /dev/null
-          node "$P/toast.mjs" before "$RUNNER_TEMP/pictures"
+          for side in before after; do
+            if [ "$side" = after ]; then
+              git apply "$P/toast.patch"
+            fi
+            setsid env CI=true RALPH_AUTH=dev node node_modules/vite/bin/vite.js dev --host 127.0.0.1 --port "$PORT" --strictPort > "$RUNNER_TEMP/vite-$side.log" 2>&1 &
+            server=$!
+            trap 'kill -- -"$server" 2>/dev/null || true' EXIT
+            curl -fsS --retry 45 --retry-connrefused --retry-delay 1 --max-time 90 "http://127.0.0.1:$PORT/ui-fixtures?surface=voice" > /dev/null
+            node "$P/toast.mjs" "$side" "$RUNNER_TEMP/pictures"
+            kill -- -"$server"
+            wait "$server" || true
+            trap - EXIT
+          done
       - name: Keep the pictures
         if: always()
         # actions/upload-artifact v4.6.2
