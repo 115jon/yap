@@ -1,13 +1,7 @@
-# Throwaway branch, never merged: pictures of the floating player over the call controls, before and after the fix.
+# Throwaway branch, never merged: hit tests with a sticky audio error over the call dock.
 name: CI
 on:
   workflow_dispatch:
-    inputs:
-      only:
-        description: regular expression over case names, such as dm-call|firefox; empty runs every case
-        required: false
-        default: ""
-        type: string
 permissions:
   contents: read
 jobs:
@@ -15,18 +9,17 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      BASE: fe4d2cb442d2c30357d8bd6da16fc3781d69d1e1
+      PORT: 5241
     steps:
       - name: Checkout the base
         # actions/checkout v4.4.0
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: fe4d2cb442d2c30357d8bd6da16fc3781d69d1e1
+          ref: 7b1ad35306c2b593878a082edbbd0b96a8534faa
           persist-credentials: false
-      - name: Checkout a second copy and the scripts
+      - name: Checkout the scripts
         run: |
           git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
-          git worktree add --detach "$RUNNER_TEMP/before" "$BASE"
           git worktree add --detach "$RUNNER_TEMP/scripts" "$GITHUB_SHA"
       - name: Setup pnpm
         # pnpm/action-setup v6.1.0
@@ -38,36 +31,33 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22
-      - name: Install both
+      - name: Install dependencies
         run: |
           pnpm install --frozen-lockfile
-          cd "$RUNNER_TEMP/before" && pnpm install --frozen-lockfile
       - name: Build yap-core-wasm
         uses: ./.github/actions/setup-core-wasm
       - name: Browser library and browsers
         run: |
-          cp -r src/lib/yap-core-wasm/pkg/. "$RUNNER_TEMP/before/src/lib/yap-core-wasm/pkg/"
           cd "$RUNNER_TEMP/scripts/.github/leave-pictures"
           # playwright-core at the version of the lockfile
           ln -s "$GITHUB_WORKSPACE/node_modules" node_modules
           node node_modules/playwright-core/cli.js install --with-deps chromium firefox
-      - name: Apply the fix and the fixture seed
+      - name: Measure toast and dock
         run: |
+          set -eu
           P="$RUNNER_TEMP/scripts/.github/leave-pictures"
-          git apply "$P/fix.patch"
           git apply "$P/fixtures.patch"
-          git -C "$RUNNER_TEMP/before" apply "$P/fixtures.patch"
-          git status --porcelain
-      - name: Pictures and centre checks
-        env:
-          ONLY: ${{ inputs.only }}
-        run: bash "$RUNNER_TEMP/scripts/.github/leave-pictures/run.sh" "$PWD" "$RUNNER_TEMP/before" "$RUNNER_TEMP/pictures" "$ONLY"
+          setsid env CI=true RALPH_AUTH=dev node node_modules/vite/bin/vite.js dev --host 127.0.0.1 --port "$PORT" --strictPort > "$RUNNER_TEMP/vite.log" 2>&1 &
+          server=$!
+          trap 'kill -- -"$server" 2>/dev/null || true' EXIT
+          curl -fsS --retry 45 --retry-connrefused --retry-delay 1 --max-time 90 "http://127.0.0.1:$PORT/ui-fixtures?surface=voice" > /dev/null
+          node "$P/toast.mjs" before "$RUNNER_TEMP/pictures"
       - name: Keep the pictures
         if: always()
         # actions/upload-artifact v4.6.2
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: leave-pictures
+          name: toast-pictures
           path: ${{ runner.temp }}/pictures/*.png
           if-no-files-found: error
           retention-days: 90
