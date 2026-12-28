@@ -11,6 +11,7 @@ import {
   type ThreadChange,
 } from "@/stores/thread-changes";
 import type { Message } from "@/lib/types";
+import { cn } from "@/lib/utils";
 import { useCallback, useEffect, useRef, useState } from "react";
 import MessageItem from "./MessageItem";
 
@@ -98,6 +99,17 @@ function applyPage(
   });
 }
 
+/** The last reply sent from the panel. */
+interface Send {
+  nonce: string;
+  authorId?: string;
+  content: string;
+  /** The server has it, whatever its answer to us was. */
+  confirmed?: boolean;
+  /** Once failed: the draft with the text put back, and what was typed since. */
+  restored?: { draft: string; typed: string };
+}
+
 /** How close to the end still counts as reading the last reply. */
 const AT_END_PX = 32;
 
@@ -137,11 +149,38 @@ function ThreadContent({
   const request = useRef<AbortController | null>(null);
   const pending = useRef<ThreadChange[]>([]);
   const removed = useRef(new Set<string>());
+  // Kept here because closing the panel unmounts the input.
+  const [draft, setDraft] = useState("");
+  const latestDraft = useRef(draft);
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const lastSend = useRef<Send | null>(null);
+
+  const changeDraft = useCallback((text: string) => {
+    latestDraft.current = text;
+    setDraft(text);
+    setSendError(null);
+    // Once cleared, the same text is a new reply.
+    if (!text.trim() && lastSend.current) lastSend.current.restored = undefined;
+  }, []);
 
   const show = useCallback((next: Thread) => {
     latest.current = next;
     setThread(next);
   }, []);
+
+  // Its answer can be lost although the server stored the reply.
+  const confirmSend = useCallback(
+    (message: Message) => {
+      const sent = lastSend.current;
+      if (!sent || message.nonce !== sent.nonce) return;
+      if (sent.authorId && message.author_id !== sent.authorId) return;
+      sent.confirmed = true;
+      if (sent.restored && latestDraft.current === sent.restored.draft)
+        changeDraft(sent.restored.typed);
+    },
+    [changeDraft],
+  );
 
   const receive = useCallback(
     (change: ThreadChange) => {
@@ -151,9 +190,12 @@ function ThreadContent({
           change.message.reply_to_id !== rootMessageId)
       )
         return;
+      if (change.type === "APPEND_MESSAGE") confirmSend(change.message);
       // A delete can arrive before the page, or after an echo we missed.
       // A late confirmation may clear a temp row but cannot restore the reply.
-      if (change.type === "DELETE_MESSAGE") removed.current.add(change.id);
+      // A temp row comes back when its reply is sent again.
+      if (change.type === "DELETE_MESSAGE" && !change.id.startsWith("temp-"))
+        removed.current.add(change.id);
       if (
         change.type === "APPEND_MESSAGE" &&
         removed.current.has(change.message.id)
@@ -164,7 +206,7 @@ function ThreadContent({
       if (request.current) pending.current.push(change);
       show(applyChange(latest.current, change));
     },
-    [channelId, rootMessageId, show],
+    [channelId, rootMessageId, show, confirmSend],
   );
 
   const fetchThread = useCallback(async () => {
@@ -237,50 +279,69 @@ function ThreadContent({
       bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [loading, replies.length, lastReplyId]);
 
-  const handleSendReply = useCallback(
-    async (content: string) => {
-      const nonce = crypto.randomUUID();
-      const tempId = `temp-${nonce}`;
-      const tempMsg: Message = {
+  const handleSendReply = async () => {
+    const content = latestDraft.current.trim();
+    if (!content || sending) return;
+    // The server stores a nonce once, so sending the same text again after a
+    // failure cannot post it twice.
+    const last = lastSend.current;
+    const again = last?.restored && !last.confirmed && last.content === content;
+    const nonce = again ? last.nonce : crypto.randomUUID();
+    const send: Send = { nonce, authorId: currentUserId, content };
+    lastSend.current = send;
+    changeDraft("");
+    setSending(true);
+
+    const tempId = `temp-${nonce}`;
+    const now = new Date().toISOString();
+    // Optimistically add to replies, and show it wherever the reader is
+    atEnd.current = true;
+    receive({
+      type: "APPEND_MESSAGE",
+      message: {
         id: tempId,
         channel_id: channelId,
         author_id: currentUserId || "",
         content,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
+        created_at: now,
+        updated_at: now,
         reply_to_id: rootMessageId,
         is_pinned: false,
         attachments: [],
         author: {
           id: currentUserId || "",
           username: "You",
-          created_at: new Date().toISOString(),
+          created_at: now,
         },
-      };
+      },
+    });
 
-      // Optimistically add to replies, and show it wherever the reader is
-      atEnd.current = true;
-      receive({ type: "APPEND_MESSAGE", message: tempMsg });
+    try {
+      const newMsg = await apiPost<Message>(
+        `/api/channels/${channelId}/messages`,
+        {
+          content,
+          nonce,
+          reply_to_id: rootMessageId,
+        },
+      );
 
-      try {
-        const newMsg = await apiPost<Message>(
-          `/api/channels/${channelId}/messages`,
-          {
-            content,
-            nonce,
-            reply_to_id: rootMessageId,
-          },
-        );
-
-        receive({ type: "APPEND_MESSAGE", message: { ...newMsg, nonce } });
-      } catch (err) {
-        console.error("Failed to send reply:", err);
-        // Revert optimistic add on failure
-        receive({ type: "DELETE_MESSAGE", id: tempId });
+      receive({ type: "APPEND_MESSAGE", message: { ...newMsg, nonce } });
+    } catch (err) {
+      console.error("Failed to send reply:", err);
+      // Revert optimistic add on failure
+      receive({ type: "DELETE_MESSAGE", id: tempId });
+      if (!send.confirmed) {
+        const typed = latestDraft.current;
+        const restored = typed.trim() ? `${content} ${typed}` : content;
+        send.restored = { draft: restored, typed };
+        changeDraft(restored);
+        setSendError(describeApiError(err, "send your reply"));
       }
-    },
-    [channelId, rootMessageId, currentUserId, receive],
-  );
+    } finally {
+      setSending(false);
+    }
+  };
 
   return (
     <SidePanel
@@ -314,13 +375,7 @@ function ThreadContent({
           />
         ) : error ? (
           <div className="flex flex-col items-start gap-3 p-4">
-            <p
-              role="alert"
-              className="flex w-full items-start gap-2 rounded-md bg-danger-tint px-3 py-2 text-ui-sm text-danger-ink"
-            >
-              <Icon name="warning" size="sm" className="mt-px shrink-0" />
-              <span className="min-w-0">{error}</span>
-            </p>
+            <ThreadError>{error}</ThreadError>
             <Button
               variant="secondary"
               size="sm"
@@ -404,39 +459,65 @@ function ThreadContent({
       </div>
 
       {/* Reply input */}
-      <ThreadReplyInput onSend={handleSendReply} />
+      <ThreadReplyInput
+        value={draft}
+        onChange={changeDraft}
+        onSend={() => void handleSendReply()}
+        sending={sending}
+        error={sendError}
+      />
     </SidePanel>
   );
 }
 
-function ThreadReplyInput({
-  onSend,
+function ThreadError({
+  children,
+  className,
 }: {
-  onSend: (content: string) => Promise<void>;
+  children: string;
+  className?: string;
 }) {
-  const [value, setValue] = useState("");
-  const [sending, setSending] = useState(false);
+  return (
+    <p
+      role="alert"
+      className={cn(
+        "flex w-full items-start gap-2 rounded-md bg-danger-tint px-3 py-2 text-ui-sm text-danger-ink",
+        className,
+      )}
+    >
+      <Icon name="warning" size="sm" className="mt-px shrink-0" />
+      <span className="min-w-0">{children}</span>
+    </p>
+  );
+}
 
-  const handleSubmit = async () => {
-    const trimmed = value.trim();
-    if (!trimmed || sending) return;
-    setSending(true);
-    await onSend(trimmed);
-    setValue("");
-    setSending(false);
-  };
-
+function ThreadReplyInput({
+  value,
+  onChange,
+  onSend,
+  sending,
+  error,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  onSend: () => void;
+  sending: boolean;
+  error: string | null;
+}) {
   return (
     <div className="shrink-0 border-t border-line px-3 pt-3 pb-[max(12px,var(--safe-area-bottom,0px))]">
+      {error ? <ThreadError className="mb-2">{error}</ThreadError> : null}
       <div className="flex min-h-11 items-center gap-2 rounded-lg border border-line bg-ply-2 py-1.5 pr-1.5 pl-3 transition-colors duration-(--dur-1) focus-within:border-line-strong">
         <input
           value={value}
-          onChange={(e) => setValue(e.target.value)}
+          onChange={(e) => onChange(e.target.value)}
           aria-label="Reply to thread"
           onKeyDown={(e) => {
+            // Enter confirms an IME candidate; it doesn't send.
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
-              handleSubmit();
+              onSend();
             }
           }}
           placeholder="Reply to thread…"
@@ -444,8 +525,8 @@ function ThreadReplyInput({
         />
         <Button
           size="sm"
-          onClick={handleSubmit}
-          disabled={!value.trim()}
+          onClick={onSend}
+          disabled={!sending && !value.trim()}
           loading={sending}
         >
           Send
