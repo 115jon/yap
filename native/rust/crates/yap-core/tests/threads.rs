@@ -1026,6 +1026,67 @@ fn second_edit_refusal_preserves_live_changes() {
 }
 
 #[test]
+fn an_edit_in_flight_shows_the_same_text_in_the_list_and_the_thread() {
+    // As a reply, then as the root of its own thread.
+    for root in ["m1", "m2"] {
+        for first_saved in [true, false] {
+            let mut c = Client::online(three(), 0);
+            c.command(edit("m2", "one"));
+            // The thread loads during the flight, with the server's text.
+            let mut old = msg(A, "m2", ME, 1);
+            old["content_revision"] = json!(0);
+            if root == "m1" {
+                old["reply_to_id"] = json!("m1");
+                c.open_thread("m1", vec![old]);
+            } else {
+                c.command(Command::Thread(ThreadCommand::Open("m2".into())));
+                let body = json!({ "root": old, "replies": [], "reply_count": 0 });
+                c.respond(&thread_of("m2"), body);
+            }
+            let check = |c: &Client, text: &str| {
+                assert_eq!(c.row("m2").body, text, "list, thread of {root}");
+                assert_eq!(thread_row(c, "m2").expect("m2").body, text, "of {root}");
+            };
+            check(&c, "one");
+            c.command(edit("m2", "two"));
+            check(&c, "two");
+            if first_saved {
+                c.dispatch("MESSAGE_UPDATE", confirmed_edit("m2", 1, "one"));
+                check(&c, "two");
+                c.respond(&edit_of("m2", "one"), confirmed_edit("m2", 1, "one"));
+            } else {
+                c.fail(&edit_of("m2", "one"), 500);
+            }
+            check(&c, "two");
+            c.fail(&edit_of("m2", "two"), 500);
+            check(&c, if first_saved { "one" } else { "text of m2" });
+        }
+    }
+}
+
+/// A was left with m2 in its list, and is opened again by a jump.
+#[test]
+fn an_edit_after_a_jump_does_not_bring_a_deleted_row_back() {
+    for deleted_here in [true, false] {
+        let mut c = Client::online(three(), 0);
+        c.command(Command::SelectChannel(B.into()));
+        c.respond(&messages_of(B), page(vec![msg(B, "b1", ALICE, 0)], false));
+        c.command(jump(A, "m2"));
+        c.respond(&messages_of(A), page(three(), false));
+        c.command(edit("m2", "one"));
+        assert_eq!(c.row("m2").body, "one");
+        if deleted_here {
+            c.command(Command::DeleteMessage("m2".into()));
+        } else {
+            c.dispatch("MESSAGE_DELETE", json!({ "id": "m2", "channel_id": A }));
+        }
+        assert_eq!(Client::ids(&c.seen.rows), ["m1", "m3"]);
+        c.respond(&edit_of("m2", "one"), confirmed_edit("m2", 1, "one"));
+        assert_eq!(Client::ids(&c.seen.rows), ["m1", "m3"]);
+    }
+}
+
+#[test]
 fn a_refused_thread_edit_should_put_the_old_text_back() {
     let mut client = thread_only_reply();
     client.command(edit("r9", "fixed"));

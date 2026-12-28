@@ -950,6 +950,17 @@ pub(super) enum NextMark {
     Unread(String),
 }
 
+/// A message's text edit in flight. A newer edit waits for it to settle, so
+/// the server gets them in order.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct EditFlight {
+    /// The message with the newest text the server holds, as far as we know.
+    pub saved: Message,
+    pub sent: String,
+    /// The text the user wants, shown meanwhile.
+    pub text: String,
+}
+
 /// The request id each slot is waiting for. A result for any other id is stale.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct Pending {
@@ -984,8 +995,8 @@ pub(super) struct Pending {
     pub reads: HashMap<RequestId, (String, Option<String>, String)>,
     /// channel → its Mark unread in flight
     pub unreads: HashMap<String, UnreadFlight>,
-    /// request → the message as it was before the edit
-    pub edits: HashMap<RequestId, Message>,
+    /// request → the edit it carries, at most one per message
+    pub edits: HashMap<RequestId, EditFlight>,
     /// request → the message the delete removed, and whether it was in the
     /// open list (a thread-only reply goes back to the thread alone)
     pub deletes: HashMap<RequestId, (Message, bool)>,
@@ -1033,6 +1044,20 @@ pub(super) struct Pending {
     pub extras: HashMap<RequestId, super::extras::ExtrasOp>,
     /// TikTok and Instagram lookups.
     pub embeds: super::embeds::Pending,
+}
+
+impl Pending {
+    pub fn edit_of(&mut self, message_id: &str) -> Option<&mut EditFlight> {
+        let mut edits = self.edits.values_mut();
+        edits.find(|edit| edit.saved.id == message_id)
+    }
+
+    /// The message is being deleted: the edit that waits is not sent.
+    pub fn drop_waiting_edit(&mut self, message_id: &str) {
+        if let Some(edit) = self.edit_of(message_id) {
+            edit.text.clone_from(&edit.sent);
+        }
+    }
 }
 
 /// An optimistic reaction add or remove, undone if the server refuses.

@@ -15,7 +15,7 @@ use yap_core::store::{
     ViewUpdate, VoiceCommand, VoicePrefs, VoiceUpdate,
 };
 use yap_core::{ApiError, Token, VoiceMember};
-use yap_protocol::GatewayOp;
+use yap_protocol::{rest::Message, GatewayOp};
 
 const BASE: &str = "https://api.fixture.invalid";
 const TEXT: &str = "chan_fixture_text";
@@ -4192,6 +4192,253 @@ fn a_failed_delete_should_put_the_row_back() {
     replay_messages(&mut rows, &fx);
     let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
     assert_eq!(ids, vec!["m1", "m2"]);
+}
+
+fn m1(client: &Client) -> &Message {
+    let log = client.state.messages().expect("a log");
+    log.get("m1").expect("m1")
+}
+
+/// Edits m1 with nothing in flight: the request goes out.
+fn edit_m1(client: &mut Client, content: &str) -> RequestId {
+    let fx = client.command(edit_command("m1", content));
+    request_for(&fx, &edit("m1", content))
+}
+
+/// Edits m1 again during the flight: shown, and nothing goes out.
+fn edit_m1_again(client: &mut Client, content: &str) {
+    let fx = client.command(edit_command("m1", content));
+    assert!(edits_sent(&fx).is_empty(), "{fx:#?}");
+    assert_eq!(m1(client).content, content);
+}
+
+fn edits_sent(fx: &[Effect]) -> Vec<String> {
+    requests(fx)
+        .into_iter()
+        .filter_map(|(_, request)| match request {
+            ApiRequest::EditMessage { content, .. } => Some(content),
+            _ => None,
+        })
+        .collect()
+}
+
+/// m1 as the server holds it after an edit: its answer, or its broadcast.
+fn saved_edit(content: &str, revision: i64) -> Value {
+    json!({ "id": "m1", "channel_id": TEXT, "content": content,
+            "updated_at": format!("2026-11-04T13:0{revision}:00.000Z"),
+            "content_revision": revision })
+}
+
+fn saved(client: &mut Client, id: RequestId, content: &str, revision: i64) -> Vec<Effect> {
+    client.respond(id, &edit("m1", content), saved_edit(content, revision))
+}
+
+fn refused(client: &mut Client, id: RequestId) -> Vec<Effect> {
+    client.fail(id, ApiError::Network("offline".into()))
+}
+
+#[test]
+fn a_newer_edit_waits_for_the_one_in_flight_and_goes_out_once() {
+    for first_saved in [true, false] {
+        let (mut client, _) = Client::quiet(own_page());
+        let first = edit_m1(&mut client, "one");
+        edit_m1_again(&mut client, "between");
+        edit_m1_again(&mut client, "two");
+        let fx = if first_saved {
+            saved(&mut client, first, "one", 1)
+        } else {
+            refused(&mut client, first)
+        };
+        assert_eq!(edits_sent(&fx), ["two"]);
+        assert_eq!((m1(&client).content.as_str(), notices(&fx)), ("two", 0));
+        assert!(message_diffs(&fx).is_empty(), "{fx:#?}");
+        let second = request_for(&fx, &edit("m1", "two"));
+        let fx = saved(&mut client, second, "two", 2);
+        assert!(edits_sent(&fx).is_empty());
+        let row = m1(&client);
+        assert_eq!(
+            (row.content.as_str(), row.content_revision),
+            ("two", Some(2))
+        );
+    }
+}
+
+#[test]
+fn a_refused_waiting_edit_goes_back_to_what_the_server_holds() {
+    for (first_saved, text) in [(true, "one"), (false, "message m1")] {
+        let (mut client, _) = Client::quiet(own_page());
+        let first = edit_m1(&mut client, "one");
+        edit_m1_again(&mut client, "two");
+        let fx = if first_saved {
+            saved(&mut client, first, "one", 1)
+        } else {
+            refused(&mut client, first)
+        };
+        let second = request_for(&fx, &edit("m1", "two"));
+        let fx = refused(&mut client, second);
+        assert_eq!((m1(&client).content.as_str(), notices(&fx)), (text, 1));
+        assert_eq!(m1(&client).updated_at.is_some(), first_saved);
+    }
+}
+
+#[test]
+fn a_broadcast_during_the_flight_leaves_the_newer_text_shown() {
+    let (mut client, _) = Client::quiet(own_page());
+    edit_m1(&mut client, "one");
+    edit_m1_again(&mut client, "two");
+    let fx = client.dispatch("MESSAGE_UPDATE", saved_edit("one", 1));
+    assert!(edits_sent(&fx).is_empty());
+    assert_eq!(m1(&client).content, "two");
+    // One batch: the last row and the last disk write are the shown text.
+    let last = message_diffs(&fx).into_iter().next_back();
+    assert!(matches!(last, Some(ViewDiff::Update { row, .. }) if row.body == "two"));
+    let disk = fx.iter().rev().find_map(|e| match e {
+        Effect::CacheWrite {
+            write: CacheWrite::Messages { messages, .. },
+            ..
+        } => Some(messages[0].content.as_str()),
+        _ => None,
+    });
+    assert_eq!(disk, Some("two"));
+}
+
+#[test]
+fn an_edit_back_to_the_saved_text() {
+    // Refused: the server holds that text already.
+    let (mut client, _) = Client::quiet(own_page());
+    let first = edit_m1(&mut client, "one");
+    edit_m1_again(&mut client, "message m1");
+    let fx = refused(&mut client, first);
+    assert_eq!((edits_sent(&fx).len(), notices(&fx)), (0, 0));
+    let row = m1(&client);
+    assert_eq!(
+        (row.content.as_str(), &row.updated_at),
+        ("message m1", &None)
+    );
+    // Saved: it has to go out.
+    let first = edit_m1(&mut client, "one");
+    edit_m1_again(&mut client, "message m1");
+    let fx = saved(&mut client, first, "one", 1);
+    assert_eq!(edits_sent(&fx), ["message m1"]);
+}
+
+/// A timeout is no proof of a refusal: the broadcast says it was saved.
+#[test]
+fn a_broadcast_wins_over_a_timeout() {
+    for waiting in [false, true] {
+        let (mut client, _) = Client::quiet(own_page());
+        let first = edit_m1(&mut client, "one");
+        if waiting {
+            edit_m1_again(&mut client, "two");
+        }
+        client.dispatch("MESSAGE_UPDATE", saved_edit("one", 1));
+        let mut fx = refused(&mut client, first);
+        if waiting {
+            let second = request_for(&fx, &edit("m1", "two"));
+            fx = refused(&mut client, second);
+        }
+        assert_eq!(m1(&client).content, "one");
+        assert_eq!(notices(&fx), usize::from(waiting));
+    }
+    for waiting in [false, true] {
+        let (mut client, _) = Client::quiet(own_page());
+        let first = edit_m1(&mut client, "one");
+        if waiting {
+            edit_m1_again(&mut client, "two");
+        }
+        let fx = refused(&mut client, first);
+        client.dispatch("MESSAGE_UPDATE", saved_edit("one", 1));
+        if waiting {
+            assert_eq!(m1(&client).content, "two");
+            let second = request_for(&fx, &edit("m1", "two"));
+            refused(&mut client, second);
+        }
+        assert_eq!(m1(&client).content, "one");
+    }
+}
+
+#[test]
+fn a_refused_delete_brings_back_the_text_the_server_holds() {
+    for (edit_saved, text) in [(true, "one"), (false, "message m1")] {
+        for delete_first in [true, false] {
+            let (mut client, _) = Client::quiet(own_page());
+            let first = edit_m1(&mut client, "one");
+            edit_m1_again(&mut client, "two");
+            let fx = client.command(Command::DeleteMessage("m1".into()));
+            let gone = request_for(&fx, &delete("m1"));
+            if delete_first {
+                refused(&mut client, gone);
+                assert_eq!(m1(&client).content, "one");
+            }
+            let fx = if edit_saved {
+                saved(&mut client, first, "one", 1)
+            } else {
+                refused(&mut client, first)
+            };
+            assert!(edits_sent(&fx).is_empty(), "{fx:#?}");
+            if !delete_first {
+                // The answer does not bring the row back.
+                let log = client.state.messages().expect("a log");
+                assert!(log.get("m1").is_none());
+                refused(&mut client, gone);
+            }
+            assert_eq!(m1(&client).content, text);
+        }
+    }
+}
+
+#[test]
+fn a_broadcast_counts_while_the_row_is_gone() {
+    let (mut client, _) = Client::quiet(own_page());
+    let first = edit_m1(&mut client, "one");
+    let fx = client.command(Command::DeleteMessage("m1".into()));
+    let gone = request_for(&fx, &delete("m1"));
+    client.dispatch("MESSAGE_UPDATE", saved_edit("one", 1));
+    let fx = refused(&mut client, first);
+    assert_eq!(notices(&fx), 0);
+    refused(&mut client, gone);
+    assert_eq!(m1(&client).content, "one");
+}
+
+#[test]
+fn a_message_deleted_elsewhere_drops_the_waiting_edit() {
+    let (mut client, _) = Client::quiet(own_page());
+    let first = edit_m1(&mut client, "one");
+    edit_m1_again(&mut client, "two");
+    client.dispatch("MESSAGE_DELETE", json!({ "id": "m1", "channel_id": TEXT }));
+    let fx = saved(&mut client, first, "one", 1);
+    assert!(edits_sent(&fx).is_empty());
+    assert!(message_diffs(&fx).is_empty());
+    let log = client.state.messages().expect("a log");
+    assert!(log.get("m1").is_none());
+}
+
+#[test]
+fn signing_out_drops_the_edits() {
+    for edit_saved in [true, false] {
+        let (mut client, _) = Client::quiet(own_page());
+        let first = edit_m1(&mut client, "one");
+        edit_m1_again(&mut client, "two");
+        client.command(Command::SignOut);
+        client.sign_in("tok_other", fixture("channels-response.json"));
+        let fx = if edit_saved {
+            saved(&mut client, first, "one", 1)
+        } else {
+            refused(&mut client, first)
+        };
+        assert!(fx.is_empty(), "{fx:#?}");
+    }
+}
+
+#[test]
+fn other_inputs_during_an_edit_do_nothing_for_it() {
+    let (mut client, _) = Client::quiet(own_page());
+    edit_m1(&mut client, "one");
+    let fx = client.input(Input::TypingExpired {
+        user_id: "user_fixture_bob".into(),
+        generation: 0,
+    });
+    assert!(fx.is_empty(), "{fx:#?}");
 }
 
 // Typing

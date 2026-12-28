@@ -389,15 +389,6 @@ impl State {
         }
     }
 
-    /// A refused edit puts the thread's copy back as it was.
-    pub(super) fn restore_thread_copy(&mut self, original: &Message) {
-        let log = &mut self.panels.thread.log;
-        if log.get(&original.id).is_some() {
-            log.upsert(original.clone());
-            self.panels.thread_dirty = true;
-        }
-    }
-
     /// A delete at once: the reply leaves the thread (the root stays, as
     /// for a live delete). `true` when a reply went.
     pub(super) fn drop_thread_copy(&mut self, id: &str) -> bool {

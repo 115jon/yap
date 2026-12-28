@@ -11,7 +11,7 @@ use yap_core::store::{
     HttpReason, Input, PinsCommand, RequestId, Snapshot, State, ViewDiff, ViewUpdate, WARM_BYTES,
     WARM_ENTRIES, WARM_WINDOW,
 };
-use yap_core::Token;
+use yap_core::{ApiError, Token};
 
 const BASE: &str = "https://api.fixture.invalid";
 const SERVER: &str = "srv_fixture";
@@ -999,4 +999,123 @@ fn a_prefetch_asked_before_a_fresh_session_should_not_count_as_fresh() {
     let fx = client.at(NOW + 1_000, Command::SelectChannel(SECOND.into()));
     assert_eq!(reset_rows(&fx).map(|r| r.len()), Some(3));
     assert_eq!(count(&fx, &messages_of(SECOND)), 1);
+}
+
+// Edits in flight
+
+/// SECOND with our message `mine`, open and confirmed at `NOW`.
+fn own_message_open() -> Client {
+    let mut client = Client::boot();
+    let fx = client.at(NOW, Command::SelectChannel(SECOND.into()));
+    client.page(&fx, SECOND, page(vec![mine("message mine", 0)], false));
+    client
+}
+
+fn mine(content: &str, revision: i64) -> Value {
+    let mut mine = message_json(SECOND, "mine", "2026-11-04T10:00:00.000Z");
+    mine["author_id"] = json!(ME);
+    mine["content"] = json!(content);
+    mine["content_revision"] = json!(revision);
+    mine
+}
+
+fn edit_of(content: &str) -> ApiRequest {
+    ApiRequest::EditMessage {
+        channel_id: SECOND.into(),
+        message_id: "mine".into(),
+        content: content.into(),
+    }
+}
+
+fn edit_mine(client: &mut Client, content: &str) -> Vec<Effect> {
+    client.command(Command::EditMessage {
+        message_id: "mine".into(),
+        content: content.into(),
+    })
+}
+
+fn refuse(client: &mut Client, id: RequestId) -> Vec<Effect> {
+    client.input(Input::Http {
+        id,
+        result: Err(ApiError::Network("offline".into())),
+    })
+}
+
+/// The text of `mine` in the open list, or in its warm copy.
+fn mine_text(client: &Client) -> String {
+    let open = client.state.messages().filter(|l| l.channel_id == SECOND);
+    let log = open.unwrap_or_else(|| &client.state.warm().get(SECOND).expect("warm").log);
+    log.get("mine").expect("mine").content.clone()
+}
+
+#[test]
+fn an_edit_refused_after_a_switch_should_not_stay_in_the_warm_copy() {
+    let mut client = own_message_open();
+    let id = request_for(&edit_mine(&mut client, "unsent"), &edit_of("unsent"));
+    client.at(NOW + 1_000, Command::SelectChannel(TEXT.into()));
+    let fx = refuse(&mut client, id);
+    // The disk copy too.
+    let disk = fx.iter().rev().find_map(|e| match e {
+        Effect::CacheWrite {
+            write:
+                CacheWrite::Messages {
+                    channel_id,
+                    messages,
+                },
+            ..
+        } if channel_id == SECOND => Some(messages[0].content.clone()),
+        _ => None,
+    });
+    assert_eq!(disk.as_deref(), Some("message mine"));
+    assert!(message_diffs(&fx).is_empty());
+    // Shown again without a refetch.
+    let back = client.at(NOW + 2_000, Command::SelectChannel(SECOND.into()));
+    assert_eq!(count(&back, &messages_of(SECOND)), 0);
+    assert_eq!(mine_text(&client), "message mine");
+}
+
+#[test]
+fn leaving_the_channel_keeps_the_waiting_edit() {
+    let mut client = own_message_open();
+    let id = request_for(&edit_mine(&mut client, "one"), &edit_of("one"));
+    edit_mine(&mut client, "two");
+    client.at(NOW + 1_000, Command::SelectChannel(TEXT.into()));
+    let fx = client.respond(id, &edit_of("one"), mine("one", 1));
+    assert_eq!(count(&fx, &edit_of("two")), 1);
+    assert_eq!(mine_text(&client), "two");
+    let id = request_for(&fx, &edit_of("two"));
+    client.respond(id, &edit_of("two"), mine("two", 2));
+    assert_eq!(mine_text(&client), "two");
+}
+
+#[test]
+fn a_page_during_an_edit_keeps_its_text_and_notes_the_saved_one() {
+    for (content, revision) in [("message mine", 0), ("elsewhere", 2)] {
+        let mut client = own_message_open();
+        let id = request_for(&edit_mine(&mut client, "unsent"), &edit_of("unsent"));
+        // A reconnect refetches the open channel.
+        client.gateway(GatewayEvent::Closed);
+        let fx = client.gateway(GatewayEvent::Ready);
+        client.page(&fx, SECOND, page(vec![mine(content, revision)], false));
+        assert_eq!(mine_text(&client), "unsent");
+        refuse(&mut client, id);
+        assert_eq!(mine_text(&client), content);
+    }
+}
+
+#[test]
+fn other_inputs_during_an_edit_leave_the_warm_cache_alone() {
+    let mut client = own_message_open();
+    edit_mine(&mut client, "one");
+    client.at(NOW + 1_000, Command::SelectChannel(TEXT.into()));
+    let fx = client.command(Command::SelectChannel(DM.into()));
+    client.page(&fx, DM, page(history(DM, "d", 0, 1), false));
+    // SECOND is the oldest entry, TEXT the newest.
+    let before = client.state.warm().clone();
+    let fx = client.input(Input::TypingExpired {
+        user_id: "user_fixture_alice".into(),
+        generation: 0,
+    });
+    assert!(fx.is_empty(), "{fx:#?}");
+    assert_eq!(client.state.warm(), &before);
 }
