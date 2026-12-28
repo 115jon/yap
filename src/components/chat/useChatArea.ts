@@ -1,4 +1,5 @@
 import { isChatCovered, onChatUncovered } from "./chat-cover";
+import { backoffDelay, CHAT_SOCKET_POLICY } from "@/lib/realtime-socket";
 import { registerHistoryReader } from "@/stores/chat-history";
 import { apiDelete, apiPost } from "@/lib/api-client";
 import { toast } from "@/components/ui/toast";
@@ -367,49 +368,94 @@ export function useChatArea({
   const separatorLockedRef = useRef(false);
   // A newer Ready or a page that replaces this window owns its end. Paging
   // backwards can cancel our request, but cannot close a gap at that end.
-  const refresh = useRef<{ jumped: boolean } | null>(null);
+  const refresh = useRef<AbortController | null>(null);
   useEffect(() => {
     if (!channelId) return;
     return registerHistoryReader(channelId, () => {
+      refresh.current?.abort();
       refresh.current = null;
       const list = virtualListRef.current;
       if (
         !list ||
         fetchingPresentRef.current ||
         fetchingJumpRef.current ||
-        fetchingTargetRef.current ||
-        (!isDetached && list.atReadEnd())
+        fetchingTargetRef.current
       )
         return;
-      const place = list.firstVisible?.();
+      const atEnd = !isDetached && list.atReadEnd();
+      let place = atEnd ? undefined : list.firstVisible?.();
       const last = useChatStore
         .getState()
         .messages.findLast((row) => !row.pending);
-      if (!place || !last) return;
+      if ((!atEnd && !place) || !last) return;
       const visit = channelRequestControllerRef.current;
-      const request = { jumped: false };
+      const request = new AbortController();
       refresh.current = request;
       const ownsWindow = () =>
         refresh.current === request &&
         !visit?.signal.aborted &&
         useChatStore.getState().activeChannelId === channelId;
-      const keepWindow = () => {
+      // Stay attached and follow live arrivals while waiting. Reread the
+      // position at retry time, but keep the first snapshot and cursor.
+      const retry = async () => {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(
+            done,
+            backoffDelay(CHAT_SOCKET_POLICY.backoff, 0, Math.random),
+          );
+          function done() {
+            clearTimeout(timer);
+            request.signal.removeEventListener("abort", done);
+            resolve();
+          }
+          request.signal.addEventListener("abort", done);
+        });
+        const now = virtualListRef.current;
+        if (ownsWindow() && now && !now.atReadEnd())
+          place = now.firstVisible?.();
+      };
+      const keepWindow = (manual = false) => {
         if (!ownsWindow()) return;
         refresh.current = null;
+        // The retry row adds space below the last message.
+        const end = manual && virtualListRef.current?.atReadEnd();
         flushSync(() => {
           dispatch({ type: "OPEN_MESSAGE_END", channelId, last });
           setLocalState({
             isDetached: true,
-            hasMoreAfterAnchor: true,
-            refreshPlace: {},
+            // Do not let the list's end check start a third attempt.
+            hasMoreAfterAnchor: !manual,
+            newerLoad: manual ? "failed" : null,
+            refreshPlace: { end },
           });
         });
       };
       return {
-        around: place.id,
-        current: () => ownsWindow() && !request.jumped,
+        get around() {
+          return place?.id;
+        },
+        retry: atEnd ? retry : undefined,
+        current: () => ownsWindow() && !request.signal.aborted,
+        release() {
+          if (ownsWindow()) refresh.current = null;
+        },
         keepWindow,
         replace(page, anchor, commit) {
+          if (!place) {
+            refresh.current = null;
+            flushSync(() => {
+              setLocalState({ hasMore: page.hasMoreBefore });
+              commit();
+            });
+            // A new tail has its own measured read after layout. An unchanged
+            // one may have been blocked for the entire request.
+            if (
+              previousTail.current.at ===
+              useChatStore.getState().messages.at(-1)?.created_at
+            )
+              markReadAtEndRef.current();
+            return;
+          }
           const visible = virtualListRef.current?.firstVisible?.();
           if (!visible) return keepWindow();
           // A 404 can move the original anchor to its neighbour. If the
@@ -561,6 +607,7 @@ export function useChatArea({
   useEffect(() => {
     return () => {
       isUnmountingRef.current = true;
+      refresh.current?.abort();
       channelRequestControllerRef.current?.abort();
     };
   }, []);
@@ -804,6 +851,7 @@ export function useChatArea({
     }));
     const requestController = channelRequestControllerRef.current;
     fetchingJumpRef.current = false;
+    refresh.current?.abort();
     fetchingPresentRef.current = true;
     const result = await loadMessages(channelId, undefined, {
       signal: requestController?.signal,
@@ -873,8 +921,13 @@ export function useChatArea({
   }, [channelId, markChannelRead]);
 
   const handleLoadAfter = useCallback(async () => {
-    // Its request would overtake the one a jump is waiting for.
-    if (fetchingJumpRef.current || fetchingPresentRef.current) return;
+    // A scheduled jump can still be standing at the end it is leaving.
+    if (
+      fetchingJumpRef.current ||
+      fetchingPresentRef.current ||
+      scheduledJumpRef.current
+    )
+      return;
     if (!channelId || !isDetached || loadingNewerRef.current) return;
     const newest =
       useChatStore.getState().messagePageEndByChannelId?.[channelId] ??
@@ -885,10 +938,18 @@ export function useChatArea({
     setLocalState((s: any) => ({
       newerLoad: s.newerLoad && "retrying",
     }));
+    // Only the manual recovery of an attached end can take the reader
+    // along. Measure before the rows arrive, not when Retry was pressed.
+    let end = false;
     const afterResult = await loadMessagesAfter(
       channelId,
       messageHistoryCursor(newest),
-      { signal: requestController?.signal },
+      {
+        signal: requestController?.signal,
+        beforeAppend() {
+          if (!hasMoreAfterAnchor) end = !!virtualListRef.current?.atReadEnd();
+        },
+      },
     );
     if (requestController?.signal.aborted) return;
     loadingNewerRef.current = false;
@@ -901,13 +962,21 @@ export function useChatArea({
     }
     refresh.current = null;
     const { hasMoreAfter } = afterResult;
-    setLocalState({ hasMoreAfterAnchor: hasMoreAfter, newerLoad: null });
-    if (!hasMoreAfter) {
-      // User has reached the present — exit detached mode.
-      // This hides the "Jump to present" button and enables normal behavior.
-      setLocalState({ isDetached: false });
-    }
-  }, [channelId, isDetached, state.messages, loadMessagesAfter]);
+    // A forward page can consist entirely of live rows already visible.
+    // Remeasure so another page remains reachable without a scroll event.
+    setLocalState({
+      isDetached: hasMoreAfter,
+      hasMoreAfterAnchor: hasMoreAfter,
+      newerLoad: null,
+      refreshPlace: hasMoreAfter ? {} : end ? { end } : undefined,
+    });
+  }, [
+    channelId,
+    isDetached,
+    hasMoreAfterAnchor,
+    state.messages,
+    loadMessagesAfter,
+  ]);
 
   const handleSend = useCallback(
     (
@@ -1055,7 +1124,7 @@ export function useChatArea({
       }
 
       placeHoldRef.current = null;
-      if (refresh.current) refresh.current.jumped = true;
+      refresh.current?.abort();
       const inSlice = state.messages.some((m) => m.id === messageId);
       if (inSlice) {
         debugChatScroll("jump in loaded slice", { channelId, messageId });
@@ -1166,6 +1235,7 @@ export function useChatArea({
     channelRequestControllerRef.current?.abort();
     const requestController = new AbortController();
     channelRequestControllerRef.current = requestController;
+    refresh.current?.abort();
     refresh.current = null;
     const liveStateAtStart = useChatStore.getState();
     const hasCachedMessages =

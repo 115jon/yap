@@ -22,6 +22,7 @@ import { createRef, useLayoutEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Message } from "@/lib/types";
 import { useChatStore } from "@/stores/chat-store";
+import { useCoversChat } from "../chat-cover";
 import { useChatArea } from "../useChatArea";
 
 import { HoldPlace } from "../hold-place";
@@ -260,7 +261,10 @@ let glidedAt = 0;
 /** The height virtua gives its rows' container. */
 function heightOf(list: Element) {
   const rows = list.querySelector<HTMLElement>('[style*="contain"]');
-  return Math.max(VIEW, Number.parseFloat(rows?.style.height ?? "") || 0);
+  const extra = list.classList.contains("pb-22") ? 80 : 0;
+  return (
+    Math.max(VIEW, Number.parseFloat(rows?.style.height ?? "") || 0) + extra
+  );
 }
 
 function moveGlide(list: Element) {
@@ -1957,6 +1961,7 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
         return listOf(area.state.messages, {
           ref: area.virtualListRef,
           refreshPlace: localState.refreshPlace,
+          endSpace: area.isDetached && !!localState.newerLoad,
           onLoadAfter:
             area.isDetached && area.hasMoreAfterAnchor
               ? area.handleLoadAfter
@@ -2145,6 +2150,268 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
       expect(paths()).toEqual(["around=j18"]);
       expect(messagesNow()).toBe(old);
       expect(yOf("j18")).toBe(-20);
+    });
+    describe("Ready at the measured end", () => {
+      const cursor = encodeURIComponent(rows[39].created_at + "|j39");
+      const live = (index: number) =>
+        act(async () => {
+          wire.receive({
+            op: GatewayOp.Dispatch,
+            d: { event: "MESSAGE_CREATE", data: rows[index] },
+          });
+        });
+      async function connected() {
+        vi.spyOn(document, "hasFocus").mockReturnValue(true);
+        const read = await openHistory(40, false, true);
+        expect(chat.virtualListRef.current?.atReadEnd()).toBe(true);
+        expect(messagesNow().at(-1)?.id).toBe("j39");
+        return read;
+      }
+      it.each(["in flight", "during delay", "scrolled up", "long gap"])(
+        "retries once from the reader's current position: %s",
+        async (when) => {
+          const read = await connected();
+          let fail!: (reason: unknown) => void;
+          wire.get.mockReturnValueOnce(
+            new Promise((_, reject) => {
+              fail = reject;
+            }),
+          );
+          // The live row may not be on the retry page yet.
+          const start = when === "long gap" ? 100 : 0;
+          const last = start + 50;
+          wire.get.mockResolvedValueOnce(page(start, last, false));
+          act(ready);
+          if (when === "in flight") {
+            await live(last);
+            await settle();
+            expect.soft(read).not.toHaveBeenCalled();
+          }
+          await act(async () => fail({ status: 500 }));
+          if (when === "scrolled up") {
+            await wheel(-540);
+            await settle();
+          }
+          if (when !== "in flight") await live(last);
+          await settle();
+          const place = chat.virtualListRef.current?.firstVisible?.();
+          expect(paths()).toEqual(["limit=50"]);
+          expect(chat.isDetached).toBe(false);
+          expect.soft(read).not.toHaveBeenCalled();
+          if (when !== "scrolled up") expect(fromEnd()).toBe(0);
+          await settle(1800);
+          expect(paths()).toEqual([
+            "limit=50",
+            when === "scrolled up" ? "around=" + place?.id : "limit=50",
+          ]);
+          expect(messagesNow().map((row) => row.id)).toEqual(
+            rows.slice(start, last + 1).map((row) => row.id),
+          );
+          expect(chat.isDetached).toBe(false);
+          expect(chat.hasMore).toBe(start > 0);
+          if (when === "scrolled up") {
+            expect(place).toBeDefined();
+            expect(yOf(place!.id)).toBe(place!.y);
+            expect(read).not.toHaveBeenCalled();
+          } else {
+            expect(fromEnd()).toBe(0);
+            expect(read.mock.calls).toEqual([[id, rows[last].created_at]]);
+            if (when === "long gap") {
+              wire.get.mockResolvedValueOnce(page(50, 100, false));
+              await act(async () => chat.handleLoadMore());
+              expect(paths().at(-1)).toContain("%7Cj100");
+              expect(messagesNow()[0].id).toBe("j50");
+            } else {
+              await live(51);
+              await settle();
+              expect(fromEnd()).toBe(0);
+              expect(read.mock.calls.at(-1)).toEqual([id, rows[51].created_at]);
+            }
+          }
+        },
+      );
+      it.each(["unchanged", "live", "blurred", "covered"])(
+        "releases a held read once on a quick reload: %s",
+        async (kind) => {
+          const read = await connected();
+          const reply = delay();
+          const cover = renderHook((active: boolean) => useCoversChat(active), {
+            initialProps: kind === "covered",
+          });
+          try {
+            if (kind === "blurred") {
+              vi.mocked(document.hasFocus).mockReturnValue(false);
+              fireEvent.blur(window);
+            }
+            if (kind === "unchanged") {
+              act(() =>
+                useChatStore.setState({
+                  readStates: { [id]: rows[30].created_at },
+                }),
+              );
+            } else await live(40);
+            await settle();
+            expect.soft(read).not.toHaveBeenCalled();
+            const top = list.scrollTop;
+            await act(async () => reply(page(0, 40, false)));
+            await settle();
+            expect(list.scrollTop).toBe(top);
+            expect(paths()).toEqual(["limit=50"]);
+            if (kind === "blurred" || kind === "covered") {
+              expect(read).not.toHaveBeenCalled();
+              vi.mocked(document.hasFocus).mockReturnValue(true);
+              if (kind === "covered") cover.rerender(false);
+              else fireEvent.focus(window);
+              await settle();
+            }
+            expect(read.mock.calls).toEqual([
+              [id, rows[kind === "unchanged" ? 39 : 40].created_at],
+            ]);
+          } finally {
+            cover.unmount();
+          }
+        },
+      );
+      it.each([403, 404, 500])(
+        "releases reads after a quiet latest-page %i",
+        async (status) => {
+          const read = await connected();
+          wire.get.mockRejectedValueOnce({ status });
+          wire.get.mockResolvedValueOnce(page(0, 40, false));
+          act(ready);
+          await settle(1800);
+          expect(paths()).toEqual(
+            status === 500 ? ["limit=50", "limit=50"] : ["limit=50"],
+          );
+          expect(chat.isDetached).toBe(false);
+          expect(chat.localState.newerLoad).toBeNull();
+          await live(40);
+          await settle();
+          expect(read.mock.calls).toEqual([[id, rows[40].created_at]]);
+        },
+      );
+      it.each(["Ready", "jump", "channel"])(
+        "cancels the delayed retry on a newer %s",
+        async (kind) => {
+          const read = await connected();
+          wire.get.mockRejectedValueOnce({ status: 500 });
+          act(ready);
+          await settle();
+          if (kind === "Ready") {
+            wire.get.mockResolvedValueOnce(page(0, 40, false));
+            act(ready);
+          } else if (kind === "jump")
+            await act(async () => chat.handleJumpToMessage("j18"));
+          else act(() => useChatStore.setState({ activeChannelId: "other" }));
+          await settle(1800);
+          expect(paths()).toEqual(
+            kind === "Ready" ? ["limit=50", "limit=50"] : ["limit=50"],
+          );
+          expect(read).not.toHaveBeenCalled();
+        },
+      );
+      it("bounds a reload that never answers", async () => {
+        const read = await connected();
+        wire.get.mockReturnValueOnce(new Promise(() => {}));
+        wire.get.mockResolvedValueOnce(page(0, 41, false));
+        act(ready);
+        const until = performance.now() + 17_000;
+        while (paths().length === 1 && performance.now() < until)
+          await frames(1);
+        await settle();
+        expect(paths()).toEqual(["limit=50", "limit=50"]);
+        expect(wire.get.mock.calls[0][1].signal.aborted).toBe(true);
+        expect(read.mock.calls).toEqual([[id, rows[40].created_at]]);
+      });
+      it.each(["stalled", "unchanged cursor"])(
+        "leaves manual recovery available when forward paging fails: %s",
+        async (kind) => {
+          const read = await connected();
+          wire.get
+            .mockRejectedValueOnce({ status: 500 })
+            .mockRejectedValueOnce({ status: 500 });
+          act(ready);
+          await settle(1800);
+          expect(chat.localState.newerLoad).toBe("failed");
+          if (kind === "stalled")
+            wire.get.mockReturnValueOnce(new Promise(() => {}));
+          else wire.get.mockResolvedValueOnce(page(39, 40));
+          act(() => void chat.handleLoadAfter());
+          const until = performance.now() + (kind === "stalled" ? 16_000 : 500);
+          while (
+            chat.localState.newerLoad === "retrying" &&
+            performance.now() < until
+          )
+            await frames(1);
+          await settle();
+          expect(paths()).toHaveLength(3);
+          expect(chat.localState.newerLoad).toBe("failed");
+          expect(chat.isDetached).toBe(true);
+          expect(read).not.toHaveBeenCalled();
+        },
+      );
+      it.each(["last", "more", "still at end", "moved"])(
+        "offers manual retry from the first cursor after two failures: %s",
+        async (kind) => {
+          const read = await connected();
+          wire.get.mockRejectedValueOnce({ status: 500 });
+          wire.get.mockRejectedValueOnce({ status: 500 });
+          act(ready);
+          await settle();
+          await live(kind === "still at end" ? 40 : 50);
+          await settle(1900);
+          expect(paths()).toEqual(["limit=50", "limit=50"]);
+          expect(chat.isDetached).toBe(true);
+          expect(chat.localState.newerLoad).toBe("failed");
+          expect(read).not.toHaveBeenCalled();
+          let finish!: (value: ReturnType<typeof page>) => void;
+          wire.get.mockReturnValueOnce(
+            new Promise((resolve) => {
+              finish = resolve;
+            }),
+          );
+          if (kind === "still at end")
+            wire.get.mockResolvedValueOnce(page(41, 42, false));
+          act(() => void chat.handleLoadAfter());
+          if (kind === "moved") {
+            await wheel(-540);
+            await settle();
+          }
+          const place = chat.virtualListRef.current?.firstVisible?.();
+          await act(async () =>
+            finish(
+              kind === "still at end"
+                ? page(40, 41)
+                : page(40, 51, kind === "more"),
+            ),
+          );
+          await settle(450);
+          expect(paths()[2]).toContain("after=" + cursor);
+          expect(chat.localState.newerLoad).toBeNull();
+          if (kind === "still at end") {
+            expect(paths()[3]).toContain("%7Cj40");
+            expect(messagesNow().at(-1)?.id).toBe("j41");
+            return;
+          }
+          expect(messagesNow()).toEqual(rows.slice(0, 51));
+          if (kind === "moved") {
+            expect(place).toBeDefined();
+            expect(yOf(place!.id)).toBe(place!.y);
+            expect(read).not.toHaveBeenCalled();
+          } else if (kind === "more") {
+            expect(chat.isDetached).toBe(true);
+            expect(read).not.toHaveBeenCalled();
+            wire.get.mockResolvedValueOnce(page(101, 151, false));
+            await act(async () => chat.handleJumpToPresent());
+            await settle();
+            expect(messagesNow().at(-1)?.id).toBe("j150");
+          } else {
+            expect(fromEnd()).toBe(0);
+            expect(read.mock.calls).toEqual([[id, rows[50].created_at]]);
+          }
+          expect(chat.isDetached).toBe(false);
+        },
+      );
     });
     it("loads only the latest page at the attached end", async () => {
       await openHistory(50, false, true);

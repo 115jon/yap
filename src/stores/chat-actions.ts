@@ -1,3 +1,5 @@
+import { anySignal } from "@/lib/any-signal";
+import { DEFAULT_FETCH_TIMEOUT_MS } from "@/lib/safe-fetch";
 import type { HistoryRefresh } from "./chat-history";
 import {
   accountIsCurrent,
@@ -164,7 +166,7 @@ export interface ChatRestActions extends NotificationSettingsActions {
   loadMessagesAfter: (
     channelId: string,
     after: string,
-    options?: { signal?: AbortSignal },
+    options?: { signal?: AbortSignal; beforeAppend?: () => void },
   ) => Promise<{ hasMoreAfter: boolean; stale?: boolean; failed?: boolean }>;
   loadServers: () => Promise<void>;
   loadChannels: (
@@ -290,12 +292,49 @@ async function readPage(
   return normalizeMessagePage(data);
 }
 
+// A refresh holds reads. Bound the whole attempt, including any search
+// for a deleted anchor. Even a stalled session check may ignore the signal.
+async function boundedHistory<T>(
+  load: (signal: AbortSignal) => Promise<T>,
+  owner?: AbortSignal,
+) {
+  const controller = new AbortController();
+  const linked = owner && anySignal([owner, controller.signal]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error("Message history timed out"));
+    }, DEFAULT_FETCH_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([
+      load(linked?.signal ?? controller.signal),
+      deadline,
+    ]);
+  } finally {
+    clearTimeout(timer);
+    linked?.release();
+  }
+}
+function retryableHistoryError(error: unknown) {
+  if (isAuthRefusal(error)) return false;
+  if (!error || typeof error !== "object" || !("status" in error)) return true;
+  const status = Number(error.status);
+  return !status || status === 408 || status === 429 || status >= 500;
+}
 async function refreshHistory(
   channelId: string,
-  anchor: string,
+  anchor: string | undefined,
   rows: Message[],
   current: () => boolean,
+  signal: AbortSignal,
 ) {
+  const latest = async () => ({
+    page: await readPage(channelId, "limit=50", { signal }),
+    around: undefined,
+  });
+  if (!anchor) return latest();
   const i = rows.findIndex((m) => m.id === anchor);
   // Only a missing row warrants moving to its neighbour. Keep one request
   // generation and one snapshot for the whole search.
@@ -305,10 +344,12 @@ async function refreshHistory(
       const page = await readPage(
         channelId,
         "around=" + encodeURIComponent(row.id),
+        { signal },
       );
       return { page, around: row.id };
     } catch (error) {
       if (
+        signal.aborted ||
         !current() ||
         !(
           error &&
@@ -320,7 +361,7 @@ async function refreshHistory(
         throw error;
     }
   }
-  return { page: await readPage(channelId, "limit=50"), around: undefined };
+  return latest();
 }
 
 function compareTimestamps(left: string, right: string): number {
@@ -798,14 +839,30 @@ export function createChatActions(
       (!history || history.current());
     const params = new URLSearchParams({ limit: "50" });
     if (before) params.set("before", before);
-    try {
-      const { page: normalized, around } = history
-        ? await refreshHistory(
+    const reload = async (reader: HistoryRefresh) => {
+      const attempt = () =>
+        boundedHistory((signal) =>
+          refreshHistory(
             channelId,
-            history.around,
+            reader.around,
             messagesAtRequestStart,
             current,
-          )
+            signal,
+          ),
+        );
+      try {
+        return await attempt();
+      } catch (error) {
+        if (!reader.retry || !current() || !retryableHistoryError(error))
+          throw error;
+        await reader.retry();
+        if (!current()) throw error;
+        return attempt();
+      }
+    };
+    try {
+      const { page: normalized, around } = history
+        ? await reload(history)
         : {
             page: await readPage(channelId, params.toString(), options),
             around: undefined,
@@ -836,8 +893,9 @@ export function createChatActions(
         });
       }
       return normalized;
-    } catch {
-      history?.keepWindow();
+    } catch (error) {
+      if (history?.retry && !retryableHistoryError(error)) history.release();
+      else history?.keepWindow(!!history.retry && current());
       return {
         messages: [],
         hasMoreBefore: false,
@@ -906,21 +964,32 @@ export function createChatActions(
   const loadMessagesAfter = async (
     channelId: string,
     after: string,
-    options?: { signal?: AbortSignal },
+    options?: { signal?: AbortSignal; beforeAppend?: () => void },
   ): Promise<{ hasMoreAfter: boolean; stale?: boolean; failed?: boolean }> => {
     const requestGeneration =
       (messageRequestGenerations.get(channelId) ?? 0) + 1;
     messageRequestGenerations.set(channelId, requestGeneration);
     try {
-      const data = await apiGet<MessagePage | Message[]>(
-        `/api/channels/${channelId}/messages?after=${encodeURIComponent(after)}&limit=50`,
-        options,
+      const normalized = await boundedHistory(
+        (signal) =>
+          readPage(channelId, `after=${encodeURIComponent(after)}&limit=50`, {
+            signal,
+          }),
+        options?.signal,
       );
-      const normalized = normalizeMessagePage(data);
       if (
         get().activeChannelId === channelId &&
         messageRequestGenerations.get(channelId) === requestGeneration
       ) {
+        // A page of already visible live rows can advance the cursor
+        // without moving the end. Never auto-load the same cursor again.
+        const last = normalized.messages.at(-1);
+        if (
+          normalized.hasMoreAfter &&
+          (!last || after === last.created_at + "|" + last.id)
+        )
+          return { hasMoreAfter: true, failed: true };
+        options?.beforeAppend?.();
         dispatch({
           type: "APPEND_MESSAGES_AFTER",
           messages: normalized.messages,

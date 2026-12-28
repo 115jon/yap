@@ -103,7 +103,7 @@ interface Props {
   hasMore: boolean;
   loading: boolean;
   isDetached?: boolean;
-  refreshPlace?: { row?: Place };
+  refreshPlace?: { row?: Place; end?: boolean };
   /** A row lies over the bottom edge, "Jump to present" above it: end later. */
   endSpace?: boolean;
   initialScrollMessageId?: string | null;
@@ -1280,6 +1280,7 @@ const VirtualMessageList = memo(
         const refreshed =
           !!refreshPlace && lastRefresh.current !== refreshPlace;
         lastRefresh.current = refreshPlace;
+        if (refreshed && refreshPlace.end) hold.toEnd();
         const atBottom = hold.setFollow(!isDetached, refreshed);
         if (atBottom === undefined) return;
         if (reportBottom(atBottom, refreshed ? "settled" : "last-page")) {
