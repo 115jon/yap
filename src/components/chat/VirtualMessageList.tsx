@@ -81,6 +81,7 @@ const HIGHLIGHT_FADE_MS = 300;
 export interface VirtualMessageListHandle {
   /** Verify the measured end and report it again if a move is still settling. */
   atReadEnd(): boolean;
+  isFollowingEnd(): boolean;
   firstVisible?(): Place | undefined;
   scrollToBottom(behavior?: ScrollBehavior): void;
   scrollToMessageId(
@@ -456,6 +457,7 @@ const VirtualMessageList = memo(
       const isUserScrollingRef = useRef(false);
       const pendingStartReachedRef = useRef(false);
       const pendingEndReachedRef = useRef(false);
+      const waitForEndRef = useRef(false);
       const restTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
       const handleRestRef = useRef<() => void>(() => {});
 
@@ -647,6 +649,7 @@ const VirtualMessageList = memo(
         isUserScrollingRef.current = false;
         pendingStartReachedRef.current = false;
         pendingEndReachedRef.current = false;
+        waitForEndRef.current = false;
         setMessageListScrolling(false);
         // The list that is remounted has been given no `shift`.
         shiftedRef.current = false;
@@ -1174,6 +1177,12 @@ const VirtualMessageList = memo(
             )
               return HoldPlace.firstVisible(scroller);
           },
+          isFollowingEnd() {
+            // Account for a scroll whose event is still pending. A live row
+            // can move the end before the list catches up without a scroll.
+            hold.look();
+            return shouldStickToBottom.current;
+          },
           atReadEnd() {
             if (
               !scrollContainerRef.current ||
@@ -1281,6 +1290,27 @@ const VirtualMessageList = memo(
           !!refreshPlace && lastRefresh.current !== refreshPlace;
         lastRefresh.current = refreshPlace;
         if (refreshed && refreshPlace.end) hold.toEnd();
+        // A shorter page can clamp the list while virtua seeks the row.
+        // Once restored, a deletion may have put it at the real end.
+        if (
+          refreshed &&
+          refreshPlace.row &&
+          hold.follow &&
+          !isDetached &&
+          !shouldStickToBottom.current
+        ) {
+          const deferred = hold.deferUntilRestored(refreshPlace.row, () => {
+            if (lastRefresh.current !== refreshPlace) return;
+            const atEnd = hold.setFollow(true, true);
+            reportBottom(!!atEnd, "settled");
+          });
+          if (deferred) return;
+        }
+        // A scroll up can still be waiting for its event when a gap opens.
+        // Don't let that event prefetch the page we just declined to show.
+        if (refreshed)
+          waitForEndRef.current =
+            hold.follow && isDetached && !refreshPlace.row;
         const atBottom = hold.setFollow(!isDetached, refreshed);
         if (atBottom === undefined) return;
         if (reportBottom(atBottom, refreshed ? "settled" : "last-page")) {
@@ -1391,7 +1421,9 @@ const VirtualMessageList = memo(
           pendingStartReachedRef.current =
             offset < HISTORY_FETCH_PX && hasMore && canLoadMoreRef.current;
           const distanceFromBottom = scrollSize - offset - viewportSize;
+          if (atBottom) waitForEndRef.current = false;
           pendingEndReachedRef.current =
+            !waitForEndRef.current &&
             distanceFromBottom <= HISTORY_FETCH_PX &&
             !!onLoadAfter &&
             canLoadMoreRef.current;

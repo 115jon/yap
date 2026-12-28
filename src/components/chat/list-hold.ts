@@ -116,6 +116,7 @@ export class ListHold<Options = unknown> {
   seekRow: (id: string) => ReturnType<Seek> = () => undefined;
 
   private held: Place | null = null;
+  private afterRestore?: () => void;
   /** Where the arriving jump's target is still to be put. */
   private placing: Aimed | undefined;
   private scroller: HTMLElement | null = null;
@@ -166,6 +167,7 @@ export class ListHold<Options = unknown> {
       this.overruled = true;
       this.atEnd.current ||= this.atTheEnd();
     }
+    this.afterRestore = undefined;
     this.held = next;
   }
 
@@ -405,9 +407,22 @@ export class ListHold<Options = unknown> {
   keep(place: Place, seek: Seek) {
     // A removal's hold lasts until the reader acts: a jump's is taken over, not
     // dropped, under an object its time limit does not know.
+    this.afterRestore = undefined;
     this.held = place.jumped ? { id: place.id, y: place.y } : place;
     this.seek = seek;
     this.putBack();
+  }
+
+  /** A new hold or reader input cancels the pending measurement. */
+  deferUntilRestored(place: Place, done: () => void) {
+    if (
+      this.place !== place ||
+      !this.scroller ||
+      findRow(this.scroller, place.id)
+    )
+      return false;
+    this.afterRestore = done;
+    return true;
   }
 
   /** From the list's scroll handler. */
@@ -496,7 +511,13 @@ export class ListHold<Options = unknown> {
   }
 
   private putBack() {
-    if (!this.place || this.restore(this.place)) return;
+    if (!this.place) return;
+    if (this.restore(this.place)) {
+      const done = this.afterRestore;
+      this.afterRestore = undefined;
+      done?.();
+      return;
+    }
     const seek = this.seek;
     this.seek = null;
     if (!seek) return;
