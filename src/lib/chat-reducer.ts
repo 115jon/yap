@@ -430,6 +430,8 @@ export type ChatAction =
       type: "PIN_MESSAGE";
       messageId: string;
       pinned: boolean;
+      /** Without it the channel is the one whose loaded rows have the message. */
+      channelId?: string;
       fullMessage?: Message;
     }
   | {
@@ -2263,6 +2265,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case "PIN_MESSAGE": {
       const isPinned = action.pinned;
       const targetChannelId =
+        action.channelId ??
         action.fullMessage?.channel_id ??
         state.messages.find((m) => m.id === action.messageId)?.channel_id ??
         Object.entries(state.messagesByChannelId).find(([, messages]) =>
