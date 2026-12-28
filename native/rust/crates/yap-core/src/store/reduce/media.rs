@@ -166,6 +166,7 @@ impl State {
                 emoji: emoji.to_owned(),
                 user_id: me.clone(),
                 added: add,
+                outdated: false,
             };
             self.pending.reactions.insert(id, change);
         }
@@ -207,7 +208,11 @@ impl State {
         result: Result<ApiResponse, ApiError>,
     ) {
         match result {
-            Ok(_) => {}
+            Ok(_) => {
+                for (earlier, c) in &mut self.pending.reactions {
+                    c.outdated |= earlier.0 < id.0 && c.same_chip(&change);
+                }
+            }
             Err(error) if error.is_unauthorized() => return self.fail(fx, &error),
             Err(error) => {
                 let ReactionChange {
@@ -215,11 +220,13 @@ impl State {
                     emoji,
                     user_id,
                     added,
+                    outdated,
                 } = &change;
-                let later = self.pending.reactions.iter_mut().filter(|(later, c)| {
-                    later.0 > id.0 && c.message_id == *message_id && c.emoji == *emoji
-                });
-                if let Some((_, next)) = later.min_by_key(|(later, _)| later.0) {
+                let later = self.pending.reactions.iter_mut();
+                let later = later.filter(|(later, c)| later.0 > id.0 && c.same_chip(&change));
+                if *outdated {
+                    // The row already shows what the server has.
+                } else if let Some((_, next)) = later.min_by_key(|(later, _)| later.0) {
                     // Toggled again since: that one now goes back to where
                     // this one started, if it is refused too.
                     next.added = *added;
@@ -237,7 +244,8 @@ impl State {
         // Answered: the cache may take what waited for it.
         match self.warm.channel_of(&change.message_id) {
             Some(channel) => self.persist_warm(fx, &channel),
-            None => self.persist_messages(fx),
+            None if self.position_of(&change.message_id).is_some() => self.persist_messages(fx),
+            None => {}
         }
     }
 

@@ -303,6 +303,58 @@ fn a_moderator_removal_should_name_the_reactor() {
     );
 }
 
+/// Both use the same emoji on the same message, answered in either order.
+#[test]
+fn a_moderator_removal_and_their_own_reaction_do_not_mix() {
+    const ME: &str = "user_fixture_me";
+    const BOB: &str = "user_fixture_bob";
+    for case in 0..8 {
+        let [removed, added, own_first] = [1, 2, 4].map(|bit| case & bit != 0);
+        let mut client = Client::online();
+        client.dispatch(
+            "REACTION_ADD",
+            json!({ "message_id": SECOND, "channel_id": TEXT, "user_id": BOB, "emoji": "🔥" }),
+        );
+        client.command(ExtrasCommand::ShowReactions {
+            message_id: SECOND.into(),
+            emoji: None,
+        });
+        let fx = client.command(ExtrasCommand::RemoveReaction {
+            emoji: "🔥".into(),
+            user_id: BOB.into(),
+        });
+        let (removal, _) = extras_request(&fx);
+        let fx = client.input(Input::User(Command::ToggleReaction {
+            message_id: SECOND.into(),
+            emoji: "🔥".into(),
+        }));
+        let (own, _) = find(&fx, |r| matches!(r, ApiRequest::React { add: true, .. }));
+        let mut answers = [(removal, removed), (own, added)];
+        if own_first {
+            answers.reverse();
+        }
+        // Until its answer comes, each shows as if it was taken.
+        let (mut bob, mut me) = (false, true);
+        for (id, taken) in answers {
+            let result = if taken {
+                Ok(ApiResponse::Done)
+            } else {
+                Err(http_error(500, "boom"))
+            };
+            client.answer(id, result);
+            if id == removal {
+                bob = !taken;
+            } else {
+                me = taken;
+            }
+            let row = client.state.messages().unwrap().get(SECOND).unwrap();
+            let chip = row.reactions.iter().find(|r| r.emoji == "🔥");
+            let has = |user: &str| chip.is_some_and(|r| r.users.iter().any(|u| u == user));
+            assert_eq!((has(BOB), has(ME)), (bob, me), "case {case:03b}");
+        }
+    }
+}
+
 // Mark unread
 
 #[test]
