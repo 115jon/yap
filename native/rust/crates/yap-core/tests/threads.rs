@@ -1000,13 +1000,13 @@ fn second_edit_shows_immediately_and_a_refusal_restores_the_confirmed_text() {
     }
 }
 
-/// The thread was read before another device's edit and lands after the
+/// The thread's read misses another device's edit and lands after the
 /// delete: only the row being deleted holds the newer text.
 #[test]
 fn a_refused_edit_restores_the_newer_text_of_a_refused_delete() {
     let mut c = Client::online(vec![msg(A, "m1", ME, 0)], 0);
-    c.command(Command::Thread(ThreadCommand::Open("m1".into())));
     c.dispatch("MESSAGE_UPDATE", confirmed_edit("m1", 1, "elsewhere"));
+    c.command(Command::Thread(ThreadCommand::Open("m1".into())));
     c.command(Command::DeleteMessage("m1".into()));
     let body = json!({ "root": msg(A, "m1", ME, 0), "replies": [], "reply_count": 0 });
     c.respond(&thread_of("m1"), body);
@@ -1052,6 +1052,19 @@ fn a_second_edit_shows_in_the_list_when_the_thread_is_newer() {
     c.command(edit("m2", "two"));
     assert_eq!(c.row("m2").body, "two");
     assert_eq!(thread_row(&c, "m2").unwrap().body, "two");
+}
+
+/// The thread is opened again during an edit, and its read is older.
+#[test]
+fn a_thread_older_than_an_answered_edit_keeps_the_edit() {
+    let mut c = thread_only_reply();
+    c.command(edit("r9", "mine"));
+    c.command(Command::Thread(ThreadCommand::Open("m1".into())));
+    c.respond(&edit_of("r9", "mine"), confirmed_edit("r9", 1, "mine"));
+    let body = json!({ "root": msg(A, "m1", ALICE, 0),
+                       "replies": [reply(A, "r9", ME, 9, "m1")], "reply_count": 1 });
+    c.respond(&thread_of("m1"), body);
+    assert_eq!(thread_row(&c, "r9").unwrap().body, "mine");
 }
 
 #[test]
