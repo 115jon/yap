@@ -881,7 +881,7 @@ impl State {
             PanelOp::Thread {
                 channel_id,
                 root_id,
-            } => self.on_thread_loaded(&channel_id, &root_id, result),
+            } => self.on_thread_loaded(&channel_id, &root_id, result, &events),
             PanelOp::Pins { channel_id } => self.on_pins_loaded(&channel_id, result),
             PanelOp::ChannelThreads { channel_id } => self.on_thread_list(&channel_id, result),
             PanelOp::SetPin { message, pinned } => {
@@ -913,6 +913,7 @@ impl State {
         channel_id: &str,
         root_id: &str,
         result: Result<ThreadResponse, ApiError>,
+        events: &[Dispatch],
     ) {
         let thread = &mut self.panels.thread;
         if thread.root_id != root_id || thread.channel_id != channel_id {
@@ -931,6 +932,13 @@ impl State {
                 log.upsert(*root);
                 for reply in replies {
                     log.upsert(reply);
+                }
+                // Read before these edits: a reply only the thread shows has
+                // no other copy to follow.
+                for event in events {
+                    if let Dispatch::MessagePatch(patch) = event {
+                        log.patch(patch);
+                    }
                 }
                 for message in waiting {
                     log.upsert(message);
