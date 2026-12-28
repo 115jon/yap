@@ -2694,7 +2694,7 @@ impl State {
             return self.on_sent(fx, &nonce, result);
         }
         if let Some(change) = pending.reactions.remove(&id) {
-            return self.on_reacted(fx, change, result);
+            return self.on_reacted(fx, id, change, result);
         }
         if let Some(local_id) = pending.uploads.remove(&id) {
             return self.on_uploaded(fx, &local_id, result);

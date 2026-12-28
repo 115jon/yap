@@ -1067,6 +1067,15 @@ pub struct ReactionChange {
     pub emoji: String,
     pub user_id: String,
     pub added: bool,
+    /// The server took a later toggle: a refusal changes nothing.
+    pub outdated: bool,
+}
+
+impl ReactionChange {
+    pub fn same_chip(&self, other: &Self) -> bool {
+        (&self.message_id, &self.emoji, &self.user_id)
+            == (&other.message_id, &other.emoji, &other.user_id)
+    }
 }
 
 /// Where a composer upload stands.

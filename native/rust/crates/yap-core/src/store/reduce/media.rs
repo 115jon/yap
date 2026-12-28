@@ -166,6 +166,7 @@ impl State {
                 emoji: emoji.to_owned(),
                 user_id: me.clone(),
                 added: add,
+                outdated: false,
             };
             self.pending.reactions.insert(id, change);
         }
@@ -202,27 +203,49 @@ impl State {
     pub(super) fn on_reacted(
         &mut self,
         fx: &mut Effects,
+        id: RequestId,
         change: ReactionChange,
         result: Result<ApiResponse, ApiError>,
     ) {
         match result {
-            // Confirmed: the cache may take the chip now.
-            Ok(_) => self.persist_messages(fx),
-            Err(error) if error.is_unauthorized() => self.fail(fx, &error),
+            Ok(_) => {
+                for (earlier, c) in &mut self.pending.reactions {
+                    c.outdated |= earlier.0 < id.0 && c.same_chip(&change);
+                }
+            }
+            Err(error) if error.is_unauthorized() => return self.fail(fx, &error),
             Err(error) => {
                 let ReactionChange {
                     message_id,
                     emoji,
                     user_id,
                     added,
+                    outdated,
                 } = &change;
-                self.react_row(fx, message_id, emoji, user_id, !added);
-                self.react_thread_copy(message_id, emoji, user_id, !added);
+                let later = self.pending.reactions.iter_mut();
+                let later = later.filter(|(later, c)| later.0 > id.0 && c.same_chip(&change));
+                if *outdated {
+                    // The row already shows what the server has.
+                } else if let Some((_, next)) = later.min_by_key(|(later, _)| later.0) {
+                    // Toggled again since: that one now goes back to where
+                    // this one started, if it is refused too.
+                    next.added = *added;
+                } else {
+                    self.react_row(fx, message_id, emoji, user_id, !added);
+                    self.warm_react(fx, None, (message_id, emoji, user_id), !added);
+                    self.react_thread_copy(message_id, emoji, user_id, !added);
+                }
                 // Refused over a block: the open DM's composer says why.
                 if let Some(channel_id) = self.messages.as_ref().map(|log| log.channel_id.clone()) {
                     self.note_dm_refusal(fx, &channel_id, &error);
                 }
             }
+        }
+        // Answered: the cache may take what waited for it.
+        match self.warm.channel_of(&change.message_id) {
+            Some(channel) => self.persist_warm(fx, &channel),
+            None if self.position_of(&change.message_id).is_some() => self.persist_messages(fx),
+            None => {}
         }
     }
 

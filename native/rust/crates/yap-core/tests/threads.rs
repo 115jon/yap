@@ -506,6 +506,26 @@ fn an_edit_should_reach_a_thread_row() {
     assert_eq!(client.seen.thread[1].body, "changed");
 }
 
+/// Only the thread had the reply: the channel opened since is not written.
+#[test]
+fn a_refused_reaction_in_the_thread_writes_no_other_channel() {
+    let mut c = thread_only_reply();
+    c.command(Command::ToggleReaction {
+        message_id: "r9".into(),
+        emoji: "+1".into(),
+    });
+    c.command(Command::SelectChannel(B.into()));
+    let react = ApiRequest::React {
+        channel_id: A.into(),
+        message_id: "r9".into(),
+        emoji: "+1".into(),
+        add: true,
+    };
+    let fx = c.fail(&react, 500);
+    let written = fx.iter().any(|e| matches!(e, Effect::CacheWrite { .. }));
+    assert!(!written, "{fx:?}");
+}
+
 #[test]
 fn a_reaction_should_reach_a_thread_row() {
     let mut client = Client::online(three(), 0);

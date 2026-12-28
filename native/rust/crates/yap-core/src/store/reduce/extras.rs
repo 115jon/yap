@@ -388,6 +388,7 @@ impl State {
                 emoji: emoji.to_owned(),
                 user_id: user_id.to_owned(),
                 added: false,
+                outdated: false,
             };
             self.pending.reactions.insert(id, change);
             self.react_row(fx, &message_id, emoji, user_id, false);

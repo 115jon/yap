@@ -1101,6 +1101,158 @@ fn an_unsaved_edit_of_a_warm_channel_does_not_reach_the_disk() {
     assert_eq!(mine_text(&client), "two");
 }
 
+/// The disk waits for the reaction, and its answer comes after a switch.
+#[test]
+fn a_reaction_answered_after_a_switch_settles_the_warm_channel() {
+    for accepted in [true, false] {
+        let mut client = own_message_open();
+        let reaction = toggle_mine(&mut client, true);
+        let id = request_for(&edit_mine(&mut client, "one"), &edit_of("one"));
+        client.at(NOW + 1_000, Command::SelectChannel(TEXT.into()));
+        client.respond(id, &edit_of("one"), mine("one", 1));
+        let result = if accepted {
+            Ok(ApiResponse::Done)
+        } else {
+            Err(ApiError::Network("offline".into()))
+        };
+        let fx = client.input(Input::Http {
+            id: reaction,
+            result,
+        });
+        let chips = mine_chips(&client);
+        assert_eq!(chips, usize::from(accepted));
+        let disk = fx.iter().find_map(|e| match e {
+            Effect::CacheWrite {
+                write: CacheWrite::Messages { messages, .. },
+                ..
+            } => messages.iter().find(|m| m.id == "mine"),
+            _ => None,
+        });
+        let disk = disk.expect("written");
+        assert_eq!(disk.content, "one");
+        assert_eq!(disk.reactions.len(), chips);
+    }
+}
+
+fn toggle_mine(client: &mut Client, add: bool) -> RequestId {
+    let fx = client.command(Command::ToggleReaction {
+        message_id: "mine".into(),
+        emoji: "+1".into(),
+    });
+    let reaction = ApiRequest::React {
+        channel_id: SECOND.into(),
+        message_id: "mine".into(),
+        emoji: "+1".into(),
+        add,
+    };
+    request_for(&fx, &reaction)
+}
+
+fn mine_chips(client: &Client) -> usize {
+    let open = client.state.messages().filter(|l| l.channel_id == SECOND);
+    let log = open.unwrap_or_else(|| &client.state.warm().get(SECOND).expect("warm").log);
+    log.get("mine").expect("mine").reactions.len()
+}
+
+#[test]
+fn two_refused_toggles_leave_no_chip() {
+    for switch in [true, false] {
+        let mut client = own_message_open();
+        let on = toggle_mine(&mut client, true);
+        let off = toggle_mine(&mut client, false);
+        if switch {
+            client.at(NOW + 1_000, Command::SelectChannel(TEXT.into()));
+        }
+        refuse(&mut client, on);
+        assert_eq!(mine_chips(&client), 0);
+        refuse(&mut client, off);
+        assert_eq!(mine_chips(&client), 0);
+    }
+}
+
+/// Three quick toggles, answered in every order.
+#[test]
+fn the_chip_ends_as_the_last_toggle_the_server_took() {
+    let orders = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    // Every start state, and every set of toggles the server takes.
+    for case in 0..orders.len() * 16 {
+        let (order, start, taken) = (orders[case / 16], case & 8 != 0, case & 7);
+        let mut client = own_message_open();
+        if start {
+            let on =
+                json!({ "channel_id": SECOND, "message_id": "mine", "user_id": ME, "emoji": "+1" });
+            client.dispatch("REACTION_ADD", on);
+        }
+        let adds = [!start, start, !start];
+        let ids = adds.map(|add| toggle_mine(&mut client, add));
+        let mut server = start;
+        for (i, add) in adds.into_iter().enumerate() {
+            if taken & (1 << i) != 0 {
+                server = add;
+            }
+        }
+        for i in order {
+            if taken & (1 << i) != 0 {
+                client.input(Input::Http {
+                    id: ids[i],
+                    result: Ok(ApiResponse::Done),
+                });
+            } else {
+                refuse(&mut client, ids[i]);
+            }
+        }
+        let shown = mine_chips(&client) == 1;
+        assert_eq!(shown, server, "start {start} {order:?} taken {taken:03b}");
+    }
+}
+
+#[test]
+fn a_refused_toggle_leaves_other_chips_alone() {
+    for (message, emoji) in [("mine", "🔥"), ("other", "+1")] {
+        let mut client = own_message_open();
+        let other = message_json(SECOND, "other", "2026-11-04T10:01:00.000Z");
+        client.dispatch("MESSAGE_CREATE", other);
+        let first = toggle_mine(&mut client, true);
+        client.command(Command::ToggleReaction {
+            message_id: message.into(),
+            emoji: emoji.into(),
+        });
+        refuse(&mut client, first);
+        let log = client.state.messages().unwrap();
+        let chips = |id: &str| -> Vec<&str> {
+            let reactions = &log.get(id).unwrap().reactions;
+            reactions.iter().map(|r| r.emoji.as_str()).collect()
+        };
+        assert_eq!(chips(message), [emoji]);
+        assert_eq!(chips("mine").len() + chips("other").len(), 1);
+    }
+}
+
+#[test]
+fn a_refusal_that_changes_no_chip_still_writes_what_waited() {
+    let mut client = own_message_open();
+    let on = toggle_mine(&mut client, true);
+    let off = toggle_mine(&mut client, false);
+    client.at(NOW + 1_000, Command::SelectChannel(TEXT.into()));
+    let late = message_json(SECOND, "late", "2026-11-04T11:00:00.000Z");
+    client.dispatch("MESSAGE_CREATE", late);
+    client.input(Input::Http {
+        id: off,
+        result: Ok(ApiResponse::Done),
+    });
+    let fx = refuse(&mut client, on);
+    assert!(fx.iter().any(|e| matches!(e, Effect::CacheWrite {
+        write: CacheWrite::Messages { messages, .. }, ..
+    } if messages.iter().any(|m| m.id == "late"))));
+}
+
 #[test]
 fn leaving_the_channel_keeps_the_waiting_edit() {
     let mut client = own_message_open();
