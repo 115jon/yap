@@ -1139,6 +1139,18 @@ fn a_page_during_an_edit_keeps_its_text_and_notes_the_saved_one() {
     }
 }
 
+/// The page was read before the edit, and lands after the edit's answer.
+#[test]
+fn a_page_older_than_an_answered_edit_keeps_the_edit() {
+    let mut client = own_message_open();
+    client.gateway(GatewayEvent::Closed);
+    let asked = client.gateway(GatewayEvent::Ready);
+    let id = request_for(&edit_mine(&mut client, "one"), &edit_of("one"));
+    client.respond(id, &edit_of("one"), mine("one", 1));
+    client.page(&asked, SECOND, page(vec![mine("message mine", 0)], false));
+    assert_eq!(mine_text(&client), "one");
+}
+
 #[test]
 fn other_inputs_during_an_edit_leave_the_warm_cache_alone() {
     let mut client = own_message_open();
