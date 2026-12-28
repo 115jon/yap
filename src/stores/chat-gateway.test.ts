@@ -1846,3 +1846,82 @@ describe("chat gateway events for a channel this client never had", () => {
     gateway.disconnectGateway();
   });
 });
+
+// The pinned row can be outside every loaded page: only the event names its
+// channel.
+describe("chat gateway pins", () => {
+  beforeEach(() => {
+    FakeWebSocket.instances = [];
+    mocks.fetchSocketProtocols.mockResolvedValue([]);
+    vi.stubGlobal("WebSocket", FakeWebSocket);
+  });
+
+  const pin = (id: string, channel_id: string) =>
+    ({
+      id,
+      channel_id,
+      author_id: "other",
+      content: id,
+      is_pinned: true,
+      created_at: "2026-12-01T00:00:00.000Z",
+    }) as ChatState["pinnedMessages"][number];
+
+  it.each([
+    ["MESSAGE_UNPIN", "another channel", "channel-2"],
+    ["MESSAGE_UNPIN", "the open channel", "channel-1"],
+    ["MESSAGE_PIN", "another channel", "channel-2"],
+    ["MESSAGE_PIN", "the open channel", "channel-1"],
+  ])("%s in %s changes only its pins", async (event, _where, channel_id) => {
+    const lists = {
+      "channel-1": [pin("a", "channel-1"), pin("b", "channel-1")],
+      "channel-2": [pin("c", "channel-2"), pin("d", "channel-2")],
+    };
+    const { gateway, dispatch, state } = createFixture({
+      overrides: {
+        activeChannelId: "channel-1",
+        messages: [],
+        messagesByChannelId: {},
+        pinnedMessages: lists["channel-1"],
+        pinnedMessagesByChannelId: lists,
+      },
+    });
+    gateway.initGateway("user-1");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const socket = FakeWebSocket.instances[0]!;
+    socket.open();
+    socket.message({ op: 8, d: { heartbeat_interval: 45_000 } });
+    socket.message({ op: 2, d: { participant_id: "session-1" } });
+    dispatch.mockClear();
+
+    const unpin = event === "MESSAGE_UNPIN";
+    const id = unpin ? (channel_id === "channel-1" ? "a" : "c") : "new";
+    socket.message({
+      op: 19,
+      d: {
+        seq: 1,
+        event,
+        data: unpin
+          ? { id, channel_id, is_pinned: false }
+          : { ...pin(id, channel_id), created_at: "2026-12-02T00:00:00.000Z" },
+      },
+    });
+
+    const next = dispatch.mock.calls.reduce(
+      (current, [action]) => chatReducer(current, action),
+      state,
+    );
+    const ids = (channel: string) =>
+      next.pinnedMessagesByChannelId[channel]!.map((message) => message.id);
+    const active = channel_id === "channel-1";
+    const other = active ? "channel-2" : "channel-1";
+    const rest = active ? ["a", "b"] : ["c", "d"];
+    expect(ids(channel_id)).toEqual(unpin ? rest.slice(1) : ["new", ...rest]);
+    expect(next.pinnedMessagesByChannelId[other]).toBe(lists[other]);
+    // The open channel's list is the one on screen.
+    expect(next.pinnedMessages).toBe(
+      next.pinnedMessagesByChannelId["channel-1"],
+    );
+
+    gateway.disconnectGateway();
+  });
+});

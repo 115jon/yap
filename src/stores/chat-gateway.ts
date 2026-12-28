@@ -794,7 +794,12 @@ export function createChatGateway(
         });
         break;
       case "MESSAGE_UNPIN":
-        dispatch({ type: "PIN_MESSAGE", messageId: d.data.id, pinned: false });
+        dispatch({
+          type: "PIN_MESSAGE",
+          messageId: d.data.id,
+          pinned: false,
+          channelId: d.data.channel_id,
+        });
         break;
       case "VOICE_CHANNEL_STATES":
         voiceSnapshotSeen = true;
