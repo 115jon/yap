@@ -17,7 +17,7 @@ const CHANNEL_UNAVAILABLE: &str = "That channel isn't available";
 use crate::admin::{has_any_permission, member_permissions, perm};
 use crate::api::ApiError;
 use crate::settings::describe_api_error;
-use crate::store::state::{pending_id, MessageLog, Outgoing, State, SCROLL_BOTTOM};
+use crate::store::state::{pending_id, Cursor, MessageLog, Outgoing, State, SCROLL_BOTTOM};
 use crate::store::threads::{PanelOp, PanelsView, ThreadListRow, ThreadListState, ThreadState};
 use crate::store::time::{parse_rfc3339, relative_time};
 use crate::store::view::{self, Load, MessageRow, RowContext, ViewDiff, ViewUpdate};
@@ -674,9 +674,15 @@ impl State {
         let mut log = MessageLog::new(channel_id);
         log.has_more_before = has_more_before;
         log.has_more_after = has_more_after;
+        if has_more_after {
+            log.newer_cursor = messages.last().map(Cursor::at);
+        }
         for message in messages {
             self.remember_author(&message);
             log.upsert(message);
+        }
+        if !has_more_after && !self.connected {
+            log.remember_end(true);
         }
         let mut outgoing: Vec<&Outgoing> = self
             .outbox
@@ -725,13 +731,13 @@ impl State {
         let Some(log) = self.messages.as_ref().filter(|log| log.has_more_after) else {
             return;
         };
-        let Some(last) = log.iter().rev().find(|m| !is_pending(m)) else {
+        let Some(last) = &log.newer_cursor else {
             return;
         };
         let channel_id = log.channel_id.clone();
         let request = ThreadRequest::After {
             channel_id: channel_id.clone(),
-            after: format!("{}|{}", last.created_at, last.id),
+            after: format!("{}|{}", last.at, last.id),
         };
         self.panels.jump.newer_loading = true;
         self.panel_request(fx, request, PanelOp::Newer { channel_id });
@@ -769,22 +775,45 @@ impl State {
         let Some(log) = self.messages.as_mut() else {
             return;
         };
-        let mut added = 0;
+        // A page can advance even when every row already arrived as an echo.
+        let next = messages.last().map(Cursor::at);
+        log.has_more_after = has_more_after && next.is_some() && next != log.newer_cursor;
+        let refresh_gap = log.refresh_gap;
+        log.refresh_gap &= log.has_more_after;
+        log.newer_cursor = if log.has_more_after {
+            next
+        } else if !self.connected {
+            next.or_else(|| log.newer_cursor.take())
+                .map(|cursor| Cursor {
+                    on_disconnect: true,
+                    ..cursor
+                })
+        } else {
+            None
+        };
         for message in messages {
             if log.get(&message.id).is_none() {
                 log.insert_sorted(message);
-                added += 1;
             }
         }
-        // A page with nothing new would ask for the same cursor again.
-        log.has_more_after = has_more_after && added > 0;
         if let Some(newest) = log.iter().rev().find(|m| !is_pending(m)) {
             let at = newest.created_at.clone();
             self.bump_last_message(channel_id, &at);
         }
+        if self.page_status {
+            self.set_status(fx, "");
+        }
         let rows = self.message_rows();
         for diff in view::ordered_diff(&before, &rows) {
             fx.messages(diff);
+        }
+        if refresh_gap {
+            // The old edge was visible. New rows need their own end report.
+            if rows.len() > before.len() {
+                self.at_bottom = false;
+            }
+            self.sync_gap_divider(fx);
+            self.sync_badges(fx);
         }
         self.on_seen(fx, false);
     }

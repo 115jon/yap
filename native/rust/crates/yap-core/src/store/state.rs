@@ -112,6 +112,29 @@ impl ServerChannels {
     }
 }
 
+/// The last contiguous server row, before any live arrival or send confirmation
+/// that could sit beyond a gap. Same ordering as the server's after cursor.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Cursor {
+    pub at: String,
+    pub id: String,
+    pub on_disconnect: bool,
+}
+
+impl Cursor {
+    pub fn at(row: &Message) -> Self {
+        Self {
+            at: row.created_at.clone(),
+            id: row.id.clone(),
+            on_disconnect: false,
+        }
+    }
+
+    pub fn covers(&self, row: &Message) -> bool {
+        (&row.created_at, &row.id) <= (&self.at, &self.id)
+    }
+}
+
 /// The open channel's messages, in page order then arrival order, with an
 /// id → index map so upserts and patches are O(1).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -122,6 +145,9 @@ pub struct MessageLog {
     /// The server has newer messages than the last one here: a jump's
     /// window, detached from the newest end (useChatArea.ts isDetached).
     pub has_more_after: bool,
+    pub(super) newer_cursor: Option<Cursor>,
+    /// Paging across a missed refresh, rather than away from a jump.
+    pub(super) refresh_gap: bool,
     messages: Vec<Message>,
     index: HashMap<String, usize>,
     /// One shared copy of each author, by user id: a page carries the author
@@ -328,6 +354,32 @@ impl MessageLog {
         Some(i)
     }
 
+    pub(super) fn remember_end(&mut self, on_disconnect: bool) {
+        if let Some(cursor) = &mut self.newer_cursor {
+            // Another drop must not move an unresolved edge forward.
+            cursor.on_disconnect &= on_disconnect;
+        } else if let Some(row) = self
+            .iter()
+            .filter(|m| !m.id.starts_with("pending-"))
+            .max_by_key(|m| (&m.created_at, &m.id))
+        {
+            self.newer_cursor = Some(Cursor {
+                on_disconnect,
+                ..Cursor::at(row)
+            });
+        }
+    }
+
+    pub(super) fn incomplete(&self) -> bool {
+        self.has_more_after
+            || self.newer_cursor.as_ref().is_some_and(|edge| {
+                // A confirmation replaces its pending slot, not necessarily the last one.
+                self.iter()
+                    .rev()
+                    .any(|row| !row.id.starts_with("pending-") && !edge.covers(row))
+            })
+    }
+
     /// The newest message that is not a pending send.
     pub fn newest_sent(&self) -> Option<&Message> {
         self.messages
@@ -473,6 +525,10 @@ pub struct WarmCache {
 }
 
 impl WarmCache {
+    pub(super) fn logs_mut(&mut self) -> impl Iterator<Item = &mut MessageLog> {
+        self.entries.iter_mut().map(|entry| &mut entry.log)
+    }
+
     pub fn len(&self) -> usize {
         self.entries.len()
     }

@@ -2125,3 +2125,601 @@ fn refresh_reader_failed_replayed_jump_during_cold_open_loads_latest() {
     c.respond(&req, page(three(), false));
     assert_eq!(Client::ids(&c.seen.rows), ["m1", "m2", "m3"]);
 }
+
+fn above_end() -> Client {
+    let mut c = Client::online(span(0, 9), 0);
+    c.command(Command::SetFocused(true));
+    c.command(Command::SetAtBottom(false));
+    c.command(Command::ScrollAt("old3".into()));
+    c
+}
+
+fn latest_refresh(c: &mut Client) {
+    let fx = reconnect(c);
+    no_jump(&fx);
+    assert!(c.asked_for(&messages_of(A)));
+    assert!(!c.asked_for(&around(A, "old3")));
+    assert_eq!(c.seen.newer, (false, false));
+}
+
+fn socket(c: &mut Client, event: GatewayEvent) {
+    let session = c.state.session().unwrap().id;
+    c.input(Input::Gateway { session, event });
+}
+
+fn gap_after_9(c: &mut Client, fx: &[Effect]) {
+    no_jump(fx);
+    assert!(!fx.iter().any(|e| matches!(
+        e,
+        Effect::View(ViewUpdate::Reland)
+            | Effect::CacheWrite {
+                write: CacheWrite::Messages { .. },
+                ..
+            }
+    )));
+    visible(c, 0, 9);
+    assert_eq!(c.seen.newer, (false, true));
+    c.command(Command::LoadNewer);
+    assert!(c.asked_for(&after(9)));
+    c.respond(&after(9), slice(10, 13));
+    c.command(Command::LoadNewer);
+    c.respond(&after(13), slice(14, 16));
+    visible(c, 0, 16);
+    assert_eq!(c.seen.newer, (false, false));
+}
+
+#[test]
+fn latest_short_drop_keeps_two_hundred_rows_attached() {
+    let rows: Vec<_> = (0..200)
+        .map(|i| {
+            let mut m = msg(A, &format!("old{i}"), ALICE, 0);
+            m["created_at"] = json!(format!("2026-11-04T12:{:02}:{:02}.000Z", i / 60, i % 60));
+            m
+        })
+        .collect();
+    let mut c = Client::online(rows.clone(), 0);
+    c.command(Command::SetAtBottom(false));
+    c.command(Command::ScrollAt("old100".into()));
+    let fx = reconnect(&mut c);
+    assert!(c.asked_for(&messages_of(A)));
+    assert!(!c.asked_for(&around(A, "old100")));
+    let reply = c.respond(&messages_of(A), page(rows[150..].to_vec(), true));
+    for batch in [fx, reply] {
+        no_jump(&batch);
+        assert!(!batch
+            .iter()
+            .any(|e| matches!(e, Effect::View(ViewUpdate::Newer { more: true, .. }))));
+    }
+    visible(&c, 0, 199);
+}
+
+#[test]
+fn latest_more_than_a_page_missed_or_failed_keeps_the_reader() {
+    for fails in [false, true] {
+        let mut c = above_end();
+        latest_refresh(&mut c);
+        let fx = if fails {
+            c.fail(&messages_of(A), 503)
+        } else {
+            c.respond(&messages_of(A), page(span(11, 59), true))
+        };
+        gap_after_9(&mut c, &fx);
+        assert!(c.state.status().is_empty());
+    }
+}
+
+fn live_overlap(reader: &str) {
+    let mut c = Client::online(span(0, 9), 0);
+    if reader != "end" {
+        c.command(Command::SetAtBottom(false));
+    }
+    if reader == "old3" {
+        c.command(Command::ScrollAt(reader.into()));
+    }
+    latest_refresh(&mut c);
+    let mut live = msg(A, "old60", ALICE, 0);
+    live["created_at"] = json!("2026-11-04T13:00:00.000Z");
+    c.dispatch("MESSAGE_CREATE", live.clone());
+    assert_eq!(c.seen.rows.last().unwrap().id, "old60");
+    if reader == "old60" {
+        c.command(Command::ScrollAt(reader.into()));
+    }
+    let mut rows = span(11, 59);
+    rows.push(live);
+    let fx = c.respond(&messages_of(A), page(rows, true));
+    if reader == "old3" {
+        gap_after_9(&mut c, &fx);
+    } else {
+        visible(&c, 11, 60);
+        assert_eq!(c.seen.newer, (false, false));
+    }
+}
+
+#[test]
+fn latest_live_overlap_while_reading_preserves_a_gap() {
+    live_overlap("old3");
+}
+
+#[test]
+fn latest_live_overlap_at_the_end_replaces_old_rows() {
+    live_overlap("end");
+}
+
+#[test]
+fn latest_live_overlap_beyond_the_gap_or_before_landing_uses_latest() {
+    live_overlap("old60");
+    live_overlap("unreported");
+}
+
+fn confirm_offline(c: &mut Client) -> Vec<Effect> {
+    confirm_after(c, false)
+}
+
+fn confirm_after(c: &mut Client, intervening: bool) -> Vec<Effect> {
+    c.command(Command::Send {
+        content: "out".into(),
+        reply_to_id: None,
+        nonce: "n".into(),
+        sent_at: "2026-11-04T12:16:00.000Z".into(),
+    });
+    if intervening {
+        c.dispatch("MESSAGE_CREATE", msg(A, "old10", ALICE, 10));
+    }
+    socket(c, GatewayEvent::Closed);
+    let (id, req) = c
+        .last(|r| matches!(r, ApiRequest::SendMessage { .. }))
+        .unwrap();
+    let mut sent = msg(A, "old16", ME, 16);
+    sent["nonce"] = json!("n");
+    c.input(Input::Http {
+        id,
+        result: req.decode(sent),
+    })
+}
+
+#[test]
+fn latest_offline_http_confirmation_cannot_advance_the_gap() {
+    let mut c = above_end();
+    confirm_offline(&mut c);
+    assert_eq!(c.seen.rows.last().unwrap().id, "old16");
+    socket(&mut c, GatewayEvent::Ready);
+    let fx = c.fail(&messages_of(A), 503);
+    gap_after_9(&mut c, &fx);
+}
+
+#[test]
+fn latest_two_drops_keep_the_original_cursor_after_failure_at_the_end() {
+    let mut c = Client::online(span(0, 9), 0);
+    latest_refresh(&mut c);
+    c.dispatch("MESSAGE_CREATE", msg(A, "old16", ALICE, 16));
+    c.fail(&messages_of(A), 503);
+    assert_eq!(c.seen.newer, (false, false));
+    c.command(Command::SetAtBottom(false));
+    c.command(Command::ScrollAt("old3".into()));
+    latest_refresh(&mut c);
+    let fx = c.respond(&messages_of(A), page(span(11, 16), true));
+    gap_after_9(&mut c, &fx);
+}
+
+#[test]
+fn latest_resume_replays_the_gap_before_the_next_drop() {
+    let mut c = above_end();
+    socket(&mut c, GatewayEvent::Closed);
+    for m in span(10, 15) {
+        c.dispatch("MESSAGE_CREATE", m);
+    }
+    socket(&mut c, GatewayEvent::Resumed);
+    latest_refresh(&mut c);
+    c.respond(&messages_of(A), page(span(14, 17), true));
+    visible(&c, 0, 17);
+    assert_eq!(c.seen.newer, (false, false));
+}
+
+#[test]
+fn latest_warm_channel_opened_offline_keeps_the_old_cursor() {
+    let mut c = above_end();
+    c.command(Command::SelectChannel(B.into()));
+    c.respond(&messages_of(B), page(vec![msg(B, "b1", ALICE, 1)], false));
+    socket(&mut c, GatewayEvent::Closed);
+    c.command(Command::SelectChannel(A.into()));
+    visible(&c, 0, 9);
+    c.command(Command::ScrollAt("old3".into()));
+    c.dispatch("MESSAGE_CREATE", msg(A, "old16", ALICE, 16));
+    socket(&mut c, GatewayEvent::Ready);
+    let fx = c.respond(&messages_of(A), page(span(11, 16), true));
+    gap_after_9(&mut c, &fx);
+}
+
+#[test]
+fn latest_gap_keeps_the_pending_send_and_drops_the_later_confirmation() {
+    let mut c = above_end();
+    latest_refresh(&mut c);
+    c.command(Command::Send {
+        content: "out".into(),
+        reply_to_id: None,
+        nonce: "n".into(),
+        sent_at: "2026-11-04T12:50:00.000Z".into(),
+    });
+    c.dispatch("MESSAGE_CREATE", msg(A, "old16", ALICE, 16));
+    let fx = c.fail(&messages_of(A), 503);
+    no_jump(&fx);
+    assert_eq!(c.seen.rows.len(), 11);
+    assert_eq!(c.seen.rows.last().unwrap().id, "pending-n");
+    assert_eq!(c.seen.newer, (false, true));
+}
+
+#[test]
+fn latest_offline_http_confirmation_does_not_reach_disk_past_a_gap() {
+    let mut c = above_end();
+    let fx = confirm_offline(&mut c);
+    assert!(!fx.iter().any(|e| matches!(
+        e,
+        Effect::CacheWrite {
+            write: CacheWrite::Messages { .. },
+            ..
+        }
+    )));
+}
+
+#[test]
+fn latest_closed_gap_resets_the_cursor_for_the_next_drop() {
+    let mut c = above_end();
+    latest_refresh(&mut c);
+    c.respond(&messages_of(A), page(span(8, 15), true));
+    latest_refresh(&mut c);
+    c.respond(&messages_of(A), page(span(14, 18), true));
+    visible(&c, 0, 18);
+    assert_eq!(c.seen.newer, (false, false));
+}
+
+#[test]
+fn latest_failed_refresh_survives_a_later_resume() {
+    let mut c = Client::online(span(0, 9), 0);
+    latest_refresh(&mut c);
+    c.dispatch("MESSAGE_CREATE", msg(A, "old16", ALICE, 16));
+    c.fail(&messages_of(A), 503);
+    socket(&mut c, GatewayEvent::Closed);
+    socket(&mut c, GatewayEvent::Resumed);
+    c.command(Command::SetAtBottom(false));
+    c.command(Command::ScrollAt("old3".into()));
+    latest_refresh(&mut c);
+    let fx = c.respond(&messages_of(A), page(span(11, 16), true));
+    gap_after_9(&mut c, &fx);
+}
+
+#[test]
+fn latest_page_with_a_confirmed_send_still_uses_the_old_edge() {
+    let mut c = above_end();
+    confirm_offline(&mut c);
+    socket(&mut c, GatewayEvent::Ready);
+    let fx = c.respond(&messages_of(A), page(span(11, 16), true));
+    gap_after_9(&mut c, &fx);
+}
+
+#[test]
+fn latest_forward_page_advances_even_when_only_our_confirmation_arrived() {
+    let mut c = above_end();
+    c.command(Command::Send {
+        content: "out".into(),
+        reply_to_id: None,
+        nonce: "n".into(),
+        sent_at: "2026-11-04T12:16:00.000Z".into(),
+    });
+    latest_refresh(&mut c);
+    c.fail(&messages_of(A), 503);
+    let mut sent = msg(A, "old16", ME, 16);
+    sent["nonce"] = json!("n");
+    c.dispatch("MESSAGE_CREATE", sent.clone());
+    c.command(Command::LoadNewer);
+    c.respond(&after(9), slice(10, 15));
+    c.command(Command::LoadNewer);
+    c.respond(&after(15), json!({"messages":[sent],"hasMoreAfter":true}));
+    c.command(Command::LoadNewer);
+    c.respond(&after(16), page(span(17, 18), false));
+    visible(&c, 0, 18);
+    assert!(c.state.status().is_empty());
+}
+
+#[test]
+fn latest_forward_page_stops_at_an_empty_or_repeated_cursor() {
+    for rows in [vec![], span(9, 9)] {
+        let mut c = above_end();
+        latest_refresh(&mut c);
+        c.fail(&messages_of(A), 503);
+        c.command(Command::LoadNewer);
+        c.respond(&after(9), json!({"messages":rows,"hasMoreAfter":true}));
+        assert_eq!(c.seen.newer, (false, false));
+        c.asked.clear();
+        c.command(Command::LoadNewer);
+        assert!(!c.asked_for(&after(9)));
+    }
+}
+
+fn wrote_rows(fx: &[Effect]) -> bool {
+    fx.iter().any(|e| {
+        matches!(
+            e,
+            Effect::CacheWrite {
+                write: CacheWrite::Messages { .. },
+                ..
+            }
+        )
+    })
+}
+
+#[test]
+fn latest_first_ready_allows_healthy_arrivals_and_a_short_reconnect() {
+    let mut c = above_end();
+    for row in span(10, 15) {
+        assert!(wrote_rows(&c.dispatch("MESSAGE_CREATE", row)));
+    }
+    latest_refresh(&mut c);
+    c.respond(&messages_of(A), page(span(14, 17), true));
+    visible(&c, 0, 17);
+}
+
+#[test]
+fn latest_confirmation_in_an_earlier_slot_cannot_reach_disk() {
+    let mut c = above_end();
+    let fx = confirm_after(&mut c, true);
+    assert!(Client::ids(&c.seen.rows).ends_with(&["old16", "old10"]));
+    assert!(!wrote_rows(&fx));
+}
+
+#[test]
+fn latest_removing_a_reply_from_the_window_is_not_a_deletion() {
+    let mut c = above_end();
+    latest_refresh(&mut c);
+    let msg = reply(A, "old10", ALICE, 10, "old3");
+    c.dispatch("MESSAGE_CREATE", msg.clone());
+    assert_eq!(c.row("old3").reply_count, 1);
+    c.fail(&messages_of(A), 503);
+    visible(&c, 0, 9);
+    assert_eq!(c.row("old3").reply_count, 1);
+    c.command(Command::LoadNewer);
+    c.respond(&after(9), page(vec![msg], false));
+    assert_eq!(c.row("old3").reply_count, 1);
+}
+
+#[test]
+fn latest_offline_attachment_captures_the_edge_before_confirmation() {
+    let mut c = reading("old3");
+    c.command(Command::LoadNewer);
+    socket(&mut c, GatewayEvent::Closed);
+    c.respond(&after(9), page(span(10, 13), false));
+    confirm_offline(&mut c);
+    socket(&mut c, GatewayEvent::Ready);
+    c.respond(&messages_of(A), page(span(15, 16), true));
+    visible(&c, 1, 13);
+    c.command(Command::LoadNewer);
+    assert!(c.asked_for(&after(13)));
+}
+
+#[test]
+fn latest_fast_warm_switch_does_not_inherit_the_previous_pages_cursor() {
+    let mut c = Client::online(three(), 0);
+    let at = |id: &str| Input::UserAt {
+        command: Command::SelectChannel(id.into()),
+        now_ms: 123456,
+    };
+    c.input(at(A));
+    c.respond(&messages_of(A), page(span(0, 9), false));
+    c.input(at(B));
+    c.asked.clear();
+    c.input(at(A));
+    visible(&c, 0, 9);
+    assert!(!c.asked_for(&messages_of(A)));
+    assert!(wrote_rows(
+        &c.dispatch("MESSAGE_CREATE", msg(A, "old10", ALICE, 10))
+    ));
+}
+
+fn jump_back_to_a() -> Client {
+    let mut c = above_end();
+    c.command(Command::SelectChannel(B.into()));
+    c.respond(&messages_of(B), page(vec![msg(B, "b1", ALICE, 1)], false));
+    c.asked.clear();
+    c.command(jump(A, "old5"));
+    assert!(c.seen.rows.is_empty(), "a jump skips the warm window");
+    c
+}
+
+#[test]
+fn latest_jump_back_to_a_warm_channel_continues_after_a_disjoint_page() {
+    let mut c = jump_back_to_a();
+    c.respond(&messages_of(A), page(span(11, 59), true));
+    assert!(c.asked_for(&around(A, "old5")));
+}
+
+#[test]
+fn latest_failed_jump_does_not_fire_on_a_later_refresh() {
+    let mut c = jump_back_to_a();
+    c.fail(&messages_of(A), 503);
+    reconnect(&mut c);
+    let fx = c.respond(&messages_of(A), page(span(0, 9), false));
+    assert!(!fx.contains(&Effect::View(ViewUpdate::JumpTo("old5".into()))));
+    assert!(!c.asked_for(&around(A, "old5")));
+}
+
+#[test]
+fn latest_empty_channel_removes_deleted_rows() {
+    let mut c = above_end();
+    latest_refresh(&mut c);
+    c.respond(&messages_of(A), page(vec![], false));
+    assert!(c.seen.rows.is_empty());
+    assert_eq!(c.seen.newer, (false, false));
+}
+
+#[test]
+fn latest_complete_page_replaces_deleted_history() {
+    for first in [11, 8] {
+        let mut c = above_end();
+        latest_refresh(&mut c);
+        c.respond(&messages_of(A), page(span(first, 14), false));
+        visible(&c, first, 14);
+        assert_eq!(c.seen.newer, (false, false));
+    }
+}
+
+#[test]
+fn latest_refused_channel_does_not_page_forward() {
+    for status in [403, 404] {
+        let mut c = above_end();
+        latest_refresh(&mut c);
+        c.fail(&messages_of(A), status);
+        assert!(!c.state.status().is_empty());
+        c.command(Command::LoadNewer);
+        assert!(!c.asked_for(&after(9)), "{status}");
+        assert_eq!(c.seen.newer, (false, false));
+    }
+}
+
+#[test]
+fn latest_transient_or_unreadable_failure_preserves_the_reader() {
+    for error in [
+        ApiError::Network("offline".into()),
+        ApiError::Decode("bad body".into()),
+        ApiError::Http {
+            status: 429,
+            message: String::new(),
+        },
+    ] {
+        let mut c = above_end();
+        latest_refresh(&mut c);
+        let (id, _) = c.last(|r| *r == messages_of(A)).unwrap();
+        let fx = c.input(Input::Http {
+            id,
+            result: Err(error),
+        });
+        gap_after_9(&mut c, &fx);
+    }
+}
+
+#[test]
+fn latest_unread_gap_marks_the_first_unread_and_waits_for_the_end() {
+    for early in [true, false] {
+        let mut c = above_end();
+        socket(&mut c, GatewayEvent::Closed);
+        just_ready(&mut c);
+        let states = || {
+            json!({
+                "read_states": [],
+                "last_messages": [{"channel_id":A, "last_message_at":"2026-11-04T12:16:00.000Z"}]
+            })
+        };
+        let mut fx = Vec::new();
+        if early {
+            fx.extend(c.respond(&ApiRequest::ReadStates, states()));
+        }
+        fx.extend(c.respond(&messages_of(A), page(span(11, 16), true)));
+        c.command(Command::LoadNewer);
+        fx.extend(c.respond(&after(9), slice(10, 13)));
+        if !early {
+            fx.extend(c.respond(&ApiRequest::ReadStates, states()));
+        }
+        assert!(c.row("old10").divider);
+        assert!(fx
+            .iter()
+            .any(|e| matches!(e, Effect::View(ViewUpdate::Unread(u)) if u.divider_id == "old10")));
+        assert!(fx
+            .iter()
+            .any(|e| matches!(e, Effect::View(ViewUpdate::Badge(b)) if b.dot)));
+        assert!(!fx.contains(&Effect::View(ViewUpdate::Reland)));
+        c.command(Command::SetAtBottom(true));
+        assert_eq!(c.mark_reads(), 0, "the loaded edge is not the end");
+        c.command(Command::SetAtBottom(false));
+        c.command(Command::LoadNewer);
+        c.respond(&after(13), slice(14, 16));
+        assert_eq!(c.mark_reads(), 0);
+        let seen = c.command(Command::SetAtBottom(true));
+        assert_eq!(c.mark_reads(), 1);
+        assert!(seen
+            .iter()
+            .any(|e| matches!(e, Effect::View(ViewUpdate::Badge(b)) if !b.dot)));
+    }
+}
+
+#[test]
+fn latest_disjoint_page_reports_unread_even_without_last_message_metadata() {
+    let mut c = above_end();
+    latest_refresh(&mut c);
+    let fx = c.respond(&messages_of(A), page(span(11, 16), true));
+    assert!(fx
+        .iter()
+        .any(|e| matches!(e, Effect::View(ViewUpdate::Badge(b)) if b.dot)));
+    assert_eq!(c.mark_reads(), 0);
+}
+
+#[test]
+fn latest_unread_divider_on_a_live_row_moves_to_the_first_missing_row() {
+    let mut c = above_end();
+    c.command(Command::SetFocused(false));
+    latest_refresh(&mut c);
+    c.dispatch("MESSAGE_CREATE", msg(A, "old16", ALICE, 16));
+    assert!(c.row("old16").divider);
+    c.respond(&messages_of(A), page(span(11, 16), true));
+    c.command(Command::LoadNewer);
+    c.respond(&after(9), slice(10, 13));
+    assert!(c.row("old10").divider);
+    assert_eq!(c.mark_reads(), 0);
+}
+
+#[test]
+fn latest_paging_before_a_jump_lands_does_not_reland_on_a_divider() {
+    let mut c = detached();
+    c.command(Command::LoadNewer);
+    let fx = c.respond(&after_old9(), slice(10, 13));
+    assert!(!fx.contains(&Effect::View(ViewUpdate::Reland)));
+}
+
+#[test]
+fn latest_live_arrival_after_detaching_does_not_take_the_divider() {
+    let mut c = above_end();
+    c.command(Command::SetFocused(false));
+    latest_refresh(&mut c);
+    c.respond(&messages_of(A), page(span(11, 16), true));
+    c.dispatch("MESSAGE_CREATE", msg(A, "old16", ALICE, 16));
+    c.command(Command::LoadNewer);
+    c.respond(&after(9), slice(10, 13));
+    assert!(c.row("old10").divider);
+}
+
+#[test]
+fn latest_forward_pages_count_each_unread_row_once() {
+    let mut c = above_end();
+    latest_refresh(&mut c);
+    c.respond(&messages_of(A), page(span(11, 16), true));
+    c.command(Command::LoadNewer);
+    c.respond(&after(9), slice(10, 13));
+    assert_eq!(c.state.divider().unwrap().count, 4);
+    c.command(Command::LoadNewer);
+    let fx = c.respond(&after(13), slice(13, 16));
+    assert!(fx.iter().any(|e| matches!(e, Effect::View(ViewUpdate::Unread(u)) if u.divider_id == "old10" && u.count == 7)));
+}
+
+#[test]
+fn latest_complete_page_clears_a_deleted_divider() {
+    let mut c = above_end();
+    c.command(Command::SetFocused(false));
+    c.dispatch("MESSAGE_CREATE", msg(A, "old10", ALICE, 10));
+    assert!(c.row("old10").divider);
+    latest_refresh(&mut c);
+    let fx = c.respond(&messages_of(A), page(vec![], false));
+    assert!(c.state.divider().is_none());
+    assert!(fx.iter().any(
+        |e| matches!(e, Effect::View(ViewUpdate::Unread(u)) if u.divider_id.is_empty() && !u.banner)
+    ));
+}
+
+#[test]
+fn latest_appending_after_the_loaded_edge_needs_a_new_end_report() {
+    let mut c = above_end();
+    latest_refresh(&mut c);
+    c.respond(&messages_of(A), page(span(11, 16), true));
+    c.command(Command::SetAtBottom(true));
+    c.command(Command::LoadNewer);
+    c.respond(&after(9), slice(10, 16));
+    assert_eq!(c.mark_reads(), 0);
+    c.command(Command::SetAtBottom(true));
+    assert_eq!(c.mark_reads(), 1);
+}
