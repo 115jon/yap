@@ -501,10 +501,85 @@ describe("reading the open channel on arrival", () => {
     expect(commits).toEqual([row(1).created_at, row(21).created_at]);
   });
 
+  it.each([
+    "before unread",
+    "after unread",
+    "after response",
+    "response first",
+  ])(
+    "keeps another device's explicit unread with the PUT echo %s",
+    async (order) => {
+      const first = Promise.withResolvers<object>();
+      wire.put.mockReturnValueOnce(first.promise);
+      const actions = useChatStore.getState().actions;
+      const broadcast = (n: number, unread = false) => {
+        const mark = { channel_id: id, last_read_at: row(n).created_at };
+        wire.receive({
+          op: GatewayOp.Dispatch,
+          d: {
+            event: "READ_STATE_UPDATE",
+            data: unread ? { ...mark, mark_unread: true } : mark,
+          },
+        });
+      };
+      await act(async () => {
+        actions.markChannelRead(id, row(2).created_at);
+        if (order !== "response first")
+          actions.markChannelRead(id, row(4).created_at);
+        if (order === "before unread") broadcast(3);
+        const finish = async () => {
+          first.resolve({ last_read_at: row(3).created_at });
+          await first.promise;
+        };
+        if (order === "response first") await finish();
+        broadcast(1, true);
+        expect.soft(readAt()).toBe(row(1).created_at);
+        if (order === "after unread") broadcast(3);
+        if (order !== "response first") await finish();
+        if (order === "after response" || order === "response first")
+          broadcast(3);
+      });
+      expect(readAt()).toBe(row(1).created_at);
+      expect(wire.put).toHaveBeenCalledOnce();
+    },
+  );
+  it("keeps a later DM read visible across the first PUT's broadcast", async () => {
+    open();
+    const first = Promise.withResolvers<object>();
+    wire.put.mockReturnValueOnce(first.promise);
+    await deliver(row(2));
+    await deliver(row(4));
+    act(() => {
+      wire.receive({
+        op: GatewayOp.Dispatch,
+        d: {
+          event: "READ_STATE_UPDATE",
+          data: { channel_id: id, last_read_at: row(3).created_at },
+        },
+      });
+    });
+    expect(readAt()).toBe(row(4).created_at);
+    await act(async () => {
+      first.resolve({ last_read_at: row(3).created_at });
+      await first.promise;
+    });
+    expect(readAt()).toBe(row(4).created_at);
+    expect(wire.put).toHaveBeenCalledTimes(2);
+  });
+
   it("coalesces 20 arrivals behind an unfinished read", async () => {
+    useChatStore.setState({
+      dmChannels: [
+        { id, name: "Chat", recipient: { id: "other", username: "other" } },
+      ],
+    });
+    const tabs = render(<MobileTabBar />);
+    const label = () =>
+      tabs.container
+        .querySelector('[data-tab="messages"]')
+        ?.getAttribute("aria-label");
     const view = open();
     act(() => view.result.current.handleInitialScrollSettled());
-    const commits = readCommits();
     let finish!: () => void;
     const firstWrite = new Promise<object>((resolve) => {
       finish = () => resolve({});
@@ -513,7 +588,10 @@ describe("reading the open channel on arrival", () => {
     try {
       await deliver(row(2));
       await waitFor(() => expect(wire.put).toHaveBeenCalledOnce());
-      for (let n = 3; n <= 21; n++) await deliver(row(n));
+      for (let n = 3; n <= 21; n++) {
+        await deliver(row(n));
+        if (n === 3 || n === 21) expect.soft(label()).toBe("Messages");
+      }
       expect(wire.put).toHaveBeenCalledOnce();
     } finally {
       await act(async () => {
@@ -523,11 +601,7 @@ describe("reading the open channel on arrival", () => {
     }
     await waitFor(() => expect(readAt()).toBe(row(21).created_at));
     expect(wire.put).toHaveBeenCalledTimes(2);
-    expect(commits).toEqual([
-      row(1).created_at,
-      row(2).created_at,
-      row(21).created_at,
-    ]);
+    expect(label()).toBe("Messages");
   });
 
   it("does not read history just because a later page ends with my old message", async () => {

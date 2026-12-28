@@ -92,7 +92,10 @@ export const PATCH = async ({ request, params }: any) => {
     channelId,
     messageId,
   );
-  await broadcastToUser(userId, "READ_STATE_UPDATE", result);
+  await broadcastToUser(userId, "READ_STATE_UPDATE", {
+    ...result,
+    mark_unread: true,
+  });
 
   return apiSuccess(result);
 };
