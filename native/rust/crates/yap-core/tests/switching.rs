@@ -1254,6 +1254,16 @@ fn a_refusal_that_changes_no_chip_still_writes_what_waited() {
 }
 
 #[test]
+fn a_late_echo_does_not_bring_the_old_text_back_in_a_warm_channel() {
+    let mut client = own_message_open();
+    let id = request_for(&edit_mine(&mut client, "one"), &edit_of("one"));
+    client.respond(id, &edit_of("one"), mine("one", 1));
+    client.at(NOW + 1_000, Command::SelectChannel(TEXT.into()));
+    client.dispatch("MESSAGE_CREATE", mine("message mine", 0));
+    assert_eq!(mine_text(&client), "one");
+}
+
+#[test]
 fn leaving_the_channel_keeps_the_waiting_edit() {
     let mut client = own_message_open();
     let id = request_for(&edit_mine(&mut client, "one"), &edit_of("one"));

@@ -108,6 +108,13 @@ fn copy_text(to: &mut Message, from: &Message) {
     to.content_revision = from.content_revision;
 }
 
+/// Keeps the text of `known` when `message`, another copy of it, is older.
+pub(super) fn keep_newer_text(message: &mut Message, known: &Message) {
+    if message.content_revision.unwrap_or(0) < known.content_revision.unwrap_or(0) {
+        copy_text(message, known);
+    }
+}
+
 /// Takes the text of the server's update, unless `saved` is newer.
 fn take_patch(saved: &mut Message, patch: &MessagePatch) {
     let Some(content) = &patch.content else {
@@ -4685,7 +4692,7 @@ impl State {
     /// As on the web (#562), read someone else's message only at the
     /// focused end of the visible chat. Our own send still marks it read
     /// while away. Incoming messages while unfocused extend the divider.
-    fn on_message_create(&mut self, fx: &mut Effects, message: Message) {
+    fn on_message_create(&mut self, fx: &mut Effects, mut message: Message) {
         self.remember_author(&message);
         let channel = message.channel_id.clone();
         if self.find_channel(&channel).is_none()
@@ -4768,6 +4775,10 @@ impl State {
                     self.set_divider(fx, Some(divider));
                 }
             }
+        }
+        // A reply sent from the thread can be edited there before its echo.
+        if let Some(known) = self.thread_message(&message.id) {
+            keep_newer_text(&mut message, known);
         }
         self.upsert_if_open(fx, message);
         if here && !mine {

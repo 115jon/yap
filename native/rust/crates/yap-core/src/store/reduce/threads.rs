@@ -10,7 +10,7 @@ use std::cmp::Reverse;
 
 use yap_protocol::rest::{Message, MessagePatch};
 
-use super::{is_pending, Effects, HttpReason};
+use super::{is_pending, keep_newer_text, Effects, HttpReason};
 
 /// The notice when a jump targets a channel the client does not know.
 const CHANNEL_UNAVAILABLE: &str = "That channel isn't available";
@@ -1182,7 +1182,11 @@ impl State {
                 .thread
                 .log
                 .iter()
-                .filter_map(|m| log.get(&m.id).filter(|open| *open != m).cloned())
+                .filter_map(|m| {
+                    let mut open = log.get(&m.id).filter(|open| *open != m)?.clone();
+                    keep_newer_text(&mut open, m);
+                    (open != *m).then_some(open)
+                })
                 .collect();
             panels.thread_dirty |= !newer.is_empty();
             for message in newer {
@@ -1249,5 +1253,42 @@ impl State {
         panels.pending.clear();
         panels.thread_dirty = true;
         panels.pins_dirty = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn copy(content: &str, revision: i64) -> Message {
+        serde_json::from_value(serde_json::json!({
+            "id": "m1", "channel_id": "chan", "author_id": "me", "content": content,
+            "is_pinned": false, "created_at": "2026-11-04T12:00:00.000Z",
+            "attachments": [], "embeds": [], "content_revision": revision,
+        }))
+        .expect("a message")
+    }
+
+    /// Otherwise the thread's rows are built again after every input.
+    #[test]
+    fn a_thread_copy_newer_than_the_list_counts_as_unchanged() {
+        let mut state = State::new("https://api.fixture.invalid");
+        let mut list = MessageLog::new("chan");
+        list.upsert(copy("old", 0));
+        state.messages = Some(list);
+        state.panels.thread = ThreadState {
+            root_id: "m1".into(),
+            channel_id: "chan".into(),
+            log: MessageLog::new("chan"),
+            load: Load::Ready(()),
+        };
+        state.panels.thread.log.upsert(copy("new", 1));
+        state.follow_open_channel();
+        assert!(!state.panels.thread_dirty);
+        // A newer text in the list still reaches the thread.
+        state.messages.as_mut().unwrap().upsert(copy("newest", 2));
+        state.follow_open_channel();
+        assert!(state.panels.thread_dirty);
+        assert_eq!(state.panels.thread.log.get("m1").unwrap().content, "newest");
     }
 }
