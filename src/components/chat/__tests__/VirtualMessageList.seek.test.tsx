@@ -703,10 +703,7 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
       expect(fromEnd()).toBeLessThan(1);
     });
 
-    // virtua writes an instant scroll again as rows are measured: none of those
-    // writes may take the reader back to where the list stood.
-    it("jump: an instant one, begun at the end, stays at the end when the target goes", async () => {
-      const rows = await atEnd();
+    async function instantJump() {
       const started = vi.spyOn(ListHold.prototype, "startJump");
       quickFrames();
       measuring = () => 0;
@@ -715,15 +712,30 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
       );
       await frames(1);
       expect(fromEnd()).toBeGreaterThan(400);
-      const stood = list.scrollTop;
       const hold = started.mock.contexts.at(-1) as unknown as
         | { jump: ListHold<unknown>["jump"]; known: number }
         | undefined;
+      return hold;
+    }
+
+    // virtua writes an instant scroll again as rows are measured: none of those
+    // writes may take the reader back to where the list stood.
+    it("jump: an instant one, begun at the end, stays at the end when the target goes", async () => {
+      const rows = await atEnd();
+      // Even a single frame can outlast the quiet timer under load. Delete
+      // during the jump, before the hold can declare it finished.
+      const quiet = vi
+        .spyOn(ListHold.prototype as unknown as { settle(): void }, "settle")
+        .mockImplementation(() => {});
+      const hold = await instantJump();
+      quiet.mockRestore();
+      const stood = list.scrollTop;
       const before = {
         jump: hold?.jump && { ...hold.jump },
         known: hold?.known,
         stood,
       };
+      expect(before.jump).toBeTruthy();
       view.rerender(listOf(without(rows, "j104")));
       asked.length = 0;
       measuring = () => Number.POSITIVE_INFINITY;
@@ -738,6 +750,21 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
       };
       expect(fromEnd(), JSON.stringify(position)).toBeLessThan(1);
       expect(asked.filter((to) => Math.abs(to - stood) < 0.5)).toEqual([]);
+    });
+
+    it("jump: an instant one that has arrived leaves the reader there when the target goes", async () => {
+      const rows = await atEnd();
+      const hold = await instantJump();
+      await until(() => hold?.jump === null);
+      measure();
+      await settle();
+      const seen = yOf("j105") as number;
+      expect(seen).toBeGreaterThanOrEqual(0);
+      expect(seen).toBeLessThan(VIEW);
+      view.rerender(listOf(without(rows, "j104")));
+      await settle(700);
+      expect(fromEnd()).toBeGreaterThan(400);
+      expect(yOf("j105")).toBeCloseTo(seen, 0);
     });
 
     it("jump: ended by a wheel, the target going in the same frame brings no one back", async () => {
