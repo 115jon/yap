@@ -41,6 +41,7 @@ vi.mock("../MessageItem", async (original) => {
 const told = vi.hoisted(() => [] as string[]);
 /** When each smooth scroll was asked for. */
 const smoothAt = vi.hoisted(() => [] as number[]);
+const indexAsk = vi.hoisted(() => vi.fn());
 /** Done as a smooth scroll is asked for, ahead of every timer. */
 const onAsk = vi.hoisted(() => ({ run: null as (() => void) | null }));
 /** Every position virtua's own `scrollTo` was asked for. */
@@ -68,6 +69,7 @@ vi.mock("virtua", async (original) => {
             patched.add(handle);
             const scrollToIndex = handle.scrollToIndex;
             handle.scrollToIndex = (index, options) => {
+              indexAsk(index, options?.smooth);
               if (options?.smooth) {
                 told.push("smooth");
                 smoothAt.push(performance.now());
@@ -882,6 +884,47 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
       await settle(700);
       expect(smooths()).toBe(0);
       expect(fromEnd()).toBeCloseTo(by, 0);
+    });
+
+    it("reduced motion skips the wait before a press can land on the old row", async () => {
+      await atEnd();
+      vi.stubGlobal("matchMedia", (query: string) => ({
+        matches: query === "(prefers-reduced-motion: reduce)",
+      }));
+      indexAsk.mockClear();
+      act(() => handle.current?.scrollToMessageId("j104"));
+      // A smooth jump waits four frames. An instant one must ask right
+      // away, before the reader can press a row in the old view.
+      expect(indexAsk).toHaveBeenCalledWith(104, false);
+      await settle(500);
+      expect(off()).toBe(0);
+    });
+
+    it("reduced motion skips the first glide of a far jump", async () => {
+      await atEnd();
+      quickFrames();
+      smoothly = { late: 0 };
+      vi.stubGlobal("matchMedia", (query: string) => ({
+        matches: query === "(prefers-reduced-motion: reduce)",
+      }));
+      told.length = 0;
+      await jump();
+      await settle(600);
+      expect(smooths()).toBe(0);
+      expect(off()).toBe(0);
+    });
+
+    it("jump: the row above the target is deleted during the wait", async () => {
+      const { rows, lapse } = await waiting();
+      const kept = without(without(rows, "j125"), "j103");
+      indexAsk.mockClear();
+      view.rerender(listOf(kept));
+      act(() => frame());
+      await lapse();
+      await arrives();
+      // A second ask can hide a stale first index by correcting the landing.
+      const first = indexAsk.mock.calls.find(([, smooth]) => smooth === true);
+      expect(first?.[0]).toBe(kept.findIndex((row) => row.id === "j104"));
     });
 
     it("jump: still waiting, older rows load, arrives at the same message", async () => {

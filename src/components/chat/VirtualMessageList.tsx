@@ -802,6 +802,16 @@ const VirtualMessageList = memo(
               },
             };
           }
+          if (
+            options.behavior !== "auto" &&
+            window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+          ) {
+            options = {
+              ...options,
+              behavior: "auto",
+              preserveAnimation: false,
+            };
+          }
           const {
             align,
             behavior = "smooth",
