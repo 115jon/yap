@@ -4392,10 +4392,9 @@ impl State {
         }
     }
 
-    /// `MESSAGE_CREATE` (chat-gateway.ts): the author stops typing, the
-    /// channel's newest time moves, the open channel is read up to it. A
-    /// message from someone else while the window is away moves the
-    /// divider to it (or extends the batch it already marks).
+    /// As on the web (#562), read someone else's message only at the
+    /// focused end of the visible chat. Our own send still marks it read
+    /// while away. Incoming messages while unfocused extend the divider.
     fn on_message_create(&mut self, fx: &mut Effects, message: Message) {
         self.remember_author(&message);
         let channel = message.channel_id.clone();
@@ -4475,12 +4474,9 @@ impl State {
             }
         }
         self.upsert_if_open(fx, message);
-        // A jump's window has not reached the new message: unseen, not read.
-        if self.active_channel.as_deref() == Some(channel.as_str())
-            && !self.detached()
-            && !self.restoring()
-            && self.chat_on_screen()
-        {
+        if here && !mine {
+            self.on_seen(fx, false);
+        } else if here && !self.detached() && !self.restoring() && self.chat_on_screen() {
             self.mark_read(fx, &channel, Some(&at));
         }
         self.sync_badges(fx);
