@@ -1297,3 +1297,77 @@ fn the_newest_page_shown_while_a_saved_window_loads_should_not_overwrite_the_pos
     let fx = client.respond(&around(A, "m1"), window);
     assert_eq!(restores(&fx), vec!["m1"]);
 }
+
+fn cold_jump_failure(status: u16, fail_latest: bool) {
+    let mut client = Client::online(three(), 0);
+    client.command(jump(A, "m1"));
+    leave_a_cold(&mut client);
+    client.command(Command::SelectChannel(A.into()));
+    client.respond(&messages_of(A), page(vec![msg(A, "m3", ALICE, 2)], true));
+    assert!(client.asked_for(&around(A, "m1")));
+    assert!(client.seen.rows.is_empty());
+    client.asked.retain(|(_, req)| req == &around(A, "m1"));
+    let failed = client.fail(&around(A, "m1"), status);
+    assert_eq!(scroll_writes(&failed), [(A, "")]);
+    let latest = messages_of(A);
+    assert_eq!(client.asked.iter().filter(|(_, r)| *r == latest).count(), 1);
+    client.asked.retain(|(_, req)| req == &latest);
+    if fail_latest {
+        client.fail(&latest, 503);
+    } else {
+        let fx = client.respond(&latest, page(vec![msg(A, "m3", ALICE, 2)], true));
+        assert_eq!(Client::ids(&client.seen.rows), ["m3"]);
+        assert!(restores(&fx).iter().all(|id| id.is_empty()));
+    }
+    assert_eq!(
+        client
+            .asked
+            .iter()
+            .filter(|(_, r)| *r == latest || *r == around(A, "m1"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn cold_jump_gone_loads_latest_once() {
+    cold_jump_failure(404, false);
+}
+
+#[test]
+fn cold_jump_unavailable_loads_latest_once() {
+    cold_jump_failure(503, false);
+}
+
+#[test]
+fn cold_jump_fallback_does_not_retry_a_failed_page() {
+    cold_jump_failure(503, true);
+}
+
+#[test]
+fn cold_jump_success_still_highlights_the_saved_jump() {
+    let mut client = Client::online(three(), 0);
+    client.command(jump(A, "m1"));
+    leave_a_cold(&mut client);
+    client.command(Command::SelectChannel(A.into()));
+    client.respond(&messages_of(A), page(vec![msg(A, "m3", ALICE, 2)], true));
+    client.seen.jumps.clear();
+    client.respond(&around(A, "m1"), page(three(), false));
+    assert_eq!(client.seen.jumps, ["m1"]);
+}
+
+#[test]
+fn ordinary_failed_jump_after_deletion_does_not_load_latest() {
+    let mut client = detached();
+    client.asked.clear();
+    client.command(jump(A, "absent"));
+    for i in 1..=9 {
+        client.dispatch(
+            "MESSAGE_DELETE",
+            json!({"channel_id":A,"id":format!("old{i}")}),
+        );
+    }
+    assert!(client.seen.rows.is_empty());
+    client.fail(&around(A, "absent"), 503);
+    assert!(!client.asked_for(&messages_of(A)));
+}

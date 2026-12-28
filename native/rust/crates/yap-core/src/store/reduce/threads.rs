@@ -563,9 +563,9 @@ impl State {
         if self.active_channel.as_deref() != Some(channel_id) {
             return;
         }
-        // A failed jump changes nothing, as on the web. A failed restore
-        // held the newest page back (`on_page`): forget the position and
-        // load that page again.
+        // An ordinary failed jump leaves the list alone. Opening a saved
+        // position (including a jump) held the newest page back: forget
+        // the position before asking for that page again.
         let window = match result {
             Ok(ThreadResponse::Window {
                 messages,
@@ -576,6 +576,14 @@ impl State {
         };
         let Some((messages, has_more_before, has_more_after)) = window else {
             if restore && self.messages.as_ref().is_some_and(|log| log.is_empty()) {
+                self.jump_anchors.remove(channel_id);
+                self.persist(
+                    fx,
+                    crate::store::CacheWrite::Scroll {
+                        channel_id: channel_id.to_owned(),
+                        message_id: String::new(),
+                    },
+                );
                 self.scroll_positions.remove(channel_id);
                 self.load_page(fx, channel_id);
             }
@@ -606,7 +614,7 @@ impl State {
         self.pending.page = None;
         self.pending.older = None;
         self.at_bottom = false;
-        if restore {
+        if restore && !self.jump_anchors.contains(channel_id) {
             // Centred, not highlighted (useChatArea.ts "restore saved id via
             // around load").
             fx.view(ViewUpdate::ScrollRestore(message_id.to_owned()));

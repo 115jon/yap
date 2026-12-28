@@ -2188,7 +2188,11 @@ impl State {
             collapsed_categories,
             ..
         } = snapshot;
-        self.scroll_positions = scroll_positions.into_iter().collect();
+        // An empty cache value clears a position whose window failed to open.
+        self.scroll_positions = scroll_positions
+            .into_iter()
+            .filter(|(_, id)| !id.is_empty())
+            .collect();
         self.last_channels = last_channels.into_iter().collect();
         self.collapsed = collapsed_categories.into_iter().collect();
         if let Some(prefs) = voice.filter(|p| *p != self.voice_prefs) {
@@ -3361,8 +3365,7 @@ impl State {
             self.emit_history(fx);
             self.sync_badges(fx);
             // A position a jump left highlights again (`wasJump`).
-            let anchored = self.jump_anchors.contains(channel_id);
-            return self.load_around(fx, channel_id, &id, !anchored);
+            return self.load_around(fx, channel_id, &id, true);
         }
         self.messages = Some(log);
         let rows = self.message_rows();
