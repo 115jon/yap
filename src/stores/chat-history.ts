@@ -18,7 +18,8 @@ export interface HistoryRefresh {
     commit: () => void,
   ): void;
 }
-type Reader = () => HistoryRefresh | undefined;
+// A pending Jump to present restarts its own load on Ready.
+type Reader = () => HistoryRefresh | Promise<void> | undefined;
 const readers = new Map<string, Reader>();
 export function registerHistoryReader(channelId: string, read: Reader) {
   readers.set(channelId, read);

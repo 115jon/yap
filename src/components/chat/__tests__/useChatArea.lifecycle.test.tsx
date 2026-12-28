@@ -26,6 +26,7 @@ const mocks = vi.hoisted(() => {
     scrollPositions: {},
     jumpAnchors: {},
     readStates: {},
+    lastMessageAt: {},
   };
 
   const loadMessages = vi.fn().mockResolvedValue({
