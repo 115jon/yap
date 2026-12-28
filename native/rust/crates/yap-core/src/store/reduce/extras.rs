@@ -13,7 +13,7 @@ use crate::store::extras::{
     self as x, created_ms, ExtrasCommand, ExtrasOp, ExtrasRequest, ExtrasResponse, ExtrasView,
     Fetch, MediaTab, UsernameCheck, ALL_OTHER_SESSIONS,
 };
-use crate::store::state::State;
+use crate::store::state::{NextMark, State, UnreadFlight};
 use crate::store::time::{format_rfc3339, parse_rfc3339};
 use crate::store::view::{self, ViewUpdate};
 use crate::store::{ApiRequest, ApiResponse, Effect, RequestId};
@@ -619,18 +619,97 @@ impl State {
             .read_states
             .insert(channel_id.clone(), optimistic.clone());
         self.extras.unread_hold = Some(channel_id.clone());
-        let request = ExtrasRequest::MarkUnread {
-            channel_id: channel_id.clone(),
-            message_id: message_id.to_owned(),
-        };
-        let op = ExtrasOp::MarkUnread {
-            channel_id,
-            optimistic,
-            previous,
-        };
-        self.extras_http(fx, request, op);
+        if let Some(flight) = self.pending.unreads.get_mut(&channel_id) {
+            flight.mark = optimistic;
+            flight.next = Some(NextMark::Unread(message_id.to_owned()));
+        } else {
+            self.send_unread(fx, channel_id, message_id.to_owned(), optimistic, previous);
+        }
         let divider = self.messages.as_ref().and_then(|log| self.divider_for(log));
         self.set_divider(fx, divider);
+        self.sync_badges(fx);
+    }
+
+    /// `saved` is the mark the server holds.
+    fn send_unread(
+        &mut self,
+        fx: &mut Effects,
+        channel_id: String,
+        message_id: String,
+        mark: String,
+        saved: Option<String>,
+    ) {
+        let request = ExtrasRequest::MarkUnread {
+            channel_id: channel_id.clone(),
+            message_id,
+        };
+        let op = ExtrasOp::MarkUnread {
+            channel_id: channel_id.clone(),
+            optimistic: mark.clone(),
+        };
+        if let Some(id) = self.extras_http(fx, request, op) {
+            let flight = UnreadFlight {
+                id,
+                mark,
+                saved,
+                heard: false,
+                next: None,
+            };
+            self.pending.unreads.insert(channel_id, flight);
+        }
+    }
+
+    /// The Mark unread `id` was answered with the server's mark, or refused.
+    /// What was asked for meanwhile goes out now and has set the local mark
+    /// already; with nothing waiting that takes the server's.
+    fn unread_settled(
+        &mut self,
+        fx: &mut Effects,
+        id: RequestId,
+        channel_id: String,
+        answered: Option<String>,
+    ) {
+        if self
+            .pending
+            .unreads
+            .get(&channel_id)
+            .is_none_or(|f| f.id != id)
+        {
+            return;
+        }
+        let Some(flight) = self.pending.unreads.remove(&channel_id) else {
+            return;
+        };
+        let refused = answered.is_none();
+        let saved = match answered {
+            Some(at) if !flight.heard => Some(at),
+            _ => flight.saved,
+        };
+        match flight.next {
+            Some(NextMark::Read) => {
+                if let Some(mark) = self.read_states.get(&channel_id).cloned() {
+                    self.put_read(fx, &channel_id, saved, mark);
+                }
+                return;
+            }
+            Some(NextMark::Unread(message_id)) => {
+                self.send_unread(fx, channel_id, message_id, flight.mark, saved);
+                return;
+            }
+            None => {}
+        }
+        if refused {
+            if self.extras.unread_hold.as_ref() == Some(&channel_id) {
+                self.release_read_hold();
+            }
+            if self.active_channel.as_ref() == Some(&channel_id) {
+                self.set_divider(fx, None);
+            }
+        }
+        match saved {
+            Some(saved) => self.read_states.insert(channel_id, saved),
+            None => self.read_states.remove(&channel_id),
+        };
         self.sync_badges(fx);
     }
 
@@ -938,28 +1017,17 @@ impl State {
                 ExtrasOp::MarkUnread {
                     channel_id,
                     optimistic,
-                    previous,
                 },
                 result,
             ) => {
-                // Only while nothing newer moved the mark.
-                if self.read_states.get(&channel_id) != Some(&optimistic) {
-                    return;
-                }
-                match result {
+                let answered = match result {
                     Ok(ExtrasResponse::ReadState(read)) if read.channel_id == channel_id => {
-                        self.read_states.insert(channel_id, read.last_read_at);
+                        Some(read.last_read_at)
                     }
-                    Ok(_) => {}
-                    Err(_) => {
-                        if let Some(previous) = previous {
-                            self.read_states.insert(channel_id, previous);
-                        }
-                        self.extras.unread_hold = None;
-                        self.set_divider(fx, None);
-                    }
-                }
-                self.sync_badges(fx);
+                    Ok(_) => Some(optimistic),
+                    Err(_) => None,
+                };
+                self.unread_settled(fx, id, channel_id, answered);
             }
             (ExtrasOp::Share, result) => {
                 if self.extras.share_busy != Some(id) {

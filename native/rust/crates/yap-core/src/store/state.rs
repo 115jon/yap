@@ -928,6 +928,28 @@ pub(super) struct SettingsPending {
     pub billing: Option<RequestId>,
 }
 
+/// A channel's Mark unread in flight. Requests can overtake each other, so
+/// what the user asks for meanwhile waits for it to settle.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct UnreadFlight {
+    pub id: RequestId,
+    /// The optimistic mark of the newest Mark unread, sent or waiting.
+    pub mark: String,
+    /// The mark the server holds, as far as we know.
+    pub saved: Option<String>,
+    /// A broadcast set `saved` since. The answer can come after a newer one.
+    pub heard: bool,
+    /// The newest wish since; it replaces an older one.
+    pub next: Option<NextMark>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum NextMark {
+    Read,
+    /// From this message on.
+    Unread(String),
+}
+
 /// The request id each slot is waiting for. A result for any other id is stale.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct Pending {
@@ -960,6 +982,8 @@ pub(super) struct Pending {
     pub members: HashMap<RequestId, String>,
     /// request → (channel, the mark before, the optimistic mark)
     pub reads: HashMap<RequestId, (String, Option<String>, String)>,
+    /// channel → its Mark unread in flight
+    pub unreads: HashMap<String, UnreadFlight>,
     /// request → the message as it was before the edit
     pub edits: HashMap<RequestId, Message>,
     /// request → the message the delete removed, and whether it was in the

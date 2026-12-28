@@ -36,12 +36,12 @@ use serde::Serialize;
 use yap_protocol::payload::{
     ChannelRef, ServerSubscribe, StreamPreviewUpdate, VoiceChannelJoin, VoiceChannelLeave,
 };
-use yap_protocol::rest::{ChannelType, Message, MessagePatch, ReplyTo, Server, User};
+use yap_protocol::rest::{ChannelType, Message, MessagePatch, ReadState, ReplyTo, Server, User};
 use yap_protocol::{Frame, GatewayOp};
 
 use super::state::{
-    pending_id, Boot, Divider, MessageLog, Outgoing, Pending, Phase, ServerChannels, Session,
-    Standby, Startup, State, Typer, VoiceCall, VoicePrefs, SCROLL_BOTTOM,
+    pending_id, Boot, Divider, MessageLog, NextMark, Outgoing, Pending, Phase, ServerChannels,
+    Session, Standby, Startup, State, Typer, VoiceCall, VoicePrefs, SCROLL_BOTTOM,
 };
 use super::time::{is_after, parse_rfc3339, Stamp};
 use super::view::{
@@ -1486,10 +1486,15 @@ impl State {
             return;
         };
         let previous = self.read_states.get(channel_id).cloned();
-        if previous
-            .as_deref()
-            .is_some_and(|read| !is_after(&mark, read))
-        {
+        let moves = previous.as_deref().is_none_or(|read| is_after(&mark, read));
+        // Another device can have moved the local mark on while the server
+        // has yet to handle our Mark unread.
+        let overrules = self
+            .pending
+            .unreads
+            .get(channel_id)
+            .is_some_and(|f| f.next != Some(NextMark::Read) && is_after(&mark, &f.mark));
+        if !moves && !overrules {
             return;
         }
         // The automatic mark checks the hold first (`on_seen`): whoever gets
@@ -1497,7 +1502,24 @@ impl State {
         if self.extras.unread_hold.as_deref() == Some(channel_id) {
             self.release_read_hold();
         }
-        self.read_states.insert(channel_id.to_owned(), mark.clone());
+        if moves {
+            self.read_states.insert(channel_id.to_owned(), mark.clone());
+        }
+        match self.pending.unreads.get_mut(channel_id) {
+            Some(flight) => flight.next = Some(NextMark::Read),
+            None => self.put_read(fx, channel_id, previous, mark),
+        }
+        self.sync_badges(fx);
+    }
+
+    /// `previous` is what a refusal goes back to.
+    fn put_read(
+        &mut self,
+        fx: &mut Effects,
+        channel_id: &str,
+        previous: Option<String>,
+        mark: String,
+    ) {
         let request = ApiRequest::MarkRead {
             channel_id: channel_id.to_owned(),
         };
@@ -1506,6 +1528,26 @@ impl State {
                 .reads
                 .insert(id, (channel_id.to_owned(), previous, mark));
         }
+    }
+
+    /// The server's read mark, from this device's writes or another's.
+    fn on_read_state_update(&mut self, fx: &mut Effects, read: ReadState) {
+        let older = self
+            .read_states
+            .get(&read.channel_id)
+            .is_some_and(|mine| is_after(mine, &read.last_read_at));
+        let mut waits = false;
+        if let Some(flight) = self.pending.unreads.get_mut(&read.channel_id) {
+            flight.saved = Some(read.last_read_at.clone());
+            flight.heard = true;
+            waits = flight.next == Some(NextMark::Read);
+        }
+        // The waiting read will overrule an older mark. Otherwise the
+        // server's order counts: it broadcasts a write before it answers.
+        if waits && older {
+            return;
+        }
+        self.read_states.insert(read.channel_id, read.last_read_at);
         self.sync_badges(fx);
     }
 
@@ -3730,7 +3772,8 @@ impl State {
             .map(|list| {
                 list.channels
                     .iter()
-                    .filter(|c| self.has_unread(&c.id))
+                    // One with a Mark unread in flight turns unread again.
+                    .filter(|c| self.has_unread(&c.id) || self.pending.unreads.contains_key(&c.id))
                     .map(|c| c.id.clone())
                     .collect()
             })
@@ -4306,10 +4349,7 @@ impl State {
                     self.warm_patch(fx, &patch);
                 }
             }
-            Dispatch::ReadStateUpdate(read) => {
-                self.read_states.insert(read.channel_id, read.last_read_at);
-                self.sync_badges(fx);
-            }
+            Dispatch::ReadStateUpdate(read) => self.on_read_state_update(fx, read),
             Dispatch::NotificationCreate(notification) => {
                 self.inbox_created(&notification);
                 self.sync_extras(fx);
@@ -4663,6 +4703,15 @@ impl State {
                 .read_states
                 .get(&read.channel_id)
                 .is_none_or(|mine| is_after(&read.last_read_at, mine));
+            if let Some(flight) = self.pending.unreads.get_mut(&read.channel_id) {
+                if flight
+                    .saved
+                    .as_ref()
+                    .is_none_or(|s| is_after(&read.last_read_at, s))
+                {
+                    flight.saved = Some(read.last_read_at.clone());
+                }
+            }
             if newer {
                 self.read_states.insert(read.channel_id, read.last_read_at);
             }
@@ -4778,6 +4827,13 @@ impl State {
             Err(error) if error.is_unauthorized() => self.fail(fx, &error),
             // Roll back unless a newer mark replaced ours.
             Err(_) => {
+                // A Mark unread or a newer read has set the local mark since.
+                if let Some(flight) = self.pending.unreads.get_mut(&channel) {
+                    if flight.saved.as_ref() == Some(&mark) {
+                        flight.saved = previous;
+                    }
+                    return;
+                }
                 if self.read_states.get(&channel) == Some(&mark) {
                     match previous {
                         Some(previous) => self.read_states.insert(channel, previous),

@@ -556,11 +556,10 @@ pub enum ExtrasOp {
     DeleteAvatar(String),
     Emojis,
     Generate,
-    /// The read mark before, to put back on a refusal.
+    /// `optimistic` is the mark sent, for an answer without one.
     MarkUnread {
         channel_id: String,
         optimistic: String,
-        previous: Option<String>,
     },
     Share,
     CheckUsername(String),
