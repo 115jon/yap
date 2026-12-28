@@ -70,6 +70,11 @@ export interface ChatState {
   messageHasMoreBeforeByChannelId: Record<string, boolean>;
   /** Cached forward pagination state per channel */
   messageHasMoreAfterByChannelId: Record<string, boolean>;
+  /** Last row of the loaded page, before any live or pending tail. */
+  messagePageEndByChannelId: Record<
+    string,
+    Pick<Message, "created_at" | "id"> | undefined
+  >;
   /** Typing users per channel: channelId → Set<userId> */
   typingUsers: Record<string, Set<string>>;
   /** Members of the active server */
@@ -195,6 +200,7 @@ export const initialState: ChatState = {
   messagesLoadedByChannelId: {},
   messageHasMoreBeforeByChannelId: {},
   messageHasMoreAfterByChannelId: {},
+  messagePageEndByChannelId: {},
   typingUsers: {},
   members: [],
   membersByServerId: {},
@@ -703,6 +709,26 @@ function withGameActivity(
   return { ...map, [userId]: activity };
 }
 
+function pageEnd(
+  state: ChatState,
+  channelId: string | null,
+  more: boolean | undefined,
+  last: Message | undefined,
+) {
+  if (!channelId || more === undefined) return;
+  return {
+    messageHasMoreAfterByChannelId: {
+      ...state.messageHasMoreAfterByChannelId,
+      [channelId]: more,
+    },
+    messagePageEndByChannelId: {
+      ...state.messagePageEndByChannelId,
+      [channelId]:
+        more && last ? { created_at: last.created_at, id: last.id } : undefined,
+    },
+  };
+}
+
 export function chatReducer(state: ChatState, action: ChatAction): ChatState {
   switch (action.type) {
     case "SET_CONNECTED":
@@ -1051,13 +1077,12 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
                 ...state.messageHasMoreBeforeByChannelId,
                 [channelId]: action.hasMoreBefore,
               },
-        messageHasMoreAfterByChannelId:
-          action.hasMoreAfter === undefined
-            ? state.messageHasMoreAfterByChannelId
-            : {
-                ...state.messageHasMoreAfterByChannelId,
-                [channelId]: action.hasMoreAfter,
-              },
+        ...pageEnd(
+          state,
+          channelId,
+          action.hasMoreAfter,
+          action.messages.at(-1),
+        ),
       };
     }
     case "REPLACE_MESSAGES": {
@@ -1088,13 +1113,12 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
                 [channelId]: action.hasMoreBefore,
               }
             : state.messageHasMoreBeforeByChannelId,
-        messageHasMoreAfterByChannelId:
-          channelId && action.hasMoreAfter !== undefined
-            ? {
-                ...state.messageHasMoreAfterByChannelId,
-                [channelId]: action.hasMoreAfter,
-              }
-            : state.messageHasMoreAfterByChannelId,
+        ...pageEnd(
+          state,
+          channelId,
+          action.hasMoreAfter,
+          action.messages.at(-1),
+        ),
       };
     }
     case "APPEND_MESSAGES_AFTER": {
@@ -1105,7 +1129,10 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         : state.messages;
       const existingIds = new Set(currentMessages.map((m) => m.id));
       const newMsgs = action.messages.filter((m) => !existingIds.has(m.id));
-      const nextMessages = [...currentMessages, ...newMsgs];
+      // Live and pending messages may already follow this page.
+      const nextMessages = [...currentMessages, ...newMsgs].sort(
+        (a, b) => Date.parse(a.created_at) - Date.parse(b.created_at),
+      );
       return {
         ...state,
         messages:
@@ -1113,13 +1140,12 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         messagesByChannelId: channelId
           ? { ...state.messagesByChannelId, [channelId]: nextMessages }
           : state.messagesByChannelId,
-        messageHasMoreAfterByChannelId:
-          channelId && action.hasMoreAfter !== undefined
-            ? {
-                ...state.messageHasMoreAfterByChannelId,
-                [channelId]: action.hasMoreAfter,
-              }
-            : state.messageHasMoreAfterByChannelId,
+        ...pageEnd(
+          state,
+          channelId,
+          action.hasMoreAfter,
+          action.messages.at(-1),
+        ),
       };
     }
     case "APPEND_MESSAGE": {

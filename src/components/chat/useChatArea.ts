@@ -801,7 +801,9 @@ export function useChatArea({
     // Its request would overtake the one a jump is waiting for.
     if (fetchingJumpRef.current || fetchingPresentRef.current) return;
     if (!channelId || !isDetached || loadingNewerRef.current) return;
-    const newest = state.messages[state.messages.length - 1];
+    const newest =
+      useChatStore.getState().messagePageEndByChannelId?.[channelId] ??
+      state.messages.at(-1);
     if (!newest) return;
     const requestController = channelRequestControllerRef.current;
     loadingNewerRef.current = true;
