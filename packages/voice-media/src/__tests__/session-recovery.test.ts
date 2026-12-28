@@ -212,6 +212,14 @@ describe("SessionRecovery", () => {
     }
   });
 
+  it("does not start a join notice when an established session reconnects", async () => {
+    const r = recoveryWith();
+    r.sessions[0].connect();
+    r.recovery.sessionLimitMs();
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(r.onFailed).not.toHaveBeenCalled();
+  });
+
   it("limits sessions/new the same way while none is answered", () => {
     const recovery = new SessionRecovery();
     expect([1, 2, 3, 4].map(() => recovery.sessionLimitMs())).toEqual([

@@ -41,14 +41,18 @@ export interface FirstExchange {
 }
 
 /**
- * Why the audio is not connected. "still-trying": a new session follows about
- * every 30 s. "gave-up": no more. "denied": the token was refused (401/403).
+ * Why the audio is not connected. "still-trying": session requests continue.
+ * "gave-up": no more. "denied": the token was refused (401/403).
  */
 export type AudioFailure = "still-trying" | "gave-up" | "denied";
 
 export interface SessionRecoveryOptions {
   /** A join not made yet: two sessions, then no more. */
   prepared?: () => boolean;
+  /** The call already connected under another participant id. */
+  reconnecting?: boolean;
+  /** No push or pull is needed for this listener yet. */
+  idle?: () => boolean;
   /** A session is being replaced, before any failure is reported. */
   onReplacing?: () => void;
   /** The audio could not be connected. */
@@ -58,6 +62,8 @@ export interface SessionRecoveryOptions {
   random?: () => number;
 }
 
+/** About as long as six silent first pushes. Only a notice, never an abort. */
+const SESSION_NOTICE_MS = 70_000;
 const MAX_SESSIONS = 6;
 const MAX_PREPARED_SESSIONS = 2;
 const MAX_REFUSALS = 2;
@@ -108,10 +114,14 @@ export class SessionRecovery implements FirstExchange {
   /** The one pending replacement. */
   private timer: ReturnType<typeof setTimeout> | undefined;
   /** What was reported, until a session connects or it starts over. */
-  private lost: AudioFailure | null = null;
+  private lost: AudioFailure | "no-session" | null = null;
+  private connectedOnce: boolean;
+  private notice: ReturnType<typeof setTimeout> | undefined;
   private disposed = false;
 
-  constructor(private readonly options: SessionRecoveryOptions = {}) {}
+  constructor(private readonly options: SessionRecoveryOptions = {}) {
+    this.connectedOnce = options.reconnecting ?? false;
+  }
 
   /** The audio could not be connected and has not connected since. */
   get failed(): boolean {
@@ -119,10 +129,29 @@ export class SessionRecovery implements FirstExchange {
   }
 
   sessionLimitMs(): number {
+    if (!this.requested) this.waitForSession();
     return this.limitMs(this.failures + this.requested++);
   }
 
+  private waitForSession(): void {
+    if (
+      this.connectedOnce ||
+      this.disposed ||
+      this.notice !== undefined ||
+      !this.options.onFailed ||
+      this.options.prepared?.()
+    )
+      return;
+    this.notice = setTimeout(() => {
+      if (this.lost) return;
+      this.lost = "no-session";
+      this.options.onFailed?.("still-trying");
+    }, SESSION_NOTICE_MS);
+  }
+
   watch(peerConnection: RTCPeerConnection, replace: () => void): () => void {
+    clearTimeout(this.notice);
+    this.notice = undefined;
     this.requested = 0;
     this.denials = 0;
     const session: Session = {
@@ -134,8 +163,14 @@ export class SessionRecovery implements FirstExchange {
       backstop: undefined,
     };
     this.current = session;
+    // With no tracks there will be no ICE connection to wait for.
+    if (this.lost === "no-session" && this.options.idle?.()) {
+      this.lost = null;
+      this.options.onRecovered?.();
+    }
     const onState = () => {
       if (peerConnection.connectionState !== "connected") return;
+      this.connectedOnce = true;
       session.connected = true;
       clearTimeout(session.backstop);
       this.failures = 0;
@@ -201,8 +236,11 @@ export class SessionRecovery implements FirstExchange {
         if (!close()) return;
         const failure = classify(status, refused);
         if (failure === "denied") {
-          // Said once: not over a failure already reported.
-          if (++this.denials === MAX_DENIALS && !this.lost) {
+          // A known refusal ends a wait for the initial session.
+          if (
+            ++this.denials === MAX_DENIALS &&
+            (!this.lost || this.lost === "no-session")
+          ) {
             this.report("denied");
           }
           return;
@@ -221,6 +259,8 @@ export class SessionRecovery implements FirstExchange {
    * True when no try was coming by itself and it now starts over.
    */
   restart(): boolean {
+    // A claimed standby can already have a request in flight.
+    if (this.requested) this.waitForSession();
     this.failures = 0;
     this.refusals = 0;
     this.denials = 0;
@@ -232,6 +272,7 @@ export class SessionRecovery implements FirstExchange {
 
   dispose(): void {
     this.disposed = true;
+    clearTimeout(this.notice);
     clearTimeout(this.timer);
     clearTimeout(this.current?.backstop);
     this.current = null;
@@ -284,7 +325,11 @@ export class SessionRecovery implements FirstExchange {
   }
 
   private report(failure: AudioFailure): void {
-    if (this.lost === failure) return;
+    if (
+      this.lost === failure ||
+      (this.lost === "no-session" && failure === "still-trying")
+    )
+      return;
     this.lost = failure;
     this.options.onFailed?.(failure);
   }

@@ -213,6 +213,26 @@ describe("SFUClient PartyTracks facade", () => {
     return { client, states, stages, publish };
   }
 
+  it("an idle listener needs a session but no media exchange to be ready", async () => {
+    vi.useFakeTimers();
+    let recovery!: SessionRecovery;
+    const { client, stages, states } = await publishingClient(
+      (_credentials, firstExchange) => {
+        recovery = firstExchange!;
+        return new TestPartyTracksTransport();
+      },
+    );
+    recovery.sessionLimitMs();
+    await vi.advanceTimersByTimeAsync(70_000);
+    const peer = new EventTarget() as RTCPeerConnection;
+    recovery.watch(peer, () => {});
+    expect(stages).toEqual(["still-trying", "recovered"]);
+    expect(states.at(-1)).toBe("connected");
+    expect(client.getJoinedConnectionState()).toBe("connected");
+    client.disconnect("component-unmount");
+    vi.useRealTimers();
+  });
+
   it("shows a join as connecting only while its audio has yet to connect", async () => {
     const cold = await publishingClient(() => new TestPartyTracksTransport());
     expect(cold.client.getJoinedConnectionState()).toBe("connected");
@@ -454,6 +474,65 @@ describe("SFUClient PartyTracks facade", () => {
     session_id: "session-one",
     kind: "audio" as const,
   };
+
+  it.each([
+    "retrying pull",
+    "new participant before connection",
+    "new participant after connection",
+  ])("the first session notice respects a %s", async (which) => {
+    vi.useFakeTimers();
+    let recovery!: SessionRecovery;
+    let transport!: TestPartyTracksTransport;
+    const client = new SFUClient("test-room", {
+      createPartyTracksTransport: (_credentials, firstExchange) => {
+        recovery = firstExchange!;
+        transport = new TestPartyTracksTransport();
+        return transport;
+      },
+    });
+    vi.spyOn(client.voiceGW, "connectVoice").mockImplementation(() => {});
+    const stages: string[] = [];
+    client.on("audio-recovery", ({ stage }) => stages.push(stage));
+    try {
+      emitMediaReady(client);
+      // The shared mock connects as soon as its listener is installed.
+      const peer = Object.assign(new EventTarget(), {
+        connectionState: "new",
+      }) as RTCPeerConnection;
+      if (which !== "retrying pull") {
+        vi.spyOn(client.statsHub, "start").mockImplementation(() => {});
+        recovery.watch(peer, () => {});
+        transport.peerConnection$.next(peer);
+        const connected = which === "new participant after connection";
+        if (connected) {
+          Object.assign(peer, { connectionState: "connected" });
+          peer.dispatchEvent(new Event("connectionstatechange"));
+          transport.peerConnectionState$.next("connected");
+        }
+        const first = recovery;
+        emitMediaReady(client, "replacement", "new-token");
+        expect(recovery).not.toBe(first);
+        recovery.sessionLimitMs();
+        await vi.advanceTimersByTimeAsync(71_000);
+        expect(stages).toEqual(connected ? [] : ["still-trying"]);
+      } else {
+        recovery.sessionLimitMs();
+        client.voiceGW.emit("voice-ready", { tracks: [FIRST_PULL_TRACK] });
+        await vi.advanceTimersByTimeAsync(71_000);
+        // The last unanswered pull ended at 65 s. The next starts at 81 s.
+        expect(transport.operationOrder).toContain("pull:cam-audio-remote-one");
+        recovery.watch(peer, () => {});
+        expect(stages).toEqual(["still-trying"]);
+        await vi.advanceTimersByTimeAsync(11_000);
+        Object.assign(peer, { connectionState: "connected" });
+        peer.dispatchEvent(new Event("connectionstatechange"));
+        expect(stages).toEqual(["still-trying", "recovered"]);
+      }
+    } finally {
+      client.disconnect("component-unmount");
+      vi.useRealTimers();
+    }
+  });
 
   function connectedClientAwaitingFirstPull() {
     firstRtp.start.mockClear();
