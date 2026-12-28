@@ -5,6 +5,11 @@ import { Num } from "@/components/ui/num";
 import { describeApiError } from "@/lib/api-errors";
 import { SidePanel, type SidePanelMode } from "@/components/ui/side-panel";
 import { apiGet, apiPost } from "@/lib/api-client";
+import { changeMessage, changeMessages } from "@/lib/chat-reducer";
+import {
+  subscribeToThreadChanges,
+  type ThreadChange,
+} from "@/stores/thread-changes";
 import type { Message } from "@/lib/types";
 import { useCallback, useEffect, useRef, useState } from "react";
 import MessageItem from "./MessageItem";
@@ -28,7 +33,61 @@ interface Props {
   forceMode?: SidePanelMode;
 }
 
-export default function ThreadSidebar({
+interface Thread {
+  root: Message | null;
+  replies: Message[];
+}
+
+function applyChange(thread: Thread, change: ThreadChange): Thread {
+  const { root, replies } = thread;
+  switch (change.type) {
+    case "APPEND_MESSAGE": {
+      const { message } = change;
+      // A fetched reply has no nonce, so its temp copy can coexist until
+      // the first confirmation. Keep any edits to the stored row.
+      const known = replies.some((row) => row.id === message.id);
+      const temp = message.nonce
+        ? replies.findIndex(
+            (row) =>
+              row.id === `temp-${message.nonce}` &&
+              (!row.author_id || row.author_id === message.author_id),
+          )
+        : -1;
+      if (temp < 0)
+        return known ? thread : { ...thread, replies: [...replies, message] };
+      const next = replies.slice();
+      if (known) next.splice(temp, 1);
+      else next[temp] = message;
+      return { ...thread, replies: next };
+    }
+    case "DELETE_MESSAGE": {
+      // Keep the root like native.
+      if (!replies.some((row) => row.id === change.id)) return thread;
+      return {
+        ...thread,
+        replies: replies.filter((row) => row.id !== change.id),
+      };
+    }
+    default: {
+      const nextRoot = root && changeMessage(root, change);
+      const nextReplies = changeMessages(replies, change);
+      return nextRoot === root && nextReplies === replies
+        ? thread
+        : { ...thread, root: nextRoot, replies: nextReplies };
+    }
+  }
+}
+export default function ThreadSidebar(props: Props) {
+  // A late fetch or send from the preceding thread belongs to that panel.
+  return (
+    <ThreadContent
+      key={JSON.stringify([props.channelId, props.rootMessageId])}
+      {...props}
+    />
+  );
+}
+
+function ThreadContent({
   channelId,
   rootMessageId,
   currentUserId,
@@ -44,34 +103,70 @@ export default function ThreadSidebar({
   open = true,
   forceMode,
 }: Props) {
-  const [root, setRoot] = useState<Message | null>(null);
-  const [replies, setReplies] = useState<Message[]>([]);
+  const [{ root, replies }, setThread] = useState<Thread>({
+    root: null,
+    replies: [],
+  });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const pending = useRef<ThreadChange[] | null>(null);
+  const removed = useRef(new Set<string>());
 
-  const fetchThread = useCallback(
-    async (silent = false) => {
-      if (!silent) setLoading(true);
-      if (!silent) setError(null);
-      try {
-        const data = await apiGet<{ root: Message; replies: Message[] }>(
-          `/api/channels/${channelId}/thread?message_id=${rootMessageId}`,
-        );
-        setRoot(data.root);
-        setReplies(data.replies);
-      } catch (err: any) {
-        if (!silent) setError(describeApiError(err, "load this thread"));
-      } finally {
-        if (!silent) setLoading(false);
+  const receive = useCallback(
+    (change: ThreadChange) => {
+      if (
+        change.type === "APPEND_MESSAGE" &&
+        (change.message.channel_id !== channelId ||
+          change.message.reply_to_id !== rootMessageId)
+      )
+        return;
+      // A delete can arrive before the page, or after an echo we missed.
+      // A late confirmation may clear a temp row but cannot restore the reply.
+      if (change.type === "DELETE_MESSAGE") removed.current.add(change.id);
+      if (
+        change.type === "APPEND_MESSAGE" &&
+        removed.current.has(change.message.id)
+      ) {
+        if (!change.message.nonce) return;
+        change = { type: "DELETE_MESSAGE", id: `temp-${change.message.nonce}` };
       }
+      if (pending.current) pending.current.push(change);
+      else setThread((current) => applyChange(current, change));
     },
     [channelId, rootMessageId],
   );
 
+  const fetchThread = useCallback(async () => {
+    const queue: ThreadChange[] = [];
+    pending.current = queue;
+    setLoading(true);
+    setError(null);
+    try {
+      const page = await apiGet<Thread>(
+        `/api/channels/${channelId}/thread?message_id=${rootMessageId}`,
+      );
+      if (pending.current === queue)
+        setThread(queue.reduce<Thread>(applyChange, page));
+    } catch (err) {
+      if (pending.current === queue)
+        setError(describeApiError(err, "load this thread"));
+    } finally {
+      if (pending.current === queue) {
+        pending.current = null;
+        setLoading(false);
+      }
+    }
+  }, [channelId, rootMessageId]);
+
   useEffect(() => {
-    fetchThread();
-  }, [fetchThread]);
+    const unsubscribe = subscribeToThreadChanges(receive);
+    void fetchThread();
+    return () => {
+      unsubscribe();
+      pending.current = null;
+    };
+  }, [fetchThread, receive]);
 
   // Auto-scroll to bottom when new replies arrive
   useEffect(() => {
@@ -80,38 +175,10 @@ export default function ThreadSidebar({
     }
   }, [replies.length]);
 
-  // Listen for new and deleted messages in this channel that are replies to this thread
-  useEffect(() => {
-    const handler = (e: Event) => {
-      try {
-        const customEvent = e as CustomEvent<{ event: string; data: any }>;
-        const { event, data } = customEvent.detail;
-
-        if (event === "MESSAGE_CREATE" && data?.reply_to_id === rootMessageId) {
-          setReplies((prev) => {
-            // Deduplicate
-            if (prev.some((r) => r.id === data.id)) return prev;
-            return [...prev, data as Message];
-          });
-        } else if (event === "MESSAGE_DELETE") {
-          setReplies((prev) => prev.filter((r) => r.id !== data.id));
-        }
-      } catch {
-        /* ignore */
-      }
-    };
-
-    window.addEventListener("chat-gateway-event", handler);
-    // Removed the 10s generic polling interval that caused layout flashes.
-    // WebSockets handle the real-time flow.
-    return () => {
-      window.removeEventListener("chat-gateway-event", handler);
-    };
-  }, [rootMessageId]);
-
   const handleSendReply = useCallback(
     async (content: string) => {
-      const tempId = `temp-${Date.now()}`;
+      const nonce = crypto.randomUUID();
+      const tempId = `temp-${nonce}`;
       const tempMsg: Message = {
         id: tempId,
         channel_id: channelId,
@@ -125,38 +192,31 @@ export default function ThreadSidebar({
         author: {
           id: currentUserId || "",
           username: "You",
-          image_url: "",
           created_at: new Date().toISOString(),
-        } as any,
+        },
       };
 
       // Optimistically add to replies
-      setReplies((prev) => [...prev, tempMsg]);
+      receive({ type: "APPEND_MESSAGE", message: tempMsg });
 
       try {
         const newMsg = await apiPost<Message>(
           `/api/channels/${channelId}/messages`,
           {
             content,
+            nonce,
             reply_to_id: rootMessageId,
           },
         );
 
-        // Deduplicate: If WS already inserted the real message, just delete the temp one
-        setReplies((prev) => {
-          if (prev.some((m) => m.id === newMsg.id && m.id !== tempId)) {
-            return prev.filter((m) => m.id !== tempId);
-          }
-          // Otherwise replace temp message with the actual REST response message
-          return prev.map((m) => (m.id === tempId ? newMsg : m));
-        });
-      } catch (err: any) {
+        receive({ type: "APPEND_MESSAGE", message: { ...newMsg, nonce } });
+      } catch (err) {
         console.error("Failed to send reply:", err);
         // Revert optimistic add on failure
-        setReplies((prev) => prev.filter((m) => m.id !== tempId));
+        receive({ type: "DELETE_MESSAGE", id: tempId });
       }
     },
-    [channelId, rootMessageId, currentUserId],
+    [channelId, rootMessageId, currentUserId, receive],
   );
 
   return (
