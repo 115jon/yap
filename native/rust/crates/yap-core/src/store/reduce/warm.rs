@@ -41,11 +41,16 @@ pub(super) fn older_kept<'a>(old: &'a MessageLog, page: &[Message]) -> Vec<&'a M
     else {
         return Vec::new();
     };
-    let overlaps = page.iter().any(|m| old.get(&m.id).is_some());
-    let joins = overlaps
-        || old
-            .newest_sent()
-            .is_none_or(|newest| !is_after(oldest, &newest.created_at));
+    // A common ID can be a live arrival beyond an unresolved gap.
+    let joins = match &old.newer_cursor {
+        Some(edge) => page.iter().any(|row| edge.covers(row)),
+        None => {
+            page.iter().any(|m| old.get(&m.id).is_some())
+                || old
+                    .newest_sent()
+                    .is_none_or(|newest| !is_after(oldest, &newest.created_at))
+        }
+    };
     if !joins {
         return Vec::new();
     }
@@ -256,6 +261,7 @@ impl State {
         let Some((restore, at_end)) = landing(&log, saved) else {
             return;
         };
+        log.remember_end(false);
         self.disk_shown = true;
         self.open_confirmed = (0, 0);
         fx.push(Effect::SwitchMark {
@@ -330,7 +336,7 @@ impl State {
         }
         let mut log = MessageLog::new(&channel_id);
         log.has_more_before = has_more_before;
-        if let Some(old) = self.warm.get(&channel_id) {
+        if let Some(old) = self.warm.get(&channel_id).filter(|_| has_more_before) {
             for message in older_kept(&old.log, &messages) {
                 log.upsert(message.clone());
                 log.has_more_before = old.log.has_more_before;
@@ -339,6 +345,9 @@ impl State {
         for message in messages {
             self.remember_author(&message);
             log.upsert(message);
+        }
+        if !self.connected {
+            log.remember_end(true);
         }
         // Memory only: the disk keeps the windows of channels opened (a
         // sweep down the sidebar must not push those out).
@@ -452,7 +461,7 @@ impl State {
     /// reaction on one of its messages is unconfirmed: the optimistic chip
     /// must not reach the cache, where a refusal could not undo it.
     pub(super) fn persist_log(&self, fx: &mut Effects, log: &MessageLog) {
-        if log.has_more_after {
+        if log.incomplete() {
             return;
         }
         if self

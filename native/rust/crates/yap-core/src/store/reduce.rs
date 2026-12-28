@@ -337,12 +337,18 @@ impl State {
 
     /// Removes a row from the open channel (the one below may regroup).
     fn remove_row(&mut self, fx: &mut Effects, id: &str) -> Option<Message> {
+        let message = self.hide_row(fx, id)?;
+        self.bump_reply_count(fx, message.reply_to_id.as_deref(), -1);
+        Some(message)
+    }
+
+    // A row beyond a gap still exists. Keep its parent's reply count.
+    fn hide_row(&mut self, fx: &mut Effects, id: &str) -> Option<Message> {
         let at = self.position_of(id)?;
         let below = self.message_row_at(at + 1);
         let (_, message) = self.messages.as_mut()?.remove(id)?;
         fx.messages(ViewDiff::Remove { at, count: 1 });
         self.emit_message_changes(fx, at, [below, None]);
-        self.bump_reply_count(fx, message.reply_to_id.as_deref(), -1);
         Some(message)
     }
 
@@ -1595,6 +1601,23 @@ impl State {
         })
     }
 
+    /// The reader has landed. Count the rows actually loaded, even when
+    /// live events arrived beyond the gap. Leave a seen divider in place.
+    fn sync_gap_divider(&mut self, fx: &mut Effects) {
+        let Some(log) = &self.messages else { return };
+        if self
+            .divider
+            .as_ref()
+            .is_some_and(|d| !d.banner && log.get(&d.message_id).is_some())
+        {
+            return;
+        }
+        let divider = self.divider_for(log);
+        if divider != self.divider {
+            self.set_divider(fx, divider);
+        }
+    }
+
     /// Place a missing divider when read states arrive late. A list that
     /// reported its place keeps it instead of landing on the divider again.
     fn place_divider(&mut self, fx: &mut Effects) {
@@ -1699,7 +1722,7 @@ impl State {
     /// cache, where a refusal after leaving the channel could not undo it.
     fn persist_messages(&self, fx: &mut Effects) {
         // A jump's window is not the newest one.
-        let Some(log) = self.messages.as_ref().filter(|log| !log.has_more_after) else {
+        let Some(log) = self.messages.as_ref().filter(|log| !log.incomplete()) else {
             return;
         };
         if self
@@ -3207,6 +3230,9 @@ impl State {
             channel_id: channel_id.to_owned(),
             before: None,
         };
+        if let Some(log) = self.messages.as_mut().filter(|l| !l.has_more_after) {
+            log.remember_end(false);
+        }
         self.page_asked_ms = self.now_ms.unwrap_or(0);
         self.pending.page = self
             .http_for(fx, request, reason)
@@ -3216,6 +3242,47 @@ impl State {
         ));
     }
 
+    /// A failed or disjoint latest page must not take a reader out of
+    /// history. Only a row from before the gap can anchor this side of it.
+    fn keep_before_gap(&mut self, fx: &mut Effects, channel: &str, page: &[Message]) -> bool {
+        let Some(log) = self
+            .messages
+            .as_mut()
+            .filter(|l| l.channel_id == channel && !l.has_more_after)
+        else {
+            return false;
+        };
+        let Some(edge) = &log.newer_cursor else {
+            return false;
+        };
+        let top = self.panels.jump.top.as_deref().and_then(|id| log.get(id));
+        if self.at_bottom
+            || !top.is_some_and(|m| !is_pending(m) && edge.covers(m))
+            || page.iter().any(|row| edge.covers(row))
+        {
+            return false;
+        }
+        let beyond: Vec<_> = log
+            .iter()
+            .rev()
+            .filter(|m| !is_pending(m) && !edge.covers(m))
+            .map(|m| m.id.clone())
+            .collect();
+        log.has_more_after = true;
+        log.refresh_gap = true;
+        for id in beyond {
+            self.hide_row(fx, &id);
+        }
+        if let Some(last) = page.last() {
+            self.bump_last_message(channel, &last.created_at);
+        }
+        self.sync_gap_divider(fx);
+        self.sync_badges(fx);
+        self.emit_history(fx);
+        self.finish_boot(fx);
+        true
+    }
+
     fn on_page(
         &mut self,
         fx: &mut Effects,
@@ -3223,18 +3290,26 @@ impl State {
         result: Result<ApiResponse, ApiError>,
     ) {
         fx.view(ViewUpdate::PageLoading(false));
+        // A failed open must not replay its link on a later refresh.
+        if !matches!(result, Ok(ApiResponse::Messages(_))) {
+            self.panels.jump.wanted.take_if(|(id, _)| id == channel_id);
+        }
         let Page {
             messages,
             has_more_before,
         } = match result {
             Ok(ApiResponse::Messages(page)) => page,
             Ok(other) => {
+                self.keep_before_gap(fx, channel_id, &[]);
                 self.chain_failed(fx, &unexpected(&other));
                 self.page_status = true;
                 return;
             }
             Err(error) if error.is_unauthorized() => return self.chain_failed(fx, &error),
             Err(error) => {
+                if unreachable(&error) || matches!(error, ApiError::Decode(_)) {
+                    self.keep_before_gap(fx, channel_id, &[]);
+                }
                 if self.boot.take().is_some() {
                     self.set_phase(fx, Phase::Ready);
                 }
@@ -3259,6 +3334,9 @@ impl State {
         if self.page_status {
             self.set_status(fx, "");
         }
+        if has_more_before && self.keep_before_gap(fx, channel_id, &messages) {
+            return self.after_page_jump(fx, channel_id);
+        }
         // A refetch of what is on screen (the cached window, or a refetch
         // after a reconnect) changes only the rows that differ. A jump's
         // window is replaced whole.
@@ -3277,7 +3355,7 @@ impl State {
         // up with this page: it overlaps them, or does not start after
         // their newest message. A page entirely newer than what was kept
         // (more than a page arrived since) leaves a gap: those rows go.
-        if let Some(old) = old.as_ref().filter(|_| shown) {
+        if let Some(old) = old.as_ref().filter(|_| shown && has_more_before) {
             for message in warm::older_kept(old, &messages) {
                 log.upsert(message.clone());
                 log.has_more_before = old.has_more_before;
@@ -3288,6 +3366,9 @@ impl State {
         for message in messages {
             self.remember_author(&message);
             log.upsert(message);
+        }
+        if !self.connected {
+            log.remember_end(true);
         }
         // Sends still in flight (or failed) stay at the end.
         let mut outgoing: Vec<&Outgoing> = self
@@ -3333,6 +3414,16 @@ impl State {
                 Some(id) => around = Some(id.to_owned()),
                 None => {}
             }
+        }
+        // A complete page can remove the row the banner points to.
+        if !has_more_before
+            && self
+                .divider
+                .as_ref()
+                .is_some_and(|d| log.get(&d.message_id).is_none())
+        {
+            self.divider = None;
+            self.emit_unread(fx);
         }
         // With unread messages the divider goes above the first one after
         // the read mark (useChatArea.ts), cached rows on screen or not.
@@ -4052,6 +4143,33 @@ impl State {
         let Some(current) = self.session.as_mut().filter(|s| s.id == session) else {
             return;
         };
+        // Capture the edge before an HTTP confirmation can arrive offline.
+        // A resume replays the gap, but cannot settle an earlier failed refresh.
+        {
+            let logs = self.messages.iter_mut().chain(self.warm.logs_mut());
+            match event {
+                GatewayEvent::Closed | GatewayEvent::Reconnecting { .. }
+                    if current.gateway.ready =>
+                {
+                    logs.for_each(|log| log.remember_end(true))
+                }
+                GatewayEvent::Ready if current.gateway.was_ready => {
+                    logs.for_each(|log| log.remember_end(false))
+                }
+                GatewayEvent::Ready | GatewayEvent::Resumed => {
+                    for log in logs {
+                        if log
+                            .newer_cursor
+                            .as_ref()
+                            .is_some_and(|edge| edge.on_disconnect)
+                        {
+                            log.newer_cursor = None;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
         match event {
             GatewayEvent::Ready => {
                 current.gateway.ready = true;
@@ -4463,7 +4581,13 @@ impl State {
             self.toasted.note(&toast.message_id);
             self.emit_toast(fx, toast);
         }
-        if open && !mine && !self.focused {
+        // Across a refresh gap the badge can advance immediately, but
+        // the divider belongs to the first unread row we page back in.
+        if open
+            && !mine
+            && !self.focused
+            && !self.messages.as_ref().is_some_and(|log| log.refresh_gap)
+        {
             match self.divider.as_mut().filter(|d| !d.locked) {
                 Some(divider) => {
                     divider.count += 1;
