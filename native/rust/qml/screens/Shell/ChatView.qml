@@ -336,7 +336,7 @@ Rectangle {
         target: MessageListModel
 
         function onAboutToAppend() {
-            root.appending = true
+            root.appending = !Chat.hasNewer
         }
 
         // One message appended live to a list that already has rows enters

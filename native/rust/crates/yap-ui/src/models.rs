@@ -142,7 +142,7 @@ pub mod qobject {
         #[cxx_name = "aboutToAppend"]
         fn about_to_append(self: Pin<&mut MessageListModel>);
 
-        /// Rows were appended at the end; `mine` if any is the user's own.
+        /// Rows appended at the end. Follow our own sends outside history.
         #[qsignal]
         fn appended(self: Pin<&mut MessageListModel>, mine: bool);
     }
@@ -1145,7 +1145,7 @@ impl ListModel for qobject::MessageListModel {
     }
 
     fn after_append(self: Pin<&mut Self>, rows: &[MessageRow]) {
-        self.appended(rows.iter().any(|r| r.mine));
+        self.appended(MessageRow::follow_own_append(rows, gui::has_newer()));
     }
 }
 

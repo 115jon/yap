@@ -524,6 +524,14 @@ rows! {
     key(row) -> String { row.id.clone() }
 }
 
+impl MessageRow {
+    /// A detached append is history, even on its final page. Sending
+    /// from there opens the newest page instead and lands on its end.
+    pub fn follow_own_append(rows: &[Self], detached: bool) -> bool {
+        !detached && rows.iter().any(|r| r.mine)
+    }
+}
+
 pub mod embeds;
 pub mod media;
 

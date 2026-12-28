@@ -410,6 +410,8 @@ Item {
         }
         // A jump's window grows at its end without following it.
         function onAboutToAppend() {
+            if (Chat.hasNewer)
+                root.followEnd = false
             root.stickToEnd = !root.holdEnd && (root.nearEnd || root.followEnd) && !Chat.hasNewer
         }
         // Follow new messages when already at the end, and always after
