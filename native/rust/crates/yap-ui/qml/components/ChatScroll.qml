@@ -78,6 +78,7 @@ Item {
     property bool stickToEnd: true
     property bool olderAsked: false
     property bool newerAsked: false
+    property bool pendingEndReport: false
     property int tries: 0
     // The row at the top as an older page goes in, and how far below the
     // list's top edge it stood.
@@ -129,6 +130,7 @@ Item {
 
     // At the end: read, and its mentions from the oldest top row on seen.
     function reportPosition() {
+        root.pendingEndReport = false
         const end = root.view.count > 0 && root.nearEnd
         if (end) {
             const kept = root.seenTop.length > 0 && Chat.indexOfMessage(root.seenTop) >= 0
@@ -137,6 +139,27 @@ Item {
                 Chat.setSeenFrom(from)
         }
         Chat.setAtBottom(end)
+    }
+
+    // A final page that fits inside the end slack leaves nearEnd true.
+    // The store needs a fresh report after the appended rows have a height.
+    function reportNewer() {
+        if (!root.pendingEndReport)
+            return
+        if (root.thread || !root.landed || root.jumpTarget.length > 0 || Chat.hasNewer || Chat.newerLoading) {
+            root.pendingEndReport = false
+            return
+        }
+        if (root.userScrolling()) {
+            settled.restart()
+            return
+        }
+        root.view.forceLayout()
+        // A change during layout already reported through updateNearEnd.
+        if (root.pendingEndReport && root.isNearEnd())
+            root.reportPosition()
+        else
+            root.pendingEndReport = false
     }
 
     // Our own send, or anything that must show the newest message now.
@@ -312,6 +335,7 @@ Item {
         onTriggered: {
             if (!root.landed || root.view.count === 0)
                 return
+            root.reportNewer()
             root.noteTop()
             if (!root.rememberPosition || root.nearEnd)
                 return
@@ -451,8 +475,14 @@ Item {
                 root.olderAsked = false
         }
         function onNewerLoadingChanged() {
-            if (!Chat.newerLoading)
-                root.newerAsked = false
+            if (Chat.newerLoading) {
+                root.pendingEndReport = false
+                return
+            }
+            root.newerAsked = false
+            root.pendingEndReport = !Chat.hasNewer && root.landed && root.nearEnd
+            if (root.pendingEndReport)
+                Qt.callLater(root.reportNewer)
         }
         // A jump moves the list whatever the user scrolled before it.
         function onJumped(id) {
@@ -469,6 +499,7 @@ Item {
         // Each conversation lands as it opens (its rows' reset comes in the
         // same update, and the two landings are one).
         function onActiveChannelIdChanged() {
+            root.pendingEndReport = false
             root.seenTop = ""
             root.userMoved = false
             Qt.callLater(root.land)
