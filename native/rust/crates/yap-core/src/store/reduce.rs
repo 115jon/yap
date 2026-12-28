@@ -3891,6 +3891,14 @@ impl State {
         }
     }
 
+    // A thread reply can be edited before the channel list has loaded it.
+    fn edit_target(&self, id: &str) -> Option<&Message> {
+        self.messages
+            .as_ref()
+            .and_then(|log| log.get(id))
+            .or_else(|| self.thread_message(id))
+    }
+
     /// Edits one of our messages in place at once; the answer confirms it
     /// and a failure puts the old text back.
     fn edit_message(&mut self, fx: &mut Effects, id: &str, content: &str) {
@@ -3898,13 +3906,8 @@ impl State {
             return;
         };
         let me = me.id.clone();
-        // A thread reply the open list has not loaded edits too (the same
-        // PATCH; only its author may).
         let Some(original) = self
-            .messages
-            .as_ref()
-            .and_then(|log| log.get(id))
-            .or_else(|| self.thread_message(id))
+            .edit_target(id)
             .filter(|m| m.author_id == me && !is_pending(m))
             .cloned()
         else {
@@ -3925,7 +3928,7 @@ impl State {
                     .unwrap_or_else(|| original.created_at.clone()),
             ),
             embeds: None,
-            content_revision: None,
+            content_revision: original.content_revision,
         };
         self.apply_patch(fx, &patch);
         let request = ApiRequest::EditMessage {
@@ -3949,9 +3952,18 @@ impl State {
             Ok(_) => {}
             Err(error) if error.is_unauthorized() => self.fail(fx, &error),
             Err(_) => {
-                self.restore_thread_copy(&original);
-                if self.position_of(&original.id).is_some() {
-                    self.upsert_if_open(fx, original);
+                // Undo only the local text and timestamp. A newer edit wins.
+                if let Some(mut row) = self
+                    .edit_target(&original.id)
+                    .filter(|m| m.content_revision == original.content_revision)
+                    .cloned()
+                {
+                    row.content = original.content;
+                    row.updated_at = original.updated_at;
+                    self.restore_thread_copy(&row);
+                    if self.position_of(&row.id).is_some() {
+                        self.upsert_if_open(fx, row);
+                    }
                 }
                 fx.view(ViewUpdate::Notice(EDIT_FAILED.to_owned()));
             }
