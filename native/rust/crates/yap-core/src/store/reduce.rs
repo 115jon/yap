@@ -4013,6 +4013,8 @@ impl State {
                 }
             }
             Ok(ApiResponse::Edited(Some(patch))) if patch.content.is_some() => {
+                // A page asked before this answer can still land with the old text.
+                self.record_page_event(&Dispatch::MessagePatch(patch.clone()));
                 take_patch(&mut saved, &patch);
             }
             // An odd body: the server took the text all the same.
