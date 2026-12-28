@@ -216,7 +216,13 @@ impl Client {
     /// Token → me + servers → channels → first page, with the given channel tree.
     fn signed_in_with(channels_body: Value) -> Self {
         let mut client = Self::new();
-        let fx = client.command(Command::UseToken("tok_fixture".into()));
+        client.sign_in("tok_fixture", channels_body);
+        client
+    }
+
+    fn sign_in(&mut self, token: &str, channels_body: Value) {
+        let client = self;
+        let fx = client.command(Command::UseToken(token.into()));
         let me = request_for(&fx, &ApiRequest::Me);
         let servers = request_for(&fx, &ApiRequest::Servers);
         client.respond(me, &ApiRequest::Me, fixture("user-me.json"));
@@ -227,7 +233,6 @@ impl Client {
             &messages(),
             fixture("messages-page.json"),
         );
-        client
     }
 
     fn signed_in() -> Self {
@@ -3060,9 +3065,7 @@ fn live_read_waits_for_the_page() {
 #[test]
 fn live_read_respects_mark_unread_until_explicitly_cleared() {
     let mut client = live_read_client();
-    client.command(Command::Extras(
-        yap_core::store::extras::ExtrasCommand::MarkUnread("m2".into()),
-    ));
+    hold_answered(&mut client);
     let held = client.state.read_at(TEXT).unwrap().to_owned();
     assert_eq!(marks(&live_message(&mut client, TEXT)), 0);
     assert_eq!(client.state.read_at(TEXT), Some(held.as_str()));
@@ -3075,24 +3078,74 @@ fn live_read_own_message_still_marks_while_away_even_after_mark_unread() {
     let mut client = live_read_client();
     client.command(Command::SetAtBottom(false));
     client.command(Command::SetFocused(false));
-    client.command(Command::Extras(
-        yap_core::store::extras::ExtrasCommand::MarkUnread("m2".into()),
-    ));
+    hold_answered(&mut client);
     let fx = client.dispatch("MESSAGE_CREATE", msg(TEXT, "own", ME, A3));
     marked_once(&mut client, TEXT, &fx);
 }
 
 const AFTER_OWN: &str = "2026-11-04T12:35:00.000Z";
+const BEFORE_M1: &str = "2026-11-04T11:59:59.999Z";
+const BEFORE_M2: &str = "2026-11-04T12:19:59.999Z";
 
 /// Marks m2 unread in the open channel.
 fn hold_unread(client: &mut Client) -> (RequestId, ApiRequest) {
-    let fx = client.command(Command::Extras(
-        yap_core::store::extras::ExtrasCommand::MarkUnread("m2".into()),
-    ));
+    let fx = mark_unread(client, "m2");
     requests(&fx)
         .into_iter()
         .find(|(_, r)| matches!(r, ApiRequest::Extras(_)))
         .expect("a Mark unread request")
+}
+
+fn mark_unread(client: &mut Client, message: &str) -> Vec<Effect> {
+    client.command(Command::Extras(
+        yap_core::store::extras::ExtrasCommand::MarkUnread(message.into()),
+    ))
+}
+
+/// The only read mark request in `fx`: a Mark unread of `message`.
+fn sent_unread(fx: &[Effect], message: &str) -> (RequestId, ApiRequest) {
+    let want = ApiRequest::Extras(yap_core::store::extras::ExtrasRequest::MarkUnread {
+        channel_id: TEXT.into(),
+        message_id: message.into(),
+    });
+    assert_eq!(marks(fx), 0);
+    assert_eq!(unreads(fx), 1);
+    (request_for(fx, &want), want)
+}
+
+fn unreads(fx: &[Effect]) -> usize {
+    let all = requests(fx);
+    all.iter()
+        .filter(|(_, r)| matches!(r, ApiRequest::Extras(_)))
+        .count()
+}
+
+fn offline() -> ApiError {
+    ApiError::Network("offline".into())
+}
+
+/// The server's answer: what it holds is the mark just before m2.
+fn unread_answered(client: &mut Client, (id, request): &(RequestId, ApiRequest)) -> Vec<Effect> {
+    client.respond(
+        *id,
+        request,
+        json!({ "channel_id": TEXT, "last_read_at": BEFORE_M2 }),
+    )
+}
+
+/// The same news for every device of ours, which can come late.
+fn unread_broadcast(client: &mut Client) -> Vec<Effect> {
+    client.dispatch(
+        "READ_STATE_UPDATE",
+        json!({ "channel_id": TEXT, "last_read_at": BEFORE_M2, "mark_unread": true }),
+    )
+}
+
+fn hold_answered(client: &mut Client) {
+    let asked = hold_unread(client);
+    unread_answered(client, &asked);
+    unread_broadcast(client);
+    assert_eq!(client.state.read_at(TEXT), Some(BEFORE_M2));
 }
 
 fn own_echo(client: &mut Client) -> Vec<Effect> {
@@ -3109,7 +3162,7 @@ fn message_after_own(client: &mut Client) -> Vec<Effect> {
 #[test]
 fn own_send_after_mark_unread_lets_the_next_message_be_read_at_the_end() {
     let mut client = live_read_client();
-    hold_unread(&mut client);
+    hold_answered(&mut client);
     let fx = own_echo(&mut client);
     marked_once(&mut client, TEXT, &fx);
     assert_eq!(marks(&message_after_own(&mut client)), 1);
@@ -3120,7 +3173,7 @@ fn own_send_after_mark_unread_lets_the_next_message_be_read_at_the_end() {
 fn own_send_after_mark_unread_keeps_the_next_message_unread_scrolled_up() {
     let mut client = live_read_client();
     client.command(Command::SetAtBottom(false));
-    hold_unread(&mut client);
+    hold_answered(&mut client);
     assert_eq!(marks(&own_echo(&mut client)), 1);
     assert_eq!(marks(&message_after_own(&mut client)), 0);
     assert_eq!(client.state.read_at(TEXT), Some(A3));
@@ -3132,7 +3185,7 @@ fn own_send_after_mark_unread_keeps_the_next_message_unread_scrolled_up() {
 fn own_send_after_mark_unread_keeps_the_next_message_unread_in_the_background() {
     let mut client = live_read_client();
     client.command(Command::SetFocused(false));
-    hold_unread(&mut client);
+    hold_answered(&mut client);
     assert_eq!(marks(&own_echo(&mut client)), 1);
     assert_eq!(marks(&message_after_own(&mut client)), 0);
     assert_eq!(client.state.read_at(TEXT), Some(A3));
@@ -3140,39 +3193,378 @@ fn own_send_after_mark_unread_keeps_the_next_message_unread_in_the_background() 
     assert_eq!(client.state.read_at(TEXT), Some(AFTER_OWN));
 }
 
+/// Mark unread, then a read before its answer.
+#[derive(Clone, Copy, Debug)]
+enum Read {
+    OwnSend,
+    MarkRead,
+}
+
+fn read_in_flight(client: &mut Client, read: Read) -> &'static str {
+    let fx = match read {
+        Read::OwnSend => own_echo(client),
+        Read::MarkRead => client.command(Command::MarkRead),
+    };
+    assert_eq!(marks(&fx), 0, "{read:?} waits for the Mark unread");
+    let at = match read {
+        Read::OwnSend => A3,
+        Read::MarkRead => A2,
+    };
+    assert_eq!(client.state.read_at(TEXT), Some(at));
+    at
+}
+
 #[test]
-fn own_send_while_mark_unread_is_pending_reads_the_next_message() {
-    for refused in [false, true] {
+fn a_read_during_mark_unread_goes_out_once_after_the_answer() {
+    for read in [Read::OwnSend, Read::MarkRead] {
         let mut client = live_read_client();
-        let (id, request) = hold_unread(&mut client);
-        let held = client.state.read_at(TEXT).unwrap().to_owned();
-        assert_eq!(marks(&own_echo(&mut client)), 1);
-        if refused {
-            client.fail(id, ApiError::Network("offline".into()));
+        let asked = hold_unread(&mut client);
+        let at = read_in_flight(&mut client, read);
+        let fx = unread_answered(&mut client, &asked);
+        assert_eq!(marks(&fx), 1, "{read:?}");
+        assert_eq!(client.state.read_at(TEXT), Some(at), "{read:?}");
+        assert_eq!(marks(&client.command(Command::SetAtBottom(true))), 0);
+    }
+}
+
+#[test]
+fn a_read_during_mark_unread_goes_out_once_after_a_refusal() {
+    for read in [Read::OwnSend, Read::MarkRead] {
+        let mut client = live_read_client();
+        let (id, _) = hold_unread(&mut client);
+        let at = read_in_flight(&mut client, read);
+        let fx = client.fail(id, ApiError::Network("offline".into()));
+        assert_eq!(marks(&fx), 1, "{read:?}");
+        assert_eq!(client.state.read_at(TEXT), Some(at));
+    }
+}
+
+#[test]
+fn reads_during_mark_unread_send_one_request_with_the_newest_mark() {
+    let mut client = live_read_client();
+    let asked = hold_unread(&mut client);
+    read_in_flight(&mut client, Read::OwnSend);
+    // The broadcast can also come before the answer.
+    unread_broadcast(&mut client);
+    assert_eq!(client.state.read_at(TEXT), Some(A3));
+    assert_eq!(marks(&message_after_own(&mut client)), 0);
+    let fx = unread_answered(&mut client, &asked);
+    assert_eq!(marks(&fx), 1);
+    // A refused read goes back to what the server holds.
+    let id = request_for(&fx, &mark_read(TEXT));
+    assert_eq!(client.state.read_at(TEXT), Some(AFTER_OWN));
+    client.fail(id, ApiError::Network("offline".into()));
+    assert_eq!(client.state.read_at(TEXT), Some(BEFORE_M2));
+}
+
+#[test]
+fn a_read_waiting_for_mark_unread_survives_leaving_the_channel() {
+    let mut client = live_read_client();
+    let asked = hold_unread(&mut client);
+    read_in_flight(&mut client, Read::OwnSend);
+    client.command(Command::SelectChannel(SECOND_TEXT.into()));
+    let fx = unread_answered(&mut client, &asked);
+    assert_eq!(marks(&fx), 1);
+    request_for(&fx, &mark_read(TEXT));
+}
+
+#[test]
+fn a_read_waiting_for_mark_unread_clears_the_badge_at_once() {
+    let mut client = live_read_client();
+    let asked = hold_unread(&mut client);
+    client.command(Command::SelectChannel(SECOND_TEXT.into()));
+    assert!(client.state.is_unread(TEXT));
+    let fx = client.command(Command::MarkChannelRead(TEXT.into()));
+    assert!(!client.state.is_unread(TEXT));
+    assert!(tree_row(&fx, TEXT).is_some_and(|r| !r.unread));
+    assert_eq!(marks(&fx), 0);
+    assert_eq!(marks(&unread_answered(&mut client, &asked)), 1);
+}
+
+/// A read that was asked for before the Mark unread, or on another device.
+fn read_elsewhere(client: &mut Client) {
+    client.dispatch(
+        "READ_STATE_UPDATE",
+        json!({ "channel_id": TEXT, "last_read_at": A3 }),
+    );
+    assert_eq!(client.state.read_at(TEXT), Some(A3));
+}
+
+#[test]
+fn an_earlier_reads_broadcast_does_not_undo_mark_unread() {
+    for answer_first in [false, true] {
+        let mut client = live_read_client();
+        assert_eq!(marks(&live_message(&mut client, TEXT)), 1);
+        let asked = hold_unread(&mut client);
+        if answer_first {
+            unread_answered(&mut client, &asked);
+            read_elsewhere(&mut client);
         } else {
-            client.respond(
-                id,
-                &request,
-                json!({ "channel_id": TEXT, "last_read_at": held }),
-            );
+            read_elsewhere(&mut client);
+            assert_eq!(marks(&unread_answered(&mut client, &asked)), 0);
         }
-        assert_eq!(client.state.read_at(TEXT), Some(A3));
-        if !refused {
-            // The server also tells every device. That can come after the echo.
-            client.dispatch(
-                "READ_STATE_UPDATE",
-                json!({ "channel_id": TEXT, "last_read_at": held }),
-            );
+        unread_broadcast(&mut client);
+        assert_eq!(client.state.read_at(TEXT), Some(BEFORE_M2));
+    }
+}
+
+#[test]
+fn a_read_goes_out_even_when_another_device_moved_the_mark_first() {
+    let mut client = live_read_client();
+    live_message(&mut client, TEXT);
+    let asked = hold_unread(&mut client);
+    read_elsewhere(&mut client);
+    assert_eq!(marks(&client.command(Command::MarkRead)), 0);
+    assert_eq!(marks(&unread_answered(&mut client, &asked)), 1);
+    assert_eq!(client.state.read_at(TEXT), Some(A3));
+}
+
+#[test]
+fn a_refused_read_goes_back_to_what_another_device_read() {
+    let mut client = live_read_client();
+    live_message(&mut client, TEXT);
+    let (id, _) = hold_unread(&mut client);
+    read_elsewhere(&mut client);
+    client.command(Command::MarkRead);
+    let fx = client.fail(id, offline());
+    assert_eq!(marks(&fx), 1);
+    client.fail(request_for(&fx, &mark_read(TEXT)), offline());
+    assert_eq!(client.state.read_at(TEXT), Some(A3));
+}
+
+#[test]
+fn mark_server_read_waits_for_mark_unread_too() {
+    let mut client = live_read_client();
+    live_message(&mut client, TEXT);
+    let asked = hold_unread(&mut client);
+    client.command(Command::SelectChannel(SECOND_TEXT.into()));
+    read_elsewhere(&mut client);
+    let fx = client.command(Command::MarkServerRead(SERVER.into()));
+    assert!(!requests(&fx).iter().any(|(_, r)| *r == mark_read(TEXT)));
+    let fx = unread_answered(&mut client, &asked);
+    request_for(&fx, &mark_read(TEXT));
+    assert_eq!(client.state.read_at(TEXT), Some(A3));
+}
+
+#[test]
+fn a_second_mark_unread_replaces_the_waiting_read() {
+    let mut client = live_read_client();
+    let first = hold_unread(&mut client);
+    read_in_flight(&mut client, Read::OwnSend);
+    let fx = mark_unread(&mut client, "m2");
+    assert_eq!((marks(&fx), unreads(&fx)), (0, 0));
+    assert_eq!(client.state.read_at(TEXT), Some(BEFORE_M2));
+    unread_broadcast(&mut client);
+    let fx = unread_answered(&mut client, &first);
+    let second = sent_unread(&fx, "m2");
+    unread_broadcast(&mut client);
+    let fx = unread_answered(&mut client, &second);
+    assert_eq!((marks(&fx), unreads(&fx)), (0, 0));
+    assert_eq!(client.state.read_at(TEXT), Some(BEFORE_M2));
+    assert_eq!(marks(&message_after_own(&mut client)), 0);
+}
+
+#[test]
+fn a_read_replaces_the_waiting_mark_unread() {
+    let mut client = live_read_client();
+    let first = hold_unread(&mut client);
+    let fx = mark_unread(&mut client, "m1");
+    assert_eq!(unreads(&fx), 0);
+    assert_eq!(client.state.read_at(TEXT), Some(BEFORE_M1));
+    read_in_flight(&mut client, Read::OwnSend);
+    let fx = unread_answered(&mut client, &first);
+    assert_eq!((marks(&fx), unreads(&fx)), (1, 0));
+    assert_eq!(client.state.read_at(TEXT), Some(A3));
+}
+
+#[test]
+fn a_refused_mark_unread_leaves_the_same_one_that_waits() {
+    for second_answered in [false, true] {
+        let mut client = live_read_client();
+        let (first, _) = hold_unread(&mut client);
+        client.command(Command::MarkRead);
+        mark_unread(&mut client, "m2");
+        let fx = client.fail(first, offline());
+        let second = sent_unread(&fx, "m2");
+        assert_eq!(client.state.read_at(TEXT), Some(BEFORE_M2));
+        assert!(client.state.divider().is_some());
+        if second_answered {
+            unread_broadcast(&mut client);
+            assert_eq!(marks(&unread_answered(&mut client, &second)), 0);
+            assert_eq!(client.state.read_at(TEXT), Some(BEFORE_M2));
+            assert_eq!(marks(&message_after_own(&mut client)), 0);
+        } else {
+            assert_eq!(marks(&client.fail(second.0, offline())), 0);
+            assert_eq!(client.state.read_at(TEXT), Some(A2));
+            assert!(client.state.divider().is_none());
+            // Nothing holds the channel now.
+            assert_eq!(marks(&live_message(&mut client, TEXT)), 1);
         }
-        assert_eq!(marks(&message_after_own(&mut client)), 1);
-        assert_eq!(client.state.read_at(TEXT), Some(AFTER_OWN));
+    }
+}
+
+#[test]
+fn a_read_refused_after_mark_unread_leaves_the_waiting_read() {
+    for waiting in [false, true] {
+        let mut client = live_read_client();
+        let earlier = request_for(&live_message(&mut client, TEXT), &mark_read(TEXT));
+        let (id, _) = hold_unread(&mut client);
+        if waiting {
+            client.command(Command::MarkRead);
+        }
+        let before = client.state.read_at(TEXT).map(str::to_owned);
+        client.fail(earlier, offline());
+        assert_eq!(client.state.read_at(TEXT), before.as_deref());
+        let fx = client.fail(id, offline());
+        assert_eq!(marks(&fx), usize::from(waiting));
+        if waiting {
+            client.fail(request_for(&fx, &mark_read(TEXT)), offline());
+        }
+        // The server never got past this.
+        assert_eq!(client.state.read_at(TEXT), Some(A2));
+    }
+}
+
+#[test]
+fn a_late_mark_unread_answer_keeps_a_newer_read() {
+    let mut client = live_read_client();
+    let asked = hold_unread(&mut client);
+    unread_broadcast(&mut client);
+    read_elsewhere(&mut client);
+    unread_answered(&mut client, &asked);
+    assert_eq!(client.state.read_at(TEXT), Some(A3));
+}
+
+#[test]
+fn a_refused_mark_unread_goes_back_to_read_states_that_came_since() {
+    let (mut client, boot) = Client::launch(Some(snapshot()));
+    client.respond(
+        request_for(&boot, &messages()),
+        &messages(),
+        two_message_page(),
+    );
+    let (id, _) = hold_unread(&mut client);
+    client.respond(
+        request_for(&boot, &ApiRequest::ReadStates),
+        &ApiRequest::ReadStates,
+        read_states(&[(TEXT, A2)], &[(TEXT, A2)]),
+    );
+    client.fail(id, offline());
+    assert_eq!(client.state.read_at(TEXT), Some(A2));
+}
+
+#[test]
+fn a_refused_second_mark_unread_goes_back_to_the_first() {
+    let mut client = live_read_client();
+    let fx = mark_unread(&mut client, "m1");
+    let (first, request) = sent_unread(&fx, "m1");
+    client.command(Command::MarkRead);
+    mark_unread(&mut client, "m2");
+    let server = json!({ "channel_id": TEXT, "last_read_at": BEFORE_M1 });
+    client.dispatch("READ_STATE_UPDATE", server.clone());
+    let fx = client.respond(first, &request, server);
+    let (second, _) = sent_unread(&fx, "m2");
+    assert_eq!(marks(&client.fail(second, offline())), 0);
+    assert_eq!(client.state.read_at(TEXT), Some(BEFORE_M1));
+}
+
+#[test]
+fn a_refused_mark_unread_leaves_the_channel_opened_since_alone() {
+    let reads = read_states(
+        &[(TEXT, A2), (SECOND_TEXT, A2)],
+        &[(TEXT, A2), (SECOND_TEXT, A2)],
+    );
+    let (mut client, _) = Client::boot_with(reads, no_notifications(), two_message_page());
+    client.command(Command::SetFocused(true));
+    client.command(Command::SetAtBottom(true));
+    let (id, _) = hold_unread(&mut client);
+    let fx = client.command(Command::SelectChannel(SECOND_TEXT.into()));
+    let page = ApiRequest::Messages {
+        channel_id: SECOND_TEXT.into(),
+        before: None,
+    };
+    client.respond(
+        request_for(&fx, &page),
+        &page,
+        page_of(vec![msg(SECOND_TEXT, "s1", "user_fixture_bob", A2)], false),
+    );
+    client.command(Command::SetAtBottom(true));
+    mark_unread(&mut client, "s1");
+    let held = client.state.read_at(SECOND_TEXT).map(str::to_owned);
+    assert!(client.state.divider().is_some());
+    client.fail(id, offline());
+    assert_eq!(client.state.read_at(TEXT), Some(A2));
+    assert!(client.state.divider().is_some());
+    // Still held: a new message does not read it.
+    live_message(&mut client, SECOND_TEXT);
+    assert_eq!(client.state.read_at(SECOND_TEXT), held.as_deref());
+}
+
+#[test]
+fn signing_out_drops_the_waiting_read() {
+    let mut client = live_read_client();
+    let asked = hold_unread(&mut client);
+    read_in_flight(&mut client, Read::OwnSend);
+    client.command(Command::SignOut);
+    client.sign_in("tok_other", fixture("channels-response.json"));
+    assert_eq!(marks(&unread_answered(&mut client, &asked)), 0);
+    // And nothing holds the next session's reads.
+    assert_eq!(marks(&own_echo(&mut client)), 1);
+}
+
+/// The server broadcasts before it answers, so this order is rare.
+#[test]
+fn the_old_mark_after_the_answer_ends_at_the_read() {
+    let mut client = live_read_client();
+    let asked = hold_unread(&mut client);
+    read_in_flight(&mut client, Read::OwnSend);
+    let fx = unread_answered(&mut client, &asked);
+    let id = request_for(&fx, &mark_read(TEXT));
+    assert_eq!(marks(&unread_broadcast(&mut client)), 0);
+    let read = json!({ "channel_id": TEXT, "last_read_at": A3 });
+    let fx = client.dispatch("READ_STATE_UPDATE", read.clone());
+    assert_eq!(marks(&fx), 0);
+    assert_eq!(client.state.read_at(TEXT), Some(A3));
+    assert_eq!(marks(&client.respond(id, &mark_read(TEXT), read)), 0);
+    assert_eq!(client.state.read_at(TEXT), Some(A3));
+}
+
+#[test]
+fn the_old_mark_after_the_answer_stays_when_the_read_is_refused() {
+    let mut client = live_read_client();
+    let asked = hold_unread(&mut client);
+    read_in_flight(&mut client, Read::OwnSend);
+    let fx = unread_answered(&mut client, &asked);
+    let id = request_for(&fx, &mark_read(TEXT));
+    unread_broadcast(&mut client);
+    let fx = client.fail(id, ApiError::Network("offline".into()));
+    assert_eq!(marks(&fx), 0);
+    assert_eq!(client.state.read_at(TEXT), Some(BEFORE_M2));
+}
+
+#[test]
+fn a_mark_unread_from_another_device_applies_once_ours_is_answered() {
+    for read_answered in [false, true] {
+        let mut client = live_read_client();
+        let asked = hold_unread(&mut client);
+        unread_broadcast(&mut client);
+        read_in_flight(&mut client, Read::OwnSend);
+        let fx = unread_answered(&mut client, &asked);
+        let id = request_for(&fx, &mark_read(TEXT));
+        if read_answered {
+            let read = json!({ "channel_id": TEXT, "last_read_at": A3 });
+            client.dispatch("READ_STATE_UPDATE", read.clone());
+            client.respond(id, &mark_read(TEXT), read);
+        }
+        unread_broadcast(&mut client);
+        assert_eq!(client.state.read_at(TEXT), Some(BEFORE_M2));
     }
 }
 
 #[test]
 fn an_older_own_message_keeps_mark_unread() {
     let mut client = live_read_client();
-    hold_unread(&mut client);
+    hold_answered(&mut client);
     let held = client.state.read_at(TEXT).unwrap().to_owned();
     let fx = client.dispatch("MESSAGE_CREATE", msg(TEXT, "own", ME, A1));
     assert_eq!(marks(&fx), 0);

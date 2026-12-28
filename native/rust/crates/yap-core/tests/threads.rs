@@ -812,6 +812,11 @@ fn jump_to_present_should_end_a_mark_unread() {
     client.command(Command::Extras(
         yap_core::store::extras::ExtrasCommand::MarkUnread("old5".into()),
     ));
+    let (_, unread) = client
+        .last(|r| matches!(r, ApiRequest::Extras(_)))
+        .expect("a Mark unread request");
+    let held = client.state.read_at(A).expect("a mark").to_owned();
+    client.respond(&unread, json!({ "channel_id": A, "last_read_at": held }));
     client.command(Command::JumpToPresent);
     client.respond(&messages_of(A), page(three(), true));
     client.command(Command::SetAtBottom(true));
