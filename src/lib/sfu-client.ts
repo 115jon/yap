@@ -126,6 +126,8 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
   >;
   /** Replaces the media session if its first offer/answer fails. */
   private sessionRecovery: SessionRecovery | null = null;
+  /** Survives a new participant id in this call, but not a leave. */
+  private mediaConnectedOnce = false;
   private stopOnlineWatch: (() => void) | null = null;
   private roomSlug: string;
   private participantId: string | null = null;
@@ -920,6 +922,7 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
           });
         },
         onConnectionState: (state) => {
+          if (state === "connected") this.mediaConnectedOnce = true;
           this.markLatency(`peerConnection:${state}`);
           // Failed until a session connects: the tries between are not shown.
           if (this.sessionRecovery?.failed && state !== "connected") return;
@@ -1028,6 +1031,10 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
   private createSessionRecovery(): SessionRecovery {
     const recovery = new SessionRecovery({
       prepared: () => this.standby,
+      reconnecting: this.mediaConnectedOnce,
+      idle: () =>
+        this.partyTracksMedia?.connectionState === "idle" &&
+        !this.partyTracksMedia.waitingForPull,
       onReplacing: () => {
         sfuLog.warn("Replacing a media session that did not connect");
         this.emit("connection-state", { state: "connecting" });
@@ -1038,6 +1045,9 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
         this.emit("audio-recovery", { stage: failure });
       },
       onRecovered: () => {
+        if (this.partyTracksMedia?.connectionState === "idle") {
+          this.emit("connection-state", { state: "connected" });
+        }
         this.emit("audio-recovery", { stage: "recovered" });
       },
     });
@@ -1480,6 +1490,7 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
     this.remoteReconnectGrace.dispose();
     this.participantId = null;
     this.previousParticipantIds.clear();
+    this.mediaConnectedOnce = false;
     this.voiceToken = null;
     this.credentialsReceivedAt = 0;
     this.iceServers = [];

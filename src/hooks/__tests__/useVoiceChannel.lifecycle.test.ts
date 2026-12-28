@@ -1142,6 +1142,17 @@ describe("useVoiceChannel SFU lifecycle", () => {
     return { hook, sfu };
   }
 
+  it("a muted join still publishes a disabled microphone", async () => {
+    settingsState.getSettings().isMuted = true;
+    const { hook, sfu } = await joinedCall("muted-join");
+    await waitFor(() => expect(sfu.publishTracks).toHaveBeenCalledOnce());
+    expect(sfu.setPublishedTrackEnabled).toHaveBeenCalledWith(
+      "cam-audio-self",
+      false,
+    );
+    hook.unmount();
+  });
+
   describe("audio recovery notices", () => {
     const trying =
       "Couldn't connect your audio. Still trying. Leaving and joining again may help.";
@@ -1204,6 +1215,15 @@ describe("useVoiceChannel SFU lifecycle", () => {
         expect(await errors()).toEqual([]);
       },
     );
+
+    it("clears the waiting notice when the token is denied", async () => {
+      const { report, errors } = await callWithNotices();
+      report("still-trying");
+      expect(await errors()).toEqual([trying]);
+      report("denied");
+      expect(await errors()).toEqual([]);
+      expect(useVoiceSessionStatus.getState().audioFailed).toBe(true);
+    });
 
     it("respects Dismiss until the stage changes", async () => {
       const { view, report, errors } = await callWithNotices();

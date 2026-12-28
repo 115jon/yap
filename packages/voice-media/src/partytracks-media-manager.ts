@@ -873,6 +873,14 @@ export class PartyTracksMediaManager {
     return this.peerConnectionState;
   }
 
+  /** A listener between pull attempts still needs the session to connect. */
+  get waitingForPull(): boolean {
+    for (const retry of this.pullRetries.values()) {
+      if (retry.cancel) return true;
+    }
+    return false;
+  }
+
   get hasPublications(): boolean {
     return this.publications.size > 0;
   }

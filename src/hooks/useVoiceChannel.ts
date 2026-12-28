@@ -2620,7 +2620,7 @@ export function useVoiceChannel({
           "Couldn't connect your audio. Leave and join again.",
           AUDIO_RECOVERY_NOTICE,
         );
-      } else if (cleared) {
+      } else if (cleared || stage === "denied") {
         toast.dismiss(AUDIO_RECOVERY_NOTICE.id);
         // The mic is live again: say so.
         if (stage === "recovered") playConnected();
