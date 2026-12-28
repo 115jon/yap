@@ -8,6 +8,16 @@ import {
   render,
   renderHook,
 } from "@testing-library/react";
+import {
+  GatewayOp,
+  type ChatGatewayServerMessage,
+} from "@/lib/gateway-protocol";
+import type {
+  RealtimeSocketOptions,
+  SocketTicket,
+} from "@/lib/realtime-socket";
+import { createChatActions } from "@/stores/chat-actions";
+import { createChatGateway } from "@/stores/chat-gateway";
 import { createRef, useLayoutEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Message } from "@/lib/types";
@@ -123,6 +133,39 @@ const channel = (prefix: string, length: number): Message[] =>
     is_pinned: false,
     created_at: "2026-01-01T00:00:00.000Z",
   }));
+
+const wire = vi.hoisted(() => ({
+  receive: (_frame: ChatGatewayServerMessage): void => {
+    throw new Error("Chat gateway did not register a message handler");
+  },
+  get: vi.fn(),
+  put: vi.fn(async (_path: string, _body: unknown, _options?: unknown) => ({})),
+}));
+
+vi.mock("@/lib/realtime-socket", async (original) => {
+  const real = await original<typeof import("@/lib/realtime-socket")>();
+  return {
+    ...real,
+    RealtimeSocket: class extends real.RealtimeSocket<ChatGatewayServerMessage> {
+      constructor(
+        options: RealtimeSocketOptions<ChatGatewayServerMessage, SocketTicket>,
+      ) {
+        super(options);
+        if (options.label === "ChatGW") wire.receive = options.hooks.message;
+      }
+    },
+  };
+});
+
+vi.mock("@/lib/api-client", async (original) => ({
+  ...(await original<typeof import("@/lib/api-client")>()),
+  apiGet: wire.get,
+  apiPut: wire.put,
+}));
+vi.mock("@/lib/reconnect-sound-guard", async (original) => ({
+  ...(await original<typeof import("@/lib/reconnect-sound-guard")>()),
+  areReconnectSoundsSuppressed: () => true,
+}));
 
 const messages = channel("m", 1000);
 
@@ -1834,6 +1877,181 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
     unmeasured.clear();
   });
 
+  describe("paging in the open channel", () => {
+    const id = "channel-j";
+    const before = useChatStore.getState();
+    const ready = () =>
+      wire.receive({ op: GatewayOp.Ready, d: { participant_id: "reader" } });
+    const rows = channel("j", 151).map((r, i) => ({
+      ...r,
+      created_at: new Date(Date.UTC(2026, 0, 1, 12, 0, i)).toISOString(),
+    }));
+    const page = (from = 0, to = 50, more = true) => ({
+      messages: rows.slice(from, to),
+      hasMoreBefore: from > 0,
+      hasMoreAfter: more,
+    });
+    const paths = () => wire.get.mock.calls.map(([path]) => path.split("?")[1]);
+    const messagesNow = () => useChatStore.getState().messages;
+    let chat: ReturnType<typeof useChatArea>;
+    async function openHistory(count = 150, detached = false, atEnd = false) {
+      const loaded = rows.slice(0, count);
+      const actions = createChatActions(useChatStore.getState, before.dispatch);
+      actions.bootstrapChat = vi.fn(async () => {});
+      const read = vi.fn();
+      actions.markChannelRead = read;
+      const gateway = createChatGateway(
+        useChatStore.getState,
+        before.dispatch,
+        actions,
+      );
+      heightFor = () => 60;
+      useChatStore.setState({
+        user: { id: "reader", username: "reader" },
+        activeChannelId: id,
+        channels: [
+          {
+            id,
+            channel_type: "text",
+            position: 0,
+            name: "Chat",
+            created_at: rows[0].created_at,
+          },
+        ],
+        actions,
+        gateway,
+        messages: loaded,
+        messagesByChannelId: { [id]: loaded },
+        messagesLoadedByChannelId: { [id]: true },
+        messageHasMoreBeforeByChannelId: { [id]: false },
+        messageHasMoreAfterByChannelId: { [id]: detached },
+        scrollPositions: { [id]: "BOTTOM" },
+        jumpAnchors: {},
+        readStates: { [id]: loaded.at(-1)!.created_at },
+      });
+      wire.get.mockReset();
+      function Chat() {
+        const area = useChatArea({ channelId: id });
+        useLayoutEffect(() => {
+          chat = area;
+        });
+        const { localState } = area;
+        return listOf(area.state.messages, {
+          ref: area.virtualListRef,
+          hasMore: area.hasMore,
+          loading: area.loading,
+          isDetached: area.isDetached,
+          initialScrollMessageId: area.anchorScrollId,
+          awaitingTarget: localState.openedChannelId !== id,
+          initialScrollAlign: localState.initialScrollAlign,
+          initialScrollBehavior: area.initialScrollBehavior,
+          restoreInProgress: area.restoreInProgress,
+          restoresSavedPlace: localState.restoresSavedPlace,
+          onAtBottom: area.handleAtBottom,
+          onScrollRangeChange: area.handleScrollRangeChange,
+          onInitialScrollSettled: () => {
+            area.handleInitialScrollSettled();
+            area.setLocalState({ restoreInProgress: false });
+          },
+        });
+      }
+      act(ready);
+      view = render(<Chat />);
+      list = view.container.querySelector(
+        "[data-message-scroller]",
+      ) as HTMLElement;
+      await settle(400);
+      if (!atEnd) {
+        await wheel(-list.scrollTop);
+        await settle();
+        await wheel(1100);
+        await settle();
+        expect(yOf("j18")).toBe(-20);
+      }
+      expect(wire.get).not.toHaveBeenCalled();
+      read.mockClear();
+      return read;
+    }
+    afterEach(() => {
+      view?.unmount();
+      useChatStore.setState(before, true);
+    });
+    it.each(["live", "pending"])(
+      "pages through a gap after a jump with a %s tail",
+      async (kind) => {
+        const read = await openHistory(50, false, true);
+        wire.get.mockResolvedValueOnce(page(50, 100));
+        await act(async () => chat.handleJumpToMessage("j70"));
+        await settle(400);
+        expect(chat.isDetached).toBe(true);
+        read.mockClear();
+        if (kind === "live") {
+          await act(async () =>
+            wire.receive({
+              op: GatewayOp.Dispatch,
+              d: { event: "MESSAGE_CREATE", data: rows[150] },
+            }),
+          );
+        } else {
+          act(() =>
+            before.dispatch({
+              type: "APPEND_MESSAGE",
+              message: { ...rows[150], pending: true, author_id: "reader" },
+            }),
+          );
+        }
+        expect(messagesNow().at(-1)?.id).toBe("j150");
+        expect(read).not.toHaveBeenCalled();
+        const cursor = encodeURIComponent(rows[99].created_at + "|j99");
+        wire.get.mockImplementationOnce(async (path: string) =>
+          path.includes(cursor) ? page(100, 150, false) : page(151, 151, false),
+        );
+        await act(async () => chat.handleLoadAfter());
+        expect.soft(paths()[1]).toContain(cursor);
+        expect(messagesNow().map((row) => row.id)).toEqual(
+          rows.slice(50).map((row) => row.id),
+        );
+        expect(chat.isDetached).toBe(false);
+        expect(read).not.toHaveBeenCalled();
+      },
+    );
+    it("drops the old cursor when Ready loads the latest page during Jump to present", async () => {
+      await openHistory(50, false, true);
+      wire.get.mockResolvedValueOnce(page(50, 100));
+      await act(async () => chat.handleJumpToMessage("j70"));
+      await settle(400);
+      let reply!: (value: ReturnType<typeof page>) => void;
+      wire.get.mockReturnValueOnce(
+        new Promise((resolve) => {
+          reply = resolve;
+        }),
+      );
+      let jump!: Promise<void>;
+      act(() => {
+        jump = chat.handleJumpToPresent();
+      });
+      wire.get.mockResolvedValueOnce(page(101, 151, false));
+      await act(async () => {
+        ready();
+      });
+      await act(async () => {
+        reply(page(101, 151, false));
+        await jump;
+      });
+      await settle(400);
+      expect(paths()).toEqual(["around=j70", "limit=50", "limit=50"]);
+      expect(messagesNow()).toEqual(rows.slice(101));
+      // The stale press can leave the button up. Its next page must start at
+      // the latest row, even though the hook has not reattached yet.
+      wire.get.mockImplementationOnce(async (path: string) =>
+        path.includes("%7Cj99") ? page(100, 150) : page(151, 151, false),
+      );
+      await act(async () => chat.handleLoadAfter());
+      if (paths().length > 3) expect(paths()[3]).toContain("%7Cj150");
+      expect(messagesNow()).toEqual(rows.slice(101));
+      expect(chat.isDetached).toBe(false);
+    });
+  });
   describe("the end of the list", () => {
     const tall = (n: number) => 60 + (n % 5) * 30;
     const all = channel("j", 151);
