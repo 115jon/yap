@@ -21,6 +21,8 @@ export interface PartyTracksPullError {
   /** The SFU track name, as the pull named it. */
   readonly trackName: string;
   readonly errorCode: string;
+  /** Monotonic request time for an empty pull, excluding the queue wait. */
+  readonly startedAt?: number;
 }
 
 /**
@@ -115,7 +117,10 @@ export function observePullErrors(
   history: PartyTracksApiHistory,
 ): Observable<PartyTracksPullError> {
   return new Observable((subscriber) => {
-    const pendingPulls = new Map<string, RequestedTrack[]>();
+    const pendingPulls = new Map<
+      string,
+      { tracks: RequestedTrack[]; startedAt: number }
+    >();
     const onEntry = (event: Event) => {
       // Typed as carrying the entry; the 0.0.56 build dispatches a bare
       // CustomEvent right after appending it.
@@ -124,13 +129,21 @@ export function observePullErrors(
         history.entries.at(-1);
       if (!entry || !isTracksNewEndpoint(entry.endpoint)) return;
       if (entry.type === "request") {
-        pendingPulls.set(entry.endpoint, pulledTracksOf(entry.body));
+        pendingPulls.set(entry.endpoint, {
+          tracks: pulledTracksOf(entry.body),
+          startedAt: performance.now(),
+        });
         return;
       }
-      const requested = pendingPulls.get(entry.endpoint) ?? [];
+      const pending = pendingPulls.get(entry.endpoint);
+      if (!pending) return;
       pendingPulls.delete(entry.endpoint);
-      for (const error of pullErrorsOf(entry.body, requested)) {
-        subscriber.next(error);
+      for (const error of pullErrorsOf(entry.body, pending.tracks)) {
+        subscriber.next(
+          error.errorCode === SFU_TRACK_EMPTY
+            ? { ...error, startedAt: pending.startedAt }
+            : error,
+        );
       }
     };
     history.addEventListener("logentry", onEntry);

@@ -2317,8 +2317,27 @@ describe("SFUClient track-unavailable recovery", () => {
     const participant = (selfMute: boolean) =>
       ({ id: "remote", self_mute: selfMute }) as VoiceState;
 
-    // Unknown, then muted.
+    transport.peerConnectionState$.next("connected");
+    // The first known mute state arrives just before a slow reply. The
+    // seconds when we did not know whether to expect audio do not count.
     expect(reportsFromEmptyAnswers()).toBe(0);
+    client.roomGW.emit("voice-state-update", {
+      participant: participant(false),
+      action: "join",
+    });
+    now += 200;
+    clock.mockReturnValue(now);
+    transport.pullErrors$.next({
+      sessionId: "session-remote",
+      trackName: "opaque-remote",
+      errorCode: "empty_track_error",
+      startedAt: now - 8100,
+    });
+    expect(
+      send.mock.calls.filter(
+        ([message]) => message.op === GatewayOp.TrackUnavailable,
+      ),
+    ).toHaveLength(0);
     client.roomGW.emit("voice-state-update", {
       participant: participant(true),
       action: "join",

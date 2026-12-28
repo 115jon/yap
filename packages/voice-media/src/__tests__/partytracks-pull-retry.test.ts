@@ -1,3 +1,5 @@
+import { PartyTracksMediaManager } from "../partytracks-media-manager";
+import { PartyTracksTransport } from "../partytracks-transport";
 import { PartyTracks, type TrackMetadata } from "partytracks/client";
 import { of, Subscription } from "rxjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -266,6 +268,88 @@ describe("patched PartyTracks bulk pull", () => {
     subscription = undefined;
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it("dispatches another track in the same queue while the old mic waits", async () => {
+    FakePeerConnection.startAs = {
+      connectionState: "connected",
+      remoteDescription: SFU_ANSWER,
+    };
+    const sent: string[][] = [];
+    const first = Promise.withResolvers<FakeResponse>();
+    vi.stubGlobal(
+      "fetch",
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).includes("/sessions/new"))
+          return jsonResponse({ sessionId: "L" });
+        const body = JSON.parse(String(init?.body)) as ApiBody;
+        sent.push(body.tracks?.map((t) => t.trackName) ?? []);
+        if (sent.length === 1) return first.promise;
+        return jsonResponse({
+          tracks: body.tracks?.map((t) => ({ ...t, mid: "1" })),
+        });
+      },
+    );
+    const transport = new PartyTracksTransport({
+      roomSlug: "room",
+      participantId: "listener",
+      voiceToken: "test",
+    });
+    const report = vi.fn();
+    const manager = new PartyTracksMediaManager(
+      transport,
+      "listener",
+      {
+        onPublicationMetadata: vi.fn(),
+        onPublicationStopped: vi.fn(),
+        onRemoteTrack: vi.fn(),
+        onTrackUnavailable: report,
+      },
+      { mayReportEmpty: () => true },
+    );
+    const mic = {
+      track_name: "cam-audio-remote",
+      participant_id: "remote",
+      session_id: "J",
+      sfu_track_name: "old",
+      kind: "audio" as const,
+    };
+    try {
+      manager.offerTracks([mic]);
+      await settle();
+      expect(sent).toEqual([["old"]]);
+      FakePeerConnection.instances[0].setConnectionState("connected");
+      await vi.advanceTimersByTimeAsync(8100);
+      first.resolve(
+        jsonResponse({
+          tracks: [
+            {
+              sessionId: "J",
+              trackName: "old",
+              errorCode: "empty_track_error",
+            },
+          ],
+        }),
+      );
+      await settle();
+      expect.soft(report).toHaveBeenCalledOnce();
+      manager.offerTracks([
+        {
+          ...mic,
+          track_name: "cam-audio-other",
+          participant_id: "other",
+          sfu_track_name: "other",
+        },
+      ]);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(sent).toEqual([["old"], ["other"]]);
+      manager.offerTracks([{ ...mic, sfu_track_name: "fresh" }]);
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(sent).toEqual([["old"], ["other"], ["fresh"]]);
+    } finally {
+      manager.dispose();
+      transport.dispose();
+    }
   });
 
   it.each([

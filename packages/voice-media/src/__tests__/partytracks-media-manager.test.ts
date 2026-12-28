@@ -786,6 +786,7 @@ describe("PartyTracksMediaManager track-unavailable detection", () => {
         mayReportEmpty,
       },
     );
+    transport.peerConnectionState$.next("connected");
     /** One not-found answer `afterMs` from now. */
     const notFoundAfter = (afterMs: number, error = NOT_FOUND) => {
       timers.advance(afterMs);
@@ -924,6 +925,146 @@ describe("PartyTracksMediaManager track-unavailable detection", () => {
     errorCode: "empty_track_error",
   };
 
+  it.each([
+    // Request start, empty reply and replacement delay (ms from forced loss).
+    [340, 8464, 163],
+    [345, 8487, 101],
+    [342, 8746, 87],
+    [335, 8467, 99],
+  ])(
+    "reports the first slow empty mic pull at %i -> %i ms",
+    (start, reply, replacement) => {
+      const { manager, timers, reports, transport } = setup(() => true);
+      manager.offerTracks([offer]);
+      timers.advance(reply);
+      transport.pullErrors$.next({ ...EMPTY, startedAt: start });
+      expect(reports).toMatchObject([
+        { notFoundCount: 1, notFoundForMs: reply - start },
+      ]);
+      expect(transport.closedPulls).toEqual([offer.track_name]);
+      timers.advance(replacement);
+      manager.offerTracks([{ ...offer, sfu_track_name: "fresh" }]);
+      expect(
+        transport.pullMetadata.get(offer.track_name)?.[0].sfu_track_name,
+      ).toBe("fresh");
+      timers.advance(1000);
+      expect(transport.pullCount).toBe(2);
+      manager.dispose();
+    },
+  );
+
+  it("keeps the old three replies over eight seconds before connecting", () => {
+    const { manager, transport, reports, notFoundAfter } = setup();
+    transport.peerConnectionState$.next("connecting");
+    manager.offerTracks([offer]);
+    notFoundAfter(8100, { ...EMPTY, startedAt: 0 });
+    notFoundAfter(7999, { ...EMPTY, startedAt: 8100 });
+    notFoundAfter(0, EMPTY);
+    expect(reports).toHaveLength(0);
+    notFoundAfter(1, EMPTY);
+    expect(reports).toMatchObject([{ notFoundCount: 4, notFoundForMs: 8000 }]);
+    expect(transport.closedPulls).toEqual([]);
+    manager.dispose();
+  });
+
+  it.each(["connecting", "disconnected"] as const)(
+    "counts only the part of the request after %s",
+    (state) => {
+      const { manager, transport, timers, reports, notFoundAfter } = setup();
+      manager.offerTracks([offer]);
+      transport.peerConnectionState$.next(state);
+      timers.advance(7500);
+      transport.peerConnectionState$.next("connected");
+      notFoundAfter(600, { ...EMPTY, startedAt: 0 });
+      expect(reports).toHaveLength(0);
+      transport.peerConnectionState$.next("disconnected");
+      timers.advance(1100);
+      transport.peerConnectionState$.next("connected");
+      notFoundAfter(7000, { ...EMPTY, startedAt: 8100 });
+      expect(reports).toMatchObject([
+        { notFoundCount: 1, notFoundForMs: 7000 },
+      ]);
+      manager.dispose();
+    },
+  );
+  it("waits after an empty replacement even when the previous mic played", () => {
+    const { manager, transport, notFoundAfter, timers, reports } = setup();
+    manager.offerTracks([offer]);
+    transport.pulledTracks
+      .get(offer.track_name)
+      ?.next(mediaTrack("audio", "original"));
+    manager.offerTracks([{ ...offer, sfu_track_name: "second" }]);
+    notFoundAfter(8100, { ...EMPTY, trackName: "second", startedAt: 0 });
+    expect(reports).toHaveLength(1);
+    expect(transport.closedPulls).toEqual([offer.track_name]);
+    timers.advance(163);
+    manager.offerTracks([{ ...offer, sfu_track_name: "third" }]);
+    timers.advance(1000);
+    expect(transport.pullCount).toBe(2);
+    expect(
+      transport.pullMetadata.get(offer.track_name)?.[0].sfu_track_name,
+    ).toBe("third");
+    manager.dispose();
+  });
+
+  it("counts short empty pulls from the first request but still needs three", () => {
+    const { manager, notFoundAfter, reports } = setup();
+    manager.offerTracks([offer]);
+    notFoundAfter(1000, { ...EMPTY, startedAt: 0 });
+    notFoundAfter(7000, { ...EMPTY, startedAt: 7900 });
+    expect(reports).toEqual([]);
+    notFoundAfter(1, { ...EMPTY, startedAt: 8000 });
+    expect(reports).toMatchObject([{ notFoundCount: 3, notFoundForMs: 8001 }]);
+    manager.dispose();
+  });
+
+  it("does not count time before unmute in a pending request", () => {
+    let live = false;
+    const { manager, timers, notFoundAfter, reports } = setup(() => live);
+    manager.offerTracks([offer]);
+    timers.advance(7500);
+    live = true;
+    manager.restartTrackUnavailable(offer.track_name);
+    notFoundAfter(600, { ...EMPTY, startedAt: 0 });
+    expect(reports).toEqual([]);
+    notFoundAfter(7000, { ...EMPTY, startedAt: 8100 });
+    expect(reports).toMatchObject([{ notFoundCount: 2, notFoundForMs: 7600 }]);
+    manager.dispose();
+  });
+
+  it("gives only the reported mic one second before retrying the same name", () => {
+    const { manager, timers, notFoundAfter, reports, transport } = setup();
+    manager.offerTracks([offer]);
+    notFoundAfter(6999, { ...EMPTY, startedAt: 0 });
+    expect(reports).toEqual([]);
+    notFoundAfter(7900, { ...EMPTY, startedAt: 6999 });
+    expect(reports).toHaveLength(1);
+    manager.offerTracks([offer]);
+    timers.advance(999);
+    expect(transport.pullCount).toBe(1);
+    timers.advance(1);
+    expect(transport.pullCount).toBe(2);
+    manager.dispose();
+  });
+
+  it.each(["stop", "leave", "session"])(
+    "ends the reported mic wait on %s",
+    (action) => {
+      const { manager, timers, notFoundAfter, transport } = setup();
+      manager.offerTracks([offer]);
+      notFoundAfter(8100, { ...EMPTY, startedAt: 0 });
+      expect(transport.closedPulls).toEqual([offer.track_name]);
+      if (action === "stop") manager.stopRemoteTracks([offer.track_name]);
+      if (action === "leave") manager.dispose();
+      if (action === "session") {
+        manager.offerTracks([{ ...offer, session_id: "next" }]);
+        expect(transport.pullCount).toBe(2);
+      }
+      timers.advance(1100);
+      expect(transport.pullCount).toBe(action === "session" ? 2 : 1);
+      manager.dispose();
+    },
+  );
   it("reports a track that stays empty once, only after 8 s", () => {
     const { reports, manager, notFoundAfter } = setup();
     manager.offerTracks([offer]);
