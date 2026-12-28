@@ -927,6 +927,149 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
       expect(first?.[0]).toBe(kept.findIndex((row) => row.id === "j104"));
     });
 
+    const tint = (id: string) =>
+      list
+        .querySelector(`[id="message-${id}"]`)
+        ?.getAttribute("data-highlight");
+    it("jump highlight starts on arrival even when the row was already mounted", async () => {
+      await atEnd();
+      quickFrames();
+      smoothly = { late: 0 };
+      expect(tint("j147")).toBeNull();
+      await jump("j147");
+      await until(() => glide !== null);
+      expect.soft(tint("j147")).toBeNull();
+      await settle(500);
+      expect(off("j147")).toBe(0);
+      expect(tint("j147")).toBe("on");
+      await until(() => tint("j147") === "off");
+      await until(() => tint("j147") === null);
+    });
+
+    it("jump highlight is never started for a cancelled jump", async () => {
+      await atEnd();
+      quickFrames();
+      smoothly = { late: 0 };
+      await jump("j147");
+      await until(() => glide !== null);
+      await move(0, () => fireEvent.wheel(list, { deltaY: -60 }));
+      await settle(400);
+      expect(tint("j147")).toBeNull();
+    });
+
+    it("jump highlight abandons a missing row if the reader takes over", async () => {
+      await atEnd();
+      quickFrames();
+      const find = document.getElementById.bind(document);
+      let missing = true;
+      let tried = false;
+      vi.spyOn(document, "getElementById").mockImplementation((id) => {
+        if (missing && id === "message-j104") {
+          tried = true;
+          return null;
+        }
+        return find(id);
+      });
+      await jump();
+      await settle(500);
+      expect(tried).toBe(true);
+      await move(0, () => fireEvent.wheel(list, { deltaY: -60 }));
+      missing = false;
+      await frames(12);
+      expect(tint("j104")).toBeNull();
+    });
+    it("jump highlight finds the missing row while measurements continue", async () => {
+      await atEnd();
+      quickFrames();
+      // Hide the target from both the hold and the tint lookup, leaving
+      // virtua's measured slot in the list.
+      const message = document.getElementById("message-j147")!;
+      const row = message.closest<HTMLElement>("[data-row-id]")!;
+      row.dataset.rowId = "hidden147";
+      message.id = "pending-j147";
+      seek.mockClear();
+      await jump("j147");
+      for (let i = 0; i < 60 && !seek.mock.calls.length; i++) await frames(1);
+      expect(seek).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "j147" }),
+      );
+      const below = list.querySelector('[data-row-id="j148"]')!;
+      for (let i = 0; i < 3; i++) {
+        heightFor = (n) => tall(n) + (n === 148 ? (i + 1) * 10 : 0);
+        for (const observer of unmeasured.keys()) observer.measureAgain(below);
+        await frames(5);
+      }
+      expect(message.dataset.highlight).toBeUndefined();
+      row.dataset.rowId = "j147";
+      message.id = "message-j147";
+      await until(() => tint("j147") === "on");
+    });
+
+    it("jump highlight gets its full time again on a second visit", async () => {
+      await atEnd();
+      quickFrames();
+      await jump();
+      // The first hold ends 1200 ms after arrival, partway through the next.
+      await settle(800);
+      expect(tint("j104")).toBe("on");
+      await jump();
+      await settle(900);
+      expect(tint("j104")).toBe("on");
+    });
+    it("jump highlight respects an explicit opt-out", async () => {
+      await atEnd();
+      quickFrames();
+      await act(async () =>
+        handle.current?.scrollToMessageId("j104", "center", "auto", false),
+      );
+      await settle(500);
+      expect(off()).toBe(0);
+      expect(tint("j104")).toBeNull();
+    });
+
+    it.each([
+      ["already centred", "j147"],
+      ["clamped at the end", "j150"],
+      ["short list", "j1"],
+      ["reduced motion", "j147"],
+    ])(
+      "jump highlight is prompt with a measured target: %s",
+      async (where, id) => {
+        await atEnd(where === "short list" ? 2 : 151);
+        quickFrames();
+        if (where === "already centred") {
+          await wheel(Number(off(id)));
+          await settle();
+          expect(off(id)).toBe(0);
+        } else if (where === "clamped at the end") {
+          expect(fromEnd()).toBe(0);
+          expect(Number(off(id))).toBeGreaterThan(0);
+        } else if (where === "short list") {
+          expect(heightOf(list)).toBe(VIEW);
+        } else {
+          vi.stubGlobal("matchMedia", (query: string) => ({
+            matches: query === "(prefers-reduced-motion: reduce)",
+          }));
+          expect(Number(off(id))).toBeLessThan(-8);
+        }
+        expect(tint(id)).toBeNull();
+        const row = document.getElementById(`message-${id}`)!;
+        const starts: number[] = [];
+        const observer = new MutationObserver(() => {
+          if (row.dataset.highlight === "on")
+            starts.push(performance.now() - start);
+        });
+        observer.observe(row, { attributeFilter: ["data-highlight"] });
+        const start = performance.now();
+        await jump(id);
+        await settle(750);
+        observer.disconnect();
+        expect(starts).toHaveLength(1);
+        if (where === "reduced motion") expect(off(id)).toBe(0);
+        expect(starts[0]).toBeLessThan(100);
+      },
+    );
+
     it("jump: still waiting, older rows load, arrives at the same message", async () => {
       const { rows, lapse } = await waiting();
       const older = channel("j", 40).map((m, i) => ({
