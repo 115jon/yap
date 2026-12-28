@@ -1342,6 +1342,8 @@ pub struct State {
     pub(super) typing_generation: u64,
     /// Read marks by channel (RFC 3339; compared as instants).
     pub(super) read_states: HashMap<String, String>,
+    /// Channel → time of our newest message the server confirmed.
+    pub(super) own_sent: HashMap<String, String>,
     /// Newest message time by channel.
     pub(super) last_message_at: HashMap<String, String>,
     /// Unread notifications; `mention` and `reply` ones are the badges.
@@ -1568,6 +1570,7 @@ impl State {
             typing_text: String::new(),
             typing_generation: 0,
             read_states: HashMap::new(),
+            own_sent: HashMap::new(),
             last_message_at: HashMap::new(),
             notifications: Vec::new(),
             members: HashMap::new(),

@@ -3561,6 +3561,108 @@ fn a_mark_unread_from_another_device_applies_once_ours_is_answered() {
     }
 }
 
+/// Sends "own" from the open channel.
+fn own_send(client: &mut Client) -> RequestId {
+    request_for(&client.command(send("own", "n1")), &post("own", "n1"))
+}
+
+fn own_message() -> Value {
+    let mut message = msg(TEXT, "own", ME, A3);
+    message["nonce"] = json!("n1");
+    message
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Confirmed {
+    Answer,
+    Echo,
+}
+
+fn confirm(client: &mut Client, id: RequestId, by: Confirmed) -> Vec<Effect> {
+    match by {
+        Confirmed::Answer => client.respond(id, &post("own", "n1"), own_message()),
+        Confirmed::Echo => client.dispatch("MESSAGE_CREATE", own_message()),
+    }
+}
+
+const BOTH_ORDERS: [[Confirmed; 2]; 2] = [
+    [Confirmed::Answer, Confirmed::Echo],
+    [Confirmed::Echo, Confirmed::Answer],
+];
+
+#[test]
+fn the_first_confirmation_of_an_own_send_marks_read_and_the_second_does_not() {
+    for [first, second] in BOTH_ORDERS {
+        let mut client = live_read_client();
+        hold_answered(&mut client);
+        let id = own_send(&mut client);
+        assert_eq!(client.state.read_at(TEXT), Some(BEFORE_M2));
+        assert_eq!(marks(&confirm(&mut client, id, first)), 1, "{first:?}");
+        assert_eq!(client.state.read_at(TEXT), Some(A3));
+        assert_eq!(marks(&confirm(&mut client, id, second)), 0, "{second:?}");
+        assert_eq!(client.state.read_at(TEXT), Some(A3));
+        // The hold ended too.
+        assert_eq!(marks(&message_after_own(&mut client)), 1);
+    }
+}
+
+#[test]
+fn an_own_send_without_an_echo_marks_read_in_the_background() {
+    let mut client = live_read_client();
+    client.command(Command::SetFocused(false));
+    hold_answered(&mut client);
+    let id = own_send(&mut client);
+    assert_eq!(marks(&confirm(&mut client, id, Confirmed::Answer)), 1);
+    assert_eq!(client.state.read_at(TEXT), Some(A3));
+    client.command(Command::SelectChannel(SECOND_TEXT.into()));
+    assert!(!client.state.is_unread(TEXT));
+}
+
+#[test]
+fn a_second_confirmation_keeps_a_later_mark_unread() {
+    for [first, second] in BOTH_ORDERS {
+        let mut client = live_read_client();
+        let id = own_send(&mut client);
+        confirm(&mut client, id, first);
+        hold_answered(&mut client);
+        assert_eq!(marks(&confirm(&mut client, id, second)), 0, "{second:?}");
+        assert_eq!(client.state.read_at(TEXT), Some(BEFORE_M2));
+        assert_eq!(marks(&message_after_own(&mut client)), 0);
+    }
+}
+
+#[test]
+fn echoes_replayed_after_a_later_mark_unread_keep_it() {
+    let mut client = live_read_client();
+    let own = |id: &str, at: &str| msg(TEXT, id, ME, at);
+    client.dispatch("MESSAGE_CREATE", own("own", A3));
+    client.dispatch("MESSAGE_CREATE", own("own2", AFTER_OWN));
+    hold_answered(&mut client);
+    for (id, at) in [("own", A3), ("own2", AFTER_OWN)] {
+        let fx = client.dispatch("MESSAGE_CREATE", own(id, at));
+        assert_eq!(marks(&fx), 0);
+        assert_eq!(client.state.read_at(TEXT), Some(BEFORE_M2));
+    }
+    // A new one still reads the channel.
+    let fx = client.dispatch("MESSAGE_CREATE", own("own3", "2026-11-04T12:40:00.000Z"));
+    assert_eq!(marks(&fx), 1);
+}
+
+#[test]
+fn a_confirmation_in_another_channel_counts_as_the_first() {
+    for [first, second] in BOTH_ORDERS {
+        let mut client = live_read_client();
+        let id = own_send(&mut client);
+        client.command(Command::SelectChannel(SECOND_TEXT.into()));
+        assert_eq!(marks(&confirm(&mut client, id, first)), 0, "{first:?}");
+        assert_eq!(client.state.read_at(TEXT), Some(A2));
+        client.command(Command::SelectChannel(TEXT.into()));
+        hold_answered(&mut client);
+        assert_eq!(marks(&confirm(&mut client, id, second)), 0, "{second:?}");
+        assert_eq!(client.state.read_at(TEXT), Some(BEFORE_M2));
+    }
+}
+
 #[test]
 fn an_older_own_message_keeps_mark_unread() {
     let mut client = live_read_client();
