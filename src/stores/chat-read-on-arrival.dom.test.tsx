@@ -11,7 +11,15 @@ import {
 } from "@testing-library/react";
 import { useLayoutEffect, useState } from "react";
 import { flushSync } from "react-dom";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { MobileTabBar } from "@/components/chat/mobile/MobileTabBar";
 import { useChatArea } from "@/components/chat/useChatArea";
 import {
@@ -773,6 +781,12 @@ describe("reading the open channel on arrival", () => {
   );
 
   describe("when another surface covers the mounted chat", () => {
+    beforeAll(async () => {
+      // The app loads these on first use. Compile them before any test's clock
+      // starts: on a busy machine that alone can outlast a test's limit.
+      await import("@/components/chat/SettingsModal");
+      await import("@/components/chat/ServerSettingsModal");
+    }, 180_000);
     const beforeCall = useCallStore.getState();
     const beforeVoice = useCallVoiceStore.getState();
     afterEach(() => {
