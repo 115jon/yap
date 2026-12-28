@@ -729,29 +729,46 @@ const VirtualMessageList = memo(
 
       // ── Highlight helper ───────────────────────────────────────────────────
 
-      const highlightMessage = useCallback((messageId: string) => {
-        let attempts = 0;
-        const tryHighlight = () => {
-          const el = document.getElementById(`message-${messageId}`);
-          if (el) {
-            // The row owns the look: `data-highlight=on` tints at once,
-            // `off` lets the tint fade, then the attribute goes.
-            el.dataset.highlight = "on";
-            setTimeout(() => {
-              el.dataset.highlight = "off";
-              setTimeout(() => {
-                if (el.dataset.highlight === "off") {
-                  delete el.dataset.highlight;
-                }
-              }, HIGHLIGHT_FADE_MS);
-            }, HIGHLIGHT_HOLD_MS);
-          } else if (attempts < 15) {
-            attempts++;
-            setTimeout(tryHighlight, 100);
-          }
-        };
-        tryHighlight();
-      }, []);
+      const fades = useMemo(() => new WeakMap<HTMLElement, number>(), []);
+      const highlightMessage = useCallback(
+        (jump: Jump<JumpOptions>, retry: boolean) => {
+          const run = scrollRunIdRef.current;
+          const place = hold.place;
+          let attempts = 0;
+          const tryHighlight = () => {
+            // Input can cancel the last seek after the jump itself has ended.
+            if (
+              scrollRunIdRef.current !== run ||
+              (place?.jumped && hold.place !== place)
+            )
+              return;
+            const el = document.getElementById(`message-${jump.id}`);
+            if (el) {
+              // Re-aiming uses the same options. Tint only once per jump.
+              jump.options.highlight = false;
+              // The row owns the look: `data-highlight=on` tints at once,
+              // `off` lets the tint fade, then the attribute goes.
+              el.dataset.highlight = "on";
+              // A second jump to this row gets a full hold of its own.
+              window.clearTimeout(fades.get(el));
+              const fade = window.setTimeout(() => {
+                el.dataset.highlight = "off";
+                setTimeout(() => {
+                  if (el.dataset.highlight === "off") {
+                    delete el.dataset.highlight;
+                  }
+                }, HIGHLIGHT_FADE_MS);
+              }, HIGHLIGHT_HOLD_MS);
+              fades.set(el, fade);
+            } else if (retry && attempts < 15) {
+              attempts++;
+              setTimeout(tryHighlight, 100);
+            }
+          };
+          tryHighlight();
+        },
+        [fades, hold],
+      );
 
       const scrollToBottomIndex = useCallback(
         (smooth = false) => {
@@ -816,7 +833,6 @@ const VirtualMessageList = memo(
             align,
             behavior = "smooth",
             preserveAnimation = false,
-            highlight = false,
             highlightMessageId,
             onSettled,
             offset,
@@ -881,11 +897,14 @@ const VirtualMessageList = memo(
               scrollTop: scrollContainerRef.current?.scrollTop ?? null,
               scrollHeight: scrollContainerRef.current?.scrollHeight ?? null,
             });
-            if (highlight && attempt === Math.min(2, totalAttempts)) {
-              highlightMessage(highlightMessageId);
-            }
             if (attempt >= totalAttempts) {
               hold.aimed();
+              // With no distance to travel the tint is the only feedback.
+              // The hold and read check still wait for the scroll to settle.
+              const jump = hold.jump;
+              if (jump?.options.highlight && hold.atAim(jump)) {
+                highlightMessage(jump, false);
+              }
               if (onSettled) {
                 requestAnimationFrame(() => {
                   if (scrollRunIdRef.current !== runId) return;
@@ -921,7 +940,8 @@ const VirtualMessageList = memo(
       useLayoutEffect(() => {
         hold.offset = () => virtualizerRef.current?.scrollOffset;
         hold.aimOf = ({ align, offset = 0 }) => ({ align, offset });
-        hold.onJumpEnded = () => {
+        hold.onJumpEnded = (arrived) => {
+          if (arrived?.options.highlight) highlightMessage(arrived, true);
           heldPage.jumpEnded();
           if (checkEndRef.current) queueMicrotask(checkEnd);
         };
@@ -945,7 +965,7 @@ const VirtualMessageList = memo(
           });
         };
         // Only the scroll, for a smooth one that never started or ended short:
-        // the highlight and `onSettled` had their turn at the first ask.
+        // `onSettled` already ran. The highlight waits for the final arrival.
         hold.onAskAgain = ({ id, options }) => {
           const index = indexMapRef.current.get(id);
           if (index === undefined) return;
@@ -956,7 +976,7 @@ const VirtualMessageList = memo(
             offset: options.offset,
           });
         };
-      }, [checkEnd, endShift, heldPage, hold]);
+      }, [checkEnd, endShift, heldPage, highlightMessage, hold]);
 
       // ── Stick-to-bottom: auto-scroll when items change ─────────────────────
       // ListHeader is Virtualizer child index 0, so the last message is at

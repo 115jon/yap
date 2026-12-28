@@ -104,8 +104,8 @@ export class ListHold<Options = unknown> {
   follow = true;
   /** Called when a jump ends before it has arrived. */
   onJumpStopped: (jump: Jump<Options>) => void = () => {};
-  /** Called at every end of a jump, arrived or not; not for `reset`. */
-  onJumpEnded: () => void = () => {};
+  /** Called with the jump on arrival, without it on a stop. Silent on reset. */
+  onJumpEnded: (arrived?: Jump<Options>) => void = () => {};
   /** Asks the virtualizer once more for a smooth scroll that never started. */
   onAskAgain: (jump: Jump<Options>) => void = () => {};
   /** The position virtua works from, which it adds a correction to. */
@@ -537,6 +537,12 @@ export class ListHold<Options = unknown> {
     };
   }
 
+  /** True for a rendered target already in place, including at a clamped end. */
+  atAim(jump: Jump<Options>, aim = this.aimOf(jump.options)) {
+    const row = this.scroller && findRow(this.scroller, jump.id);
+    return !!(row && aim && Math.abs(this.shortBy(row, aim)) <= AIM_SLACK_PX);
+  }
+
   /** The last scroll of the jump has been asked for. */
   aimed() {
     if (!this.jump) return;
@@ -750,9 +756,7 @@ export class ListHold<Options = unknown> {
     if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
       return false;
     }
-    const scroller = this.scroller;
-    const row = scroller && findRow(scroller, jump.id);
-    if (row && Math.abs(this.shortBy(row, aim)) <= AIM_SLACK_PX) return false;
+    if (this.atAim(jump, aim)) return false;
     jump.continued = true;
     jump.again = true;
     jump.glided = false;
@@ -830,7 +834,7 @@ export class ListHold<Options = unknown> {
       // what loads late above it would push it out of the reader's view.
       if (jump.saved && !this.follow) this.keepRow(jump.id);
       else this.holdAim(jump);
-      this.onJumpEnded();
+      this.onJumpEnded(jump);
     }
     this.rested();
   }
