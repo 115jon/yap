@@ -276,7 +276,7 @@ pub(super) enum PanelOp {
     Around {
         channel_id: String,
         message_id: String,
-        /// Reopening where the channel was left: no highlight.
+        /// Reopening where the channel was left, including a saved jump.
         restore: bool,
     },
     Newer {
