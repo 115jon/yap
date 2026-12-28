@@ -1101,6 +1101,93 @@ fn an_unsaved_edit_of_a_warm_channel_does_not_reach_the_disk() {
     assert_eq!(mine_text(&client), "two");
 }
 
+/// The disk waits for the reaction, and its answer comes after a switch.
+#[test]
+fn a_reaction_answered_after_a_switch_settles_the_warm_channel() {
+    for accepted in [true, false] {
+        let mut client = own_message_open();
+        let reaction = toggle_mine(&mut client, true);
+        let id = request_for(&edit_mine(&mut client, "one"), &edit_of("one"));
+        client.at(NOW + 1_000, Command::SelectChannel(TEXT.into()));
+        client.respond(id, &edit_of("one"), mine("one", 1));
+        let result = if accepted {
+            Ok(ApiResponse::Done)
+        } else {
+            Err(ApiError::Network("offline".into()))
+        };
+        let fx = client.input(Input::Http {
+            id: reaction,
+            result,
+        });
+        let chips = mine_chips(&client);
+        assert_eq!(chips, usize::from(accepted));
+        let disk = fx.iter().find_map(|e| match e {
+            Effect::CacheWrite {
+                write: CacheWrite::Messages { messages, .. },
+                ..
+            } => messages.iter().find(|m| m.id == "mine"),
+            _ => None,
+        });
+        let disk = disk.expect("written");
+        assert_eq!(disk.content, "one");
+        assert_eq!(disk.reactions.len(), chips);
+    }
+}
+
+fn toggle_mine(client: &mut Client, add: bool) -> RequestId {
+    let fx = client.command(Command::ToggleReaction {
+        message_id: "mine".into(),
+        emoji: "+1".into(),
+    });
+    let reaction = ApiRequest::React {
+        channel_id: SECOND.into(),
+        message_id: "mine".into(),
+        emoji: "+1".into(),
+        add,
+    };
+    request_for(&fx, &reaction)
+}
+
+fn mine_chips(client: &Client) -> usize {
+    let open = client.state.messages().filter(|l| l.channel_id == SECOND);
+    let log = open.unwrap_or_else(|| &client.state.warm().get(SECOND).expect("warm").log);
+    log.get("mine").expect("mine").reactions.len()
+}
+
+#[test]
+fn two_refused_toggles_leave_no_chip() {
+    for switch in [true, false] {
+        let mut client = own_message_open();
+        let on = toggle_mine(&mut client, true);
+        let off = toggle_mine(&mut client, false);
+        if switch {
+            client.at(NOW + 1_000, Command::SelectChannel(TEXT.into()));
+        }
+        refuse(&mut client, on);
+        assert_eq!(mine_chips(&client), 0);
+        refuse(&mut client, off);
+        assert_eq!(mine_chips(&client), 0);
+    }
+}
+
+#[test]
+fn a_refusal_that_changes_no_chip_still_writes_what_waited() {
+    let mut client = own_message_open();
+    let on = toggle_mine(&mut client, true);
+    let off = toggle_mine(&mut client, false);
+    client.at(NOW + 1_000, Command::SelectChannel(TEXT.into()));
+    let late = message_json(SECOND, "late", "2026-11-04T11:00:00.000Z");
+    client.dispatch("MESSAGE_CREATE", late);
+    client.input(Input::Http {
+        id: off,
+        result: Ok(ApiResponse::Done),
+    });
+    let fx = refuse(&mut client, on);
+    assert!(fx.iter().any(|e| matches!(e, Effect::CacheWrite {
+        write: CacheWrite::Messages { messages, .. }, ..
+    } if messages.iter().any(|m| m.id == "late"))));
+}
+
 #[test]
 fn leaving_the_channel_keeps_the_waiting_edit() {
     let mut client = own_message_open();
