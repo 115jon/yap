@@ -2,9 +2,12 @@ import type { Message } from "@/lib/types";
 
 /** Captured on Ready, not the last position saved for a later visit. */
 export interface HistoryRefresh {
-  around: string;
+  readonly around?: string;
+  /** Only a reload started at the attached end may have a second attempt. */
+  retry?: () => Promise<void>;
+  release(): void;
   current(): boolean;
-  keepWindow(): void;
+  keepWindow(manual?: boolean): void;
   replace(
     page: {
       messages: Message[];
