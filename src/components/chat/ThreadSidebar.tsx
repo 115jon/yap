@@ -77,6 +77,30 @@ function applyChange(thread: Thread, change: ThreadChange): Thread {
     }
   }
 }
+
+/** An answer, with what it can miss: unsent replies and later changes. */
+function applyPage(
+  page: Thread,
+  changes: ThreadChange[],
+  shown: Thread,
+): Thread {
+  const sentLater = new Set(
+    changes.map((change) =>
+      change.type === "APPEND_MESSAGE" ? change.message.id : null,
+    ),
+  );
+  const unsent = shown.replies.filter(
+    (row) => row.id.startsWith("temp-") && !sentLater.has(row.id),
+  );
+  return changes.reduce<Thread>(applyChange, {
+    ...page,
+    replies: [...page.replies, ...unsent],
+  });
+}
+
+/** How close to the end still counts as reading the last reply. */
+const AT_END_PX = 32;
+
 export default function ThreadSidebar(props: Props) {
   // A late fetch or send from the preceding thread belongs to that panel.
   return (
@@ -103,15 +127,21 @@ function ThreadContent({
   open = true,
   forceMode,
 }: Props) {
-  const [{ root, replies }, setThread] = useState<Thread>({
-    root: null,
-    replies: [],
-  });
+  const [thread, setThread] = useState<Thread>({ root: null, replies: [] });
+  const { root, replies } = thread;
+  const latest = useRef(thread);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
-  const pending = useRef<ThreadChange[] | null>(null);
+  const loaded = useRef(false);
+  const request = useRef<AbortController | null>(null);
+  const pending = useRef<ThreadChange[]>([]);
   const removed = useRef(new Set<string>());
+
+  const show = useCallback((next: Thread) => {
+    latest.current = next;
+    setThread(next);
+  }, []);
 
   const receive = useCallback(
     (change: ThreadChange) => {
@@ -131,49 +161,81 @@ function ThreadContent({
         if (!change.message.nonce) return;
         change = { type: "DELETE_MESSAGE", id: `temp-${change.message.nonce}` };
       }
-      if (pending.current) pending.current.push(change);
-      else setThread((current) => applyChange(current, change));
+      if (request.current) pending.current.push(change);
+      show(applyChange(latest.current, change));
     },
-    [channelId, rootMessageId],
+    [channelId, rootMessageId, show],
   );
 
   const fetchThread = useCallback(async () => {
-    const queue: ThreadChange[] = [];
-    pending.current = queue;
-    setLoading(true);
-    setError(null);
+    // A newer request replaces a running one. The signal also keeps apiGet
+    // from sharing the older request's answer.
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    pending.current = [];
+    // Once rows are up, a refetch is silent.
+    if (!loaded.current) {
+      setLoading(true);
+      setError(null);
+    }
     try {
       const page = await apiGet<Thread>(
         `/api/channels/${channelId}/thread?message_id=${rootMessageId}`,
+        { signal: controller.signal },
       );
-      if (pending.current === queue)
-        setThread(queue.reduce<Thread>(applyChange, page));
+      if (request.current !== controller) return;
+      loaded.current = true;
+      show(applyPage(page, pending.current, latest.current));
     } catch (err) {
-      if (pending.current === queue)
+      if (request.current === controller && !loaded.current)
         setError(describeApiError(err, "load this thread"));
     } finally {
-      if (pending.current === queue) {
-        pending.current = null;
+      if (request.current === controller) {
+        request.current = null;
         setLoading(false);
       }
     }
-  }, [channelId, rootMessageId]);
+  }, [channelId, rootMessageId, show]);
 
   useEffect(() => {
-    const unsubscribe = subscribeToThreadChanges(receive);
+    const unsubscribe = subscribeToThreadChanges((change) => {
+      if (change.type === "MARK_MESSAGE_CACHES_STALE") void fetchThread();
+      else receive(change);
+    });
     void fetchThread();
     return () => {
       unsubscribe();
-      pending.current = null;
+      request.current?.abort();
+      request.current = null;
     };
   }, [fetchThread, receive]);
 
-  // Auto-scroll to bottom when new replies arrive
+  // New replies scroll into view only for a reader at the end. Scrolling down
+  // keeps the last answer, so a smooth scroll underway still counts.
+  const atEnd = useRef(true);
+  const lastTop = useRef(0);
+  const trackScroll = useCallback((element: HTMLElement) => {
+    const { scrollTop, scrollHeight, clientHeight } = element;
+    if (scrollHeight - scrollTop - clientHeight <= AT_END_PX)
+      atEnd.current = true;
+    else if (scrollTop < lastTop.current) atEnd.current = false;
+    lastTop.current = scrollTop;
+  }, []);
+  // The body mounts anew, at its top, each time the panel opens.
+  const scrollerRef = useCallback(
+    (element: HTMLElement | null) => {
+      if (!element) return;
+      atEnd.current = false;
+      trackScroll(element);
+    },
+    [trackScroll],
+  );
+  const lastReplyId = replies.at(-1)?.id;
   useEffect(() => {
-    if (replies.length > 0) {
+    if (!loading && lastReplyId && atEnd.current)
       bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-    }
-  }, [replies.length]);
+  }, [loading, replies.length, lastReplyId]);
 
   const handleSendReply = useCallback(
     async (content: string) => {
@@ -196,7 +258,8 @@ function ThreadContent({
         },
       };
 
-      // Optimistically add to replies
+      // Optimistically add to replies, and show it wherever the reader is
+      atEnd.current = true;
       receive({ type: "APPEND_MESSAGE", message: tempMsg });
 
       try {
@@ -237,7 +300,11 @@ function ThreadContent({
       forceMode={forceMode}
     >
       {/* Thread body */}
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      <div
+        ref={scrollerRef}
+        onScroll={(event) => trackScroll(event.currentTarget)}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+      >
         {loading ? (
           <EmptyState
             size="sm"
