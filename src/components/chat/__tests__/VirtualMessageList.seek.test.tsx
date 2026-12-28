@@ -2570,10 +2570,22 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
             if (kind === "jump") {
               wire.get.mockResolvedValueOnce(page(50, 100));
               await act(async () => chat.handleJumpToMessage("j70"));
+              // The jump replaces the scroller. Let paging arm before the
+              // first measurement, then deliver scrolls to the new window.
+              list = view.container.querySelector<HTMLElement>(
+                "[data-message-scroller]",
+              )!;
+              await act(async () => {
+                await new Promise<void>((resolve) =>
+                  requestAnimationFrame(() => resolve()),
+                );
+              });
             } else
               act(() => useChatStore.setState({ activeChannelId: "other" }));
             await act(async () => reply(page(0, 50, false)));
             await settle();
+            if (kind === "jump")
+              expect(yOf("j70")).toBe((VIEW - heightFor(70)) / 2);
             expect(paths()).toEqual(
               kind === "jump" ? ["limit=50", "around=j70"] : ["limit=50"],
             );
