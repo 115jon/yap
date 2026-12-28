@@ -1741,9 +1741,13 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
             currentUserId: "user-1",
           }),
         );
+        // Let the queued scroll to the new end stop the glide before the
+        // fixture advances it another frame and reports it as reader input.
+        await act(async () => {});
         await settle(700);
         expect(isIn()).toBe(true);
         expect(fromEnd()).toBeLessThan(1);
+        expect(handle.current?.isFollowingEnd()).toBe(true);
       });
 
       it("jump: ended by a way to the newest message, goes in", async () => {
