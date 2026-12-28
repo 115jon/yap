@@ -634,8 +634,10 @@ impl State {
         self.sync_badges(fx);
     }
 
-    /// Whether the open channel's automatic read mark waits (a Mark unread
-    /// stays until the user leaves, marks it read or new messages come).
+    /// Whether the open channel's automatic read mark waits. A Mark unread
+    /// stays until something else moves the mark on (`mark_read`: Mark as
+    /// read, an own message, Jump to present), it is refused, or another
+    /// channel is seen at its end. Other people's messages leave it.
     pub(super) fn read_held(&mut self) -> bool {
         match (&self.extras.unread_hold, &self.active_channel) {
             (Some(held), Some(open)) if held == open => true,

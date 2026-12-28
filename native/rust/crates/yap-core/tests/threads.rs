@@ -807,6 +807,21 @@ fn jump_to_present_should_load_the_newest_page_in_place_of_the_window() {
 }
 
 #[test]
+fn jump_to_present_should_end_a_mark_unread() {
+    let mut client = detached();
+    client.command(Command::Extras(
+        yap_core::store::extras::ExtrasCommand::MarkUnread("old5".into()),
+    ));
+    client.command(Command::JumpToPresent);
+    client.respond(&messages_of(A), page(three(), true));
+    client.command(Command::SetAtBottom(true));
+    let before = client.mark_reads();
+    client.dispatch("MESSAGE_CREATE", msg(A, "m4", ALICE, 40));
+    assert_eq!(client.mark_reads(), before + 1);
+    assert_eq!(client.state.read_at(A), Some("2026-11-04T12:40:00.000Z"));
+}
+
+#[test]
 fn jumping_into_another_channel_should_open_it_then_jump() {
     let mut client = Client::online(three(), 0);
     client.command(jump(B, "b2"));
