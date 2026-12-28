@@ -914,6 +914,19 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
       expect(off()).toBe(0);
     });
 
+    it("jump: the row above the target is deleted during the wait", async () => {
+      const { rows, lapse } = await waiting();
+      const kept = without(without(rows, "j125"), "j103");
+      indexAsk.mockClear();
+      view.rerender(listOf(kept));
+      act(() => frame());
+      await lapse();
+      await arrives();
+      // A second ask can hide a stale first index by correcting the landing.
+      const first = indexAsk.mock.calls.find(([, smooth]) => smooth === true);
+      expect(first?.[0]).toBe(kept.findIndex((row) => row.id === "j104"));
+    });
+
     it("jump: still waiting, older rows load, arrives at the same message", async () => {
       const { rows, lapse } = await waiting();
       const older = channel("j", 40).map((m, i) => ({
