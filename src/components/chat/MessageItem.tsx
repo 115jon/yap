@@ -86,7 +86,7 @@ interface Props {
   showHeader: boolean;
   onReply?: (message: Message) => void;
   onPin?: (message: Message) => void;
-  onUnpin?: (messageId: string, skipConfirm?: boolean) => void;
+  onUnpin?: (message: Message, skipConfirm?: boolean) => void;
   onJump?: (messageId: string) => void;
   onKick?: (userId: string, username: string) => void;
   onBan?: (userId: string, username: string) => void;
@@ -722,7 +722,7 @@ const MessageItem = memo(
       (skipConfirm = false) => {
         if (!message.channel_id) return;
         if (message.is_pinned) {
-          onUnpin?.(message.id, skipConfirm);
+          onUnpin?.(message, skipConfirm);
         } else {
           onPin?.(message);
         }

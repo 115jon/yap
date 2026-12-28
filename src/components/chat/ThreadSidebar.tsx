@@ -22,7 +22,7 @@ interface Props {
   canDeleteMessages?: boolean;
   onReply: (message: Message) => void;
   onPin: (message: Message) => void;
-  onUnpin: (messageId: string, skipConfirm?: boolean) => void;
+  onUnpin: (message: Message, skipConfirm?: boolean) => void;
   onJump: (messageId: string) => void;
   onKick?: (userId: string, username: string) => void;
   onBan?: (userId: string, username: string) => void;

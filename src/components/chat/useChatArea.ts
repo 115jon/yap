@@ -1067,34 +1067,27 @@ export function useChatArea({
     setLocalState({ replyTo: message });
   }, []);
 
-  const pinnedMessagesRef = useRef(state.pinnedMessages);
-  useEffect(
-    function syncPinnedMessagesRef() {
-      pinnedMessagesRef.current = state.pinnedMessages;
-    },
-    [state.pinnedMessages],
-  );
-
   const handleUnpin = useCallback(
-    (messageId: string, skipConfirm: boolean = false) => {
+    (message: Message, skipConfirm: boolean = false) => {
       if (!channelId) return;
 
       if (skipConfirm) {
-        unpinMessage(channelId, messageId);
-        dispatch({ type: "PIN_MESSAGE", messageId, pinned: false });
+        unpinMessage(channelId, message.id);
+        dispatch({
+          type: "PIN_MESSAGE",
+          messageId: message.id,
+          pinned: false,
+        });
         return;
       }
 
-      const msg = pinnedMessagesRef.current.find((m) => m.id === messageId);
-      if (msg) {
-        setLocalState({
-          pinModal: {
-            isOpen: true,
-            message: msg,
-            mode: "unpin",
-          },
-        });
-      }
+      setLocalState({
+        pinModal: {
+          isOpen: true,
+          message,
+          mode: "unpin",
+        },
+      });
     },
     [channelId, unpinMessage, dispatch],
   );
