@@ -927,6 +927,84 @@ fn editing_a_thread_only_reply_should_show_at_once() {
     );
 }
 
+fn confirmed_edit(id: &str, revision: i64, text: &str) -> Value {
+    json!({"id":id, "channel_id":A, "content":text, "content_revision":revision,
+           "updated_at":"2026-11-04T12:12:00.000Z"})
+}
+
+#[test]
+fn second_edit_shows_immediately_and_a_refusal_restores_the_confirmed_text() {
+    for id in ["m2", "r9"] {
+        let mut c = thread_only_reply();
+        c.command(edit(id, "first"));
+        c.respond(&edit_of(id, "first"), confirmed_edit(id, 1, "first"));
+        let check = |c: &Client, text: &str| {
+            assert_eq!(thread_row(c, id).unwrap().body, text);
+            if id == "m2" {
+                assert_eq!(c.row(id).body, text);
+                let row = c.state.messages().unwrap().get(id).unwrap();
+                assert_eq!(row.content_revision, Some(1));
+                assert_eq!(row.updated_at.as_deref(), Some("2026-11-04T12:12:00.000Z"));
+            } else {
+                assert!(c.state.messages().unwrap().get(id).is_none());
+            }
+        };
+        check(&c, "first");
+        c.command(edit(id, "second"));
+        check(&c, "second");
+        let fx = c.fail(&edit_of(id, "second"), 403);
+        check(&c, "first");
+        assert!(fx
+            .iter()
+            .any(|e| matches!(e, Effect::View(ViewUpdate::Notice(_)))));
+    }
+}
+
+#[test]
+fn second_edit_uses_the_current_revision_until_the_server_confirms_it() {
+    let mut c = thread_only_reply();
+    c.dispatch("MESSAGE_UPDATE", confirmed_edit("m2", 3, "first"));
+    c.command(edit("m2", "second"));
+    c.dispatch("MESSAGE_UPDATE", confirmed_edit("m2", 2, "stale"));
+    assert_eq!(c.row("m2").body, "second");
+    c.respond(
+        &edit_of("m2", "second"),
+        confirmed_edit("m2", 4, "accepted"),
+    );
+    assert_eq!(c.row("m2").body, "accepted");
+    assert_eq!(thread_row(&c, "m2").unwrap().body, "accepted");
+    assert_eq!(
+        c.state
+            .messages()
+            .unwrap()
+            .get("m2")
+            .unwrap()
+            .content_revision,
+        Some(4)
+    );
+}
+
+#[test]
+fn second_edit_refusal_preserves_live_changes() {
+    for changed in [true, false] {
+        let mut c = thread_only_reply();
+        c.dispatch("MESSAGE_UPDATE", confirmed_edit("m2", 1, "first"));
+        c.command(edit("m2", "second"));
+        if changed {
+            c.dispatch("MESSAGE_UPDATE", confirmed_edit("m2", 2, "elsewhere"));
+        }
+        c.dispatch(
+            "REACTION_ADD",
+            json!({"channel_id":A,"message_id":"m2","user_id":ALICE,"emoji":"+1"}),
+        );
+        c.fail(&edit_of("m2", "second"), 403);
+        let row = c.state.messages().unwrap().get("m2").unwrap();
+        assert_eq!(row.content, if changed { "elsewhere" } else { "first" });
+        assert_eq!(thread_row(&c, "m2").unwrap().body, row.content);
+        assert_eq!(row.reactions.len(), 1);
+    }
+}
+
 #[test]
 fn a_refused_thread_edit_should_put_the_old_text_back() {
     let mut client = thread_only_reply();
