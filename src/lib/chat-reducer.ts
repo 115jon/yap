@@ -664,18 +664,85 @@ function enrichVoiceChannelStates(
   return enriched;
 }
 
-function replaceMessageById(
+export type MessageChange = Extract<
+  ChatAction,
+  {
+    type: "UPDATE_MESSAGE" | "ADD_REACTION" | "REMOVE_REACTION" | "PIN_MESSAGE";
+  }
+>;
+
+/** The same event can reach several independent copies of a message. */
+export function changeMessage(m: Message, action: MessageChange): Message {
+  if (m.id !== ("id" in action ? action.id : action.messageId)) return m;
+  if (action.type === "PIN_MESSAGE") {
+    return m.is_pinned === action.pinned
+      ? m
+      : { ...m, is_pinned: action.pinned };
+  }
+  if (action.type === "UPDATE_MESSAGE") {
+    const revision = action.content_revision;
+    if (revision !== undefined && revision < (m.content_revision ?? 0))
+      return m;
+    // A delayed edit can catch up with a newer preview. A local removal
+    // has no revision and keeps the last known preview revision.
+    const stalePreview =
+      revision !== undefined && revision < (m.embed_revision ?? 0);
+    if (stalePreview && action.content === undefined) return m;
+    const next = { ...m };
+    if (action.content !== undefined) {
+      next.content = action.content;
+      if (revision !== undefined) next.content_revision = revision;
+    }
+    if (action.updated_at !== undefined) next.updated_at = action.updated_at;
+    if (action.embeds !== undefined && !stalePreview) {
+      next.embeds = action.embeds;
+      if (revision !== undefined) next.embed_revision = revision;
+    }
+    return next.content === m.content &&
+      next.updated_at === m.updated_at &&
+      next.content_revision === m.content_revision &&
+      next.embeds === m.embeds &&
+      next.embed_revision === m.embed_revision
+      ? m
+      : next;
+  }
+  const reactions = m.reactions ?? [];
+  const { emoji, userId } = action;
+  const existing = reactions.find((r) => r.emoji === emoji);
+  const users = existing?.users ?? [];
+  const add = action.type === "ADD_REACTION";
+  if (users.includes(userId) === add) return m;
+  const next = add ? [...users, userId] : users.filter((id) => id !== userId);
+  if (!existing)
+    return {
+      ...m,
+      reactions: [...reactions, { emoji, users: next, count: 1, me: false }],
+    };
+  return {
+    ...m,
+    reactions:
+      next.length === 0
+        ? reactions.filter((r) => r !== existing)
+        : reactions.map((r) =>
+            r === existing ? { ...r, users: next, count: next.length } : r,
+          ),
+  };
+}
+
+export function changeMessages(
   messages: Message[],
-  id: string,
-  update: (message: Message) => Message,
+  action: MessageChange,
 ): Message[] {
-  let changed = false;
-  const next = messages.map((message) => {
-    if (message.id !== id) return message;
-    changed = true;
-    return update(message);
-  });
-  return changed ? next : messages;
+  const index = messages.findIndex(
+    (m) => m.id === ("id" in action ? action.id : action.messageId),
+  );
+  if (index < 0) return messages;
+  const current = messages[index]!;
+  const next = changeMessage(current, action);
+  if (next === current) return messages;
+  const result = messages.slice();
+  result[index] = next;
+  return result;
 }
 
 function mapMessageCaches(
@@ -1220,49 +1287,19 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         },
       };
     }
+    case "ADD_REACTION":
+    case "REMOVE_REACTION":
     case "UPDATE_MESSAGE": {
-      const updateMessage = (m: Message) => {
-        const revision = action.content_revision;
-        if (revision !== undefined && revision < (m.content_revision ?? 0)) {
-          return m;
-        }
-        // An edit can catch up with a preview that arrived first. A local
-        // removal has no revision and keeps the last known preview revision.
-        const stalePreview =
-          revision !== undefined && revision < (m.embed_revision ?? 0);
-        if (stalePreview && action.content === undefined) return m;
-
-        const next = { ...m };
-        if (action.content !== undefined) {
-          next.content = action.content;
-          if (revision !== undefined) next.content_revision = revision;
-        }
-        if (action.updated_at !== undefined)
-          next.updated_at = action.updated_at;
-        if (action.embeds !== undefined && !stalePreview) {
-          next.embeds = action.embeds;
-          if (revision !== undefined) next.embed_revision = revision;
-        }
-        return next;
-      };
-      const nextMessageCaches = mapMessageCaches(
-        state.messagesByChannelId,
-        (messages) => replaceMessageById(messages, action.id, updateMessage),
-      );
-      const nextPinnedCaches = mapMessageCaches(
-        state.pinnedMessagesByChannelId,
-        (messages) => replaceMessageById(messages, action.id, updateMessage),
-      );
+      const apply = (rows: Message[]) => changeMessages(rows, action);
       return {
         ...state,
-        messages: replaceMessageById(state.messages, action.id, updateMessage),
-        pinnedMessages: replaceMessageById(
-          state.pinnedMessages,
-          action.id,
-          updateMessage,
+        messages: apply(state.messages),
+        pinnedMessages: apply(state.pinnedMessages),
+        messagesByChannelId: mapMessageCaches(state.messagesByChannelId, apply),
+        pinnedMessagesByChannelId: mapMessageCaches(
+          state.pinnedMessagesByChannelId,
+          apply,
         ),
-        messagesByChannelId: nextMessageCaches,
-        pinnedMessagesByChannelId: nextPinnedCaches,
       };
     }
     case "DELETE_MESSAGE": {
@@ -1890,54 +1927,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         pinnedMessages: nextPinnedMessages,
       };
     }
-    case "ADD_REACTION":
-      return {
-        ...state,
-        messages: state.messages.map((m) => {
-          if (m.id !== action.messageId) return m;
-          const reactions = [...(m.reactions ?? [])];
-          const existing = reactions.find((r) => r.emoji === action.emoji);
-          if (existing) {
-            const users = existing.users ?? [];
-            if (!users.includes(action.userId)) {
-              const nextUsers = [...users, action.userId];
-              existing.users = nextUsers;
-              existing.count = nextUsers.length;
-            }
-          } else {
-            reactions.push({
-              emoji: action.emoji,
-              count: 1,
-              me: false,
-              users: [action.userId],
-            });
-          }
-          return { ...m, reactions };
-        }),
-      };
-    case "REMOVE_REACTION":
-      return {
-        ...state,
-        messages: state.messages.map((m) => {
-          if (m.id !== action.messageId) return m;
-          const reactions = (m.reactions ?? [])
-            .map((r) => {
-              if (r.emoji !== action.emoji) return r;
-              const users = r.users ?? [];
-              if (!users.includes(action.userId)) {
-                return r;
-              }
-              const nextUsers = users.filter((u) => u !== action.userId);
-              return {
-                ...r,
-                count: nextUsers.length,
-                users: nextUsers,
-              };
-            })
-            .filter((r) => r.count > 0);
-          return { ...m, reactions };
-        }),
-      };
+
     case "SET_ONLINE_USERS":
       return { ...state, onlineUsers: new Set(action.userIds) };
     case "SET_PRESENCE_USERS": {
@@ -2280,10 +2270,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         )?.[0] ??
         state.activeChannelId;
       const updatePinnedFlag = (messages: Message[]) =>
-        replaceMessageById(messages, action.messageId, (message) => ({
-          ...message,
-          is_pinned: isPinned,
-        }));
+        changeMessages(messages, action);
       const nextMessageCaches = mapMessageCaches(
         state.messagesByChannelId,
         updatePinnedFlag,
