@@ -2487,6 +2487,7 @@ impl State {
         self.profile_dirty.clear();
         self.jump_anchors.clear();
         self.read_states.clear();
+        self.own_sent.clear();
         self.last_message_at.clear();
         self.notifications.clear();
         self.reset_inbox(fx);
@@ -3907,7 +3908,9 @@ impl State {
         match result {
             Ok(ApiResponse::Sent(Some(message))) => {
                 self.record_page_event(&Dispatch::MessageCreate(message.clone()));
+                let (channel, at) = (message.channel_id.clone(), message.created_at.clone());
                 self.upsert_if_open(fx, *message);
+                self.on_own_message(fx, &channel, &at);
             }
             // An odd body: the gateway echo still reconciles the row.
             Ok(_) => {}
@@ -4683,10 +4686,26 @@ impl State {
         self.upsert_if_open(fx, message);
         if here && !mine {
             self.on_seen(fx, false);
-        } else if here && !self.detached() && !self.restoring() && self.chat_on_screen() {
-            self.mark_read(fx, &channel, Some(&at));
+        } else if mine {
+            self.on_own_message(fx, &channel, &at);
         }
         self.sync_badges(fx);
+    }
+
+    /// Our message is on the server: it reads the open channel up to itself,
+    /// and ends a Mark unread. The POST answer and the echo both say so, and
+    /// the echo can come again: only the first one acts.
+    fn on_own_message(&mut self, fx: &mut Effects, channel: &str, at: &str) {
+        let known = self.own_sent.get(channel);
+        if known.is_some_and(|sent| !is_after(at, sent)) {
+            return;
+        }
+        self.own_sent.insert(channel.to_owned(), at.to_owned());
+        let here = self.active_channel.as_deref() == Some(channel);
+        if here && !self.detached() && !self.restoring() && self.chat_on_screen() {
+            self.bump_last_message(channel, at);
+            self.mark_read(fx, channel, Some(at));
+        }
     }
 
     // Read states, notifications, members
