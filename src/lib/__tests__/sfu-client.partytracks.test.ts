@@ -1,5 +1,6 @@
 import { type TrackInfo, type VoiceState } from "@/lib/types";
 import { GatewayOp } from "@/lib/gateway-protocol";
+import * as latency from "@/lib/voice/latency-marks";
 import type { PartyTracksClientTransport } from "@/lib/sfu-client";
 import type { PartyTracksPullError } from "@ralph/voice-media";
 import type { RalphPublishedTrack } from "@ralph/voice-media";
@@ -2205,6 +2206,51 @@ describe("SFUClient track-unavailable recovery", () => {
     expect(transport.push).toHaveBeenCalledTimes(3);
     client.disconnect("component-unmount");
     now.mockRestore();
+  });
+
+  it("replaces a lost microphone only once for overlapping listener reports", async () => {
+    const { transport, client, send, answer } = await publishingClient();
+    const now = vi.spyOn(Date, "now");
+    const marks = vi.spyOn(latency, "markVoice");
+    // The room forwards the publication identity, without a listener id.
+    const report = (elapsed: number) => {
+      now.mockReturnValue(1_000_000 + elapsed);
+      client.voiceGW.emit("republish-request", {
+        track_name: LOCAL_TRACK,
+        sfu_track_name: "sfu-1",
+        session_id: "local-session",
+      });
+    };
+    try {
+      answer("sfu-1");
+      expect(transport.push).toHaveBeenCalledTimes(1);
+      report(0);
+      report(10);
+      report(20);
+      expect(transport.push).toHaveBeenCalledTimes(2);
+      expect(announcedSfuTracks(send)).toEqual(["sfu-1"]);
+
+      answer("sfu-2");
+      report(30);
+      report(5_001);
+      expect(transport.push).toHaveBeenCalledTimes(2);
+      expect(announcedSfuTracks(send)).toEqual(["sfu-1", "sfu-2"]);
+      expect(
+        marks.mock.calls
+          .filter(([stage]) => stage === "republishRequestReceivedAt")
+          .map(([, detail]) => [detail?.accepted, detail?.ignored]),
+      ).toEqual([
+        [true, null],
+        [false, "not-published"],
+        [false, "not-published"],
+        [false, "stale"],
+        [false, "stale"],
+      ]);
+    } finally {
+      marks.mockRestore();
+      now.mockRestore();
+      client.disconnect("component-unmount");
+    }
   });
 
   it("ignores a request for a track that is not its current publication", async () => {
