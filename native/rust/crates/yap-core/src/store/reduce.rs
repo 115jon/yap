@@ -40,8 +40,8 @@ use yap_protocol::rest::{ChannelType, Message, MessagePatch, ReadState, ReplyTo,
 use yap_protocol::{Frame, GatewayOp};
 
 use super::state::{
-    pending_id, Boot, Divider, MessageLog, NextMark, Outgoing, Pending, Phase, ServerChannels,
-    Session, Standby, Startup, State, Typer, VoiceCall, VoicePrefs, SCROLL_BOTTOM,
+    pending_id, Boot, Divider, EditFlight, MessageLog, NextMark, Outgoing, Pending, Phase,
+    ServerChannels, Session, Standby, Startup, State, Typer, VoiceCall, VoicePrefs, SCROLL_BOTTOM,
 };
 use super::time::{is_after, parse_rfc3339, Stamp};
 use super::view::{
@@ -101,6 +101,25 @@ fn is_pending(message: &Message) -> bool {
     message.id.starts_with("pending-")
 }
 
+/// Takes the text of `from`, a copy of the same message.
+fn copy_text(to: &mut Message, from: &Message) {
+    to.content.clone_from(&from.content);
+    to.updated_at.clone_from(&from.updated_at);
+    to.content_revision = from.content_revision;
+}
+
+/// Takes the text of the server's update, unless `saved` is newer.
+fn take_patch(saved: &mut Message, patch: &MessagePatch) {
+    let Some(content) = &patch.content else {
+        return;
+    };
+    if patch.content_revision.unwrap_or(0) >= saved.content_revision.unwrap_or(0) {
+        saved.content.clone_from(content);
+        saved.updated_at = patch.updated_at.clone().or(saved.updated_at.take());
+        saved.content_revision = patch.content_revision.or(saved.content_revision);
+    }
+}
+
 /// Applies one input and returns the effects to run, in order.
 pub fn reduce(state: &mut State, input: Input) -> Vec<Effect> {
     let mut fx = Effects(Vec::new());
@@ -153,6 +172,7 @@ pub fn reduce(state: &mut State, input: Input) -> Vec<Effect> {
         Input::SuspendElapsed { generation } => state.on_suspend_elapsed(&mut fx, generation),
         Input::SiteRefresh { generation } => state.on_site_refresh(generation),
     }
+    state.hold_edits(&mut fx);
     // A cancelled, replaced or failed request takes its changes with it.
     let p = &mut state.pending;
     p.page_events.retain(|id, _| {
@@ -2682,8 +2702,8 @@ impl State {
         if let Some(read) = pending.reads.remove(&id) {
             return self.on_marked(fx, read, result);
         }
-        if let Some(original) = pending.edits.remove(&id) {
-            return self.on_edited(fx, original, result);
+        if let Some(edit) = pending.edits.remove(&id) {
+            return self.on_edited(fx, edit, result);
         }
         if let Some(message) = pending.deletes.remove(&id) {
             return self.on_deleted(fx, message, result);
@@ -3211,6 +3231,8 @@ impl State {
         self.pending.prefetch.retain(|_, (ch, ..)| ch != id);
         let warm = self.open_warm(fx, id);
         if warm.is_none() {
+            // A jump, say: from here on live events reach only the open list.
+            self.warm.remove(id);
             self.messages = Some(MessageLog::new(id));
             self.open_confirmed = (0, 0);
             self.disk_shown = false;
@@ -3951,7 +3973,7 @@ impl State {
     }
 
     /// Edits one of our messages in place at once; the answer confirms it
-    /// and a failure puts the old text back.
+    /// and a failure puts the saved text back.
     fn edit_message(&mut self, fx: &mut Effects, id: &str, content: &str) {
         let Some((_, me)) = self.signed_in() else {
             return;
@@ -3967,56 +3989,114 @@ impl State {
         if content.is_empty() || content == original.content {
             return;
         }
-        let patch = MessagePatch {
-            id: id.to_owned(),
-            channel_id: Some(original.channel_id.clone()),
-            content: Some(content.to_owned()),
-            // Shows "(edited)" until the server's time arrives.
-            updated_at: Some(
-                original
-                    .updated_at
-                    .clone()
-                    .unwrap_or_else(|| original.created_at.clone()),
-            ),
-            embeds: None,
-            content_revision: original.content_revision,
-        };
-        self.apply_patch(fx, &patch);
+        if let Some(edit) = self.pending.edit_of(id) {
+            content.clone_into(&mut edit.text);
+        } else {
+            self.send_edit(fx, original, content.to_owned());
+        }
+    }
+
+    fn send_edit(&mut self, fx: &mut Effects, saved: Message, text: String) {
         let request = ApiRequest::EditMessage {
-            channel_id: original.channel_id.clone(),
-            message_id: id.to_owned(),
-            content: content.to_owned(),
+            channel_id: saved.channel_id.clone(),
+            message_id: saved.id.clone(),
+            content: text.clone(),
         };
         if let Some(request) = self.http(fx, request) {
-            self.pending.edits.insert(request, original);
+            let sent = text.clone();
+            let edit = EditFlight { saved, sent, text };
+            self.pending.edits.insert(request, edit);
         }
     }
 
     fn on_edited(
         &mut self,
         fx: &mut Effects,
-        original: Message,
+        edit: EditFlight,
         result: Result<ApiResponse, ApiError>,
     ) {
+        let EditFlight {
+            mut saved,
+            sent,
+            text,
+        } = edit;
+        let mut wanted = text != sent;
         match result {
-            Ok(ApiResponse::Edited(Some(patch))) => self.apply_patch(fx, &patch),
-            Ok(_) => {}
-            Err(error) if error.is_unauthorized() => self.fail(fx, &error),
+            Err(error) if error.is_unauthorized() => return self.fail(fx, &error),
             Err(_) => {
-                // Undo only the local text and timestamp. A newer edit wins.
-                if let Some(mut row) = self
-                    .edit_target(&original.id)
-                    .filter(|m| m.content_revision == original.content_revision)
-                    .cloned()
-                {
-                    row.content = original.content;
-                    row.updated_at = original.updated_at;
-                    self.restore_thread_copy(&row);
-                    if self.position_of(&row.id).is_some() {
-                        self.upsert_if_open(fx, row);
-                    }
+                // Edited back to the saved text: nothing is left to say.
+                wanted &= text != saved.content;
+                if !wanted && text != saved.content {
+                    fx.view(ViewUpdate::Notice(EDIT_FAILED.to_owned()));
                 }
-                fx.view(ViewUpdate::Notice(EDIT_FAILED.to_owned()));
+            }
+            Ok(ApiResponse::Edited(Some(patch))) if patch.content.is_some() => {
+                take_patch(&mut saved, &patch);
+            }
+            // An odd body: the server took the text all the same.
+            Ok(_) => {
+                saved.content = sent;
+                let created = saved.created_at.clone();
+                saved.updated_at.get_or_insert(created);
+            }
+        }
+        if wanted {
+            return self.send_edit(fx, saved, text);
+        }
+        self.each_copy(fx, &saved.channel_id, &saved.id, |row| {
+            copy_text(row, &saved);
+            true
+        });
+    }
+
+    /// Rows can come back with the server's text during an edit: from a
+    /// broadcast, a page, a thread or a cache. Notes it when it is newer, and
+    /// keeps the user's text shown.
+    fn hold_edits(&mut self, fx: &mut Effects) {
+        let mut edits = std::mem::take(&mut self.pending.edits);
+        for EditFlight { saved, text, .. } in edits.values_mut() {
+            let (channel, id) = (saved.channel_id.clone(), saved.id.clone());
+            self.each_copy(fx, &channel, &id, |row| {
+                if row.content_revision.unwrap_or(0) > saved.content_revision.unwrap_or(0) {
+                    copy_text(saved, row);
+                }
+                if row.content == *text {
+                    return false;
+                }
+                row.content.clone_from(text);
+                // Shows "(edited)" until the server's time arrives.
+                row.updated_at.get_or_insert_with(|| row.created_at.clone());
+                true
+            });
+        }
+        self.pending.edits = edits;
+    }
+
+    /// Changes every loaded copy of a message in place: the open list, the
+    /// thread, a warm channel, and a delete that may still be refused.
+    /// `change` says whether it changed the row.
+    fn each_copy(
+        &mut self,
+        fx: &mut Effects,
+        channel: &str,
+        id: &str,
+        mut change: impl FnMut(&mut Message) -> bool,
+    ) {
+        // Changed on a copy: a look alone must not touch the warm cache.
+        let open = self.messages.as_ref().and_then(|log| log.get(id));
+        let warm = || self.warm.get(channel)?.log.get(id);
+        if let Some(mut row) = open.or_else(warm).cloned() {
+            if change(&mut row) {
+                self.upsert_if_open(fx, row);
+            }
+        }
+        let thread = &mut self.panels.thread.log;
+        if thread.get_mut(id).is_some_and(&mut change) {
+            self.panels.thread_dirty = true;
+        }
+        for (message, _) in self.pending.deletes.values_mut() {
+            if message.id == id {
+                change(message);
             }
         }
     }
@@ -4075,6 +4155,7 @@ impl State {
         else {
             return;
         };
+        self.pending.drop_waiting_edit(id);
         let listed = self.remove_row(fx, id).is_some();
         if listed {
             self.persist_messages(fx);
@@ -4346,6 +4427,10 @@ impl State {
         match dispatch {
             Dispatch::MessageCreate(message) => self.on_message_create(fx, *message),
             Dispatch::MessagePatch(patch) => {
+                // Also when no copy of the row is loaded.
+                if let Some(edit) = self.pending.edit_of(&patch.id) {
+                    take_patch(&mut edit.saved, &patch);
+                }
                 if patch.channel_id.as_deref() == Some(active.as_str()) {
                     self.apply_patch(fx, &patch);
                 } else {
@@ -4398,6 +4483,7 @@ impl State {
             Dispatch::ReactionAdd(event) => self.on_reaction_event(fx, &event, true),
             Dispatch::ReactionRemove(event) => self.on_reaction_event(fx, &event, false),
             Dispatch::MessageDelete(delete) => {
+                self.pending.drop_waiting_edit(&delete.id);
                 let here = delete.channel_id.as_deref().is_none_or(|c| c == active);
                 let Some(at) = self
                     .messages
