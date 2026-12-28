@@ -6,7 +6,7 @@
 
 use yap_protocol::rest::{ChannelType, Message, MessagePatch};
 
-use super::{is_pending, Effects};
+use super::{copy_text, is_pending, Effects};
 use crate::api::ApiError;
 use crate::store::state::{
     MessageLog, Outgoing, ServerChannels, State, SCROLL_BOTTOM, WARM_FRESH_MS, WARM_WINDOW,
@@ -463,7 +463,7 @@ impl State {
     }
 
     /// A warm log's newest window, to disk (the writer coalesces).
-    fn persist_warm(&self, fx: &mut Effects, channel_id: &str) {
+    pub(super) fn persist_warm(&self, fx: &mut Effects, channel_id: &str) {
         if let Some(entry) = self.warm.get(channel_id) {
             self.persist_log(fx, &entry.log);
         }
@@ -486,11 +486,22 @@ impl State {
         }
         let sent: Vec<&Message> = log.iter().filter(|m| !is_pending(m)).collect();
         let skip = sent.len().saturating_sub(yap_cache::MESSAGE_WINDOW);
+        let mut messages: Vec<Message> = sent.into_iter().skip(skip).cloned().collect();
+        // An edit in flight is not saved yet: the disk keeps the server's text.
+        for edit in self.pending.edits.values() {
+            let mut rows = messages.iter_mut();
+            let known = edit.saved.content_revision.unwrap_or(0);
+            if let Some(row) =
+                rows.find(|m| m.id == edit.saved.id && m.content_revision.unwrap_or(0) <= known)
+            {
+                copy_text(row, &edit.saved);
+            }
+        }
         self.persist(
             fx,
             CacheWrite::Messages {
                 channel_id: log.channel_id.clone(),
-                messages: sent.into_iter().skip(skip).cloned().collect(),
+                messages,
             },
         );
     }

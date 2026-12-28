@@ -980,6 +980,24 @@ fn second_edit_shows_immediately_and_a_refusal_restores_the_confirmed_text() {
     }
 }
 
+/// The thread was read before another device's edit and lands after the
+/// delete: only the row being deleted holds the newer text.
+#[test]
+fn a_refused_edit_restores_the_newer_text_of_a_refused_delete() {
+    let mut c = Client::online(vec![msg(A, "m1", ME, 0)], 0);
+    c.command(Command::Thread(ThreadCommand::Open("m1".into())));
+    c.dispatch("MESSAGE_UPDATE", confirmed_edit("m1", 1, "elsewhere"));
+    c.command(Command::DeleteMessage("m1".into()));
+    let body = json!({ "root": msg(A, "m1", ME, 0), "replies": [], "reply_count": 0 });
+    c.respond(&thread_of("m1"), body);
+    assert_eq!(thread_row(&c, "m1").unwrap().body, "text of m1");
+    c.command(edit("m1", "unsaved"));
+    c.fail(&delete_of("m1"), 500);
+    assert_eq!(c.row("m1").body, "unsaved");
+    c.fail(&edit_of("m1", "unsaved"), 500);
+    assert_eq!(c.row("m1").body, "elsewhere");
+}
+
 #[test]
 fn second_edit_uses_the_current_revision_until_the_server_confirms_it() {
     let mut c = thread_only_reply();
