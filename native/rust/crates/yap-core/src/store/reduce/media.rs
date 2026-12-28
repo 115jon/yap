@@ -155,13 +155,14 @@ impl State {
             .any(|r| r.emoji == emoji && r.users.contains(&me));
         let add = !mine;
         let request = ApiRequest::React {
-            channel_id,
+            channel_id: channel_id.clone(),
             message_id: message_id.to_owned(),
             emoji: emoji.to_owned(),
             add,
         };
         if let Some(id) = self.http(fx, request) {
             let change = ReactionChange {
+                channel_id,
                 message_id: message_id.to_owned(),
                 emoji: emoji.to_owned(),
                 user_id: me.clone(),
@@ -216,6 +217,7 @@ impl State {
             Err(error) if error.is_unauthorized() => return self.fail(fx, &error),
             Err(error) => {
                 let ReactionChange {
+                    channel_id,
                     message_id,
                     emoji,
                     user_id,
@@ -235,10 +237,8 @@ impl State {
                     self.warm_react(fx, None, (message_id, emoji, user_id), !added);
                     self.react_thread_copy(message_id, emoji, user_id, !added);
                 }
-                // Refused over a block: the open DM's composer says why.
-                if let Some(channel_id) = self.messages.as_ref().map(|log| log.channel_id.clone()) {
-                    self.note_dm_refusal(fx, &channel_id, &error);
-                }
+                // Refused over a block: the DM's composer says why, while open.
+                self.note_dm_refusal(fx, channel_id, &error);
             }
         }
         // Answered: the cache may take what waited for it.

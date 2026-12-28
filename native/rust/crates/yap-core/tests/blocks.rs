@@ -275,6 +275,39 @@ fn a_send_refused_over_a_block_should_drop_the_row_and_say_why() {
 }
 
 #[test]
+fn a_reaction_refused_over_a_block_closes_only_its_own_dm() {
+    for here in [true, false] {
+        let mut client = Client::online();
+        if here {
+            client.in_dm();
+            let message = json!({
+                "id": "x1", "channel_id": DM, "author_id": ALICE, "content": "hi",
+                "is_pinned": false, "created_at": "2026-11-14T00:00:00.000Z",
+                "attachments": [], "embeds": [],
+            });
+            client.dispatch("MESSAGE_CREATE", message);
+        }
+        let log = client.state.messages().expect("open");
+        let message_id = log.iter().next().expect("a message").id.clone();
+        let react = ApiRequest::React {
+            channel_id: log.channel_id.clone(),
+            message_id: message_id.clone(),
+            emoji: "🔥".into(),
+            add: true,
+        };
+        client.command(Command::ToggleReaction {
+            message_id,
+            emoji: "🔥".into(),
+        });
+        if !here {
+            client.in_dm();
+        }
+        client.fail(&react, refusal(DM_BLOCKED_YOU));
+        assert_eq!(client.dm.block, if here { "blocked_you" } else { "" });
+    }
+}
+
+#[test]
 fn another_send_failure_should_keep_the_row_for_retry() {
     let mut client = Client::online();
     client.in_dm();
