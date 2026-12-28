@@ -759,11 +759,11 @@ export function createChatGateway(
         dispatch({ type: "ADD_DM_CHANNEL", dmChannel: d.data });
         break;
       case "READ_STATE_UPDATE":
-        dispatch({
-          type: "UPDATE_READ_STATE",
-          channelId: d.data.channel_id,
-          timestamp: d.data.last_read_at,
-        });
+        actions.receiveReadState(
+          d.data.channel_id,
+          d.data.last_read_at,
+          d.data.mark_unread === true,
+        );
         break;
       case "NOTIFICATIONS_READ":
         dispatch({

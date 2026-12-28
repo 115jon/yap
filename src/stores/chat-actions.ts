@@ -193,6 +193,11 @@ export interface ChatRestActions extends NotificationSettingsActions {
   loadCurrentUser: (expectedUserId?: string) => Promise<boolean>;
   loadReadStates: () => Promise<void>;
   markChannelRead: (channelId: string, messageTimestamp?: string) => void;
+  receiveReadState: (
+    channelId: string,
+    timestamp: string,
+    markUnread?: boolean,
+  ) => void;
   resetReadStateTracking: (userId: string | null) => void;
   markChannelUnread: (
     channelId: string,
@@ -419,11 +424,21 @@ export function createChatActions(
     promise: Promise<void>;
   } | null = null;
   const lastMarkedReadAtByChannel = new Map<string, string>();
-  const readStateWrites = new Map<string, Promise<void>>();
+  // The visible read can be ahead of the last successful PUT. Keep the
+  // rollback point for the whole batch, including a queued follow-up.
+  const readStateWrites = new Map<
+    string,
+    { latest: string; confirmed: string | undefined; cancelled: boolean }
+  >();
   const readStateMutations = new Map<string, Promise<void>>();
   const pendingReadRequests = new Set<string>();
   const pendingReadMessageAt = new Map<string, string>();
-  const unreadBarriers = new Set<string>();
+  const unreadBarriers = new Map<string, symbol>();
+  // The PUT response and its gateway echo can straddle a mark-unread.
+  const lastReadPut = new Map<string, { at: string; superseded: boolean }>();
+  // The socket can deliver our own PATCH after its response and a later
+  // read. Each PATCH accounts for just one echo, even at the same timestamp.
+  const unreadEchoes = new Map<string, { at: string; answered: boolean }[]>();
   let readStateOwnerId: string | null = null;
   let readStateGeneration = 0;
   let verifiedBootstrap:
@@ -458,17 +473,29 @@ export function createChatActions(
     return isActiveSessionProof(verified) ? verified : undefined;
   };
 
-  const resetReadStateTracking = (userId: string | null) => {
-    if (readStateOwnerId === userId) return;
-    readStateOwnerId = userId;
-    readStateGeneration++;
-    clearVerifiedBootstrap();
+  // A storage event can skip the signed-out state between two sign-ins
+  // by the same person. Pending reads belong to the sign-in, not just the id.
+  let readSignal: AbortSignal | undefined;
+  const readOwner = (userId = readStateOwnerId) => {
+    const owner = accountSignal();
+    if (readSignal === owner && readStateOwnerId === userId) return owner;
+    readSignal = owner;
     lastMarkedReadAtByChannel.clear();
     readStateWrites.clear();
     readStateMutations.clear();
     pendingReadRequests.clear();
     pendingReadMessageAt.clear();
     unreadBarriers.clear();
+    lastReadPut.clear();
+    unreadEchoes.clear();
+    return owner;
+  };
+  const resetReadStateTracking = (userId: string | null) => {
+    readOwner(userId);
+    if (readStateOwnerId === userId) return;
+    readStateOwnerId = userId;
+    readStateGeneration++;
+    clearVerifiedBootstrap();
   };
 
   const notificationSettingsActions = createNotificationSettingsActions(
@@ -1251,8 +1278,54 @@ export function createChatActions(
       withAuthRequiredRetry(() => apiGet<ReadStatesBody>("/api/read-states")),
     );
 
+  const supersedeReadPut = (channelId: string) => {
+    const last = lastReadPut.get(channelId);
+    if (last) last.superseded = true;
+  };
+  const receiveReadState = (
+    channelId: string,
+    timestamp: string,
+    markUnread = false,
+  ) => {
+    readOwner();
+    const write = readStateWrites.get(channelId);
+    if (markUnread) {
+      const echoes = unreadEchoes.get(channelId);
+      const index = echoes?.findIndex((echo) => echo.at === timestamp) ?? -1;
+      if (echoes && index >= 0) {
+        const [echo] = echoes.splice(index, 1);
+        if (!echoes.length) unreadEchoes.delete(channelId);
+        if (echo.answered) return;
+      }
+      supersedeReadPut(channelId);
+      if (write) write.cancelled = true;
+      lastMarkedReadAtByChannel.delete(channelId);
+    } else {
+      const last = lastReadPut.get(channelId);
+      if (last?.superseded && timestamp === last.at) return;
+      if (write) {
+        // Untagged broadcasts include older servers' mark-unread events.
+        // While a PUT is held, only a tagged unread can move us back.
+        if (
+          write.cancelled ||
+          (write.confirmed && compareTimestamps(timestamp, write.confirmed) < 0)
+        )
+          return;
+        write.confirmed = timestamp;
+        if (compareTimestamps(timestamp, write.latest) < 0) return;
+      }
+    }
+    dispatch({ type: "UPDATE_READ_STATE", channelId, timestamp });
+  };
+  const resumeRead = (channelId: string) => {
+    if (unreadBarriers.has(channelId) || !pendingReadRequests.delete(channelId))
+      return;
+    const pendingTimestamp = pendingReadMessageAt.get(channelId);
+    pendingReadMessageAt.delete(channelId);
+    markChannelRead(channelId, pendingTimestamp);
+  };
   const markChannelRead = (channelId: string, messageTimestamp?: string) => {
-    const owner = accountSignal();
+    const owner = readOwner();
     const state = get();
     if (readAuthState()?.userId && state.user?.id !== readAuthState()?.userId)
       return;
@@ -1289,7 +1362,9 @@ export function createChatActions(
       return;
     }
 
-    if (readStateMutations.has(channelId)) {
+    const active = readStateWrites.get(channelId);
+    if (unreadBarriers.has(channelId) || active?.cancelled) {
+      // A read requested after mark-unread waits for its PATCH.
       pendingReadRequests.add(channelId);
       if (messageTimestamp) {
         const pendingTimestamp = pendingReadMessageAt.get(channelId);
@@ -1303,56 +1378,79 @@ export function createChatActions(
       return;
     }
 
-    const optimisticTimestamp = lastMessageAt ?? new Date().toISOString();
-    const previousReadAt = currentReadAt;
-    const writeGeneration = readStateGeneration;
-    lastMarkedReadAtByChannel.set(channelId, optimisticTimestamp);
-    dispatch({
-      type: "UPDATE_READ_STATE",
-      channelId,
-      timestamp: optimisticTimestamp,
-    });
-
-    const writePromise = apiPut(
-      `/api/channels/${channelId}/read-state`,
-      {},
-      { signal: owner },
+    const latest = lastMessageAt ?? new Date().toISOString();
+    if (
+      active &&
+      (compareTimestamps(latest, active.latest) <= 0 ||
+        (active.confirmed && compareTimestamps(latest, active.confirmed) <= 0))
     )
-      .then(() => undefined)
-      .catch(() => {
-        if (!accountIsCurrent(owner) || writeGeneration !== readStateGeneration)
-          return;
-        if (lastMarkedReadAtByChannel.get(channelId) === optimisticTimestamp) {
-          lastMarkedReadAtByChannel.delete(channelId);
-          if (get().readStates[channelId] === optimisticTimestamp) {
-            dispatch({
-              type: "UPDATE_READ_STATE",
-              channelId,
-              timestamp: previousReadAt ?? new Date(0).toISOString(),
-            });
-          }
+      return;
+    const write = active ?? {
+      latest,
+      confirmed: currentReadAt,
+      cancelled: false,
+    };
+    write.latest = latest;
+    readStateWrites.set(channelId, write);
+    lastMarkedReadAtByChannel.set(channelId, latest);
+    dispatch({ type: "UPDATE_READ_STATE", channelId, timestamp: latest });
+    if (active) return;
+
+    const generation = readStateGeneration;
+    const current = () =>
+      accountIsCurrent(owner) && generation === readStateGeneration;
+    const send = async () => {
+      while (current()) {
+        const sent = write.latest;
+        let confirmed: string | undefined;
+        try {
+          const result = await apiPut<{ last_read_at?: string }>(
+            `/api/channels/${channelId}/read-state`,
+            {},
+            { signal: owner },
+          );
+          confirmed = result?.last_read_at ?? sent;
+        } catch {
+          // A newer queued read may still succeed. Roll back only once
+          // there is nothing left to send.
         }
-      })
-      .finally(() => {
-        if (!accountIsCurrent(owner) || writeGeneration !== readStateGeneration)
-          return;
-        if (readStateWrites.get(channelId) === writePromise) {
-          readStateWrites.delete(channelId);
+        if (!current()) return;
+        if (confirmed)
+          lastReadPut.set(channelId, {
+            at: confirmed,
+            superseded: write.cancelled,
+          });
+        if (write.cancelled) break;
+        if (
+          confirmed &&
+          (!write.confirmed ||
+            compareTimestamps(confirmed, write.confirmed) > 0)
+        ) {
+          write.confirmed = confirmed;
         }
-        if (readStateMutations.get(channelId) === writePromise) {
-          readStateMutations.delete(channelId);
-        }
+        // A later update from another device owns the displayed value.
+        if (get().readStates[channelId] !== write.latest) break;
         if (
           !unreadBarriers.has(channelId) &&
-          pendingReadRequests.delete(channelId)
-        ) {
-          const pendingTimestamp = pendingReadMessageAt.get(channelId);
-          pendingReadMessageAt.delete(channelId);
-          markChannelRead(channelId, pendingTimestamp);
+          write.latest !== sent &&
+          (!write.confirmed ||
+            compareTimestamps(write.latest, write.confirmed) > 0)
+        )
+          continue;
+
+        const saved = write.confirmed ?? new Date(0).toISOString();
+        if (saved !== write.latest) {
+          lastMarkedReadAtByChannel.delete(channelId);
+          dispatch({ type: "UPDATE_READ_STATE", channelId, timestamp: saved });
         }
-      });
-    readStateWrites.set(channelId, writePromise);
-    readStateMutations.set(channelId, writePromise);
+        break;
+      }
+      if (!current()) return;
+      readStateWrites.delete(channelId);
+      readStateMutations.delete(channelId);
+      resumeRead(channelId);
+    };
+    readStateMutations.set(channelId, send());
   };
 
   const markChannelUnread = async (
@@ -1360,12 +1458,13 @@ export function createChatActions(
     messageId: string,
     messageCreatedAt: string,
   ) => {
-    const owner = accountSignal();
+    const owner = readOwner();
     if (readAuthState()?.userId && get().user?.id !== readAuthState()?.userId)
       return;
     pendingReadRequests.delete(channelId);
     pendingReadMessageAt.delete(channelId);
-    unreadBarriers.add(channelId);
+    const barrier = Symbol();
+    unreadBarriers.set(channelId, barrier);
     const unreadGeneration = readStateGeneration;
     const inFlightReadStateMutation = readStateMutations.get(channelId);
     if (inFlightReadStateMutation) await inFlightReadStateMutation;
@@ -1376,6 +1475,7 @@ export function createChatActions(
     if (!accountIsCurrent(owner) || unreadGeneration !== readStateGeneration)
       return;
     lastMarkedReadAtByChannel.delete(channelId);
+    supersedeReadPut(channelId);
     const previous = get().readStates[channelId];
     const createdAt = Date.parse(normalizeTimestamp(messageCreatedAt));
     const optimisticTimestamp = Number.isNaN(createdAt)
@@ -1388,6 +1488,10 @@ export function createChatActions(
       timestamp: optimisticTimestamp,
     });
 
+    const echo = { at: optimisticTimestamp, answered: false };
+    const echoes = unreadEchoes.get(channelId) ?? [];
+    echoes.push(echo);
+    unreadEchoes.set(channelId, echoes);
     const patchGeneration = readStateGeneration;
     const patchPromise = apiPatch<{
       channel_id: string;
@@ -1400,6 +1504,8 @@ export function createChatActions(
       .then(async (result) => {
         if (!accountIsCurrent(owner) || patchGeneration !== readStateGeneration)
           return;
+        echo.at = result.last_read_at;
+        echo.answered = true;
         if (get().readStates[channelId] !== optimisticTimestamp) return;
         dispatch({
           type: "UPDATE_READ_STATE",
@@ -1410,6 +1516,10 @@ export function createChatActions(
       .catch(() => {
         if (!accountIsCurrent(owner) || patchGeneration !== readStateGeneration)
           return;
+        const index = echoes.indexOf(echo);
+        if (index >= 0) echoes.splice(index, 1);
+        if (!echoes.length && unreadEchoes.get(channelId) === echoes)
+          unreadEchoes.delete(channelId);
         if (get().readStates[channelId] !== optimisticTimestamp) return;
         if (previous) {
           dispatch({
@@ -1425,12 +1535,9 @@ export function createChatActions(
         if (readStateMutations.get(channelId) === patchPromise) {
           readStateMutations.delete(channelId);
         }
+        if (unreadBarriers.get(channelId) !== barrier) return;
         unreadBarriers.delete(channelId);
-        if (pendingReadRequests.delete(channelId)) {
-          const pendingTimestamp = pendingReadMessageAt.get(channelId);
-          pendingReadMessageAt.delete(channelId);
-          markChannelRead(channelId, pendingTimestamp);
-        }
+        resumeRead(channelId);
       });
     readStateMutations.set(channelId, patchPromise);
     await patchPromise;
@@ -1906,6 +2013,7 @@ export function createChatActions(
     loadCurrentUser,
     loadReadStates,
     markChannelRead,
+    receiveReadState,
     resetReadStateTracking,
     markChannelUnread,
     pinMessage,
