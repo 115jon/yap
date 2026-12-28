@@ -1,0 +1,4 @@
+module Yap.Ui
+singleton Chat 1.0 Chat.qml
+singleton Nav 1.0 Nav.qml
+singleton MessageListModel 1.0 MessageListModel.qml

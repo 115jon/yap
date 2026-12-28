@@ -1371,3 +1371,80 @@ fn ordinary_failed_jump_after_deletion_does_not_load_latest() {
     client.fail(&around(A, "absent"), 503);
     assert!(!client.asked_for(&messages_of(A)));
 }
+
+// Mirror gui::apply: the model signals an append before the next view update.
+fn own_append(fx: &[Effect], mut detached: bool, mut count: usize) -> Vec<(bool, bool)> {
+    let mut signals = Vec::new();
+    for effect in fx {
+        match effect {
+            Effect::View(ViewUpdate::Newer { more, .. }) => detached = *more,
+            Effect::View(ViewUpdate::Messages(diff)) => match diff.as_ref() {
+                ViewDiff::Insert { at, rows } => {
+                    if *at == count {
+                        assert!(rows.iter().any(|r| r.mine));
+                        signals.push((detached, MessageRow::follow_own_append(rows, detached)));
+                    }
+                    count += rows.len();
+                }
+                ViewDiff::Remove { count: n, .. } => count -= n,
+                ViewDiff::Reset(rows) => count = rows.len(),
+                ViewDiff::Update { .. } => {}
+            },
+            _ => {}
+        }
+    }
+    signals
+}
+
+fn page_with_own_row(more: bool) {
+    let mut c = detached();
+    c.command(Command::LoadNewer);
+    let count = c.seen.rows.len();
+    let fx = c.respond(
+        &after_old9(),
+        json!({"messages":[msg(A,"old10",ALICE,10), msg(A,"old11",ME,11)],"hasMoreAfter":more}),
+    );
+    assert_eq!(own_append(&fx, true, count), [(true, false)]);
+    assert_eq!(c.seen.newer, (false, more));
+}
+
+#[test]
+fn own_append_mid_history_does_not_follow() {
+    page_with_own_row(true);
+}
+#[test]
+fn own_append_final_history_still_sees_a_detached_model() {
+    page_with_own_row(false);
+}
+
+fn own_send() -> Command {
+    Command::Send {
+        content: "sent here".into(),
+        reply_to_id: None,
+        nonce: "local".into(),
+        sent_at: "2026-11-04T12:40:00.000Z".into(),
+    }
+}
+
+#[test]
+fn own_append_attached_local_and_other_device_follow() {
+    let mut c = Client::online(three(), 0);
+    c.command(Command::SetAtBottom(false));
+    let fx = c.dispatch("MESSAGE_CREATE", msg(A, "other-device", ME, 20));
+    assert_eq!(own_append(&fx, false, 3), [(false, true)]);
+    let fx = c.command(own_send());
+    assert_eq!(own_append(&fx, false, 4), [(false, true)]);
+    assert!(c.row("pending-local").pending);
+}
+
+#[test]
+fn own_append_from_history_returns_to_present_with_pending_send() {
+    let mut c = detached();
+    let sent = c.command(own_send());
+    assert!(own_append(&sent, true, 9).is_empty());
+    assert!(scroll_writes(&sent).contains(&(A, "BOTTOM")));
+    let fx = c.respond(&messages_of(A), page(three(), true));
+    assert_eq!(c.seen.newer, (false, false));
+    assert!(fx.iter().any(|e|matches!(e,Effect::View(ViewUpdate::Messages(d)) if matches!(d.as_ref(),ViewDiff::Reset(rows) if rows.last().is_some_and(|r|r.mine && r.pending)))));
+    assert_eq!(restores(&fx), [""]);
+}

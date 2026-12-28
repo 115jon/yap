@@ -129,6 +129,10 @@ macro_rules! slot {
     )*};
 }
 
+pub(super) fn has_newer() -> bool {
+    GUI.with(|gui| gui.borrow().scalars.newer.1)
+}
+
 pub fn with_rows<T>(f: impl FnOnce(&Rows) -> T) -> T {
     GUI.with(|gui| f(&gui.borrow().rows))
 }
