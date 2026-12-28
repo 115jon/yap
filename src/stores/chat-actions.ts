@@ -34,6 +34,7 @@ import type {
   User,
 } from "@/lib/types";
 import { toast } from "@/components/ui/toast";
+import { describeApiError } from "@/lib/api-errors";
 import { blockErrorMessage, blockStateFromError } from "@/lib/blocks";
 import {
   dmNotAcceptingErrorMessage,
@@ -46,6 +47,7 @@ import {
   type NotificationSettingsActions,
 } from "./notification-settings-actions";
 import { createChatSeed } from "./chat-seed";
+import { subscribeToThreadChanges } from "./thread-changes";
 import { reconcileVoiceJoinNotify } from "@/lib/voice-join-setting-sync";
 import { useSoundSettingsStore } from "./useSoundSettingsStore";
 import {
@@ -207,8 +209,8 @@ export interface ChatRestActions extends NotificationSettingsActions {
     messageId: string,
     messageCreatedAt: string,
   ) => Promise<void>;
-  pinMessage: (channelId: string, messageId: string) => Promise<void>;
-  unpinMessage: (channelId: string, messageId: string) => Promise<void>;
+  pinMessage: (channelId: string, message: Message) => Promise<void>;
+  unpinMessage: (channelId: string, message: Message) => Promise<void>;
   loadPins: (channelId: string, force?: boolean) => Promise<void>;
   refreshMessageEmbeds: (
     channelId: string,
@@ -1672,43 +1674,66 @@ export function createChatActions(
     await patchPromise;
   };
 
-  const pinMessage = async (channelId: string, messageId: string) => {
-    const fullMsg = get().messages.find((m) => m.id === messageId);
-    dispatch({
-      type: "PIN_MESSAGE",
-      messageId,
-      pinned: true,
-      fullMessage: fullMsg,
+  const setPinned = async (
+    channelId: string,
+    message: Message,
+    pinned: boolean,
+  ) => {
+    const owner = accountSignal();
+    const messageId = message.id;
+    const loadedRow = () => get().messages.find((m) => m.id === messageId);
+    // Someone else pinned it while the dialog was open.
+    if (pinned && loadedRow()?.is_pinned) return;
+    // The pins list needs the whole row, and a thread reply can be outside the
+    // loaded page. A loaded row is newer than the one the dialog opened with.
+    const show = (value: boolean) =>
+      dispatch({
+        type: "PIN_MESSAGE",
+        messageId,
+        pinned: value,
+        fullMessage: loadedRow() ?? message,
+      });
+    show(pinned);
+    // A delete or someone's pin or unpin during the request is newer than a
+    // refusal, which then has nothing to put back.
+    let changed = false;
+    const unsubscribe = subscribeToThreadChanges((change) => {
+      if (
+        (change.type === "DELETE_MESSAGE" && change.id === messageId) ||
+        (change.type === "PIN_MESSAGE" && change.messageId === messageId)
+      )
+        changed = true;
     });
 
     try {
       await apiPut(`/api/channels/${channelId}/pins`, {
         message_id: messageId,
-        pinned: true,
+        pinned,
       });
-    } catch {
-      dispatch({ type: "PIN_MESSAGE", messageId, pinned: false });
+    } catch (error) {
+      if (!accountIsCurrent(owner)) return;
+      const status = (error as { status?: number } | null)?.status;
+      // On a 404 the message is gone, and so is its pin.
+      if (changed || (!pinned && status === 404)) return;
+      show(!pinned);
+      toast.error(
+        pinned && status === 400
+          ? "This channel already has 50 pinned messages. Unpin one first."
+          : describeApiError(
+              error,
+              pinned ? "pin this message" : "unpin this message",
+            ),
+        { id: `pin-${messageId}`, account: true },
+      );
+    } finally {
+      unsubscribe();
     }
   };
 
-  const unpinMessage = async (channelId: string, messageId: string) => {
-    dispatch({ type: "PIN_MESSAGE", messageId, pinned: false });
-
-    try {
-      await apiPut(`/api/channels/${channelId}/pins`, {
-        message_id: messageId,
-        pinned: false,
-      });
-    } catch {
-      const fullMsg = get().messages.find((m) => m.id === messageId);
-      dispatch({
-        type: "PIN_MESSAGE",
-        messageId,
-        pinned: true,
-        fullMessage: fullMsg,
-      });
-    }
-  };
+  const pinMessage = (channelId: string, message: Message) =>
+    setPinned(channelId, message, true);
+  const unpinMessage = (channelId: string, message: Message) =>
+    setPinned(channelId, message, false);
 
   const loadPins = async (channelId: string, force?: boolean) => {
     if (!force && get().pinsLoadedFor === channelId) return;

@@ -1072,12 +1072,7 @@ export function useChatArea({
       if (!channelId) return;
 
       if (skipConfirm) {
-        unpinMessage(channelId, message.id);
-        dispatch({
-          type: "PIN_MESSAGE",
-          messageId: message.id,
-          pinned: false,
-        });
+        void unpinMessage(channelId, message);
         return;
       }
 
@@ -1089,7 +1084,7 @@ export function useChatArea({
         },
       });
     },
-    [channelId, unpinMessage, dispatch],
+    [channelId, unpinMessage],
   );
 
   const handlePin = useCallback(
@@ -1109,23 +1104,10 @@ export function useChatArea({
   const confirmPinAction = useCallback(() => {
     if (!channelId || !pinModal.message) return;
 
-    if (pinModal.mode === "pin") {
-      pinMessage(channelId, pinModal.message.id);
-      dispatch({
-        type: "PIN_MESSAGE",
-        messageId: pinModal.message.id,
-        pinned: true,
-      });
-    } else {
-      unpinMessage(channelId, pinModal.message.id);
-      dispatch({
-        type: "PIN_MESSAGE",
-        messageId: pinModal.message.id,
-        pinned: false,
-      });
-    }
+    const setPin = pinModal.mode === "pin" ? pinMessage : unpinMessage;
+    void setPin(channelId, pinModal.message);
     setLocalState({ pinModal: { ...pinModal, isOpen: false } });
-  }, [channelId, pinModal, pinMessage, unpinMessage, dispatch]);
+  }, [channelId, pinModal, pinMessage, unpinMessage]);
 
   const handleJumpToMessage = useCallback(
     async (messageId: string, options?: { closePins?: boolean }) => {
@@ -1621,6 +1603,12 @@ export function useChatArea({
   useEffect(() => {
     initChannel();
   }, [initChannel]);
+
+  // The dialog's message is in the channel being left. Not in initChannel: that
+  // also runs when a failed opening recovers.
+  useEffect(() => {
+    setLocalState((s: any) => ({ pinModal: { ...s.pinModal, isOpen: false } }));
+  }, [channelId]);
 
   // A reconnect or "Try again" loads the channel: that makes the opening good.
   // Not over a jump that is fetching; `loading` runs this again once it ends.
