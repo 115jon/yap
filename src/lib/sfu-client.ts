@@ -1327,10 +1327,11 @@ export class SFUClient extends TypedEventEmitter<SFUEventMap> {
     if (typeof participant.self_mute !== "boolean") return;
     const wasMuted = this.remoteSelfMute.get(participant.id);
     this.remoteSelfMute.set(participant.id, participant.self_mute);
-    // Unmuted just now: the wait for its media starts here.
-    if (wasMuted && !participant.self_mute) {
+    // A pending pull can predate the first known mute state or an unmute.
+    if (wasMuted !== false && !participant.self_mute) {
       this.partyTracksMedia?.restartTrackUnavailable(
         `cam-audio-${participant.id}`,
+        wasMuted === true,
       );
     }
   }

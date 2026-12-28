@@ -114,7 +114,7 @@ export interface PartyTracksMediaManagerOptions {
    * least `trackUnavailableAfterMs`. The pull-after-push race heals within a
    * few hundred ms (PartyTracks retries after 100, 200, 400 ms), so a report
    * takes about 1.5 s of failures. An empty track has its own, much longer
-   * threshold (DEFAULT_TRACK_EMPTY_AFTER_MS): it may only be starting.
+   * threshold for fast failures or one slow pull. It may only be starting.
    */
   readonly trackUnavailableAfterMs?: number;
   readonly trackUnavailableMinErrors?: number;
@@ -187,6 +187,11 @@ const DEFAULT_TRACK_UNAVAILABLE_MIN_ERRORS = 2;
 // A track is announced before its first packet, so a pull may find it empty
 // while the publisher is still connecting. A republish restarts the track,
 // so wait well beyond a slow start before asking for one.
+// A single empty pull can spend about 8 s at the SFU. Allow some margin
+// so a 7.9 s reply doesn't cost another full request. Fast failures still
+// need several replies over the full interval.
+const SLOW_EMPTY_PULL_MS = 7_000;
+const EMPTY_REPUBLISH_WAIT_MS = 1_000;
 const DEFAULT_TRACK_EMPTY_AFTER_MS = 8_000;
 const DEFAULT_TRACK_EMPTY_MIN_ERRORS = 3;
 const DEFAULT_TRACK_UNAVAILABLE_REPORT_INTERVAL_MS = 5_000;
@@ -201,6 +206,8 @@ const CAMERA_VIDEO_PREFIX = "cam-video-";
 const INITIAL_VIDEO_LAYER: VideoLayerQuality = "low";
 
 interface RemotePull {
+  /** Exclude time before this publication or its latest unmute. */
+  emptySince: number;
   currentTrack?: MediaStreamTrack;
   metadata$: BehaviorSubject<TrackInfo>;
   subscription: Subscription;
@@ -309,6 +316,7 @@ export class PartyTracksMediaManager {
   private readonly subscribedTrackNames = new Set<string>();
   private readonly stateSubscription: Subscription;
   private peerConnectionState: RTCPeerConnectionState = "new";
+  private connectedAt = 0;
   private disposed = false;
   private readonly pullWatchdogMs: number;
   private readonly pullRetryBaseMs: number;
@@ -391,6 +399,8 @@ export class PartyTracksMediaManager {
     );
     this.stateSubscription = this.transport.peerConnectionState$.subscribe({
       next: (state) => {
+        if (state === "connected" && this.peerConnectionState !== state)
+          this.connectedAt = this.now();
         this.peerConnectionState = state;
         this.callbacks.onConnectionState?.(state);
         if (state === "connected") this.replayPublishedTracks();
@@ -778,7 +788,11 @@ export class PartyTracksMediaManager {
    * publisher has only now started to send (an unmute). The time of the last
    * report stays, so the next one still keeps its distance.
    */
-  restartTrackUnavailable(trackName: string): void {
+  restartTrackUnavailable(trackName: string, wasMuted = true): void {
+    const pull = this.pulls.get(trackName);
+    if (pull) pull.emptySince = this.now();
+    // First learning that a mic is live does not replenish report budgets.
+    if (!wasMuted) return;
     const state = this.notFound.get(trackName);
     if (!state) return;
     this.notFound.set(trackName, {
@@ -955,6 +969,7 @@ export class PartyTracksMediaManager {
     }
     const metadata$ = new BehaviorSubject(track);
     const pull: RemotePull = {
+      emptySince: this.now(),
       metadata$,
       subscription: new Subscription(),
       // A re-pull asks for the layer its alias was shown at.
@@ -1044,6 +1059,7 @@ export class PartyTracksMediaManager {
     pull.preferredRid$.next(
       selectSimulcastRid(pull.layer, offer.simulcast_rids),
     );
+    if (!sameSfuTrack(pulled, offer)) pull.emptySince = this.now();
     if (!sameMetadata(pulled, offer)) pull.metadata$.next(offer);
     if (!sameSfuTrack(pulled, offer)) {
       this.armPullWatchdog(trackName, pull);
@@ -1121,7 +1137,7 @@ export class PartyTracksMediaManager {
       ) {
         continue;
       }
-      this.countNotFound(trackName, offer, sfuTrackName, error.errorCode);
+      this.countNotFound(trackName, offer, sfuTrackName, error);
     }
   }
 
@@ -1129,20 +1145,37 @@ export class PartyTracksMediaManager {
     trackName: string,
     offer: TrackInfo,
     sfuTrackName: string,
-    errorCode: string,
+    error: PartyTracksPullError,
   ): void {
+    const { errorCode } = error;
     const now = this.now();
     const empty = errorCode === SFU_TRACK_EMPTY;
-    if (empty && this.mayReportEmpty?.(offer) === false) return;
+    const pull = this.pulls.get(trackName);
+    if (!pull) return;
+    if (
+      empty &&
+      (offer.kind !== "audio" ||
+        !trackName.startsWith("cam-audio-") ||
+        this.mayReportEmpty?.(offer) === false)
+    )
+      return;
+    // A slow first exchange can be our own ICE. Before connection keep
+    // counting replies as before, and start fresh each time we connect.
+    const connectedMic = empty && this.peerConnectionState === "connected";
+    const startedAt = connectedMic
+      ? Math.max(pull.emptySince, this.connectedAt, error.startedAt ?? now)
+      : now;
     const sfuTrack = `${offer.session_id}\n${sfuTrackName}`;
     const previous = this.notFound.get(trackName);
     const state: TrackNotFound =
-      previous?.sfuTrack === sfuTrack && previous.errorCode === errorCode
+      previous?.sfuTrack === sfuTrack &&
+      previous.errorCode === errorCode &&
+      (!connectedMic || previous.firstAt >= this.connectedAt)
         ? previous
         : {
             sfuTrack,
             errorCode,
-            firstAt: now,
+            firstAt: startedAt,
             count: 0,
             reports: previous?.reports ?? 0,
             emptyReports: previous?.emptyReports ?? 0,
@@ -1152,13 +1185,14 @@ export class PartyTracksMediaManager {
     this.notFound.set(trackName, state);
     const notFoundForMs = now - state.firstAt;
     const reports = empty ? state.emptyReports : state.reports;
+    const ready = empty
+      ? now - startedAt >= SLOW_EMPTY_PULL_MS ||
+        (state.count >= DEFAULT_TRACK_EMPTY_MIN_ERRORS &&
+          notFoundForMs >= DEFAULT_TRACK_EMPTY_AFTER_MS)
+      : state.count >= this.trackUnavailableMinErrors &&
+        notFoundForMs >= this.trackUnavailableAfterMs;
     if (
-      state.count <
-        (empty
-          ? DEFAULT_TRACK_EMPTY_MIN_ERRORS
-          : this.trackUnavailableMinErrors) ||
-      notFoundForMs <
-        (empty ? DEFAULT_TRACK_EMPTY_AFTER_MS : this.trackUnavailableAfterMs) ||
+      !ready ||
       reports >= this.trackUnavailableMaxReports ||
       (state.lastReportAt !== undefined &&
         now - state.lastReportAt < this.trackUnavailableReportIntervalMs)
@@ -1168,6 +1202,16 @@ export class PartyTracksMediaManager {
     if (empty) state.emptyReports += 1;
     else state.reports += 1;
     state.lastReportAt = now;
+    if (
+      connectedMic &&
+      pull.cancelWatchdog &&
+      this.callbacks.onTrackUnavailable
+    ) {
+      // The response is here. Unsubscribe before PartyTracks schedules its
+      // next attempt. A replacement offer cancels this alias's timer and
+      // pulls immediately, without putting a wait in the shared FIFO.
+      this.dropPull(trackName, pull, EMPTY_REPUBLISH_WAIT_MS);
+    }
     this.callbacks.onTrackUnavailable?.({
       participant_id: offer.participant_id,
       track_name: trackName,
@@ -1194,18 +1238,24 @@ export class PartyTracksMediaManager {
   }
 
   /** Drops a pull that failed or produced nothing, and pulls again later. */
-  private dropPull(trackName: string, pull: RemotePull): void {
+  private dropPull(
+    trackName: string,
+    pull: RemotePull,
+    waitForReplacementMs?: number,
+  ): void {
     if (this.disposed || this.pulls.get(trackName) !== pull) return;
     // A dropped video pull may have closed a transceiver on its connection:
     // stopPull marks the alias, so the re-pull is fresh.
     this.stopPull(trackName);
     const retry = this.pullRetries.get(trackName) ?? { failures: 0 };
-    retry.failures += 1;
+    if (waitForReplacementMs === undefined) retry.failures += 1;
     this.pullRetries.set(trackName, retry);
-    const delay = Math.min(
-      this.pullRetryBaseMs * 2 ** (retry.failures - 1),
-      this.pullRetryMaxMs,
-    );
+    const delay =
+      waitForReplacementMs ??
+      Math.min(
+        this.pullRetryBaseMs * 2 ** (retry.failures - 1),
+        this.pullRetryMaxMs,
+      );
     retry.cancel?.();
     retry.cancel = this.schedule(() => {
       retry.cancel = undefined;
