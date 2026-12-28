@@ -1,6 +1,8 @@
 import { isChatCovered, onChatUncovered } from "./chat-cover";
 import { backoffDelay, CHAT_SOCKET_POLICY } from "@/lib/realtime-socket";
 import { registerHistoryReader } from "@/stores/chat-history";
+import { compareTimestamps } from "@/stores/chat-actions";
+import { anySignal } from "@/lib/any-signal";
 import { apiDelete, apiPost } from "@/lib/api-client";
 import { toast } from "@/components/ui/toast";
 import { debugChatScroll } from "@/lib/chat-scroll-debug";
@@ -325,7 +327,10 @@ export function useChatArea({
   /** A jump to a message is fetching. */
   const fetchingJumpRef = useRef(false);
   /** A jump to the present is fetching: the list is still where it was. */
-  const fetchingPresentRef = useRef(false);
+  const fetchingPresentRef = useRef<{
+    controller: AbortController;
+    restart: () => Promise<void>;
+  } | null>(null);
   /** Newer messages are being asked for, by the list or by "Try again". */
   const loadingNewerRef = useRef(false);
   /** A jump has taken the reader somewhere since the channel was opened. */
@@ -374,14 +379,12 @@ export function useChatArea({
     return registerHistoryReader(channelId, () => {
       refresh.current?.abort();
       refresh.current = null;
+      // A page requested before the outage can miss messages. Restart the
+      // press so its fresh reply also finishes the jump and clears the button.
+      if (fetchingPresentRef.current)
+        return fetchingPresentRef.current.restart();
       const list = virtualListRef.current;
-      if (
-        !list ||
-        fetchingPresentRef.current ||
-        fetchingJumpRef.current ||
-        fetchingTargetRef.current
-      )
-        return;
+      if (!list || fetchingJumpRef.current || fetchingTargetRef.current) return;
       const atEnd = !isDetached && list.atReadEnd();
       let place = atEnd ? undefined : list.firstVisible?.();
       const last = useChatStore
@@ -852,11 +855,19 @@ export function useChatArea({
     const requestController = channelRequestControllerRef.current;
     fetchingJumpRef.current = false;
     refresh.current?.abort();
-    fetchingPresentRef.current = true;
+    fetchingPresentRef.current?.controller.abort();
+    const press = new AbortController();
+    fetchingPresentRef.current = {
+      controller: press,
+      restart: handleJumpToPresent,
+    };
+    const linked =
+      requestController && anySignal([requestController.signal, press.signal]);
     const result = await loadMessages(channelId, undefined, {
-      signal: requestController?.signal,
-    });
+      signal: linked?.signal ?? press.signal,
+    }).finally(() => linked?.release());
     if (
+      press.signal.aborted ||
       requestController?.signal.aborted ||
       useChatStore.getState().activeChannelId !== channelId ||
       owner !== loadingOwnerRef.current
@@ -864,7 +875,7 @@ export function useChatArea({
       return;
     // Nothing came: the reader stays away from the present, with the button.
     if (result.stale || result.failed) {
-      fetchingPresentRef.current = false;
+      fetchingPresentRef.current = null;
       setLocalState({ loading: false });
       if (result.failed && !result.stale) {
         sayJumpFailed("Couldn't load the newest messages.");
@@ -872,7 +883,8 @@ export function useChatArea({
       return;
     }
     refresh.current = null;
-    const msgs = result.messages;
+    const { messages, lastMessageAt } = useChatStore.getState();
+    const lastMsg = messages.findLast((row) => !row.pending);
     // At once: until the list is told it is at the present, the rows it has
     // could ask for newer ones.
     flushSync(() =>
@@ -886,11 +898,18 @@ export function useChatArea({
         newerLoad: null,
       }),
     );
-    fetchingPresentRef.current = false;
+    fetchingPresentRef.current = null;
 
     // A cover or a blur can arrive while the newest page is in flight.
     if (!isDocumentHiddenRef.current && !isChatCovered()) {
-      markChannelRead(channelId);
+      // The summary can lag the page after an outage or lead it after a deletion.
+      const summary = lastMessageAt[channelId];
+      const tail = lastMsg?.created_at;
+      const through =
+        tail && (!summary || compareTimestamps(tail, summary) > 0)
+          ? tail
+          : summary;
+      if (through) markChannelRead(channelId, through);
       setLocalState({
         unreadSeparatorId: null,
         unreadCount: 0,
@@ -898,7 +917,6 @@ export function useChatArea({
       });
     }
     // Save the actual last message ID so reload resumes from this exact point
-    const lastMsg = msgs[msgs.length - 1];
     if (lastMsg) {
       dispatch({
         type: "SET_SCROLL_POSITION",
@@ -1127,6 +1145,12 @@ export function useChatArea({
       refresh.current?.abort();
       const inSlice = state.messages.some((m) => m.id === messageId);
       if (inSlice) {
+        // This jump makes no request to supersede the pending page.
+        if (fetchingPresentRef.current) {
+          fetchingPresentRef.current.controller.abort();
+          fetchingPresentRef.current = null;
+          setLocalState({ loading: false });
+        }
         debugChatScroll("jump in loaded slice", { channelId, messageId });
         scheduleVirtualListJump(messageId);
         markNotificationsForMessage(messageId);
@@ -1144,7 +1168,7 @@ export function useChatArea({
       const requestController = channelRequestControllerRef.current;
       // The list has the new rows before it is told where to go among them:
       // what it reports until then is not the reader's place.
-      fetchingPresentRef.current = false;
+      fetchingPresentRef.current = null;
       // From here an arrival at the end goes unheard. A fetch already under
       // way keeps what it has heard.
       if (!fetchingTargetRef.current && !fetchingJumpRef.current) {
@@ -1267,7 +1291,7 @@ export function useChatArea({
     olderOwnerRef.current = null;
     fetchingTargetRef.current = false;
     fetchingJumpRef.current = false;
-    fetchingPresentRef.current = false;
+    fetchingPresentRef.current = null;
     loadingNewerRef.current = false;
     openFailedRef.current = false;
     jumpedSinceOpenRef.current = false;

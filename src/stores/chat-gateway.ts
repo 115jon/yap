@@ -1129,11 +1129,13 @@ export function createChatGateway(
       const history = activeChannel && historyToRefresh(activeChannel);
       void Promise.allSettled([
         actions.bootstrapChat({ deferNonCritical: true }),
-        !activeChannel
-          ? Promise.resolve()
-          : history
-            ? actions.loadMessages(activeChannel, undefined, { history })
-            : actions.loadMessages(activeChannel),
+        history instanceof Promise
+          ? history
+          : !activeChannel
+            ? Promise.resolve()
+            : history
+              ? actions.loadMessages(activeChannel, undefined, { history })
+              : actions.loadMessages(activeChannel),
       ]).finally(() => {
         release();
         if (releaseReconnectSoundSuppression === release) {

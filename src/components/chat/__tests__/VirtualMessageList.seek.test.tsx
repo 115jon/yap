@@ -24,6 +24,8 @@ import type { Message } from "@/lib/types";
 import { useChatStore } from "@/stores/chat-store";
 import { useCoversChat } from "../chat-cover";
 import { useChatArea } from "../useChatArea";
+import * as jumpToast from "../jumpToast";
+import { hasUnreadMessages } from "@/lib/notification-settings-client";
 
 import { HoldPlace } from "../hold-place";
 import { ListHold } from "../list-hold";
@@ -1922,12 +1924,13 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
       detached = false,
       atEnd = false,
       start = 0,
+      networkReads = false,
     ) {
       const loaded = rows.slice(start, start + count);
       const actions = createChatActions(useChatStore.getState, before.dispatch);
       actions.bootstrapChat = vi.fn(async () => {});
       const read = vi.fn();
-      actions.markChannelRead = read;
+      if (!networkReads) actions.markChannelRead = read;
       const gateway = createChatGateway(
         useChatStore.getState,
         before.dispatch,
@@ -1956,6 +1959,9 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
         scrollPositions: { [id]: detached ? "j18" : "BOTTOM" },
         jumpAnchors: {},
         readStates: { [id]: loaded.at(-1)!.created_at },
+        lastMessageAt: networkReads
+          ? { [id]: loaded.at(-1)!.created_at }
+          : before.lastMessageAt,
       });
       wire.get.mockReset();
       function Chat({ hidden = false } = {}) {
@@ -2058,41 +2064,208 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
         expect(read).not.toHaveBeenCalled();
       },
     );
-    it("drops the old cursor when Ready loads the latest page during Jump to present", async () => {
-      await openHistory(50, false, true);
-      wire.get.mockResolvedValueOnce(page(50, 100));
-      await act(async () => chat.handleJumpToMessage("j70"));
-      await settle(400);
-      let reply!: (value: ReturnType<typeof page>) => void;
-      wire.get.mockReturnValueOnce(
-        new Promise((resolve) => {
-          reply = resolve;
-        }),
+    describe("Jump to present across Ready", () => {
+      function nextPage() {
+        let resolve!: (value: ReturnType<typeof page>) => void;
+        let reject!: (reason: unknown) => void;
+        wire.get.mockReturnValueOnce(
+          new Promise((yes, no) => {
+            resolve = yes;
+            reject = no;
+          }),
+        );
+        return {
+          finish: (end: number) =>
+            act(async () => resolve(page(end - 50, end, false))),
+          fail: () => act(async () => reject({ status: 500 })),
+        };
+      }
+      function press() {
+        const result = nextPage();
+        act(() => void chat.handleJumpToPresent());
+        return result;
+      }
+      function reconnect() {
+        const result = nextPage();
+        act(ready);
+        return result;
+      }
+      const reads = () =>
+        wire.put.mock.calls.filter(
+          ([path]) => path === "/api/channels/" + id + "/read-state",
+        );
+      async function settleWindow() {
+        // A jump into or out of history remounts the scroller.
+        list = view.container.querySelector<HTMLElement>(
+          "[data-message-scroller]",
+        )!;
+        await settle(400);
+      }
+      async function fromHistory() {
+        vi.spyOn(document, "hasFocus").mockReturnValue(true);
+        const failure = vi
+          .spyOn(jumpToast, "sayJumpFailed")
+          .mockImplementation(() => {});
+        await openHistory(50, false, true, 0, true);
+        wire.get.mockResolvedValueOnce(page(50, 100));
+        await act(async () => chat.handleJumpToMessage("j70"));
+        await settleWindow();
+        expect(chat.isDetached).toBe(true);
+        expect(useChatStore.getState().messagePageEndByChannelId[id]?.id).toBe(
+          "j99",
+        );
+        act(() =>
+          useChatStore.setState({
+            lastMessageAt: { [id]: rows[99].created_at },
+          }),
+        );
+        wire.put.mockClear();
+        return failure;
+      }
+
+      it.each([
+        "old first",
+        "new first",
+        "old fails",
+        "two reconnects",
+        "second press",
+        "live arrival",
+      ])("lands on the post-outage page once: %s", async (order) => {
+        const failure = await fromHistory();
+        const old = press();
+        const fresh = reconnect();
+        let latest = fresh;
+        if (order === "two reconnects") latest = reconnect();
+        if (order === "second press") latest = press();
+        // The old page ends at j139 and misses the outage. It cannot complete the press.
+        if (order === "old first") await old.finish(140);
+        if (order === "old fails") await old.fail();
+        if (order === "two reconnects") await fresh.finish(145);
+        expect(messagesNow()).toEqual(rows.slice(50, 100));
+        expect(chat.isDetached).toBe(true);
+        expect(reads()).toHaveLength(0);
+        if (order === "live arrival") {
+          await act(async () =>
+            wire.receive({
+              op: GatewayOp.Dispatch,
+              d: { event: "MESSAGE_CREATE", data: rows[150] },
+            }),
+          );
+          await latest.finish(150);
+        } else await latest.finish(151);
+        await settleWindow();
+        if (order === "second press") await fresh.fail();
+        if (order !== "old first" && order !== "old fails")
+          await old.finish(140);
+        await settle();
+        expect(paths()).toEqual(
+          latest === fresh
+            ? ["around=j70", "limit=50", "limit=50"]
+            : ["around=j70", "limit=50", "limit=50", "limit=50"],
+        );
+        expect(messagesNow()).toEqual(
+          rows.slice(order === "live arrival" ? 100 : 101),
+        );
+        expect(
+          useChatStore.getState().messagePageEndByChannelId[id],
+        ).toBeUndefined();
+        expect(chat.isDetached).toBe(false);
+        expect(chat.loading).toBe(false);
+        expect(fromEnd()).toBe(0);
+        expect(reads()).toHaveLength(1);
+        expect(failure).not.toHaveBeenCalled();
+        await act(async () => chat.handleLoadAfter());
+        expect(paths().some((path) => path.includes("after="))).toBe(false);
+      });
+
+      it.each(["press", "reconnect", "SQL timestamp"])(
+        "clears the unread dot after the newest message was deleted: %s",
+        async (kind) => {
+          await fromHistory();
+          const newest = rows[150];
+          await act(async () => {
+            wire.receive({
+              op: GatewayOp.Dispatch,
+              d: { event: "MESSAGE_CREATE", data: newest },
+            });
+            wire.receive({
+              op: GatewayOp.Dispatch,
+              d: {
+                event: "MESSAGE_DELETE",
+                data: { id: newest.id, channel_id: id },
+              },
+            });
+          });
+          expect(useChatStore.getState().lastMessageAt[id]).toBe(
+            newest.created_at,
+          );
+          expect(messagesNow().at(-1)?.id).toBe("j99");
+          if (kind === "SQL timestamp") {
+            // Chronologically later than j149, though it sorts before its ISO string.
+            const sql = newest.created_at.replace("T", " ").slice(0, -1);
+            act(() => useChatStore.setState({ lastMessageAt: { [id]: sql } }));
+          }
+          const request = press();
+          if (kind === "reconnect") {
+            const replacement = reconnect();
+            await request.finish(140);
+            await replacement.finish(150);
+          } else await request.finish(150);
+          await settleWindow();
+          const { readStates, lastMessageAt } = useChatStore.getState();
+          expect(chat.isDetached).toBe(false);
+          expect(reads()).toHaveLength(1);
+          // ChannelSidebar's isUnread compares the stored markers directly.
+          expect
+            .soft(hasUnreadMessages(id, readStates, lastMessageAt))
+            .toBe(false);
+          expect(readStates[id]).toBe(lastMessageAt[id]);
+        },
       );
-      let jump!: Promise<void>;
-      act(() => {
-        jump = chat.handleJumpToPresent();
+
+      it("keeps the reader's place and reports a failed replacement once", async () => {
+        const failure = await fromHistory();
+        const place = chat.virtualListRef.current!.firstVisible!()!;
+        const old = press();
+        const fresh = reconnect();
+        await fresh.fail();
+        await old.finish(140);
+        await settle();
+        expect(messagesNow()).toEqual(rows.slice(50, 100));
+        expect(yOf(place.id)).toBe(place.y);
+        expect(chat.isDetached).toBe(true);
+        expect(chat.loading).toBe(false);
+        expect(reads()).toHaveLength(0);
+        expect(failure).toHaveBeenCalledTimes(1);
+        expect(failure).toHaveBeenCalledWith(
+          "Couldn't load the newest messages.",
+        );
       });
-      wire.get.mockResolvedValueOnce(page(101, 151, false));
-      await act(async () => {
-        ready();
-      });
-      await act(async () => {
-        reply(page(101, 151, false));
-        await jump;
-      });
-      await settle(400);
-      expect(paths()).toEqual(["around=j70", "limit=50", "limit=50"]);
-      expect(messagesNow()).toEqual(rows.slice(101));
-      // The stale press can leave the button up. Its next page must start at
-      // the latest row, even though the hook has not reattached yet.
-      wire.get.mockImplementationOnce(async (path: string) =>
-        path.includes("%7Cj99") ? page(100, 150) : page(151, 151, false),
+
+      it.each(["channel", "jump", "loaded jump"])(
+        "ignores both replies after a newer %s",
+        async (kind) => {
+          const failure = await fromHistory();
+          const old = press();
+          const fresh = reconnect();
+          if (kind === "channel")
+            act(() => useChatStore.setState({ activeChannelId: "other" }));
+          else if (kind === "jump") {
+            wire.get.mockResolvedValueOnce(page(0, 50));
+            await act(async () => chat.handleJumpToMessage("j20"));
+          } else await act(async () => chat.handleJumpToMessage("j82"));
+          await fresh.finish(151);
+          await old.fail();
+          await settle(400);
+          expect(messagesNow()).toEqual(
+            kind === "jump" ? rows.slice(0, 50) : rows.slice(50, 100),
+          );
+          expect(chat.isDetached).toBe(true);
+          if (kind !== "channel") expect(chat.loading).toBe(false);
+          expect(reads()).toHaveLength(0);
+          expect(failure).not.toHaveBeenCalled();
+        },
       );
-      await act(async () => chat.handleLoadAfter());
-      expect(paths()[3]).toContain("%7Cj150");
-      expect(messagesNow()).toEqual(rows.slice(101));
-      expect(chat.isDetached).toBe(false);
     });
     async function refresh() {
       await act(async () => {

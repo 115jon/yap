@@ -364,7 +364,7 @@ async function refreshHistory(
   return latest();
 }
 
-function compareTimestamps(left: string, right: string): number {
+export function compareTimestamps(left: string, right: string): number {
   const leftMs = Date.parse(normalizeTimestamp(left));
   const rightMs = Date.parse(normalizeTimestamp(right));
   if (!Number.isNaN(leftMs) && !Number.isNaN(rightMs)) {
@@ -836,6 +836,7 @@ export function createChatActions(
     const current = () =>
       get().activeChannelId === channelId &&
       messageRequestGenerations.get(channelId) === requestGeneration &&
+      !options?.signal?.aborted &&
       (!history || history.current());
     const params = new URLSearchParams({ limit: "50" });
     if (before) params.set("before", before);
