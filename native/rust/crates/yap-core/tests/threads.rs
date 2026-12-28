@@ -1018,6 +1018,42 @@ fn a_refused_edit_restores_the_newer_text_of_a_refused_delete() {
     assert_eq!(c.row("m1").body, "elsewhere");
 }
 
+/// The echo of a send can come after the answer to an edit of it.
+#[test]
+fn a_late_echo_does_not_bring_the_text_before_an_edit_back() {
+    let mut c = thread_only_reply();
+    c.command(edit("m2", "mine"));
+    c.respond(&edit_of("m2", "mine"), confirmed_edit("m2", 1, "mine"));
+    c.dispatch("MESSAGE_CREATE", reply(A, "m2", ME, 1, "m1"));
+    let row = c.state.messages().unwrap().get("m2").unwrap();
+    assert_eq!(row.content_revision, Some(1));
+    assert_eq!(c.row("m2").body, "mine");
+    assert_eq!(thread_row(&c, "m2").unwrap().body, "mine");
+    // The same for a reply that only the thread has so far.
+    c.command(edit("r9", "mine"));
+    c.respond(&edit_of("r9", "mine"), confirmed_edit("r9", 1, "mine"));
+    c.dispatch("MESSAGE_CREATE", reply(A, "r9", ME, 9, "m1"));
+    assert_eq!(thread_row(&c, "r9").unwrap().body, "mine");
+    assert_eq!(c.row("r9").body, "mine");
+}
+
+/// The thread brings the first edit's saved text before its answer: the list
+/// still shows the second one.
+#[test]
+fn a_second_edit_shows_in_the_list_when_the_thread_is_newer() {
+    let mut c = thread_only_reply();
+    c.command(edit("m2", "one"));
+    c.command(Command::Thread(ThreadCommand::Open("m1".into())));
+    let mut saved = reply(A, "m2", ME, 1, "m1");
+    saved["content"] = json!("one");
+    saved["content_revision"] = json!(1);
+    let body = json!({ "root": msg(A, "m1", ALICE, 0), "replies": [saved], "reply_count": 1 });
+    c.respond(&thread_of("m1"), body);
+    c.command(edit("m2", "two"));
+    assert_eq!(c.row("m2").body, "two");
+    assert_eq!(thread_row(&c, "m2").unwrap().body, "two");
+}
+
 #[test]
 fn second_edit_uses_the_current_revision_until_the_server_confirms_it() {
     let mut c = thread_only_reply();

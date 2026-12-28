@@ -12,6 +12,7 @@ use yap_protocol::rest::{
 };
 use yap_protocol::rest::{SessionInfo, ShareItem};
 
+use super::reduce::keep_newer_text;
 use super::time::{is_after, LocalOffset};
 use super::view::{
     AdminView, ChannelTreeRow, DmRow, DmView, GifRow, Load, MemberListRow, MentionRow, ProfileView,
@@ -216,10 +217,12 @@ impl MessageLog {
         message
     }
 
+    /// A copy older than the stored revision does not bring its text back.
     pub fn upsert(&mut self, message: Message) -> usize {
-        let message = self.intern(message);
+        let mut message = self.intern(message);
         match self.index.get(&message.id) {
             Some(&i) => {
+                keep_newer_text(&mut message, &self.messages[i]);
                 self.messages[i] = message;
                 i
             }
