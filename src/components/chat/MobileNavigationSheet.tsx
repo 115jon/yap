@@ -1,3 +1,5 @@
+import { useCoversChat } from "@/components/chat/chat-cover";
+import { useIsMobile } from "@/hooks/useMediaQuery";
 import { MobileMessagesTab } from "@/components/chat/mobile/MobileMessagesTab";
 import { MobileNotificationsTab } from "@/components/chat/mobile/MobileNotificationsTab";
 import { MobileTabBar } from "@/components/chat/mobile/MobileTabBar";
@@ -40,6 +42,8 @@ export function MobileNavigationSheet({
   current,
   onSelectDm,
 }: MobileNavigationSheetProps) {
+  const mobile = useIsMobile();
+  useCoversChat(open && mobile);
   const tab = useMobileTabStore((s) => s.tab);
   const setTab = useMobileTabStore((s) => s.setTab);
 

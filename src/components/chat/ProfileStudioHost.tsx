@@ -1,3 +1,4 @@
+import { useCoversChat } from "@/components/chat/chat-cover";
 import { Suspense, useEffect, useState } from "react";
 import { lazy } from "@/lib/recoverable-lazy";
 
@@ -22,6 +23,7 @@ const ProfileStudio = lazy(
  */
 export default function ProfileStudioHost() {
   const [open, setOpen] = useState(false);
+  useCoversChat(open);
 
   useEffect(() => onOpenProfileStudio(() => setOpen(true)), []);
 

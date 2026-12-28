@@ -1,5 +1,6 @@
 "use client";
 
+import { useCoversChat } from "@/components/chat/chat-cover";
 import { getDisplayName } from "@/lib/display-name";
 import { CALL_ACCEPT, DOCK_LEAVE } from "@/components/ui/dock";
 import { DockButton } from "@/components/ui/dock-button";
@@ -189,6 +190,8 @@ export function DMCallRegion({ channelId }: { channelId: string }) {
   const [isScreenModalOpen, setIsScreenModalOpen] = useState(false);
   const [showMembers, setShowMembers] = useState(true);
   const [isChatHidden, setIsChatHidden] = useState(false);
+  const shown = isActive || isRingingOutgoing || isRingingIncoming;
+  useCoversChat(shown && (isExpanded || isChatHidden));
 
   const focusedId = callVoice.focusedId;
   const setFocusedId = useMemo(
@@ -242,7 +245,7 @@ export function DMCallRegion({ channelId }: { channelId: string }) {
   }, [callVoice.gridItems, isActive, hasJoinedSFU, focusedId, setFocusedId]);
 
   // Only show if there's someone in the voice channel OR if it's currently ringing
-  if (!isActive && !isRingingOutgoing && !isRingingIncoming) return null;
+  if (!shown) return null;
 
   // Deterministically compute voiceRoomId if active
   const sortedIds = [currentUser?.id || "", otherUserId || ""].sort();
@@ -421,7 +424,7 @@ export function DMCallRegion({ channelId }: { channelId: string }) {
     isReconnecting?: boolean;
   }[] = [];
 
-  if (!hasJoinedSFU && (isActive || isRingingOutgoing || isRingingIncoming)) {
+  if (!hasJoinedSFU) {
     if (isRingingOutgoing || isRingingIncoming) {
       // ── Ringing state: use call store metadata ──────────────────────────
       // Show ourselves (caller always, callee with pulse)

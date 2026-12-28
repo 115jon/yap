@@ -1,3 +1,4 @@
+import { isChatCovered, onChatUncovered } from "./chat-cover";
 import { apiDelete, apiPost } from "@/lib/api-client";
 import { toast } from "@/components/ui/toast";
 import { debugChatScroll } from "@/lib/chat-scroll-debug";
@@ -372,6 +373,7 @@ export function useChatArea({
         !channelId ||
         !isAtBottomRef.current ||
         isDocumentHiddenRef.current ||
+        isChatCovered() ||
         isDetached ||
         fetchingTargetRef.current ||
         fetchingJumpRef.current ||
@@ -426,10 +428,15 @@ export function useChatArea({
       updateHidden();
     };
 
+    const unsubscribe = onChatUncovered(() => {
+      updateHidden();
+      if (!isDocumentHiddenRef.current) markReadAtEnd();
+    });
     document.addEventListener("visibilitychange", onReturn);
     window.addEventListener("focus", onReturn);
     window.addEventListener("blur", onLeave);
     return () => {
+      unsubscribe();
       document.removeEventListener("visibilitychange", onReturn);
       window.removeEventListener("focus", onReturn);
       window.removeEventListener("blur", onLeave);
@@ -441,7 +448,7 @@ export function useChatArea({
     const prevCount = prevMessageCountRef.current;
     prevMessageCountRef.current = state.messages.length;
 
-    if (!isDocumentHiddenRef.current) return;
+    if (!isDocumentHiddenRef.current && !isChatCovered()) return;
     if (!channelId) return;
     if (state.messages.length <= prevCount) return;
 
@@ -758,7 +765,15 @@ export function useChatArea({
     );
     fetchingPresentRef.current = false;
 
-    markChannelRead(channelId);
+    // A cover or a blur can arrive while the newest page is in flight.
+    if (!isDocumentHiddenRef.current && !isChatCovered()) {
+      markChannelRead(channelId);
+      setLocalState({
+        unreadSeparatorId: null,
+        unreadCount: 0,
+        unreadSince: null,
+      });
+    }
     // Save the actual last message ID so reload resumes from this exact point
     const lastMsg = msgs[msgs.length - 1];
     if (lastMsg) {
@@ -769,11 +784,6 @@ export function useChatArea({
       });
     }
 
-    setLocalState({
-      unreadSeparatorId: null,
-      unreadCount: 0,
-      unreadSince: null,
-    });
     setTimeout(() => virtualListRef.current?.scrollToBottom("auto"), 50);
   }, [channelId, loadMessages, markChannelRead, dispatch]);
 
@@ -1340,7 +1350,8 @@ export function useChatArea({
         const windowFocused =
           typeof document !== "undefined" &&
           document.hasFocus() &&
-          !document.hidden;
+          !document.hidden &&
+          !isChatCovered();
         const lastRead = liveState.readStates[channelId];
         let separatorId: string | null = null;
         let unreadMsgCount = 0;
