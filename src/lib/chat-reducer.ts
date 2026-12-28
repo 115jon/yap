@@ -1222,23 +1222,28 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     }
     case "UPDATE_MESSAGE": {
       const updateMessage = (m: Message) => {
-        if (
-          action.content_revision !== undefined &&
-          action.content_revision < (m.content_revision ?? 0)
-        ) {
+        const revision = action.content_revision;
+        if (revision !== undefined && revision < (m.content_revision ?? 0)) {
           return m;
         }
-        return {
-          ...m,
-          ...(action.content !== undefined ? { content: action.content } : {}),
-          ...(action.updated_at !== undefined
-            ? { updated_at: action.updated_at }
-            : {}),
-          ...(action.content_revision !== undefined
-            ? { content_revision: action.content_revision }
-            : {}),
-          ...(action.embeds !== undefined ? { embeds: action.embeds } : {}),
-        };
+        // An edit can catch up with a preview that arrived first. A local
+        // removal has no revision and keeps the last known preview revision.
+        const stalePreview =
+          revision !== undefined && revision < (m.embed_revision ?? 0);
+        if (stalePreview && action.content === undefined) return m;
+
+        const next = { ...m };
+        if (action.content !== undefined) {
+          next.content = action.content;
+          if (revision !== undefined) next.content_revision = revision;
+        }
+        if (action.updated_at !== undefined)
+          next.updated_at = action.updated_at;
+        if (action.embeds !== undefined && !stalePreview) {
+          next.embeds = action.embeds;
+          if (revision !== undefined) next.embed_revision = revision;
+        }
+        return next;
       };
       const nextMessageCaches = mapMessageCaches(
         state.messagesByChannelId,

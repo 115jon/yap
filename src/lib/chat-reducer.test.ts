@@ -71,6 +71,100 @@ describe("chatReducer message snapshots", () => {
     expect(next.messages[0]?.content).toBe("edited");
   });
 
+  it("applies a delayed edit without rolling back a newer preview in chat or pins", () => {
+    const row = {
+      ...message("original", "2026-07-16T00:00:01.000Z"),
+      content_revision: 1,
+      is_pinned: true,
+    };
+    const preview = {
+      id: "p",
+      url: "https://example.org",
+      type: "link" as const,
+      fields: [],
+    };
+    const state = chatReducer(
+      { ...initialState, activeChannelId: row.channel_id },
+      { type: "APPEND_MESSAGE", message: row },
+    );
+    const pinned = chatReducer(state, {
+      type: "SET_PINNED_MESSAGES",
+      channelId: row.channel_id,
+      messages: [row],
+    });
+    const patch = { type: "UPDATE_MESSAGE", id: row.id } as const;
+    const withPreview = chatReducer(pinned, {
+      ...patch,
+      content_revision: 3,
+      embeds: [preview],
+    });
+    expect(withPreview.messages[0]?.content_revision).toBe(1);
+
+    const edited = chatReducer(withPreview, {
+      ...patch,
+      content_revision: 2,
+      content: "edited",
+      updated_at: "2026-07-16T00:00:02.000Z",
+      embeds: [],
+    });
+    for (const rows of [
+      edited.messages,
+      edited.pinnedMessages,
+      edited.messagesByChannelId[row.channel_id],
+      edited.pinnedMessagesByChannelId[row.channel_id],
+    ]) {
+      expect(rows?.[0]).toMatchObject({
+        content: "edited",
+        content_revision: 2,
+        updated_at: "2026-07-16T00:00:02.000Z",
+        embeds: [preview],
+      });
+    }
+  });
+
+  it("accepts a delayed text-only edit after preview removal and keeps older previews out", () => {
+    const row = message("before", "2026-07-16T00:00:01.000Z");
+    const patch = { type: "UPDATE_MESSAGE", id: row.id } as const;
+    const preview = {
+      id: "p",
+      url: "https://example.org",
+      type: "link" as const,
+      fields: [],
+    };
+    let state = chatReducer(
+      { ...initialState, activeChannelId: row.channel_id },
+      { type: "APPEND_MESSAGE", message: row },
+    );
+    state = chatReducer(state, {
+      ...patch,
+      content_revision: 5,
+      embeds: [preview],
+    });
+    state = chatReducer(state, { ...patch, embeds: [] });
+    expect(state.messages[0]?.embeds).toEqual([]);
+    state = chatReducer(state, {
+      ...patch,
+      content_revision: 4,
+      embeds: [preview],
+    });
+    state = chatReducer(state, {
+      ...patch,
+      content_revision: 4,
+      content: "after",
+    });
+    expect(state.messages[0]).toMatchObject({
+      content: "after",
+      content_revision: 4,
+      embeds: [],
+    });
+    state = chatReducer(state, {
+      ...patch,
+      content_revision: 6,
+      embeds: [preview],
+    });
+    expect(state.messages[0]?.embeds).toEqual([preview]);
+  });
+
   it("ignores an older embed revision", () => {
     const original = {
       ...message("same", "2026-07-16T00:00:01.000Z"),

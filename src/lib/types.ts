@@ -389,8 +389,10 @@ export interface Message {
   pending?: boolean;
   /** Number of replies to this message (for thread badge) */
   reply_count?: number;
-  /** Durable server revision used to reject reordered realtime updates */
+  /** Server revision of the text. A fetched row includes its previews too. */
   content_revision?: number;
+  /** Client only. A preview update can arrive before its text edit. */
+  embed_revision?: number;
   /** A system message: "call" is a DM call record, with its outcome in `call`. */
   type?: "call";
   call?: CallRecord;
