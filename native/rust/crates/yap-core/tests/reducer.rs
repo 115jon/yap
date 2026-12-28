@@ -2936,12 +2936,150 @@ fn a_message_in_another_channel_should_make_it_unread() {
     assert!(client.state.is_unread(SECOND_TEXT));
 }
 
+fn live_read_client() -> Client {
+    let reads = read_states(&[(TEXT, A2)], &[(TEXT, A2)]);
+    let (mut client, _) = Client::boot_with(reads, no_notifications(), two_message_page());
+    client.command(Command::SetFocused(true));
+    client.command(Command::SetAtBottom(true));
+    client
+}
+
+fn live_message(client: &mut Client, channel: &str) -> Vec<Effect> {
+    client.dispatch(
+        "MESSAGE_CREATE",
+        msg(channel, "x1", "user_fixture_alice", A3),
+    )
+}
+
+fn marked_once(client: &mut Client, channel: &str, fx: &[Effect]) {
+    assert_eq!(marks(fx), 1);
+    request_for(fx, &mark_read(channel));
+    assert_eq!(client.state.read_at(channel), Some(A3));
+    assert_eq!(marks(&client.command(Command::SetAtBottom(true))), 0);
+}
+
 #[test]
-fn a_message_in_the_open_channel_should_mark_it_read() {
-    let mut client = Client::online();
-    let fx = client.dispatch("MESSAGE_CREATE", msg(TEXT, "x1", "user_fixture_alice", A3));
-    request_for(&fx, &mark_read(TEXT));
-    assert_eq!(client.state.read_at(TEXT), Some(A3));
+fn live_read_at_the_focused_end_marks_the_open_channel() {
+    let mut client = live_read_client();
+    let fx = live_message(&mut client, TEXT);
+    marked_once(&mut client, TEXT, &fx);
+}
+
+#[test]
+fn live_read_waits_for_focus_and_includes_the_newest_message() {
+    let mut client = live_read_client();
+    client.command(Command::SetFocused(false));
+    assert_eq!(marks(&live_message(&mut client, TEXT)), 0);
+    assert_eq!(client.state.read_at(TEXT), Some(A2));
+    assert!(!client.state.is_unread(TEXT));
+    let fx = client.command(Command::SetFocused(true));
+    marked_once(&mut client, TEXT, &fx);
+}
+
+#[test]
+fn live_read_waits_for_the_reader_to_scroll_down() {
+    let mut client = live_read_client();
+    client.command(Command::SetAtBottom(false));
+    assert_eq!(marks(&live_message(&mut client, TEXT)), 0);
+    let fx = client.command(Command::SetAtBottom(true));
+    marked_once(&mut client, TEXT, &fx);
+}
+
+#[test]
+fn live_read_shows_unread_in_the_sidebar_after_leaving_scrolled_up() {
+    let mut client = live_read_client();
+    client.command(Command::SetAtBottom(false));
+    live_message(&mut client, TEXT);
+    assert!(!client.state.is_unread(TEXT));
+    let fx = client.command(Command::SelectChannel(SECOND_TEXT.into()));
+    assert!(client.state.is_unread(TEXT));
+    assert!(tree_row(&fx, TEXT).is_some_and(|r| r.unread));
+}
+
+#[test]
+fn live_read_waits_for_focus_in_a_dm() {
+    const DM: &str = "dm_fixture_alice";
+    let (mut client, boot) = Client::quiet(two_message_page());
+    client.respond(
+        request_for(&boot, &ApiRequest::Dms),
+        &ApiRequest::Dms,
+        json!([{ "id": DM, "channel_type":"dm", "name":"x", "created_at":null,
+            "recipient": {"id":"user_fixture_alice","username":"alice","display_name":"Alice",
+                          "avatar_url":null,"status":"online"} }]),
+    );
+    let open = client.command(Command::SelectChannel(DM.into()));
+    let req = ApiRequest::Messages {
+        channel_id: DM.into(),
+        before: None,
+    };
+    client.respond(request_for(&open, &req), &req, page_of(vec![], false));
+    client.command(Command::SetFocused(false));
+    client.command(Command::SetAtBottom(true));
+    assert_eq!(marks(&live_message(&mut client, DM)), 0);
+    let fx = client.command(Command::SetFocused(true));
+    marked_once(&mut client, DM, &fx);
+}
+
+#[test]
+fn live_read_waits_for_read_states() {
+    let (mut client, boot) = Client::launch(Some(snapshot()));
+    client.respond(
+        request_for(&boot, &messages()),
+        &messages(),
+        fixture("messages-page.json"),
+    );
+    client.command(Command::SetAtBottom(true));
+    assert_eq!(marks(&live_message(&mut client, TEXT)), 0);
+    let fx = client.respond(
+        request_for(&boot, &ApiRequest::ReadStates),
+        &ApiRequest::ReadStates,
+        read_states(&[], &[]),
+    );
+    marked_once(&mut client, TEXT, &fx);
+}
+
+#[test]
+fn live_read_waits_for_the_page() {
+    let (mut client, boot) = Client::launch(Some(snapshot()));
+    client.respond(
+        request_for(&boot, &ApiRequest::ReadStates),
+        &ApiRequest::ReadStates,
+        read_states(&[], &[]),
+    );
+    client.command(Command::SetAtBottom(true));
+    assert_eq!(marks(&live_message(&mut client, TEXT)), 0);
+    let mut page = fixture("messages-page.json");
+    page["messages"]
+        .as_array_mut()
+        .unwrap()
+        .push(msg(TEXT, "x1", "user_fixture_alice", A3));
+    let fx = client.respond(request_for(&boot, &messages()), &messages(), page);
+    marked_once(&mut client, TEXT, &fx);
+}
+
+#[test]
+fn live_read_respects_mark_unread_until_explicitly_cleared() {
+    let mut client = live_read_client();
+    client.command(Command::Extras(
+        yap_core::store::extras::ExtrasCommand::MarkUnread("m2".into()),
+    ));
+    let held = client.state.read_at(TEXT).unwrap().to_owned();
+    assert_eq!(marks(&live_message(&mut client, TEXT)), 0);
+    assert_eq!(client.state.read_at(TEXT), Some(held.as_str()));
+    let fx = client.command(Command::MarkRead);
+    marked_once(&mut client, TEXT, &fx);
+}
+
+#[test]
+fn live_read_own_message_still_marks_while_away_even_after_mark_unread() {
+    let mut client = live_read_client();
+    client.command(Command::SetAtBottom(false));
+    client.command(Command::SetFocused(false));
+    client.command(Command::Extras(
+        yap_core::store::extras::ExtrasCommand::MarkUnread("m2".into()),
+    ));
+    let fx = client.dispatch("MESSAGE_CREATE", msg(TEXT, "own", ME, A3));
+    marked_once(&mut client, TEXT, &fx);
 }
 
 #[test]
