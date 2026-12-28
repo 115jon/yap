@@ -53,7 +53,7 @@ interface PinnedMessagesSidebarProps {
   isLoading: boolean;
   onClose: () => void;
   onJumpToMessage: (messageId: string) => void;
-  onUnpin: (messageId: string, skipConfirm: boolean) => void;
+  onUnpin: (message: Message, skipConfirm: boolean) => void;
   canUnpin: boolean;
   /** Force one panel form (fixtures, tests). */
   forceMode?: SidePanelMode;
@@ -152,7 +152,7 @@ const PinnedMessageItem = ({
   msg: Message;
   timeFormat: MessageTimeFormat;
   onJumpToMessage: (id: string) => void;
-  onUnpin: (id: string, skipConfirm: boolean) => void;
+  onUnpin: (message: Message, skipConfirm: boolean) => void;
   canUnpin: boolean;
 }) => {
   const authorInfo = useUserResolution(msg.author_id, msg.author);
@@ -306,7 +306,7 @@ const PinnedMessageItem = ({
             tooltip="Unpin (Shift-click skips the confirm)"
             onClick={(e) => {
               e.stopPropagation();
-              onUnpin(msg.id, e.shiftKey);
+              onUnpin(msg, e.shiftKey);
             }}
           />
         )}
