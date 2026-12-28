@@ -411,7 +411,7 @@ export function useChatArea({
           request.signal.addEventListener("abort", done);
         });
         const now = virtualListRef.current;
-        if (ownsWindow() && now && !now.atReadEnd())
+        if (ownsWindow() && now && !now.isFollowingEnd())
           place = now.firstVisible?.();
       };
       const keepWindow = (manual = false) => {
@@ -441,7 +441,7 @@ export function useChatArea({
         },
         keepWindow,
         replace(page, anchor, commit) {
-          if (!place) {
+          if (!place && virtualListRef.current?.isFollowingEnd() !== false) {
             refresh.current = null;
             flushSync(() => {
               setLocalState({ hasMore: page.hasMoreBefore });
@@ -460,7 +460,7 @@ export function useChatArea({
           if (!visible) return keepWindow();
           // A 404 can move the original anchor to its neighbour. If the
           // reader moved instead, use their row and its offset right now.
-          const id = visible.id === place.id ? anchor : visible.id;
+          const id = visible.id === place?.id ? anchor : visible.id;
           if (id && !page.messages.some((row) => row.id === id))
             return keepWindow();
           refresh.current = null;
