@@ -1067,6 +1067,108 @@ fn a_thread_older_than_an_answered_edit_keeps_the_edit() {
     assert_eq!(thread_row(&c, "r9").unwrap().body, "mine");
 }
 
+/// A jump's window with our pinned message, the pins open, and an edit of it
+/// in flight.
+fn editing_a_pin() -> Client {
+    let mut c = Client::online(three(), perm::MANAGE_MESSAGES);
+    let mut old = msg(A, "old", ME, 0);
+    old["is_pinned"] = json!(true);
+    c.command(Command::Pins(PinsCommand::Open));
+    c.respond(&pins_of(A), json!([old]));
+    c.command(jump(A, "old"));
+    let window = json!({ "messages": [old], "hasMoreBefore": true, "hasMoreAfter": true });
+    c.respond(&around(A, "old"), window);
+    c.command(edit("old", "one"));
+    assert_eq!(c.seen.pins[0].body, "one");
+    c
+}
+
+/// The list leaves the pinned message before the edits are answered.
+#[test]
+fn the_pins_follow_an_edit_the_list_no_longer_has() {
+    let mut c = editing_a_pin();
+    c.command(edit("old", "two"));
+    c.command(Command::JumpToPresent);
+    c.respond(&messages_of(A), page(three(), true));
+    assert!(c.state.messages().unwrap().get("old").is_none());
+    assert_eq!(c.seen.pins[0].body, "two");
+    // The server's text, not only ours; the waiting edit stays shown.
+    c.respond(&edit_of("old", "one"), confirmed_edit("old", 1, "one!"));
+    assert_eq!(c.seen.pins[0].body, "two");
+    c.fail(&edit_of("old", "two"), 500);
+    assert_eq!(c.seen.pins[0].body, "one!");
+}
+
+#[test]
+fn pins_kept_for_another_channel_do_not_keep_a_refused_edit() {
+    let mut c = editing_a_pin();
+    c.command(Command::SelectChannel(B.into()));
+    c.command(Command::Pins(PinsCommand::Open));
+    c.fail(&edit_of("old", "one"), 500);
+    c.command(Command::SelectChannel(A.into()));
+    c.command(Command::Pins(PinsCommand::Open));
+    assert!(c.seen.pins.iter().all(|pin| pin.body != "one"));
+}
+
+/// The edit is refused while the unpin still waits for its answer.
+#[test]
+fn a_refused_unpin_does_not_bring_a_refused_edit_back() {
+    let mut c = editing_a_pin();
+    c.command(Command::JumpToPresent);
+    c.respond(&messages_of(A), page(three(), true));
+    c.command(Command::Pins(PinsCommand::SetPinned {
+        message_id: "old".into(),
+        pinned: false,
+    }));
+    c.fail(&edit_of("old", "one"), 500);
+    c.fail(&set_pin("old", false), 500);
+    assert_eq!(c.seen.pins[0].body, "text of old");
+}
+
+/// Our reply, which only the thread has, as the pins' answer lists it.
+fn pinned_reply(text: &str, revision: i64) -> Value {
+    let mut pin = reply(A, "r9", ME, 9, "m1");
+    pin["is_pinned"] = json!(true);
+    pin["content"] = json!(text);
+    pin["content_revision"] = json!(revision);
+    pin
+}
+
+/// The pins were read before the edit was saved.
+#[test]
+fn pins_older_than_an_answered_edit_keep_the_edit() {
+    let mut c = thread_only_reply();
+    c.command(Command::Pins(PinsCommand::Open));
+    c.command(edit("r9", "mine"));
+    c.respond(&edit_of("r9", "mine"), confirmed_edit("r9", 1, "mine"));
+    c.respond(&pins_of(A), json!([pinned_reply("before", 0)]));
+    assert_eq!(c.seen.pins[0].body, "mine");
+}
+
+/// Only the pins have the text another device saved during the edit.
+#[test]
+fn a_refused_edit_restores_the_newer_text_of_the_pins() {
+    let mut c = thread_only_reply();
+    c.command(edit("r9", "mine"));
+    c.command(Command::Pins(PinsCommand::Open));
+    c.respond(&pins_of(A), json!([pinned_reply("elsewhere", 1)]));
+    assert_eq!(c.seen.pins[0].body, "mine");
+    c.fail(&edit_of("r9", "mine"), 500);
+    assert_eq!(c.seen.pins[0].body, "elsewhere");
+}
+
+#[test]
+fn an_older_row_in_the_list_does_not_replace_the_pins_text() {
+    let mut row = msg(A, "m1", ME, 0);
+    row["is_pinned"] = json!(true);
+    let mut c = Client::online(vec![row.clone()], 0);
+    c.command(Command::Pins(PinsCommand::Open));
+    row["content"] = json!("newer");
+    row["content_revision"] = json!(1);
+    c.respond(&pins_of(A), json!([row]));
+    assert_eq!(c.seen.pins[0].body, "newer");
+}
+
 #[test]
 fn second_edit_uses_the_current_revision_until_the_server_confirms_it() {
     let mut c = thread_only_reply();

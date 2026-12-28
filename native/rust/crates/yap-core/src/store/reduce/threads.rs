@@ -10,7 +10,7 @@ use std::cmp::Reverse;
 
 use yap_protocol::rest::{Message, MessagePatch};
 
-use super::{is_pending, keep_newer_text, Effects, HttpReason};
+use super::{is_pending, keep_newer_text, take_patch, Effects, HttpReason};
 
 /// The notice when a jump targets a channel the client does not know.
 const CHANNEL_UNAVAILABLE: &str = "That channel isn't available";
@@ -882,7 +882,9 @@ impl State {
                 channel_id,
                 root_id,
             } => self.on_thread_loaded(&channel_id, &root_id, result, &events),
-            PanelOp::Pins { channel_id } => self.on_pins_loaded(&channel_id, result),
+            PanelOp::Pins { channel_id } => {
+                self.on_pins_loaded(&channel_id, result, &events);
+            }
             PanelOp::ChannelThreads { channel_id } => self.on_thread_list(&channel_id, result),
             PanelOp::SetPin { message, pinned } => {
                 if result.is_err() {
@@ -981,7 +983,12 @@ impl State {
         self.panels.thread_dirty = true;
     }
 
-    fn on_pins_loaded(&mut self, channel_id: &str, result: Result<ThreadResponse, ApiError>) {
+    fn on_pins_loaded(
+        &mut self,
+        channel_id: &str,
+        result: Result<ThreadResponse, ApiError>,
+        events: &[Dispatch],
+    ) {
         let pins = &mut self.panels.pins;
         if pins.channel_id != channel_id {
             return;
@@ -990,6 +997,14 @@ impl State {
             Ok(ThreadResponse::Pins(mut list)) => {
                 for message in &mut list {
                     message.is_pinned = true;
+                    // Read before these edits.
+                    for event in events {
+                        if let Dispatch::MessagePatch(patch) = event {
+                            if patch.id == message.id {
+                                take_patch(message, patch);
+                            }
+                        }
+                    }
                 }
                 Load::Ready(list)
             }
@@ -1204,9 +1219,11 @@ impl State {
         if let Load::Ready(list) = &mut panels.pins.load {
             if log.channel_id == panels.pins.channel_id {
                 for pin in list.iter_mut() {
-                    if let Some(open) = log.get(&pin.id).filter(|open| open.is_pinned) {
-                        if open != pin {
-                            *pin = open.clone();
+                    let open = log.get(&pin.id).filter(|m| m.is_pinned && *m != pin);
+                    if let Some(mut open) = open.cloned() {
+                        keep_newer_text(&mut open, pin);
+                        if open != *pin {
+                            *pin = open;
                             panels.pins_dirty = true;
                         }
                     }

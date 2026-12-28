@@ -4041,6 +4041,9 @@ impl State {
             }
             return self.persist_warm(fx, &channel);
         }
+        // A kept list of another channel's pins is stale now.
+        let kept = &mut self.panels.pins_cache;
+        kept.retain(|_, list| list.iter().all(|m| m.id != saved.id));
         self.each_copy(fx, &saved.channel_id, &saved.id, |row| {
             copy_text(row, &saved);
             true
@@ -4061,8 +4064,9 @@ impl State {
             let logs = [self.messages.as_ref(), warm, Some(&self.panels.thread.log)];
             let rows = logs.into_iter().flatten().filter_map(|log| log.get(&id));
             let deleted = self.pending.deletes.values().map(|(message, _)| message);
+            let pins = self.panels.pins.load.ready().into_iter().flatten();
             // Before any row changes: a disk write takes `saved`.
-            for row in rows.chain(deleted.filter(|m| m.id == id)) {
+            for row in rows.chain(deleted.chain(pins).filter(|m| m.id == id)) {
                 if row.content_revision.unwrap_or(0) > saved.content_revision.unwrap_or(0) {
                     copy_text(saved, row);
                 }
@@ -4080,8 +4084,8 @@ impl State {
     }
 
     /// Changes every loaded copy of a message in place: the open list, the
-    /// thread, a warm channel, and a delete that may still be refused.
-    /// `change` says whether it changed the row.
+    /// thread, a warm channel, the pins, and a delete or an unpin that may still
+    /// be refused. `change` says whether it changed the row.
     fn each_copy(
         &mut self,
         fx: &mut Effects,
@@ -4101,9 +4105,21 @@ impl State {
         if thread.get_mut(id).is_some_and(&mut change) {
             self.panels.thread_dirty = true;
         }
+        if let view::Load::Ready(pins) = &mut self.panels.pins.load {
+            if let Some(pin) = pins.iter_mut().find(|pin| pin.id == id) {
+                self.panels.pins_dirty |= change(pin);
+            }
+        }
         for (message, _) in self.pending.deletes.values_mut() {
             if message.id == id {
                 change(message);
+            }
+        }
+        for op in self.panels.pending.values_mut() {
+            if let super::threads::PanelOp::SetPin { message, .. } = op {
+                if message.id == id {
+                    change(message);
+                }
             }
         }
     }
