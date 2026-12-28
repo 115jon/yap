@@ -32,6 +32,7 @@ impl State {
             let channel = match op {
                 PanelOp::Around { channel_id, .. }
                 | PanelOp::Newer { channel_id }
+                | PanelOp::Pins { channel_id }
                 | PanelOp::Thread { channel_id, .. } => Some(channel_id),
                 PanelOp::Refresh => self.active_channel.as_ref(),
                 _ => None,
