@@ -3462,7 +3462,7 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
       const first = a[0].channel_id;
       const next = b[0].channel_id;
 
-      it.each([
+      const openings = [
         { from: "fresh", target: "first unread" },
         { from: "fresh", target: "saved row" },
         { from: "end", target: "first unread" },
@@ -3473,7 +3473,9 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
         { from: "above", target: "BOTTOM" },
         { from: "fresh", target: "BOTTOM", jump: "b59" },
         { from: "fresh", target: "BOTTOM", jump: "b12" },
-      ] as const)("opens on $target from $from ($jump)", async (scenario) => {
+      ] as const;
+
+      function opening(scenario: (typeof openings)[number]) {
         const { from, target } = scenario;
         const jump = "jump" in scenario ? scenario.jump : null;
         guess = 40;
@@ -3559,15 +3561,157 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
             },
           });
         }
-        async function settleOpening() {
+        async function settleOpening(pauseAfter?: number) {
           list = view.container.querySelector(
             "[data-message-scroller]",
           ) as HTMLElement;
           heard = 0;
+          if (pauseAfter !== undefined) {
+            await frames(pauseAfter);
+            await act(async () => {
+              await new Promise((resolve) => setTimeout(resolve, 180));
+            });
+          }
           await settle(400);
           expect(list.isConnected).toBe(true);
         }
 
+        return {
+          Chat,
+          before,
+          settleOpening,
+          opened,
+          markChannelRead,
+          focus,
+          unread,
+          saved,
+          bottom,
+          loadMessages,
+          loadMessagesAround,
+          banners,
+          jump,
+        };
+      }
+
+      const fresh = () => opening({ from: "fresh", target: "first unread" });
+      const position = () => useChatStore.getState().scrollPositions[next];
+
+      it.each([0, 1, 2])(
+        "does not save the first unread when measurements pause after %i frames",
+        async (count) => {
+          const { Chat, before, settleOpening, markChannelRead } = fresh();
+          try {
+            view = render(<Chat />);
+            await settleOpening(count);
+            expect(yOf("b12")).toBe(0);
+            expect(markChannelRead).not.toHaveBeenCalled();
+            expect(position()).toBeUndefined();
+          } finally {
+            view?.unmount();
+            useChatStore.setState(before, true);
+          }
+        },
+      );
+
+      it.each([
+        { action: "growth only", readThrough: 25 },
+        { action: "growth only", readThrough: 59 },
+        { action: "wheel", readThrough: 25 },
+        { action: "touch", readThrough: 25 },
+        { action: "key", readThrough: 25 },
+        { action: "wheel then growth", readThrough: 25 },
+        { action: "growth then wheel", readThrough: 25 },
+      ])(
+        "returns after $action at first unread, read elsewhere through $readThrough",
+        async ({ action, readThrough }) => {
+          const { Chat, before, settleOpening, opened, markChannelRead } =
+            fresh();
+          async function grow(id: string) {
+            const row = list.querySelector(`[data-row-id="${id}"]`);
+            if (!row) throw Error("Row above the reader is missing");
+            heightFor = (n) => ("b" + n === id ? 140 : 40);
+            for (const observer of unmeasured.keys())
+              observer.measureAgain(row);
+            await settle(400);
+          }
+          try {
+            view = render(<Chat />);
+            await settleOpening();
+            expect(yOf("b12")).toBe(0);
+            if (action.startsWith("growth")) {
+              await grow("b11");
+              expect(yOf("b12")).toBe(0);
+              expect.soft(position()).toBeUndefined();
+            }
+            const moved = action !== "growth only";
+            const saved = action === "wheel" ? "b12" : "b15";
+            if (moved) {
+              if (action === "touch") {
+                await move(120, () => fireEvent.touchStart(list));
+                await frames(1);
+                fireEvent.touchEnd(list);
+              } else if (action === "key") {
+                await move(120, () =>
+                  fireEvent.keyDown(list, { key: "PageDown" }),
+                );
+              } else await wheel(action === "wheel" ? 3 : 120);
+              await settle(400);
+              expect(position()).toBe(saved);
+              if (action === "wheel then growth") {
+                await grow("b14");
+                expect(position()).toBe(saved);
+              }
+            }
+            expect(markChannelRead).not.toHaveBeenCalled();
+            act(() =>
+              useChatStore.setState({ activeChannelId: first, messages: a }),
+            );
+            await settleOpening();
+            act(() =>
+              before.dispatch({
+                type: "UPDATE_READ_STATE",
+                channelId: next,
+                timestamp: b[readThrough].created_at,
+              }),
+            );
+            opened.mockClear();
+            act(() =>
+              useChatStore.setState({ activeChannelId: next, messages: b }),
+            );
+            await settleOpening();
+            const target = moved
+              ? saved
+              : readThrough === 59
+                ? "BOTTOM"
+                : "b26";
+            expect(opened).toHaveBeenLastCalledWith(next, target, false);
+            if (target === "BOTTOM") expect(fromEnd()).toBeLessThan(1);
+            else
+              expect(Math.abs(yOf(target) ?? Infinity)).toBeLessThanOrEqual(1);
+          } finally {
+            view?.unmount();
+            useChatStore.setState(before, true);
+          }
+        },
+      );
+
+      it.each(openings)("opens on $target from $from ($jump)", async (item) => {
+        const { from, target } = item;
+        const {
+          Chat,
+          before,
+          settleOpening,
+          opened,
+          markChannelRead,
+          focus,
+          unread,
+          saved,
+          bottom,
+          loadMessages,
+          loadMessagesAround,
+          banners,
+          jump,
+        } = opening(item);
         try {
           view = render(<Chat />);
           await settleOpening();
