@@ -1097,6 +1097,7 @@ impl State {
         let Some(channel) = self.active_channel.clone() else {
             return;
         };
+        self.panels.jump.top = Some(message_id.to_owned());
         if self.at_bottom
             || self.restoring()
             || !self.chat_on_screen()
@@ -1594,9 +1595,8 @@ impl State {
         })
     }
 
-    /// Places the divider in the list already on screen when it has none
-    /// (read states that answered after the rows): the list lands on it
-    /// again, and reports where it is before anything is marked read.
+    /// Place a missing divider when read states arrive late. A list that
+    /// reported its place keeps it instead of landing on the divider again.
     fn place_divider(&mut self, fx: &mut Effects) {
         if self.divider.is_some() {
             return;
@@ -1611,9 +1611,11 @@ impl State {
         let Some(divider) = self.divider_for(log) else {
             return;
         };
-        self.at_bottom = false;
         self.set_divider(fx, Some(divider));
-        fx.view(ViewUpdate::Reland);
+        if self.panels.jump.top.is_none() && !self.refreshing_rows() {
+            self.at_bottom = false;
+            fx.view(ViewUpdate::Reland);
+        }
     }
 
     /// Read states and notifications (at sign-in and after a fresh
@@ -1877,6 +1879,10 @@ impl State {
             Command::LoadOlder => self.load_older(fx),
             Command::SetAtBottom(at_bottom) => {
                 self.at_bottom = at_bottom;
+                // Forget the old row, but keep the fact that history has landed.
+                if at_bottom && (self.detached() || self.panels.jump.top.is_some()) {
+                    self.panels.jump.top = Some(SCROLL_BOTTOM.into());
+                }
                 // At the end of the newest page: the channel reopens there.
                 if at_bottom && !self.detached() && !self.restoring() && self.chat_on_screen() {
                     if let Some(channel) = self.active_channel.clone() {
@@ -2905,6 +2911,7 @@ impl State {
         self.pending.older = None;
         self.seen_floor = None;
         self.seen_from = None;
+        self.reset_reader(fx);
         self.emit_history(fx);
         self.emit_active_channel(fx, String::new(), String::new());
         self.emit_active_dm(fx);
@@ -3104,6 +3111,7 @@ impl State {
         self.pending.older = None;
         self.seen_floor = None;
         self.seen_from = None;
+        self.reset_reader(fx);
         // Where the list lands is the UI's to report once it has rows.
         self.at_bottom = false;
         self.open_focused = self.focused;
@@ -3404,7 +3412,7 @@ impl State {
 
     /// Asks for the page before the oldest loaded message.
     fn load_older(&mut self, fx: &mut Effects) {
-        if self.pending.older.is_some() || self.pending.page.is_some() {
+        if self.pending.older.is_some() || self.pending.page.is_some() || self.refreshing_rows() {
             return;
         }
         let Some(log) = self.messages.as_ref().filter(|l| l.has_more_before) else {
@@ -3426,7 +3434,7 @@ impl State {
     /// the list's next ask.
     fn emit_history(&self, fx: &mut Effects) {
         fx.view(ViewUpdate::History {
-            loading: self.pending.older.is_some(),
+            loading: self.pending.older.is_some() || self.refreshing_rows(),
             more: self.messages.as_ref().is_some_and(|l| l.has_more_before),
         });
     }
@@ -4072,7 +4080,7 @@ impl State {
                 // comes with the unread state).
                 if reconnect {
                     if let Some(channel) = self.active_channel.clone() {
-                        self.load_page_for(fx, &channel, HttpReason::Revalidate, false);
+                        self.refresh_window(fx, &channel);
                     }
                     self.load_unread(fx);
                     if let Some(server) = self.active_server.clone() {
@@ -4526,6 +4534,7 @@ impl State {
             && self.at_bottom
             && self.pending.page.is_none()
             && self.pending.read_states.is_none()
+            && !self.detached()
         {
             self.read_seen_mentions(fx, false);
         }

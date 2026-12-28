@@ -273,6 +273,7 @@ pub(super) enum PanelOp {
         message: Box<Message>,
         pinned: bool,
     },
+    Refresh,
     Around {
         channel_id: String,
         message_id: String,
@@ -317,6 +318,8 @@ pub struct JumpState {
     pub wanted: Option<(String, String)>,
     /// A page after the window is loading.
     pub newer_loading: bool,
+    /// The visible row can move without changing a saved jump.
+    pub(super) top: Option<String>,
 }
 
 /// Everything this sub-store keeps, and what it last emitted.

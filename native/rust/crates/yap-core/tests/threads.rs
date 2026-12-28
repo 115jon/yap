@@ -1448,3 +1448,680 @@ fn own_append_from_history_returns_to_present_with_pending_send() {
     assert!(fx.iter().any(|e|matches!(e,Effect::View(ViewUpdate::Messages(d)) if matches!(d.as_ref(),ViewDiff::Reset(rows) if rows.last().is_some_and(|r|r.mine && r.pending)))));
     assert_eq!(restores(&fx), [""]);
 }
+
+// A fresh gateway session can miss events. Revalidate the rows in view.
+fn span(start: u32, end: u32) -> Vec<Value> {
+    (start..=end)
+        .map(|i| msg(A, &format!("old{i}"), ALICE, i))
+        .collect()
+}
+
+fn slice(start: u32, end: u32) -> Value {
+    json!({"messages":span(start,end),"hasMoreBefore":start>0,"hasMoreAfter":end<16})
+}
+
+fn before(i: u32) -> ApiRequest {
+    ApiRequest::Messages {
+        channel_id: A.into(),
+        before: Some(format!("2026-11-04T12:{i:02}:00.000Z|old{i}")),
+    }
+}
+
+fn after(i: u32) -> ApiRequest {
+    threads(ThreadRequest::After {
+        channel_id: A.into(),
+        after: format!("2026-11-04T12:{i:02}:00.000Z|old{i}"),
+    })
+}
+
+fn reconnect(client: &mut Client) -> Vec<Effect> {
+    let session = client.state.session().unwrap().id;
+    client.input(Input::Gateway {
+        session,
+        event: GatewayEvent::Closed,
+    });
+    client.asked.clear();
+    let fx = client.input(Input::Gateway {
+        session,
+        event: GatewayEvent::Ready,
+    });
+    client.respond(
+        &ApiRequest::ReadStates,
+        json!({"read_states":[],"last_messages":[]}),
+    );
+    fx
+}
+
+fn reading(id: &str) -> Client {
+    let mut c = Client::online(span(11, 12), 0);
+    c.command(Command::SetFocused(true));
+    c.command(jump(A, "old5"));
+    c.respond(&around(A, "old5"), window(true));
+    let fx = c.command(Command::ScrollAt(id.into()));
+    assert!(scroll_writes(&fx).is_empty());
+    c
+}
+
+fn visible(c: &Client, start: u32, end: u32) {
+    let ids: Vec<_> = (start..=end).map(|i| format!("old{i}")).collect();
+    assert_eq!(Client::ids(&c.seen.rows), ids);
+    assert_eq!(
+        c.state
+            .messages()
+            .unwrap()
+            .iter()
+            .map(|m| &m.id)
+            .collect::<Vec<_>>(),
+        ids.iter().collect::<Vec<_>>()
+    );
+}
+
+fn no_jump(fx: &[Effect]) {
+    assert!(!fx.iter().any(|e| matches!(e, Effect::View(ViewUpdate::Messages(diff)) if matches!(**diff,ViewDiff::Reset(_)))));
+    assert!(!fx.iter().any(|e| matches!(
+        e,
+        Effect::View(
+            ViewUpdate::JumpTo(_) | ViewUpdate::ScrollRestore(_) | ViewUpdate::PageLoading(true)
+        )
+    )));
+    assert!(scroll_writes(fx).is_empty());
+}
+
+fn page_to_edges(c: &mut Client, start: u32, end: u32) {
+    assert_eq!(c.seen.newer, (false, true));
+    c.command(Command::LoadOlder);
+    c.respond(&before(start), page(span(0, start - 1), false));
+    visible(c, 0, end);
+    c.command(Command::LoadNewer);
+    c.respond(&after(end), slice(end + 1, 13));
+    visible(c, 0, 13);
+    c.command(Command::LoadNewer);
+    c.respond(&after(13), slice(14, 16));
+    visible(c, 0, 16);
+    assert_eq!(c.seen.newer, (false, false));
+    assert_eq!(c.mark_reads(), 0);
+}
+
+#[test]
+fn refresh_reader_pages_from_the_answer_and_includes_the_live_row_once() {
+    let mut c = reading("old3");
+    no_jump(&reconnect(&mut c));
+    assert!(!c.asked_for(&messages_of(A)));
+    assert!(c.asked_for(&around(A, "old3")));
+    c.dispatch("MESSAGE_CREATE", msg(A, "old16", ALICE, 16));
+    visible(&c, 1, 9);
+    let mut view = c.seen.rows.clone();
+    let fx = c.respond(&around(A, "old3"), slice(2, 11));
+    no_jump(&fx);
+    for e in fx {
+        if let Effect::View(ViewUpdate::Messages(diff)) = e {
+            assert!(diff.apply(&mut view));
+            assert!(view.iter().any(|r| r.id == "old3"));
+        }
+    }
+    visible(&c, 2, 11);
+    page_to_edges(&mut c, 2, 11);
+}
+
+#[test]
+fn refresh_reader_applies_edits_deletes_and_both_flags() {
+    let mut c = reading("old3");
+    reconnect(&mut c);
+    let mut rows = span(0, 16);
+    rows[2]["content"] = json!("edited");
+    rows.remove(4);
+    no_jump(&c.respond(&around(A, "old3"), page(rows, false)));
+    let log = c.state.messages().unwrap();
+    assert!(log.get("old4").is_none());
+    assert!(!c.seen.rows.iter().any(|r| r.id == "old4"));
+    assert_eq!(log.get("old2").unwrap().content, "edited");
+    assert!(!log.has_more_before && !log.has_more_after);
+    assert_eq!(c.seen.newer, (false, false));
+    assert_eq!(c.mark_reads(), 0);
+}
+
+fn keep_after(answer: Option<Value>, move_to: Option<&str>) {
+    let mut c = reading("old3");
+    reconnect(&mut c);
+    if let Some(row) = move_to {
+        c.command(Command::ScrollAt(row.into()));
+    }
+    let req = around(A, "old3");
+    let fx = match answer {
+        Some(page) => c.respond(&req, page),
+        None => c.fail(&req, 503),
+    };
+    no_jump(&fx);
+    visible(&c, 1, 9);
+    page_to_edges(&mut c, 1, 9);
+}
+
+#[test]
+fn refresh_reader_missing_keeps_both_edges() {
+    keep_after(Some(slice(4, 12)), None);
+}
+#[test]
+fn refresh_reader_failed_keeps_both_edges() {
+    keep_after(None, None);
+}
+#[test]
+fn refresh_reader_empty_keeps_both_edges() {
+    keep_after(Some(page(vec![], false)), None);
+}
+#[test]
+fn refresh_reader_moved_outside_reply() {
+    keep_after(Some(slice(0, 6)), Some("old8"));
+}
+
+#[test]
+fn refresh_reader_moved_inside_reply() {
+    let mut c = reading("old3");
+    reconnect(&mut c);
+    c.command(Command::ScrollAt("old8".into()));
+    no_jump(&c.respond(&around(A, "old3"), slice(6, 11)));
+    visible(&c, 6, 11);
+}
+
+#[test]
+fn refresh_reader_two_readys_and_old_pages() {
+    let mut c = reading("old3");
+    c.command(Command::LoadOlder);
+    c.command(Command::LoadNewer);
+    let old = c.last(|r| *r == before(1)).unwrap();
+    let new = c.last(|r| *r == after_old9()).unwrap();
+    let fx = reconnect(&mut c);
+    assert!(fx.contains(&Effect::View(ViewUpdate::History {
+        loading: true,
+        more: true
+    })));
+    assert_eq!(c.seen.newer, (true, true));
+    let first = c.last(|r| *r == around(A, "old3")).unwrap();
+    reconnect(&mut c);
+    for ((id, req), body) in [
+        (old, page(span(0, 0), false)),
+        (new, slice(10, 16)),
+        (first, slice(0, 5)),
+    ] {
+        c.input(Input::Http {
+            id,
+            result: req.decode(body),
+        });
+        visible(&c, 1, 9);
+    }
+    c.command(Command::LoadOlder);
+    c.command(Command::LoadNewer);
+    assert!(!c.asked_for(&before(1)) && !c.asked_for(&after_old9()));
+    no_jump(&c.respond(&around(A, "old3"), slice(2, 10)));
+    visible(&c, 2, 10);
+}
+
+#[test]
+fn refresh_reader_does_not_win_over_a_jump_or_channel_switch() {
+    for command in [
+        jump(A, "old4"),
+        jump(A, "old15"),
+        Command::JumpToPresent,
+        Command::SelectChannel(B.into()),
+    ] {
+        let mut c = reading("old3");
+        reconnect(&mut c);
+        let (id, req) = c.last(|r| *r == around(A, "old3")).unwrap();
+        c.command(command);
+        let rows = c.seen.rows.clone();
+        let fx = c.input(Input::Http {
+            id,
+            result: req.decode(slice(0, 16)),
+        });
+        no_jump(&fx);
+        assert_eq!(Client::ids(&c.seen.rows), Client::ids(&rows));
+    }
+}
+
+#[test]
+fn refresh_reader_keeps_pending_send_and_uses_saved_jump() {
+    let mut c = Client::online(three(), 0);
+    c.command(Command::Send {
+        content: "hi".into(),
+        reply_to_id: None,
+        nonce: "n2".into(),
+        sent_at: "2026-11-04T12:40:00.000Z".into(),
+    });
+    let pending = c.seen.rows.last().unwrap().id.clone();
+    assert!(pending.starts_with("pending-"));
+    c.command(jump(A, "old5"));
+    c.respond(&around(A, "old5"), window(true));
+    reconnect(&mut c);
+    no_jump(&c.respond(&around(A, "old5"), slice(2, 10)));
+    assert_eq!(c.seen.rows.iter().filter(|r| r.id == pending).count(), 1);
+    assert!(c.state.messages().unwrap().get(&pending).is_some());
+}
+
+fn at_history_end() -> Client {
+    let mut c = reading("old3");
+    c.command(Command::LoadOlder);
+    c.respond(&before(1), page(span(0, 0), false));
+    c.command(Command::LoadNewer);
+    c.respond(
+        &after_old9(),
+        json!({"messages":span(10,52),"hasMoreAfter":true}),
+    );
+    c.command(Command::ScrollAt("old0".into()));
+    c.command(Command::SetAtBottom(true));
+    c
+}
+
+#[test]
+fn refresh_reader_leaves_the_end_before_ready() {
+    let mut c = at_history_end();
+    c.command(Command::SetAtBottom(false));
+    reconnect(&mut c);
+    assert!(c.asked_for(&around(A, "old52")));
+    assert!(!c.asked_for(&around(A, "old5")));
+}
+
+#[test]
+fn refresh_reader_leaves_the_end_before_the_answer() {
+    let mut c = long_window();
+    c.command(Command::SetAtBottom(false));
+    no_jump(&c.respond(&around(A, "old52"), page(span(40, 55), true)));
+    visible(&c, 40, 55);
+    assert_eq!(c.mark_reads(), 0);
+}
+
+fn long_window() -> Client {
+    let mut c = at_history_end();
+    reconnect(&mut c);
+    assert!(!c.asked_for(&around(A, "old0")));
+    c
+}
+
+#[test]
+fn refresh_reader_at_detached_end_uses_newest_sent() {
+    let mut c = long_window();
+    no_jump(&c.respond(
+        &around(A, "old52"),
+        json!({"messages":span(40,55),"hasMoreBefore":true,"hasMoreAfter":true}),
+    ));
+    visible(&c, 40, 55);
+    reconnect(&mut c);
+    assert!(c.asked_for(&around(A, "old52")));
+}
+
+#[test]
+fn refresh_reader_with_rows_below_no_longer_follows_the_end() {
+    let mut c = long_window();
+    no_jump(&c.respond(&around(A, "old52"), page(span(40, 55), true)));
+    visible(&c, 40, 55);
+    c.command(Command::SetFocused(false));
+    c.command(Command::SetFocused(true));
+    assert_eq!(c.mark_reads(), 0);
+    c.command(Command::SetAtBottom(true));
+    assert!(c.mark_reads() > 0);
+}
+
+fn just_ready(c: &mut Client) -> Vec<Effect> {
+    let session = c.state.session().unwrap().id;
+    c.asked.clear();
+    c.input(Input::Gateway {
+        session,
+        event: GatewayEvent::Ready,
+    })
+}
+
+fn finish_reads(c: &mut Client) {
+    let fx=c.respond(&ApiRequest::ReadStates, json!({"read_states":[],"last_messages":[{"channel_id":A,"last_message_at":"2026-11-04T12:16:00.000Z"}]}));
+    assert!(
+        !fx.contains(&Effect::View(ViewUpdate::Reland)),
+        "the list already landed"
+    );
+}
+
+#[test]
+fn refresh_reader_read_states_after_window_do_not_reland() {
+    let mut c = reading("old3");
+    just_ready(&mut c);
+    c.respond(&around(A, "old3"), slice(1, 16));
+    finish_reads(&mut c);
+    assert!(c.state.divider().is_some());
+    assert_eq!(c.mark_reads(), 0);
+}
+
+fn detached_tail() -> Client {
+    let mut c = reading("old3");
+    c.command(Command::LoadNewer);
+    c.respond(
+        &after_old9(),
+        json!({"messages":span(10,16),"hasMoreAfter":true}),
+    );
+    c.command(Command::SetAtBottom(true));
+    just_ready(&mut c);
+    assert!(c.asked_for(&around(A, "old16")));
+    c
+}
+
+fn refresh_tail(focused: bool, reads_first: bool, more: bool) -> Client {
+    let mut c = detached_tail();
+    c.command(Command::SetFocused(focused));
+    if reads_first {
+        finish_reads(&mut c);
+        assert!(c.state.divider().is_some());
+        assert_eq!(c.mark_reads(), 0);
+    }
+    c.respond(
+        &around(A, "old16"),
+        json!({"messages":span(4,16),"hasMoreAfter":more}),
+    );
+    visible(&c, 4, 16);
+    if !reads_first {
+        assert_eq!(c.mark_reads(), 0);
+        finish_reads(&mut c);
+    }
+    c
+}
+
+#[test]
+fn refresh_reader_marks_the_attached_end_once_in_either_order() {
+    for reads_first in [true, false] {
+        let mut c = refresh_tail(true, reads_first, false);
+        assert_eq!(c.mark_reads(), 1);
+        assert_eq!(c.state.read_at(A), Some("2026-11-04T12:16:00.000Z"));
+        c.command(Command::SetFocused(false));
+        c.command(Command::SetFocused(true));
+        assert_eq!(c.mark_reads(), 1);
+    }
+}
+
+#[test]
+fn refresh_reader_keeps_the_divider_while_unfocused_in_either_order() {
+    for reads_first in [true, false] {
+        let c = refresh_tail(false, reads_first, false);
+        assert_eq!(c.mark_reads(), 0);
+        assert!(c.state.divider().unwrap().banner);
+        assert!(c.row("old13").divider);
+    }
+}
+
+#[test]
+fn refresh_reader_does_not_mark_a_detached_end_in_either_order() {
+    for reads_first in [true, false] {
+        let c = refresh_tail(true, reads_first, true);
+        assert_eq!(c.mark_reads(), 0);
+    }
+}
+
+#[test]
+fn refresh_reader_does_not_mark_the_end_after_an_unsuccessful_refresh() {
+    for answer in [Some(slice(4, 15)), Some(json!({"messages":[]})), None] {
+        let mut c = detached_tail();
+        finish_reads(&mut c);
+        let request = around(A, "old16");
+        if let Some(body) = answer {
+            c.respond(&request, body);
+        } else {
+            c.fail(&request, 503);
+        }
+        visible(&c, 1, 16);
+        assert_eq!(c.mark_reads(), 0);
+    }
+}
+
+#[test]
+fn refresh_reader_moves_pending_row_without_removing_reader() {
+    let mut c = Client::online(three(), 0);
+    for (nonce, minute) in [("n1", 28), ("n2", 29)] {
+        c.command(Command::Send {
+            content: "out".into(),
+            reply_to_id: None,
+            nonce: nonce.into(),
+            sent_at: format!("2026-11-04T12:{minute}:00.000Z"),
+        });
+    }
+    c.command(jump(A, "old5"));
+    c.respond(&around(A, "old5"), window(true));
+    c.command(Command::ScrollAt("old4".into()));
+    let mut sent = msg(A, "sent2", ME, 30);
+    sent["nonce"] = json!("n2");
+    c.dispatch("MESSAGE_CREATE", sent.clone());
+    assert!(Client::ids(&c.seen.rows).ends_with(&["pending-n1", "sent2"]));
+    reconnect(&mut c);
+    let mut view = c.seen.rows.clone();
+    let mut rows = span(1, 9);
+    rows.push(sent);
+    let fx = c.respond(&around(A, "old4"), page(rows, true));
+    no_jump(&fx);
+    for e in fx {
+        if let Effect::View(ViewUpdate::Messages(diff)) = e {
+            assert!(diff.apply(&mut view));
+            assert!(view.iter().any(|r| r.id == "old4"));
+        }
+    }
+    assert!(Client::ids(&view).ends_with(&["sent2", "pending-n1"]));
+}
+
+fn loading(fx: &[Effect], value: bool) {
+    assert!(fx
+        .iter()
+        .any(|e| matches!(e,Effect::View(ViewUpdate::History {loading,..}) if *loading==value)));
+    assert!(fx
+        .iter()
+        .any(|e| matches!(e,Effect::View(ViewUpdate::Newer {loading,..}) if *loading==value)));
+}
+
+#[test]
+fn refresh_reader_loading_flags_cover_both_edges_until_every_exit() {
+    for action in [
+        "ok", "missing", "empty", "error", "jump", "present", "switch",
+    ] {
+        let mut c = reading("old3");
+        loading(&reconnect(&mut c), true);
+        let target = around(A, "old3");
+        let fx = match action {
+            "ok" => c.respond(&target, slice(1, 8)),
+            "missing" => c.respond(&target, slice(5, 8)),
+            "empty" => c.respond(&target, page(vec![], false)),
+            "error" => c.fail(&target, 503),
+            "jump" => c.command(jump(A, "old5")),
+            "present" => c.command(Command::JumpToPresent),
+            _ => c.command(Command::SelectChannel(B.into())),
+        };
+        loading(&fx, false);
+    }
+}
+
+#[test]
+fn refresh_reader_restarts_an_outstanding_jump_and_ignores_its_old_reply() {
+    let mut c = reading("old3");
+    c.command(jump(A, "old14"));
+    let req = around(A, "old14");
+    let (id, _) = c.last(|r| *r == req).unwrap();
+    reconnect(&mut c);
+    assert!(c.asked_for(&req));
+    c.input(Input::Http {
+        id,
+        result: req.decode(page(span(12, 14), true)),
+    });
+    visible(&c, 1, 9);
+    c.respond(&req, slice(10, 15));
+    visible(&c, 10, 15);
+    assert_eq!(c.seen.newer, (false, true));
+}
+
+#[test]
+fn refresh_reader_restarts_a_cold_restore_without_highlighting() {
+    let mut c = Client::online(three(), 0);
+    c.command(Command::SetAtBottom(false));
+    c.command(Command::ScrollAt("m1".into()));
+    leave_a_cold(&mut c);
+    c.command(Command::SelectChannel(A.into()));
+    c.respond(&messages_of(A), page(vec![msg(A, "m3", ALICE, 2)], true));
+    let req = around(A, "m1");
+    let (id, _) = c.last(|r| *r == req).unwrap();
+    reconnect(&mut c);
+    assert!(c.asked_for(&req));
+    c.input(Input::Http {
+        id,
+        result: req.decode(page(three(), true)),
+    });
+    assert!(c.seen.rows.is_empty());
+    let fx = c.respond(&req, page(three(), true));
+    assert_eq!(restores(&fx), ["m1"]);
+    assert!(c.seen.jumps.is_empty());
+}
+
+#[test]
+fn refresh_reader_restarts_jump_to_present() {
+    let mut c = reading("old3");
+    c.command(Command::JumpToPresent);
+    let req = messages_of(A);
+    let (id, _) = c.last(|r| *r == req).unwrap();
+    reconnect(&mut c);
+    assert!(c.asked_for(&req));
+    c.input(Input::Http {
+        id,
+        result: req.decode(page(span(10, 13), true)),
+    });
+    visible(&c, 1, 9);
+    c.respond(&req, page(span(11, 16), true));
+    visible(&c, 11, 16);
+    assert_eq!(c.seen.newer, (false, false));
+}
+
+#[test]
+fn refresh_reader_replayed_jump_drops_prior_paging() {
+    let mut c = reading("old3");
+    c.command(Command::LoadOlder);
+    let (id, req) = c.last(|r| *r == before(1)).unwrap();
+    c.command(jump(A, "old14"));
+    reconnect(&mut c);
+    c.input(Input::Http {
+        id,
+        result: req.decode(page(span(0, 0), false)),
+    });
+    visible(&c, 1, 9);
+}
+
+#[test]
+fn refresh_reader_restarts_the_newest_page_after_failed_restore() {
+    let mut c = Client::online(three(), 0);
+    c.command(Command::SetAtBottom(false));
+    c.command(Command::ScrollAt("m1".into()));
+    leave_a_cold(&mut c);
+    c.command(Command::SelectChannel(A.into()));
+    c.respond(&messages_of(A), page(vec![msg(A, "m3", ALICE, 2)], true));
+    c.fail(&around(A, "m1"), 404);
+    let req = messages_of(A);
+    let (id, _) = c.last(|r| *r == req).unwrap();
+    let fx = reconnect(&mut c);
+    assert!(c.asked_for(&req));
+    assert!(!fx.contains(&Effect::View(ViewUpdate::PageLoading(false))));
+    c.input(Input::Http {
+        id,
+        result: req.decode(page(three(), true)),
+    });
+    assert!(c.seen.rows.is_empty());
+    c.respond(&req, page(span(11, 16), true));
+    visible(&c, 11, 16);
+}
+
+#[test]
+fn refresh_reader_replayed_jump_ignores_a_stale_present_page() {
+    let mut c = reading("old3");
+    c.command(Command::JumpToPresent);
+    let req = messages_of(A);
+    let (id, _) = c.last(|r| *r == req).unwrap();
+    c.command(jump(A, "old14"));
+    reconnect(&mut c);
+    assert!(c.asked_for(&around(A, "old14")));
+    no_jump(&c.input(Input::Http {
+        id,
+        result: req.decode(page(span(10, 14), true)),
+    }));
+    visible(&c, 1, 9);
+    c.respond(&around(A, "old14"), slice(10, 15));
+    visible(&c, 10, 15);
+}
+
+#[test]
+fn refresh_reader_loaded_jump_supersedes_an_older_jump() {
+    let mut c = reading("old3");
+    c.command(jump(A, "old14"));
+    c.command(jump(A, "old4"));
+    reconnect(&mut c);
+    assert!(!c.asked_for(&around(A, "old14")));
+    assert!(c.asked_for(&around(A, "old4")));
+}
+
+#[test]
+fn refresh_reader_late_read_states_after_an_error_keep_the_position() {
+    let mut c = detached_tail();
+    c.fail(&around(A, "old16"), 503);
+    finish_reads(&mut c);
+    assert_eq!(c.mark_reads(), 0);
+}
+
+#[test]
+fn refresh_reader_repeated_end_report_before_late_read_states() {
+    let mut c = detached_tail();
+    c.respond(&around(A, "old16"), slice(4, 16));
+    c.command(Command::SetAtBottom(true));
+    finish_reads(&mut c);
+    assert_eq!(c.mark_reads(), 1);
+}
+
+#[test]
+fn refresh_reader_first_unread_only_appears_in_the_new_window() {
+    let mut c = reading("old3");
+    c.command(Command::SetFocused(false));
+    just_ready(&mut c);
+    finish_reads(&mut c);
+    assert!(c.state.divider().is_none());
+    c.respond(&around(A, "old3"), slice(1, 16));
+    assert!(c.row("old13").divider);
+    assert!(c.state.divider().unwrap().banner);
+    assert_eq!(c.mark_reads(), 0);
+}
+
+#[test]
+fn refresh_reader_keeps_equal_time_sends_in_their_visible_order() {
+    let mut c = Client::online(three(), 0);
+    for i in 0..8 {
+        c.command(Command::Send {
+            content: format!("out{i}"),
+            reply_to_id: None,
+            nonce: format!("n{i}"),
+            sent_at: "2026-11-04T12:28:00.000Z".into(),
+        });
+    }
+    let sent = c.seen.rows.clone();
+    c.command(jump(A, "old5"));
+    c.respond(&around(A, "old5"), window(true));
+    c.command(Command::ScrollAt("old3".into()));
+    let before = c.seen.rows.clone();
+    assert_eq!(Client::ids(&before)[9..], Client::ids(&sent)[3..]);
+    reconnect(&mut c);
+    c.respond(&around(A, "old3"), window(true));
+    assert_eq!(Client::ids(&c.seen.rows), Client::ids(&before));
+}
+
+#[test]
+fn refresh_reader_failed_replayed_jump_during_cold_open_loads_latest() {
+    let mut c = Client::online(three(), 0);
+    c.command(Command::SetAtBottom(false));
+    c.command(Command::ScrollAt("m1".into()));
+    leave_a_cold(&mut c);
+    c.command(Command::SelectChannel(A.into()));
+    assert!(c.seen.rows.is_empty());
+    let req = messages_of(A);
+    let (id, _) = c.last(|r| *r == req).unwrap();
+    c.command(jump(A, "absent"));
+    reconnect(&mut c);
+    c.input(Input::Http {
+        id,
+        result: req.decode(page(three(), true)),
+    });
+    assert!(c.seen.rows.is_empty());
+    c.fail(&around(A, "absent"), 503);
+    assert!(c.asked_for(&req));
+    c.respond(&req, page(three(), false));
+    assert_eq!(Client::ids(&c.seen.rows), ["m1", "m2", "m3"]);
+}

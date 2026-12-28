@@ -10,7 +10,7 @@ use std::cmp::Reverse;
 
 use yap_protocol::rest::{Message, MessagePatch};
 
-use super::{is_pending, Effects};
+use super::{is_pending, Effects, HttpReason};
 
 /// The notice when a jump targets a channel the client does not know.
 const CHANNEL_UNAVAILABLE: &str = "That channel isn't available";
@@ -486,6 +486,7 @@ impl State {
     /// A loaded message is highlighted; anything else loads its window.
     /// The channel reopens there (`SET_SCROLL_POSITION`, `SET_JUMP_ANCHOR`).
     fn show_message(&mut self, fx: &mut Effects, channel_id: &str, message_id: &str) {
+        self.reset_reader(fx);
         self.set_scroll_position(fx, channel_id, message_id);
         self.jump_anchors.insert(channel_id.to_owned());
         let loaded = self
@@ -508,10 +509,7 @@ impl State {
         message_id: &str,
         restore: bool,
     ) {
-        self.panels
-            .pending
-            .retain(|_, op| !matches!(op, PanelOp::Around { .. } | PanelOp::Newer { .. }));
-        self.panels.jump.newer_loading = false;
+        self.cancel_window();
         let request = ThreadRequest::Around {
             channel_id: channel_id.to_owned(),
             message_id: message_id.to_owned(),
@@ -550,13 +548,83 @@ impl State {
         self.sync_badges(fx);
     }
 
-    /// `REPLACE_MESSAGES`: the window replaces the list (sends in flight
-    /// stay at its end), and the message is brought into view.
+    fn cancel_window(&mut self) {
+        use PanelOp::{Around, Newer, Refresh};
+        self.panels
+            .pending
+            .retain(|_, op| !matches!(op, Around { .. } | Refresh | Newer { .. }));
+        self.panels.jump.newer_loading = false;
+    }
+
+    pub(super) fn reset_reader(&mut self, fx: &mut Effects) {
+        self.panels.jump.top = None;
+        let refreshing = self.refreshing_rows();
+        self.cancel_window();
+        if refreshing {
+            self.emit_history(fx);
+        }
+    }
+
+    pub(super) fn refreshing_rows(&self) -> bool {
+        let pending = &self.panels.pending;
+        pending.values().any(|op| *op == PanelOp::Refresh)
+    }
+
+    fn reader(&self) -> Option<&str> {
+        let log = self.messages.as_ref()?;
+        let sent = |id: &&String| log.get(id).is_some_and(|row| !is_pending(row));
+        if !self.at_bottom && self.panels.jump.top.as_deref() != Some(SCROLL_BOTTOM) {
+            let top = self.panels.jump.top.as_ref().filter(sent);
+            let saved = self.scroll_positions.get(&log.channel_id).filter(sent);
+            if let Some(row) = top.or(saved) {
+                return Some(row);
+            }
+        }
+        log.newest_sent().map(|row| row.id.as_str())
+    }
+
+    pub(super) fn refresh_window(&mut self, fx: &mut Effects, channel: &str) {
+        // An answer from before Ready can miss the gap. Repeat a jump or
+        // restore with its original target, even over an attached list.
+        let jump = self.panels.pending.values().find_map(|op| match op {
+            PanelOp::Around {
+                channel_id,
+                message_id,
+                restore,
+            } if channel_id == channel => Some((message_id.clone(), *restore)),
+            _ => None,
+        });
+        if jump.is_none() && !self.detached() {
+            return self.load_page_for(fx, channel, HttpReason::Revalidate, false);
+        }
+        self.cancel_window();
+        self.pending.older = None;
+        if let Some((id, mut restore)) = jump {
+            if self.pending.page.take().is_some() {
+                restore |= self.messages.as_ref().is_some_and(MessageLog::is_empty);
+                fx.view(ViewUpdate::PageLoading(restore));
+            }
+            self.load_around(fx, channel, &id, restore);
+        } else if self.pending.page.is_some() {
+            // Jump to present, or the fallback from a failed restore.
+            self.load_page(fx, channel);
+        } else if let Some(row) = self.reader() {
+            let request = ThreadRequest::Around {
+                channel_id: channel.into(),
+                message_id: row.into(),
+            };
+            self.panel_request(fx, request, PanelOp::Refresh);
+        }
+        self.emit_history(fx);
+    }
+
+    /// Replace the window, keeping sends in flight. Only an explicit
+    /// target may move the reader or highlight a message.
     fn on_around(
         &mut self,
         fx: &mut Effects,
         channel_id: &str,
-        message_id: &str,
+        target: Option<&str>,
         restore: bool,
         result: Result<ThreadResponse, ApiError>,
     ) {
@@ -589,7 +657,20 @@ impl State {
             }
             return;
         };
-        fx.view(ViewUpdate::PageLoading(false));
+        // A refresh follows the reader, who may have moved since Ready.
+        let before = if target.is_none() {
+            let reader = self.reader();
+            let Some(row) = messages.iter().find(|m| Some(m.id.as_str()) == reader) else {
+                return;
+            };
+            self.at_bottom &= messages.last().is_some_and(|last| last.id == row.id);
+            self.panels.jump.top = Some(row.id.clone());
+            self.message_rows()
+        } else {
+            self.reset_reader(fx);
+            fx.view(ViewUpdate::PageLoading(false));
+            Vec::new()
+        };
         let mut log = MessageLog::new(channel_id);
         log.has_more_before = has_more_before;
         log.has_more_after = has_more_after;
@@ -602,13 +683,21 @@ impl State {
             .values()
             .filter(|o| o.message.channel_id == channel_id)
             .collect();
-        outgoing.sort_by(|a, b| a.message.created_at.cmp(&b.message.created_at));
+        outgoing.sort_by_key(|o| (&o.message.created_at, self.position_of(&o.message.id)));
         for o in outgoing {
             if log.get(&o.message.id).is_none() {
                 log.upsert(o.message.clone());
             }
         }
         self.messages = Some(log);
+        let Some(message_id) = target else {
+            for diff in view::moving_diff(&before, &self.message_rows()) {
+                fx.messages(diff);
+            }
+            self.place_divider(fx);
+            self.emit_history(fx);
+            return self.on_seen(fx, false);
+        };
         // A newest page or an older one still in flight is for the list
         // this replaced.
         self.pending.page = None;
@@ -630,7 +719,7 @@ impl State {
 
     /// `handleLoadAfter`: the page after the window's newest message.
     pub(super) fn load_newer(&mut self, fx: &mut Effects) {
-        if self.panels.jump.newer_loading || self.pending.page.is_some() {
+        if self.panels.jump.newer_loading || self.pending.page.is_some() || self.refreshing_rows() {
             return;
         }
         let Some(log) = self.messages.as_ref().filter(|log| log.has_more_after) else {
@@ -709,10 +798,7 @@ impl State {
         if !self.detached() || self.pending.page.is_some() {
             return;
         }
-        self.panels
-            .pending
-            .retain(|_, op| !matches!(op, PanelOp::Around { .. } | PanelOp::Newer { .. }));
-        self.panels.jump.newer_loading = false;
+        self.reset_reader(fx);
         self.jump_anchors.remove(&channel);
         self.set_scroll_position(fx, &channel, SCROLL_BOTTOM);
         self.mark_read(fx, &channel, None);
@@ -732,6 +818,9 @@ impl State {
         let Some(op) = self.panels.pending.remove(&id) else {
             return false;
         };
+        if op == PanelOp::Refresh {
+            self.emit_history(fx);
+        }
         let Some(result) = result.take() else {
             return true;
         };
@@ -768,7 +857,12 @@ impl State {
                 channel_id,
                 message_id,
                 restore,
-            } => self.on_around(fx, &channel_id, &message_id, restore, result),
+            } => self.on_around(fx, &channel_id, Some(&message_id), restore, result),
+            PanelOp::Refresh => {
+                if let Some(channel) = self.active_channel.clone() {
+                    self.on_around(fx, &channel, None, false, result);
+                }
+            }
             PanelOp::Newer { channel_id } => self.on_newer(fx, &channel_id, result),
             PanelOp::ThreadSend { .. } => {}
         }
@@ -1108,7 +1202,10 @@ impl State {
             self.panels.view = view.clone();
             fx.view(ViewUpdate::Panels(Box::new(view)));
         }
-        let newer = (self.panels.jump.newer_loading, self.detached());
+        let newer = (
+            self.panels.jump.newer_loading || self.refreshing_rows(),
+            self.detached(),
+        );
         if newer != self.panels.newer {
             self.panels.newer = newer;
             fx.view(ViewUpdate::Newer {
