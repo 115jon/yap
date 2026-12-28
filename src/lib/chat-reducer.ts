@@ -91,6 +91,8 @@ export interface ChatState {
   readStates: Record<string, string>;
   /** Latest message timestamp per channel: channelId → ISO timestamp */
   lastMessageAt: Record<string, string>;
+  /** A send confirmed by POST or gateway, including a pending row replaced in place. */
+  lastConfirmedSend: { channelId: string; at: string } | null;
   /** DM channels */
   dmChannels: Array<{ id: string; name: string; recipient: User }>;
   /** Voice channel presence: channelId → array of connected members */
@@ -202,6 +204,7 @@ export const initialState: ChatState = {
   gameActivityByUserId: {},
   readStates: {},
   lastMessageAt: {},
+  lastConfirmedSend: null,
   dmChannels: [],
   voiceChannelStates: {},
   voiceChannelStartedAt: {},
@@ -1125,6 +1128,13 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         state.messagesByChannelId[incoming.channel_id] ?? [];
       // Deduplicate by ID (late echo)
       if (currentMessages.some((m) => m.id === incoming.id)) return state;
+      const lastConfirmedSend =
+        !incoming.pending &&
+        incoming.author_id &&
+        incoming.author_id === state.user?.id &&
+        incoming.channel_id === state.activeChannelId
+          ? { channelId: incoming.channel_id, at: incoming.created_at }
+          : state.lastConfirmedSend;
       // Deduplicate by nonce — replace optimistic (pending) with server-confirmed
       if (incoming.nonce) {
         const pendingIdx = currentMessages.findIndex(
@@ -1137,6 +1147,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           // append (below) already incremented it on the parent message.
           return {
             ...state,
+            lastConfirmedSend,
             messages:
               incoming.channel_id === state.activeChannelId
                 ? updated
@@ -1164,6 +1175,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       messages.push(incoming);
       return {
         ...state,
+        lastConfirmedSend,
         messages:
           incoming.channel_id === state.activeChannelId
             ? messages

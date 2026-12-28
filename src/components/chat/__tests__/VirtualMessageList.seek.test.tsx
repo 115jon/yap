@@ -1968,7 +1968,11 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
         { from: "above", target: "last screen" },
         { from: "fresh", target: "BOTTOM" },
         { from: "above", target: "BOTTOM" },
-      ] as const)("opens on $target from $from", async ({ from, target }) => {
+        { from: "fresh", target: "BOTTOM", jump: "b59" },
+        { from: "fresh", target: "BOTTOM", jump: "b12" },
+      ] as const)("opens on $target from $from ($jump)", async (scenario) => {
+        const { from, target } = scenario;
+        const jump = "jump" in scenario ? scenario.jump : null;
         guess = 40;
         heightFor = () => 40;
         const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
@@ -2112,7 +2116,64 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
             expect(fromEnd()).toBeLessThan(1);
           }
           expect(banners.at(-1)).toBe(0);
-          expect(markChannelRead).toHaveBeenCalledExactlyOnceWith(next);
+          if (bottom)
+            expect(markChannelRead).toHaveBeenCalledExactlyOnceWith(next);
+          else
+            expect(markChannelRead).toHaveBeenCalledExactlyOnceWith(
+              next,
+              b[59].created_at,
+            );
+
+          if (from !== "fresh" || !bottom) return;
+          // A live row needs no second bottom transition. At the read, the
+          // actual virtualizer must have brought it into view.
+          const errors = vi.spyOn(console, "error");
+          const arrival = {
+            ...b[59],
+            id: "b60",
+            author_id: "other",
+            created_at: "2026-12-20T12:01:00.000Z",
+          };
+          markChannelRead.mockClear();
+          markChannelRead.mockImplementationOnce(() => {
+            expect(fromEnd()).toBeLessThan(1);
+            expect(yOf(arrival.id)).toBeGreaterThanOrEqual(0);
+            expect(yOf(arrival.id)).toBeLessThan(VIEW);
+          });
+          if (jump)
+            fireEvent(
+              window,
+              new CustomEvent("jump-to-message", {
+                detail: { channelId: next, messageId: jump },
+              }),
+            );
+          act(() =>
+            before.dispatch({ type: "APPEND_MESSAGE", message: arrival }),
+          );
+          expect(markChannelRead).not.toHaveBeenCalled();
+          await act(async () => {
+            frame();
+            await new Promise<void>((resolve) =>
+              requestAnimationFrame(() => resolve()),
+            );
+          });
+          if (jump) {
+            expect(markChannelRead).not.toHaveBeenCalled();
+            await settle(1100);
+            if (jump === "b12") {
+              expect(fromEnd()).toBeGreaterThan(VIEW);
+              expect(markChannelRead).not.toHaveBeenCalled();
+              return;
+            }
+          } else {
+            expect(markChannelRead).toHaveBeenCalledOnce();
+            await settle(400);
+          }
+          expect(markChannelRead).toHaveBeenCalledExactlyOnceWith(
+            next,
+            arrival.created_at,
+          );
+          expect(errors.mock.calls.flat().join(" ")).not.toContain("flushSync");
         } finally {
           view?.unmount();
           useChatStore.setState(before, true);
@@ -2282,7 +2343,10 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
               await reachEnd();
             } else expect(fromEnd()).toBeLessThan(1);
             expect(hook.result.current.localState.unreadCount).toBe(0);
-            expect(markChannelRead).toHaveBeenCalledExactlyOnceWith(channelId);
+            expect(markChannelRead).toHaveBeenCalledExactlyOnceWith(
+              channelId,
+              rows[rows.length - 1].created_at,
+            );
           } finally {
             view?.unmount();
             hook.unmount();
