@@ -1,4 +1,5 @@
 import { isChatCovered, onChatUncovered } from "./chat-cover";
+import { registerHistoryReader } from "@/stores/chat-history";
 import { apiDelete, apiPost } from "@/lib/api-client";
 import { toast } from "@/components/ui/toast";
 import { debugChatScroll } from "@/lib/chat-scroll-debug";
@@ -364,6 +365,78 @@ export function useChatArea({
   );
   const prevMessageCountRef = useRef(state.messages.length);
   const separatorLockedRef = useRef(false);
+  // A newer Ready or a page that replaces this window owns its end. Paging
+  // backwards can cancel our request, but cannot close a gap at that end.
+  const refresh = useRef<{ jumped: boolean } | null>(null);
+  useEffect(() => {
+    if (!channelId) return;
+    return registerHistoryReader(channelId, () => {
+      refresh.current = null;
+      const list = virtualListRef.current;
+      if (
+        !list ||
+        fetchingPresentRef.current ||
+        fetchingJumpRef.current ||
+        fetchingTargetRef.current ||
+        (!isDetached && list.atReadEnd())
+      )
+        return;
+      const place = list.firstVisible?.();
+      const last = useChatStore
+        .getState()
+        .messages.findLast((row) => !row.pending);
+      if (!place || !last) return;
+      const visit = channelRequestControllerRef.current;
+      const request = { jumped: false };
+      refresh.current = request;
+      const ownsWindow = () =>
+        refresh.current === request &&
+        !visit?.signal.aborted &&
+        useChatStore.getState().activeChannelId === channelId;
+      const keepWindow = () => {
+        if (!ownsWindow()) return;
+        refresh.current = null;
+        flushSync(() => {
+          dispatch({ type: "OPEN_MESSAGE_END", channelId, last });
+          setLocalState({
+            isDetached: true,
+            hasMoreAfterAnchor: true,
+            refreshPlace: {},
+          });
+        });
+      };
+      return {
+        around: place.id,
+        current: () => ownsWindow() && !request.jumped,
+        keepWindow,
+        replace(page, anchor, commit) {
+          const visible = virtualListRef.current?.firstVisible?.();
+          if (!visible) return keepWindow();
+          // A 404 can move the original anchor to its neighbour. If the
+          // reader moved instead, use their row and its offset right now.
+          const id = visible.id === place.id ? anchor : visible.id;
+          if (id && !page.messages.some((row) => row.id === id))
+            return keepWindow();
+          refresh.current = null;
+          flushSync(() => {
+            setLocalState({
+              refreshPlace: id ? { row: { id, y: visible.y } } : undefined,
+              isDetached: page.hasMoreAfter,
+              hasMoreAfterAnchor: page.hasMoreAfter,
+              hasMore: page.hasMoreBefore,
+              olderLoad: null,
+              newerLoad: null,
+            });
+            commit();
+            // Filling in history must not count as a batch of new arrivals.
+            if (id)
+              prevMessageCountRef.current =
+                useChatStore.getState().messages.length;
+          });
+        },
+      };
+    });
+  }, [channelId, dispatch, isDetached]);
 
   // A bottom report can predate an append, a queued jump or a change of
   // channel. Check the list again before acknowledging what is on screen.
@@ -374,6 +447,7 @@ export function useChatArea({
         !isAtBottomRef.current ||
         isDocumentHiddenRef.current ||
         isChatCovered() ||
+        refresh.current ||
         isDetached ||
         fetchingTargetRef.current ||
         fetchingJumpRef.current ||
@@ -749,6 +823,7 @@ export function useChatArea({
       }
       return;
     }
+    refresh.current = null;
     const msgs = result.messages;
     // At once: until the list is told it is at the present, the rows it has
     // could ask for newer ones.
@@ -824,6 +899,7 @@ export function useChatArea({
       }));
       return;
     }
+    refresh.current = null;
     const { hasMoreAfter } = afterResult;
     setLocalState({ hasMoreAfterAnchor: hasMoreAfter, newerLoad: null });
     if (!hasMoreAfter) {
@@ -979,6 +1055,7 @@ export function useChatArea({
       }
 
       placeHoldRef.current = null;
+      if (refresh.current) refresh.current.jumped = true;
       const inSlice = state.messages.some((m) => m.id === messageId);
       if (inSlice) {
         debugChatScroll("jump in loaded slice", { channelId, messageId });
@@ -1038,6 +1115,7 @@ export function useChatArea({
         return;
       }
       // The reader is at another place, however the channel opened.
+      refresh.current = null;
       fetchingTargetRef.current = false;
       openFailedRef.current = false;
       jumpedSinceOpenRef.current = true;
@@ -1088,6 +1166,7 @@ export function useChatArea({
     channelRequestControllerRef.current?.abort();
     const requestController = new AbortController();
     channelRequestControllerRef.current = requestController;
+    refresh.current = null;
     const liveStateAtStart = useChatStore.getState();
     const hasCachedMessages =
       !!liveStateAtStart.messagesLoadedByChannelId[channelId];

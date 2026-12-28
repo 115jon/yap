@@ -38,7 +38,12 @@ import {
 } from "./NewMessageSeparator";
 import { useHeldPage } from "./held-page";
 import { HoldPlace } from "./hold-place";
-import { BOTTOM_LOCK_THRESHOLD_PX, ListHold, type Jump } from "./list-hold";
+import {
+  BOTTOM_LOCK_THRESHOLD_PX,
+  ListHold,
+  type Jump,
+  type Place,
+} from "./list-hold";
 import { setMessageListScrolling } from "./message-list-scroll";
 import { estimateListItemSize } from "./message-row-height";
 import { CallRecordRow } from "./CallRecordRow";
@@ -76,6 +81,7 @@ const HIGHLIGHT_FADE_MS = 300;
 export interface VirtualMessageListHandle {
   /** Verify the measured end and report it again if a move is still settling. */
   atReadEnd(): boolean;
+  firstVisible?(): Place | undefined;
   scrollToBottom(behavior?: ScrollBehavior): void;
   scrollToMessageId(
     messageId: string,
@@ -97,6 +103,7 @@ interface Props {
   hasMore: boolean;
   loading: boolean;
   isDetached?: boolean;
+  refreshPlace?: { row?: Place };
   /** A row lies over the bottom edge, "Jump to present" above it: end later. */
   endSpace?: boolean;
   initialScrollMessageId?: string | null;
@@ -314,6 +321,7 @@ const VirtualMessageList = memo(
         hasMore,
         loading,
         isDetached = false,
+        refreshPlace,
         endSpace = false,
         initialScrollMessageId = null,
         initialScrollAlign = "center",
@@ -362,7 +370,10 @@ const VirtualMessageList = memo(
       const previousInitialScrollMessageId = prevInitialScrollIdRef.current;
       const scrollIdChanged =
         initialScrollMessageId !== previousInitialScrollMessageId;
-      const enteredDetached = isDetached && !previousDetached;
+      // Reconnecting replaces the rows under the same reader, not a new jump.
+      const lastRefresh = useRef(refreshPlace);
+      const refreshing = refreshPlace && lastRefresh.current !== refreshPlace;
+      const enteredDetached = isDetached && !previousDetached && !refreshing;
       const leftViaJumpToPresent =
         !isDetached && previousDetached && scrollIdChanged;
       const hasNonBottomScrollTarget =
@@ -683,9 +694,16 @@ const VirtualMessageList = memo(
         callbacks.current.onInitialScrollSettled?.();
       }, [hold]);
       const reportBottom = useCallback(
-        (atBottom: boolean, source: "scroll" | "last-page") => {
+        (atBottom: boolean, source: "scroll" | "last-page" | "settled") => {
           const previous = prevIsAtBottomRef.current;
-          if (previous === null || atBottom === previous) return false;
+          if (previous === null) return false;
+          // An empty last page can confirm the same end that was unread
+          // while detached. Recheck it without treating it as a scroll.
+          if (atBottom === previous) {
+            if (atBottom && source !== "scroll")
+              callbacks.current.onAtBottom?.(true, "settled");
+            return false;
+          }
           prevIsAtBottomRef.current = atBottom;
           callbacks.current.onAtBottom?.(atBottom, source);
           return true;
@@ -708,15 +726,6 @@ const VirtualMessageList = memo(
         checkEndRef.current = false;
         callbacks.current.onAtBottom?.(true, "settled");
       }, [hold]);
-
-      // A remount resets the hold, so it is told again then.
-      useLayoutEffect(() => {
-        // The last page can move the end without causing a scroll event.
-        const atBottom = hold.setFollow(!isDetached);
-        if (atBottom !== undefined && reportBottom(atBottom, "last-page")) {
-          debugChatScroll("at bottom changed", { atBottom, lastPage: true });
-        }
-      }, [hold, isDetached, mountKey, reportBottom]);
 
       useEffect(() => {
         const activeMediaCounts = activeMediaCountsRef.current;
@@ -1155,6 +1164,16 @@ const VirtualMessageList = memo(
       useImperativeHandle(
         ref,
         () => ({
+          firstVisible() {
+            const scroller = scrollContainerRef.current;
+            if (
+              scroller &&
+              !hold.jump &&
+              !heldJumpRef.current &&
+              !awaitedRef.current
+            )
+              return HoldPlace.firstVisible(scroller);
+          },
           atReadEnd() {
             if (
               !scrollContainerRef.current ||
@@ -1254,6 +1273,33 @@ const VirtualMessageList = memo(
         }
       }, [onLoadAfter]);
 
+      // A remount resets the hold. A last page or reconnect can move the end
+      // without a scroll. Even an unchanged end needs a fresh report when
+      // the reader got there while the refresh was blocking reads.
+      useLayoutEffect(() => {
+        const refreshed =
+          !!refreshPlace && lastRefresh.current !== refreshPlace;
+        lastRefresh.current = refreshPlace;
+        const atBottom = hold.setFollow(!isDetached, refreshed);
+        if (atBottom === undefined) return;
+        if (reportBottom(atBottom, refreshed ? "settled" : "last-page")) {
+          debugChatScroll("at bottom changed", {
+            atBottom,
+            lastPage: !refreshed,
+          });
+        }
+        if (refreshed && atBottom && isDetached && canLoadMoreRef.current) {
+          pendingEndReachedRef.current = false;
+          void handleEndReached();
+        }
+      }, [
+        hold,
+        isDetached,
+        mountKey,
+        reportBottom,
+        refreshPlace,
+        handleEndReached,
+      ]);
       const setScrollingVisualState = useCallback((scrolling: boolean) => {
         isUserScrollingRef.current = scrolling;
         setMessageListScrolling(scrolling);
@@ -1570,6 +1616,7 @@ const VirtualMessageList = memo(
               {renderVirtualItem}
             </Virtualizer>
             <HoldPlace
+              refresh={refreshPlace?.row}
               rows={messageIndexMap}
               list={`${mountKey}:${listChannelId}`}
               scrollerRef={scrollContainerRef}

@@ -9,6 +9,7 @@ import {
 } from "./list-hold";
 
 interface Props<Options> {
+  refresh?: Place;
   /** Message id to row index. */
   rows: ReadonlyMap<string, number>;
   /** Which list the rows belong to; places do not carry from one to another. */
@@ -32,10 +33,7 @@ type Before = "bottom" | Place | null;
  * The row the reader is looking at, of those that stay: the first that starts in
  * view, or the one that takes the top row's place when that row goes.
  */
-function readPlace(
-  scroller: HTMLElement,
-  remaining: ReadonlyMap<string, number>,
-): Place | null {
+function visibleRows(scroller: HTMLElement) {
   const top = scroller.getBoundingClientRect().top;
   const rows = Array.from(
     scroller.querySelectorAll<HTMLElement>("[data-row-id]"),
@@ -48,6 +46,13 @@ function readPlace(
       };
     },
   ).sort((a, b) => a.y - b.y);
+  return rows;
+}
+function readPlace(
+  scroller: HTMLElement,
+  remaining: ReadonlyMap<string, number>,
+): Place | null {
+  const rows = visibleRows(scroller);
   const fromTop = rows.filter((row) => row.end > 0);
   const first = fromTop[0];
   if (!first) return null;
@@ -76,6 +81,12 @@ function readPlace(
  * Render it after the virtualizer, so virtua has done its part first.
  */
 export class HoldPlace<Options> extends Component<Props<Options>> {
+  static firstVisible(scroller: HTMLElement): Place | undefined {
+    const first = visibleRows(scroller).find(
+      (row) => row.end > 0 && row.y < scroller.clientHeight,
+    );
+    if (first) return { id: first.id, y: first.y };
+  }
   componentDidMount() {
     this.props.hold.seekRow = (id) => this.seek({ id, y: 0 });
   }
@@ -84,6 +95,16 @@ export class HoldPlace<Options> extends Component<Props<Options>> {
     const { rows, list, scrollerRef, hold, readyRef, heldRef } = this.props;
     heldRef.current = false;
     const scroller = scrollerRef.current;
+    const { refresh } = this.props;
+    if (
+      scroller &&
+      refresh &&
+      previous.refresh !== refresh &&
+      previous.list === list &&
+      rows.has(refresh.id)
+    ) {
+      return refresh;
+    }
     if (
       !scroller ||
       previous.list !== list ||
