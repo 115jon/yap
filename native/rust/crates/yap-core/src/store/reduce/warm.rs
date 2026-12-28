@@ -33,9 +33,14 @@ pub const HOME_KEY: &str = "@me";
 /// entirely newer than `old` (more than a page arrived since `old` was
 /// confirmed) would leave the messages between them missing: none are
 /// kept then.
-pub(super) fn older_kept<'a>(old: &'a MessageLog, page: &[Message]) -> Vec<&'a Message> {
-    let Some(oldest) = page
-        .iter()
+pub(super) fn older_kept<'a>(
+    old: &'a MessageLog,
+    page: &[Message],
+    events: &[super::Dispatch],
+) -> Vec<&'a Message> {
+    let prior = |m: &&Message| !super::page_events::created(events, &m.id);
+    let rows = || page.iter().filter(prior);
+    let Some(oldest) = rows()
         .map(|m| m.created_at.as_str())
         .min_by_key(|at| parse_rfc3339(at))
     else {
@@ -43,11 +48,14 @@ pub(super) fn older_kept<'a>(old: &'a MessageLog, page: &[Message]) -> Vec<&'a M
     };
     // A common ID can be a live arrival beyond an unresolved gap.
     let joins = match &old.newer_cursor {
-        Some(edge) => page.iter().any(|row| edge.covers(row)),
+        Some(edge) => rows().any(|row| edge.covers(row)),
         None => {
-            page.iter().any(|m| old.get(&m.id).is_some())
+            rows().any(|m| old.get(&m.id).is_some())
                 || old
-                    .newest_sent()
+                    .iter()
+                    .rev()
+                    .filter(prior)
+                    .find(|m| !is_pending(m))
                     .is_none_or(|newest| !is_after(oldest, &newest.created_at))
         }
     };
@@ -320,6 +328,7 @@ impl State {
         fx: &mut Effects,
         (channel_id, asked_ms, generation): (String, i64, u64),
         result: Result<ApiResponse, ApiError>,
+        events: Vec<super::Dispatch>,
     ) {
         let Page {
             messages,
@@ -337,11 +346,12 @@ impl State {
         let mut log = MessageLog::new(&channel_id);
         log.has_more_before = has_more_before;
         if let Some(old) = self.warm.get(&channel_id).filter(|_| has_more_before) {
-            for message in older_kept(&old.log, &messages) {
+            for message in older_kept(&old.log, &messages, &events) {
                 log.upsert(message.clone());
                 log.has_more_before = old.log.has_more_before;
             }
         }
+        let kept = log.len();
         for message in messages {
             self.remember_author(&message);
             log.upsert(message);
@@ -349,6 +359,7 @@ impl State {
         if !self.connected {
             log.remember_end(true);
         }
+        log.merge_events(events, self.warm.get(&channel_id).map(|e| &e.log), kept);
         // Memory only: the disk keeps the windows of channels opened (a
         // sweep down the sidebar must not push those out).
         let protect = self.warm_protected();
@@ -379,7 +390,8 @@ impl State {
             return false;
         };
         if let Some(result) = result.take() {
-            self.on_prefetched(fx, asked, result);
+            let events = self.pending.page_events.remove(&id).unwrap_or_default();
+            self.on_prefetched(fx, asked, result, events);
         }
         true
     }
@@ -504,6 +516,7 @@ impl State {
 
     /// Every cache of a channel goes (deleted, access lost, server left).
     pub(super) fn forget_channel(&mut self, channel_id: &str) {
+        self.pending.prefetch.retain(|_, (ch, ..)| ch != channel_id);
         self.warm.remove(channel_id);
         self.forget_channel_extras(channel_id);
     }

@@ -627,6 +627,7 @@ impl State {
         target: Option<&str>,
         restore: bool,
         result: Result<ThreadResponse, ApiError>,
+        events: Vec<Dispatch>,
     ) {
         if self.active_channel.as_deref() != Some(channel_id) {
             return;
@@ -663,7 +664,6 @@ impl State {
             let Some(row) = messages.iter().find(|m| Some(m.id.as_str()) == reader) else {
                 return;
             };
-            self.at_bottom &= messages.last().is_some_and(|last| last.id == row.id);
             self.panels.jump.top = Some(row.id.clone());
             self.message_rows()
         } else {
@@ -683,6 +683,10 @@ impl State {
         }
         if !has_more_after && !self.connected {
             log.remember_end(true);
+        }
+        log.merge_events(events, self.messages.as_ref(), 0);
+        if target.is_none() {
+            self.at_bottom &= log.newest_sent().map(|m| &m.id) == self.panels.jump.top.as_ref();
         }
         let mut outgoing: Vec<&Outgoing> = self
             .outbox
@@ -750,6 +754,7 @@ impl State {
         fx: &mut Effects,
         channel_id: &str,
         result: Result<ThreadResponse, ApiError>,
+        events: Vec<Dispatch>,
     ) {
         self.panels.jump.newer_loading = false;
         // Near the end again retries.
@@ -790,6 +795,19 @@ impl State {
                 })
         } else {
             None
+        };
+        // Reconcile the incoming page alone. Existing rows have already
+        // seen these events and may have newer optimistic changes.
+        let messages = if events.is_empty() {
+            messages
+        } else {
+            let mut page = MessageLog::new(channel_id);
+            page.has_more_after = log.has_more_after;
+            for message in messages {
+                page.upsert(message);
+            }
+            page.merge_events(events, Some(log), 0);
+            page.into_rows()
         };
         for message in messages {
             if log.get(&message.id).is_none() {
@@ -867,6 +885,7 @@ impl State {
             ApiResponse::Threads(response) => Ok(response),
             other => Err(ApiError::Decode(format!("unexpected response: {other:?}"))),
         });
+        let events = self.pending.page_events.remove(&id).unwrap_or_default();
         match op {
             PanelOp::Thread {
                 channel_id,
@@ -886,13 +905,13 @@ impl State {
                 channel_id,
                 message_id,
                 restore,
-            } => self.on_around(fx, &channel_id, Some(&message_id), restore, result),
+            } => self.on_around(fx, &channel_id, Some(&message_id), restore, result, events),
             PanelOp::Refresh => {
                 if let Some(channel) = self.active_channel.clone() {
-                    self.on_around(fx, &channel, None, false, result);
+                    self.on_around(fx, &channel, None, false, result, events);
                 }
             }
-            PanelOp::Newer { channel_id } => self.on_newer(fx, &channel_id, result),
+            PanelOp::Newer { channel_id } => self.on_newer(fx, &channel_id, result, events),
             PanelOp::ThreadSend { .. } => {}
         }
         true
@@ -1010,21 +1029,6 @@ impl State {
                         thread.log.upsert((**message).clone());
                     }
                     thread_changed = true;
-                }
-            }
-            Dispatch::MessageUpdate(message) => {
-                if thread.log.get(&message.id).is_some() {
-                    thread.log.upsert((**message).clone());
-                    thread_changed = true;
-                }
-                if let Load::Ready(list) = &mut self.panels.pins.load {
-                    if let Some(pin) = list.iter_mut().find(|m| m.id == message.id) {
-                        *pin = Message {
-                            is_pinned: true,
-                            ..(**message).clone()
-                        };
-                        pins_changed = true;
-                    }
                 }
             }
             Dispatch::MessagePatch(patch) => {

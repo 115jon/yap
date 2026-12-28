@@ -150,6 +150,8 @@ pub struct MessageLog {
     pub(super) refresh_gap: bool,
     messages: Vec<Message>,
     index: HashMap<String, usize>,
+    // An embed refresh can arrive before the corresponding text edit.
+    embed_revisions: HashMap<String, i64>,
     /// One shared copy of each author, by user id: a page carries the author
     /// in full on every message (performance pass 6).
     authors: HashMap<String, Arc<User>>,
@@ -169,6 +171,10 @@ impl MessageLog {
 
     pub fn is_empty(&self) -> bool {
         self.messages.is_empty()
+    }
+
+    pub(super) fn into_rows(self) -> Vec<Message> {
+        self.messages
     }
 
     pub fn iter(&self) -> std::slice::Iter<'_, Message> {
@@ -226,6 +232,11 @@ impl MessageLog {
         }
     }
 
+    pub(super) fn embed_revision(&self, row: &Message) -> Option<i64> {
+        row.content_revision
+            .max(self.embed_revisions.get(&row.id).copied())
+    }
+
     /// Applies the fields a partial update carries; returns the position, or
     /// `None` if the message is not loaded.
     /// An update older than the stored revision is dropped (chat-reducer.ts
@@ -243,9 +254,14 @@ impl MessageLog {
             message.updated_at = Some(updated_at.clone());
         }
         if let Some(embeds) = &patch.embeds {
-            message.embeds.clone_from(embeds);
+            let revision = patch.content_revision.unwrap_or(0);
+            let last = self.embed_revisions.entry(patch.id.clone()).or_default();
+            if revision >= *last {
+                message.embeds.clone_from(embeds);
+                *last = revision;
+            }
         }
-        if patch.content_revision.is_some() {
+        if patch.content.is_some() && patch.content_revision.is_some() {
             message.content_revision = patch.content_revision;
         }
         Some(i)
@@ -294,6 +310,7 @@ impl MessageLog {
     /// Removes by id; returns the position it had.
     pub fn remove(&mut self, id: &str) -> Option<(usize, Message)> {
         let i = self.index.remove(id)?;
+        self.embed_revisions.remove(id);
         let message = self.messages.remove(i);
         self.reindex(i);
         Some((i, message))
@@ -927,6 +944,7 @@ pub(super) struct Pending {
     pub channels: Option<(RequestId, String)>,
     /// (request, channel id)
     pub page: Option<(RequestId, String)>,
+    pub page_events: HashMap<RequestId, Vec<super::Dispatch>>,
     /// request → nonce of the send
     pub sends: HashMap<RequestId, String>,
     /// nonce → text of a toast reply to a channel that is not open. It has
