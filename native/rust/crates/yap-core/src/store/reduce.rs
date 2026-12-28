@@ -1796,27 +1796,9 @@ impl State {
     /// messages is unconfirmed: the optimistic chip must not reach the
     /// cache, where a refusal after leaving the channel could not undo it.
     fn persist_messages(&self, fx: &mut Effects) {
-        // A jump's window is not the newest one.
-        let Some(log) = self.messages.as_ref().filter(|log| !log.incomplete()) else {
-            return;
-        };
-        if self
-            .pending
-            .reactions
-            .values()
-            .any(|change| log.get(&change.message_id).is_some())
-        {
-            return;
+        if let Some(log) = &self.messages {
+            self.persist_log(fx, log);
         }
-        let sent: Vec<&Message> = log.iter().filter(|m| !is_pending(m)).collect();
-        let skip = sent.len().saturating_sub(yap_cache::MESSAGE_WINDOW);
-        self.persist(
-            fx,
-            CacheWrite::Messages {
-                channel_id: log.channel_id.clone(),
-                messages: sent.into_iter().skip(skip).cloned().collect(),
-            },
-        );
     }
 
     /// Wipes the signed-in user's snapshot (sign-out, session gone).
@@ -4041,7 +4023,14 @@ impl State {
             }
         }
         if wanted {
-            return self.send_edit(fx, saved, text);
+            let channel = saved.channel_id.clone();
+            self.send_edit(fx, saved, text);
+            // No row changes: the disk still takes the text saved now.
+            let open = self.messages.as_ref();
+            if open.is_some_and(|log| log.channel_id == channel) {
+                return self.persist_messages(fx);
+            }
+            return self.persist_warm(fx, &channel);
         }
         self.each_copy(fx, &saved.channel_id, &saved.id, |row| {
             copy_text(row, &saved);
@@ -4053,23 +4042,32 @@ impl State {
     /// broadcast, a page, a thread or a cache. Notes it when it is newer, and
     /// keeps the user's text shown.
     fn hold_edits(&mut self, fx: &mut Effects) {
-        let mut edits = std::mem::take(&mut self.pending.edits);
-        for EditFlight { saved, text, .. } in edits.values_mut() {
-            let (channel, id) = (saved.channel_id.clone(), saved.id.clone());
-            self.each_copy(fx, &channel, &id, |row| {
+        let requests: Vec<RequestId> = self.pending.edits.keys().copied().collect();
+        for request in requests {
+            let Some(EditFlight { saved, text, .. }) = self.pending.edits.get_mut(&request) else {
+                continue;
+            };
+            let (channel, id, text) = (saved.channel_id.clone(), saved.id.clone(), text.clone());
+            let warm = self.warm.get(&channel).map(|entry| &entry.log);
+            let logs = [self.messages.as_ref(), warm, Some(&self.panels.thread.log)];
+            let rows = logs.into_iter().flatten().filter_map(|log| log.get(&id));
+            let deleted = self.pending.deletes.values().map(|(message, _)| message);
+            // Before any row changes: a disk write takes `saved`.
+            for row in rows.chain(deleted.filter(|m| m.id == id)) {
                 if row.content_revision.unwrap_or(0) > saved.content_revision.unwrap_or(0) {
                     copy_text(saved, row);
                 }
-                if row.content == *text {
+            }
+            self.each_copy(fx, &channel, &id, |row| {
+                if row.content == text {
                     return false;
                 }
-                row.content.clone_from(text);
+                row.content.clone_from(&text);
                 // Shows "(edited)" until the server's time arrives.
                 row.updated_at.get_or_insert_with(|| row.created_at.clone());
                 true
             });
         }
-        self.pending.edits = edits;
     }
 
     /// Changes every loaded copy of a message in place: the open list, the

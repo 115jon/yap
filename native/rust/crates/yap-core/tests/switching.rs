@@ -1074,6 +1074,33 @@ fn an_edit_refused_after_a_switch_should_not_stay_in_the_warm_copy() {
     assert_eq!(mine_text(&client), "message mine");
 }
 
+/// Another message writes the warm channel during the flight, and so does the
+/// first answer.
+#[test]
+fn an_unsaved_edit_of_a_warm_channel_does_not_reach_the_disk() {
+    let disk = |fx: &[Effect]| {
+        fx.iter().rev().find_map(|e| match e {
+            Effect::CacheWrite {
+                write: CacheWrite::Messages { messages, .. },
+                ..
+            } => messages.iter().find(|m| m.id == "mine").cloned(),
+            _ => None,
+        })
+    };
+    let mut client = own_message_open();
+    let id = request_for(&edit_mine(&mut client, "one"), &edit_of("one"));
+    client.at(NOW + 1_000, Command::SelectChannel(TEXT.into()));
+    let late = message_json(SECOND, "late", "2026-11-04T11:00:00.000Z");
+    let fx = client.dispatch("MESSAGE_CREATE", late);
+    assert_eq!(disk(&fx).expect("written").content, "message mine");
+    client.at(NOW + 2_000, Command::SelectChannel(SECOND.into()));
+    edit_mine(&mut client, "two");
+    client.at(NOW + 3_000, Command::SelectChannel(TEXT.into()));
+    let fx = client.respond(id, &edit_of("one"), mine("one", 1));
+    assert_eq!(disk(&fx).expect("written").content, "one");
+    assert_eq!(mine_text(&client), "two");
+}
+
 #[test]
 fn leaving_the_channel_keeps_the_waiting_edit() {
     let mut client = own_message_open();
@@ -1096,8 +1123,17 @@ fn a_page_during_an_edit_keeps_its_text_and_notes_the_saved_one() {
         // A reconnect refetches the open channel.
         client.gateway(GatewayEvent::Closed);
         let fx = client.gateway(GatewayEvent::Ready);
-        client.page(&fx, SECOND, page(vec![mine(content, revision)], false));
+        let fx = client.page(&fx, SECOND, page(vec![mine(content, revision)], false));
         assert_eq!(mine_text(&client), "unsent");
+        for effect in &fx {
+            if let Effect::CacheWrite {
+                write: CacheWrite::Messages { messages, .. },
+                ..
+            } = effect
+            {
+                assert_eq!(messages[0].content, content);
+            }
+        }
         refuse(&mut client, id);
         assert_eq!(mine_text(&client), content);
     }

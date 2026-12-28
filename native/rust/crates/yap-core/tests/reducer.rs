@@ -4289,17 +4289,46 @@ fn a_broadcast_during_the_flight_leaves_the_newer_text_shown() {
     let fx = client.dispatch("MESSAGE_UPDATE", saved_edit("one", 1));
     assert!(edits_sent(&fx).is_empty());
     assert_eq!(m1(&client).content, "two");
-    // One batch: the last row and the last disk write are the shown text.
+    // One batch: the last row is the shown text, and the disk gets the saved one.
     let last = message_diffs(&fx).into_iter().next_back();
     assert!(matches!(last, Some(ViewDiff::Update { row, .. }) if row.body == "two"));
-    let disk = fx.iter().rev().find_map(|e| match e {
-        Effect::CacheWrite {
-            write: CacheWrite::Messages { messages, .. },
-            ..
-        } => Some(messages[0].content.as_str()),
-        _ => None,
-    });
-    assert_eq!(disk, Some("two"));
+    assert_eq!(disk_m1(&fx).last(), Some(&("one", Some(1))));
+}
+
+/// Every text and revision of m1 written to disk, in order.
+fn disk_m1(fx: &[Effect]) -> Vec<(&str, Option<i64>)> {
+    fx.iter()
+        .filter_map(|e| match e {
+            Effect::CacheWrite {
+                write: CacheWrite::Messages { messages, .. },
+                ..
+            } => messages.iter().find(|m| m.id == "m1"),
+            _ => None,
+        })
+        .map(|m| (m.content.as_str(), m.content_revision))
+        .collect()
+}
+
+/// The app can close during the flight: the disk must not claim the text.
+#[test]
+fn an_unsaved_edit_does_not_reach_the_disk() {
+    let (mut client, _) = Client::quiet(own_page());
+    client.gateway(GatewayEvent::Ready);
+    let before = m1(&client).clone();
+    let fx = client.command(edit_command("m1", "one"));
+    let first = request_for(&fx, &edit("m1", "one"));
+    let mut writes = fx;
+    writes.extend(client.command(edit_command("m1", "two")));
+    writes.extend(client.dispatch("MESSAGE_CREATE", msg(TEXT, "m3", "user_fixture_bob", A3)));
+    let unsaved = (before.content.as_str(), before.content_revision);
+    let disk = disk_m1(&writes);
+    assert!(!disk.is_empty());
+    assert!(disk.iter().all(|row| *row == unsaved), "{disk:?}");
+    let fx = saved(&mut client, first, "one", 1);
+    assert_eq!(disk_m1(&fx).last(), Some(&("one", Some(1))));
+    let second = request_for(&fx, &edit("m1", "two"));
+    let fx = saved(&mut client, second, "two", 2);
+    assert_eq!(disk_m1(&fx).last(), Some(&("two", Some(2))));
 }
 
 #[test]
