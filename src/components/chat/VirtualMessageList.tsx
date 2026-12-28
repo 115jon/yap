@@ -65,6 +65,7 @@ interface JumpOptions {
   offset?: number;
   /** The target is a saved place that had to be fetched. */
   saved?: boolean;
+  firstUnread?: boolean;
 }
 
 const HISTORY_FETCH_PX = 800;
@@ -784,6 +785,7 @@ const VirtualMessageList = memo(
 
       const scrollToBottomIndex = useCallback(
         (smooth = false) => {
+          hold.openingUnread = false;
           hold.forget();
           virtualizerRef.current?.scrollToIndex(
             Math.max(0, safeMessages.length - 1),
@@ -851,6 +853,7 @@ const VirtualMessageList = memo(
             saved,
           } = options;
           const runId = ++scrollRunIdRef.current;
+          hold.openingUnread = !!options.firstUnread;
           hold.startJump(
             highlightMessageId,
             options,
@@ -1118,6 +1121,10 @@ const VirtualMessageList = memo(
                 : undefined,
             // A later jump can find the restore flag still set, but it centres.
             saved: restoresSavedPlace && initialScrollAlign === "start",
+            firstUnread:
+              !restoresSavedPlace &&
+              initialScrollAlign === "start" &&
+              initialScrollMessageId === unreadSeparatorId,
           });
         }
       }, [
@@ -1129,6 +1136,7 @@ const VirtualMessageList = memo(
         initialScrollBehavior,
         highlightInitialScroll,
         restoresSavedPlace,
+        unreadSeparatorId,
         mountKey,
         scrollToVirtualIndex,
       ]);
@@ -1432,6 +1440,7 @@ const VirtualMessageList = memo(
             onScrollRangeChange &&
             canLoadMoreRef.current &&
             !restoreInProgress &&
+            !hold.openingUnread &&
             !hold.keepingSaved
           ) {
             const topChildIndex = virtualizerRef.current.findItemIndex(offset);
@@ -1489,6 +1498,7 @@ const VirtualMessageList = memo(
           !restoreInProgress &&
           // A kept row moves only to stay put: the row now on top is not one
           // the reader went to, and is not to replace their saved place.
+          !hold.openingUnread &&
           !hold.keepingSaved &&
           lastReportedStartIdRef.current != null
         ) {
