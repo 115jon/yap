@@ -30,6 +30,7 @@
  * SettingsContext, so they work inside any workbench, not only Studio.
  */
 
+import { useCoversChat } from "@/components/chat/chat-cover";
 import {
   Dialog,
   DialogOverlay,
@@ -367,6 +368,7 @@ export function SettingsWorkbench({
   initialFocus = "nav",
   children,
 }: SettingsWorkbenchProps) {
+  useCoversChat(open && !hidden);
   const narrow = useIsMobile();
   const pageTitleId = useId();
   const unsavedDirty = Boolean(unsaved?.dirty);

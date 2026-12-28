@@ -14,6 +14,7 @@
  * Apply right).
  */
 
+import { useCoversChat } from "@/components/chat/chat-cover";
 import { Button } from "@/components/ui/button";
 import { describeApiError } from "@/lib/api-errors";
 import {
@@ -267,6 +268,7 @@ export function CollectiblePicker({
   onClose,
   onApplied,
 }: CollectiblePickerProps) {
+  useCoversChat(open);
   const { catalog, error: loadError, loading } = useCollectiblesCatalog();
   const copy = KIND_COPY[kind];
   const searchId = useId();

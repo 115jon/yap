@@ -7,6 +7,7 @@
  * nudges the bar instead of dropping the draft.
  */
 
+import { useCoversChat } from "@/components/chat/chat-cover";
 import { WORKBENCH_SURFACE } from "@/components/chat/settings/SettingsWorkbench";
 import {
   Dialog,
@@ -44,6 +45,7 @@ export default function ProfileEditorModal({
   initialDraft,
   initialError,
 }: ProfileEditorModalProps) {
+  useCoversChat(open);
   const { isLoaded } = useUser();
   const closeGuard = useRef<(() => boolean) | null>(null);
   const requestClose = useCallback(() => {

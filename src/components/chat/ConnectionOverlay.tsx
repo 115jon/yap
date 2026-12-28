@@ -1,3 +1,4 @@
+import { useCoversChat } from "./chat-cover";
 import { useOnline } from "@/components/chat/ConnectionBanner";
 import {
   ColdLoadScreen,
@@ -95,6 +96,8 @@ export function ConnectionOverlay({
   }, [state.fadeOut]);
 
   const covering = state.visible && !(state.hasConnected && !state.fadeOut);
+  const blocking = covering && !state.fadeOut;
+  useCoversChat(blocking);
   const step: ColdStep = state.fadeOut || ready ? 3 : connectStep;
   const error: ColdError =
     failure === "auth" || sessionSignedOut
@@ -113,7 +116,7 @@ export function ConnectionOverlay({
   return (
     <>
       {children === undefined ? null : (
-        <div className="contents" inert={covering && !state.fadeOut}>
+        <div className="contents" inert={blocking}>
           {children}
         </div>
       )}
