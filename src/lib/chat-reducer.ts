@@ -317,6 +317,7 @@ export type ChatAction =
       hasMoreBefore?: boolean;
       hasMoreAfter?: boolean;
     }
+  | { type: "OPEN_MESSAGE_END"; channelId: string; last: Message }
   | { type: "APPEND_MESSAGE"; message: Message }
   | {
       type: "APPEND_MESSAGES_AFTER";
@@ -1119,6 +1120,13 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           action.hasMoreAfter,
           action.messages.at(-1),
         ),
+      };
+    }
+    case "OPEN_MESSAGE_END": {
+      if (state.messagePageEndByChannelId[action.channelId]) return state;
+      return {
+        ...state,
+        ...pageEnd(state, action.channelId, true, action.last),
       };
     }
     case "APPEND_MESSAGES_AFTER": {

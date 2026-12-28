@@ -1,3 +1,4 @@
+import type { HistoryRefresh } from "./chat-history";
 import {
   accountIsCurrent,
   accountSignal,
@@ -142,7 +143,7 @@ export interface ChatRestActions extends NotificationSettingsActions {
   loadMessages: (
     channelId: string,
     before?: string,
-    options?: { signal?: AbortSignal },
+    options?: { signal?: AbortSignal; history?: HistoryRefresh },
   ) => Promise<{
     messages: Message[];
     hasMoreBefore: boolean;
@@ -275,6 +276,51 @@ function normalizeMessagePage(
     hasMoreAfter:
       typeof data?.hasMoreAfter === "boolean" ? data.hasMoreAfter : false,
   };
+}
+
+async function readPage(
+  channelId: string,
+  query: string,
+  options?: { signal?: AbortSignal },
+) {
+  const data = await apiGet<MessagePage | Message[]>(
+    `/api/channels/${channelId}/messages?${query}`,
+    options,
+  );
+  return normalizeMessagePage(data);
+}
+
+async function refreshHistory(
+  channelId: string,
+  anchor: string,
+  rows: Message[],
+  current: () => boolean,
+) {
+  const i = rows.findIndex((m) => m.id === anchor);
+  // Only a missing row warrants moving to its neighbour. Keep one request
+  // generation and one snapshot for the whole search.
+  for (const row of i < 0 ? [] : [rows[i], rows[i + 1], rows[i - 1]]) {
+    if (!row || row.pending) continue;
+    try {
+      const page = await readPage(
+        channelId,
+        "around=" + encodeURIComponent(row.id),
+      );
+      return { page, around: row.id };
+    } catch (error) {
+      if (
+        !current() ||
+        !(
+          error &&
+          typeof error === "object" &&
+          "status" in error &&
+          error.status === 404
+        )
+      )
+        throw error;
+    }
+  }
+  return { page: await readPage(channelId, "limit=50"), around: undefined };
 }
 
 function compareTimestamps(left: string, right: string): number {
@@ -739,36 +785,48 @@ export function createChatActions(
   const loadMessages = async (
     channelId: string,
     before?: string,
-    options?: { signal?: AbortSignal },
+    options?: { signal?: AbortSignal; history?: HistoryRefresh },
   ): Promise<MessagePage> => {
     const requestGeneration =
       (messageRequestGenerations.get(channelId) ?? 0) + 1;
     messageRequestGenerations.set(channelId, requestGeneration);
     const messagesAtRequestStart = get().messagesByChannelId[channelId] ?? [];
+    const history = options?.history;
+    const current = () =>
+      get().activeChannelId === channelId &&
+      messageRequestGenerations.get(channelId) === requestGeneration &&
+      (!history || history.current());
     const params = new URLSearchParams({ limit: "50" });
     if (before) params.set("before", before);
     try {
-      const data = await apiGet<MessagePage | Message[]>(
-        `/api/channels/${channelId}/messages?${params}`,
-        options,
-      );
-      const normalized = normalizeMessagePage(data);
+      const { page: normalized, around } = history
+        ? await refreshHistory(
+            channelId,
+            history.around,
+            messagesAtRequestStart,
+            current,
+          )
+        : {
+            page: await readPage(channelId, params.toString(), options),
+            around: undefined,
+          };
       const messages = normalized.messages;
-      if (
-        get().activeChannelId !== channelId ||
-        messageRequestGenerations.get(channelId) !== requestGeneration
-      ) {
+      if (!current()) {
+        history?.keepWindow();
         return { ...normalized, stale: true };
       }
       if (!before) {
-        dispatch({
-          type: "SET_MESSAGES",
-          messages,
-          channelId,
-          hasMoreBefore: normalized.hasMoreBefore,
-          hasMoreAfter: normalized.hasMoreAfter,
-          preserveMessagesFrom: messagesAtRequestStart,
-        });
+        const commit = () =>
+          dispatch({
+            type: "SET_MESSAGES",
+            messages,
+            channelId,
+            hasMoreBefore: normalized.hasMoreBefore,
+            hasMoreAfter: normalized.hasMoreAfter,
+            preserveMessagesFrom: messagesAtRequestStart,
+          });
+        if (history) history.replace(normalized, around, commit);
+        else commit();
       } else {
         dispatch({
           type: "PREPEND_MESSAGES",
@@ -779,6 +837,7 @@ export function createChatActions(
       }
       return normalized;
     } catch {
+      history?.keepWindow();
       return {
         messages: [],
         hasMoreBefore: false,
@@ -805,11 +864,11 @@ export function createChatActions(
       (messageRequestGenerations.get(channelId) ?? 0) + 1;
     messageRequestGenerations.set(channelId, requestGeneration);
     try {
-      const data = await apiGet<MessagePage | Message[]>(
-        `/api/channels/${channelId}/messages?around=${encodeURIComponent(messageId)}`,
+      const normalized = await readPage(
+        channelId,
+        "around=" + encodeURIComponent(messageId),
         options,
       );
-      const normalized = normalizeMessagePage(data);
       if (
         get().activeChannelId === channelId &&
         messageRequestGenerations.get(channelId) === requestGeneration

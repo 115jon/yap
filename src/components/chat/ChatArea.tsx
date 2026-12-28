@@ -428,6 +428,7 @@ export default function ChatArea({
                 hasMore={hasMore}
                 loading={loading}
                 isDetached={isDetached}
+                refreshPlace={localState.refreshPlace}
                 endSpace={!!failedNewer}
                 initialScrollMessageId={anchorScrollId}
                 awaitingTarget={localState.openedChannelId !== channelId}

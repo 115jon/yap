@@ -76,6 +76,7 @@ import type {
   Server,
 } from "@/lib/types";
 import type { ChatRestActions } from "./chat-actions";
+import { historyToRefresh } from "./chat-history";
 import { toast } from "@/components/ui/toast";
 import { applyVoiceJoinAction } from "@/components/chat/voice-join-toast";
 import { CALL_BLOCKED_COPY, blockedUserIds, hasBlocked } from "@/lib/blocks";
@@ -1125,9 +1126,14 @@ export function createChatGateway(
       const release = beginReconnectSoundSuppression();
       releaseReconnectSoundSuppression = release;
 
+      const history = activeChannel && historyToRefresh(activeChannel);
       void Promise.allSettled([
         actions.bootstrapChat({ deferNonCritical: true }),
-        activeChannel ? actions.loadMessages(activeChannel) : Promise.resolve(),
+        !activeChannel
+          ? Promise.resolve()
+          : history
+            ? actions.loadMessages(activeChannel, undefined, { history })
+            : actions.loadMessages(activeChannel),
       ]).finally(() => {
         release();
         if (releaseReconnectSoundSuppression === release) {

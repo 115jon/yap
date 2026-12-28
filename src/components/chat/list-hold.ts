@@ -325,16 +325,21 @@ export class ListHold<Options = unknown> {
   /**
    * Whether the newer messages are all loaded. With the last page the end moves
    * away from a reader at the end of what was loaded, who does not go with it.
-   * Only then return whether the reader is at the new end.
+   * Measure on reconnect too, even if the window stays attached.
    */
-  setFollow(follow: boolean) {
-    const there = follow && !this.follow ? this.atTheEnd() : undefined;
+  setFollow(follow: boolean, refreshed = false) {
+    const there =
+      refreshed || (follow && !this.follow) ? this.atTheEnd() : undefined;
     if (there !== undefined) {
       this.atEnd.current &&= there;
       // Nothing came with it: the kept row is at the end of everything after
       // all, and the reader there follows what is sent next.
       // A jump's held target there is the same.
-      if (there && (this.keepingSaved || this.place?.jumped)) {
+      if (
+        follow &&
+        there &&
+        (refreshed || this.keepingSaved || this.place?.jumped)
+      ) {
         this.atEnd.current = true;
         this.place = null;
       }
