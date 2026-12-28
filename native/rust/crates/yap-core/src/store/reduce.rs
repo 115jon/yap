@@ -1492,6 +1492,11 @@ impl State {
         {
             return;
         }
+        // The automatic mark checks the hold first (`on_seen`): whoever gets
+        // here asked for the read, which ends a Mark unread.
+        if self.extras.unread_hold.as_deref() == Some(channel_id) {
+            self.release_read_hold();
+        }
         self.read_states.insert(channel_id.to_owned(), mark.clone());
         let request = ApiRequest::MarkRead {
             channel_id: channel_id.to_owned(),

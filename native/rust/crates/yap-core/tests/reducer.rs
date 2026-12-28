@@ -3082,6 +3082,104 @@ fn live_read_own_message_still_marks_while_away_even_after_mark_unread() {
     marked_once(&mut client, TEXT, &fx);
 }
 
+const AFTER_OWN: &str = "2026-11-04T12:35:00.000Z";
+
+/// Marks m2 unread in the open channel.
+fn hold_unread(client: &mut Client) -> (RequestId, ApiRequest) {
+    let fx = client.command(Command::Extras(
+        yap_core::store::extras::ExtrasCommand::MarkUnread("m2".into()),
+    ));
+    requests(&fx)
+        .into_iter()
+        .find(|(_, r)| matches!(r, ApiRequest::Extras(_)))
+        .expect("a Mark unread request")
+}
+
+fn own_echo(client: &mut Client) -> Vec<Effect> {
+    client.dispatch("MESSAGE_CREATE", msg(TEXT, "own", ME, A3))
+}
+
+fn message_after_own(client: &mut Client) -> Vec<Effect> {
+    client.dispatch(
+        "MESSAGE_CREATE",
+        msg(TEXT, "x2", "user_fixture_alice", AFTER_OWN),
+    )
+}
+
+#[test]
+fn own_send_after_mark_unread_lets_the_next_message_be_read_at_the_end() {
+    let mut client = live_read_client();
+    hold_unread(&mut client);
+    let fx = own_echo(&mut client);
+    marked_once(&mut client, TEXT, &fx);
+    assert_eq!(marks(&message_after_own(&mut client)), 1);
+    assert_eq!(client.state.read_at(TEXT), Some(AFTER_OWN));
+}
+
+#[test]
+fn own_send_after_mark_unread_keeps_the_next_message_unread_scrolled_up() {
+    let mut client = live_read_client();
+    client.command(Command::SetAtBottom(false));
+    hold_unread(&mut client);
+    assert_eq!(marks(&own_echo(&mut client)), 1);
+    assert_eq!(marks(&message_after_own(&mut client)), 0);
+    assert_eq!(client.state.read_at(TEXT), Some(A3));
+    assert_eq!(marks(&client.command(Command::SetAtBottom(true))), 1);
+    assert_eq!(client.state.read_at(TEXT), Some(AFTER_OWN));
+}
+
+#[test]
+fn own_send_after_mark_unread_keeps_the_next_message_unread_in_the_background() {
+    let mut client = live_read_client();
+    client.command(Command::SetFocused(false));
+    hold_unread(&mut client);
+    assert_eq!(marks(&own_echo(&mut client)), 1);
+    assert_eq!(marks(&message_after_own(&mut client)), 0);
+    assert_eq!(client.state.read_at(TEXT), Some(A3));
+    assert_eq!(marks(&client.command(Command::SetFocused(true))), 1);
+    assert_eq!(client.state.read_at(TEXT), Some(AFTER_OWN));
+}
+
+#[test]
+fn own_send_while_mark_unread_is_pending_reads_the_next_message() {
+    for refused in [false, true] {
+        let mut client = live_read_client();
+        let (id, request) = hold_unread(&mut client);
+        let held = client.state.read_at(TEXT).unwrap().to_owned();
+        assert_eq!(marks(&own_echo(&mut client)), 1);
+        if refused {
+            client.fail(id, ApiError::Network("offline".into()));
+        } else {
+            client.respond(
+                id,
+                &request,
+                json!({ "channel_id": TEXT, "last_read_at": held }),
+            );
+        }
+        assert_eq!(client.state.read_at(TEXT), Some(A3));
+        if !refused {
+            // The server also tells every device. That can come after the echo.
+            client.dispatch(
+                "READ_STATE_UPDATE",
+                json!({ "channel_id": TEXT, "last_read_at": held }),
+            );
+        }
+        assert_eq!(marks(&message_after_own(&mut client)), 1);
+        assert_eq!(client.state.read_at(TEXT), Some(AFTER_OWN));
+    }
+}
+
+#[test]
+fn an_older_own_message_keeps_mark_unread() {
+    let mut client = live_read_client();
+    hold_unread(&mut client);
+    let held = client.state.read_at(TEXT).unwrap().to_owned();
+    let fx = client.dispatch("MESSAGE_CREATE", msg(TEXT, "own", ME, A1));
+    assert_eq!(marks(&fx), 0);
+    assert_eq!(marks(&message_after_own(&mut client)), 0);
+    assert_eq!(client.state.read_at(TEXT), Some(held.as_str()));
+}
+
 #[test]
 fn mark_read_should_put_an_empty_body() {
     assert_eq!(
