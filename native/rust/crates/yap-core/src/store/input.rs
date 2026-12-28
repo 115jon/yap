@@ -543,8 +543,6 @@ pub enum GatewayEvent {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Dispatch {
     MessageCreate(Box<Message>),
-    /// A full update (it carries `author`).
-    MessageUpdate(Box<Message>),
     /// A partial update: only the fields present changed.
     MessagePatch(MessagePatch),
     MessageDelete(MessageDeleteEvent),
@@ -602,13 +600,6 @@ impl Dispatch {
     pub fn decode(event: &str, data: Value) -> Option<Self> {
         Some(match event {
             "MESSAGE_CREATE" => Self::MessageCreate(Box::new(serde_json::from_value(data).ok()?)),
-            // Like the web reducer: an update with `author` is a whole message.
-            "MESSAGE_UPDATE" if data.get("author").is_some() => {
-                match serde_json::from_value::<Message>(data.clone()) {
-                    Ok(message) => Self::MessageUpdate(Box::new(message)),
-                    Err(_) => Self::MessagePatch(serde_json::from_value(data).ok()?),
-                }
-            }
             "MESSAGE_UPDATE" => Self::MessagePatch(serde_json::from_value(data).ok()?),
             "MESSAGE_DELETE" => Self::MessageDelete(serde_json::from_value(data).ok()?),
             "REACTION_ADD" => Self::ReactionAdd(serde_json::from_value(data).ok()?),

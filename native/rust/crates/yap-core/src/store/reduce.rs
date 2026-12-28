@@ -17,6 +17,7 @@ mod games;
 mod invites;
 mod media;
 mod notify;
+mod page_events;
 mod push;
 mod search;
 mod settings;
@@ -152,6 +153,13 @@ pub fn reduce(state: &mut State, input: Input) -> Vec<Effect> {
         Input::SuspendElapsed { generation } => state.on_suspend_elapsed(&mut fx, generation),
         Input::SiteRefresh { generation } => state.on_site_refresh(generation),
     }
+    // A cancelled, replaced or failed request takes its changes with it.
+    let p = &mut state.pending;
+    p.page_events.retain(|id, _| {
+        p.page.as_ref().is_some_and(|(req, _)| req == id)
+            || p.prefetch.contains_key(id)
+            || state.panels.pending.contains_key(id)
+    });
     state.sync_activity(&mut fx);
     state.sync_settings(&mut fx);
     state.sync_admin(&mut fx);
@@ -2593,7 +2601,8 @@ impl State {
             return self.on_channels(fx, server_id, result);
         }
         if let Some((_, channel_id)) = pending.page.take_if(|(slot, _)| *slot == id) {
-            return self.on_page(fx, &channel_id, result);
+            let events = pending.page_events.remove(&id).unwrap_or_default();
+            return self.on_page(fx, &channel_id, result, events);
         }
         if let Some((_, channel_id)) = pending.older.take_if(|(slot, _)| *slot == id) {
             return self.on_older(fx, &channel_id, result);
@@ -3151,6 +3160,7 @@ impl State {
         // Warm: its rows at once, then (unless fresh) the page revalidates
         // them through `on_page`'s row diff. Otherwise an empty list, the
         // window kept on disk if there is one, and the page.
+        self.pending.prefetch.retain(|_, (ch, ..)| ch != id);
         let warm = self.open_warm(fx, id);
         if warm.is_none() {
             self.messages = Some(MessageLog::new(id));
@@ -3244,7 +3254,13 @@ impl State {
 
     /// A failed or disjoint latest page must not take a reader out of
     /// history. Only a row from before the gap can anchor this side of it.
-    fn keep_before_gap(&mut self, fx: &mut Effects, channel: &str, page: &[Message]) -> bool {
+    fn keep_before_gap(
+        &mut self,
+        fx: &mut Effects,
+        channel: &str,
+        page: &[Message],
+        events: &[Dispatch],
+    ) -> bool {
         let Some(log) = self
             .messages
             .as_mut()
@@ -3255,10 +3271,11 @@ impl State {
         let Some(edge) = &log.newer_cursor else {
             return false;
         };
+        let covered = |m: &Message| edge.covers(m) && !page_events::created(events, &m.id);
         let top = self.panels.jump.top.as_deref().and_then(|id| log.get(id));
         if self.at_bottom
             || !top.is_some_and(|m| !is_pending(m) && edge.covers(m))
-            || page.iter().any(|row| edge.covers(row))
+            || page.iter().any(covered)
         {
             return false;
         }
@@ -3288,6 +3305,7 @@ impl State {
         fx: &mut Effects,
         channel_id: &str,
         result: Result<ApiResponse, ApiError>,
+        events: Vec<Dispatch>,
     ) {
         fx.view(ViewUpdate::PageLoading(false));
         // A failed open must not replay its link on a later refresh.
@@ -3300,7 +3318,7 @@ impl State {
         } = match result {
             Ok(ApiResponse::Messages(page)) => page,
             Ok(other) => {
-                self.keep_before_gap(fx, channel_id, &[]);
+                self.keep_before_gap(fx, channel_id, &[], &events);
                 self.chain_failed(fx, &unexpected(&other));
                 self.page_status = true;
                 return;
@@ -3308,7 +3326,7 @@ impl State {
             Err(error) if error.is_unauthorized() => return self.chain_failed(fx, &error),
             Err(error) => {
                 if unreachable(&error) || matches!(error, ApiError::Decode(_)) {
-                    self.keep_before_gap(fx, channel_id, &[]);
+                    self.keep_before_gap(fx, channel_id, &[], &events);
                 }
                 if self.boot.take().is_some() {
                     self.set_phase(fx, Phase::Ready);
@@ -3334,7 +3352,7 @@ impl State {
         if self.page_status {
             self.set_status(fx, "");
         }
-        if has_more_before && self.keep_before_gap(fx, channel_id, &messages) {
+        if has_more_before && self.keep_before_gap(fx, channel_id, &messages, &events) {
             return self.after_page_jump(fx, channel_id);
         }
         // A refetch of what is on screen (the cached window, or a refetch
@@ -3356,11 +3374,12 @@ impl State {
         // their newest message. A page entirely newer than what was kept
         // (more than a page arrived since) leaves a gap: those rows go.
         if let Some(old) = old.as_ref().filter(|_| shown && has_more_before) {
-            for message in warm::older_kept(old, &messages) {
+            for message in warm::older_kept(old, &messages, &events) {
                 log.upsert(message.clone());
                 log.has_more_before = old.has_more_before;
             }
         }
+        let kept = log.len();
         self.open_confirmed = (self.gateway_generation, self.page_asked_ms);
         self.disk_shown = false;
         for message in messages {
@@ -3370,6 +3389,7 @@ impl State {
         if !self.connected {
             log.remember_end(true);
         }
+        log.merge_events(events, old.as_ref(), kept);
         // Sends still in flight (or failed) stay at the end.
         let mut outgoing: Vec<&Outgoing> = self
             .outbox
@@ -3837,7 +3857,10 @@ impl State {
     fn on_sent(&mut self, fx: &mut Effects, nonce: &str, result: Result<ApiResponse, ApiError>) {
         let toast_reply = self.pending.toast_replies.remove(nonce);
         match result {
-            Ok(ApiResponse::Sent(Some(message))) => self.upsert_if_open(fx, *message),
+            Ok(ApiResponse::Sent(Some(message))) => {
+                self.record_page_event(&Dispatch::MessageCreate(message.clone()));
+                self.upsert_if_open(fx, *message);
+            }
             // An odd body: the gateway echo still reconciles the row.
             Ok(_) => {}
             Err(error) if error.is_unauthorized() => self.fail(fx, &error),
@@ -3943,29 +3966,27 @@ impl State {
             return;
         };
         let me = me.id.clone();
-        let Some(original) = self
-            .messages
-            .as_ref()
-            .and_then(|log| log.get(id))
+        let Some(log) = &self.messages else { return };
+        let Some(original) = log
+            .get(id)
             .filter(|m| m.author_id == me && !is_pending(m) && !m.embeds.is_empty())
-            .cloned()
         else {
             return;
         };
+        let channel_id = original.channel_id.clone();
         let patch = MessagePatch {
             id: id.to_owned(),
-            channel_id: Some(original.channel_id.clone()),
+            channel_id: Some(channel_id.clone()),
             content: None,
             updated_at: None,
             embeds: Some(Vec::new()),
-            // Its own revision, so the revision rule lets the clear through.
-            content_revision: original.content_revision,
+            content_revision: log.embed_revision(original),
         };
         self.apply_patch(fx, &patch);
         let _ = self.http(
             fx,
             ApiRequest::RemoveEmbeds {
-                channel_id: original.channel_id,
+                channel_id,
                 message_id: id.to_owned(),
             },
         );
@@ -4257,13 +4278,10 @@ impl State {
 
     fn on_dispatch(&mut self, fx: &mut Effects, dispatch: Dispatch) {
         let active = self.active_channel.clone().unwrap_or_default();
+        self.record_page_event(&dispatch);
         self.panels_dispatch(&dispatch);
         match dispatch {
             Dispatch::MessageCreate(message) => self.on_message_create(fx, *message),
-            Dispatch::MessageUpdate(message) => {
-                self.remember_author(&message);
-                self.upsert_if_open(fx, *message);
-            }
             Dispatch::MessagePatch(patch) => {
                 if patch.channel_id.as_deref() == Some(active.as_str()) {
                     self.apply_patch(fx, &patch);

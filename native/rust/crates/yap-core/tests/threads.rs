@@ -2723,3 +2723,589 @@ fn latest_appending_after_the_loaded_edge_needs_a_new_end_report() {
     c.command(Command::SetAtBottom(true));
     assert_eq!(c.mark_reads(), 1);
 }
+
+#[test]
+fn live_page_cold_cached_and_warm_tail_survives_without_another_sound() {
+    for mode in ["cold", "cached", "warm"] {
+        let mut c = Client::online(three(), 0);
+        c.command(Command::SelectChannel(B.into()));
+        if mode == "cached" {
+            c.input(Input::WindowLoaded {
+                channel_id: B.into(),
+                messages: vec![serde_json::from_value(msg(B, "b1", ALICE, 1)).unwrap()],
+            });
+        } else if mode == "warm" {
+            c.respond(&messages_of(B), page(vec![msg(B, "b1", ALICE, 1)], false));
+            c.command(Command::SelectChannel(A.into()));
+            c.command(Command::SelectChannel(B.into()));
+        }
+        c.dispatch("MESSAGE_CREATE", msg(B, "b3", ALICE, 3));
+        let fx = c.respond(
+            &messages_of(B),
+            page(vec![msg(B, "b1", ALICE, 1), msg(B, "b2", ALICE, 2)], false),
+        );
+        assert_eq!(Client::ids(&c.seen.rows), ["b1", "b2", "b3"], "{mode}");
+        assert!(!fx
+            .iter()
+            .any(|e| matches!(e, Effect::View(ViewUpdate::Sound(_)))));
+    }
+}
+
+#[test]
+fn live_page_prefetch_remembers_only_its_channels_tail() {
+    let mut c = Client::online(three(), 0);
+    c.command(Command::PrefetchChannel(B.into()));
+    c.dispatch("MESSAGE_CREATE", msg(B, "b2", ALICE, 2));
+    c.dispatch("MESSAGE_CREATE", msg(A, "m4", ALICE, 4));
+    c.dispatch(
+        "MESSAGE_UPDATE",
+        json!({"channel_id":B,"id":"b2","content":"edited","content_revision":3}),
+    );
+    c.respond(&messages_of(B), page(vec![msg(B, "b1", ALICE, 1)], false));
+    c.command(Command::SelectChannel(B.into()));
+    assert_eq!(Client::ids(&c.seen.rows), ["b1", "b2"]);
+    assert_eq!(
+        c.state.messages().unwrap().get("b2").unwrap().content,
+        "edited"
+    );
+}
+
+#[test]
+fn live_page_restore_keeps_the_arrival_only_when_attaching() {
+    for more in [true, false] {
+        let mut c = Client::online(three(), 0);
+        c.command(Command::SetAtBottom(false));
+        c.command(Command::ScrollAt("m1".into()));
+        leave_a_cold(&mut c);
+        c.command(Command::SelectChannel(A.into()));
+        c.respond(&messages_of(A), page(vec![msg(A, "m3", ALICE, 2)], true));
+        c.dispatch("MESSAGE_CREATE", msg(A, "m4", ALICE, 3));
+        c.respond(
+            &around(A, "m1"),
+            json!({"messages":three(),"hasMoreAfter":more}),
+        );
+        assert_eq!(c.seen.rows.len(), if more { 3 } else { 4 });
+    }
+}
+
+#[test]
+fn live_page_forward_still_gapped_then_last() {
+    let mut c = detached();
+    c.command(Command::LoadNewer);
+    c.dispatch("MESSAGE_CREATE", msg(A, "old17", ALICE, 17));
+    c.respond(&after(9), slice(10, 13));
+    visible(&c, 1, 13);
+    c.command(Command::LoadNewer);
+    c.dispatch("MESSAGE_CREATE", msg(A, "old18", ALICE, 18));
+    c.respond(&after(13), page(span(14, 17), false));
+    visible(&c, 1, 18);
+}
+
+#[test]
+fn live_page_fresh_session_around_keeps_the_new_tail() {
+    let mut c = reading("old3");
+    reconnect(&mut c);
+    c.dispatch("MESSAGE_CREATE", msg(A, "old17", ALICE, 17));
+    c.respond(&around(A, "old3"), slice(1, 16));
+    visible(&c, 1, 17);
+}
+
+#[test]
+fn live_page_changed_and_untouched_rows_take_the_right_version() {
+    let mut c = above_end();
+    latest_refresh(&mut c);
+    let mut rows = span(0, 9);
+    rows[0]["content"] = json!("edited offline");
+    rows[2]["content_revision"] = json!(5);
+    rows[2]["content"] = json!("newer page edit");
+    for i in [1, 2] {
+        c.dispatch("MESSAGE_UPDATE",json!({"id":format!("old{i}"),"channel_id":A,"content":"live edit","content_revision":3}));
+    }
+    c.dispatch(
+        "MESSAGE_UPDATE",
+        json!({"id":"old3","channel_id":A,"embeds":[{"url":"https://example.org"}]}),
+    );
+    c.dispatch("MESSAGE_PIN", msg(A, "old4", ALICE, 4));
+    c.dispatch("MESSAGE_DELETE", json!({"id":"old5","channel_id":A}));
+    c.dispatch(
+        "REACTION_ADD",
+        json!({"channel_id":A,"message_id":"old6","user_id":ALICE,"emoji":"+1"}),
+    );
+    c.respond(&messages_of(A), page(rows, false));
+    let log = c.state.messages().unwrap();
+    assert_eq!(log.get("old0").unwrap().content, "edited offline");
+    assert_eq!(log.get("old1").unwrap().content, "live edit");
+    assert_eq!(log.get("old2").unwrap().content, "newer page edit");
+    assert_eq!(log.get("old3").unwrap().embeds.len(), 1);
+    assert!(log.get("old4").unwrap().is_pinned);
+    assert!(log.get("old5").is_none());
+    assert_eq!(log.get("old6").unwrap().reactions[0].count, 1);
+}
+
+#[test]
+fn live_page_does_not_duplicate_a_reply_or_reaction() {
+    for echoed in [false, true] {
+        let mut c = above_end();
+        latest_refresh(&mut c);
+        let mut rows = span(0, 9);
+        let reply = reply(A, "old10", ALICE, 10, "old3");
+        c.dispatch("MESSAGE_CREATE", reply.clone());
+        c.dispatch(
+            "REACTION_ADD",
+            json!({"channel_id":A,"message_id":"old3","user_id":ALICE,"emoji":"+1"}),
+        );
+        if echoed {
+            rows[3]["reply_count"] = json!(1);
+            rows[3]["reactions"] = json!([{"emoji":"+1","count":1,"users":[ALICE]}]);
+            rows.push(reply);
+        }
+        c.respond(&messages_of(A), page(rows, false));
+        visible(&c, 0, 10);
+        let parent = c.state.messages().unwrap().get("old3").unwrap();
+        assert_eq!(parent.reply_count, 1);
+        assert_eq!(parent.reactions[0].count, 1);
+    }
+}
+
+#[test]
+fn live_page_own_confirmation_and_echo_replace_the_pending_send_once() {
+    let mut c = above_end();
+    latest_refresh(&mut c);
+    c.command(own_send());
+    let mut sent = msg(A, "mine", ME, 40);
+    sent["nonce"] = json!("local");
+    let (id, req) = c
+        .last(|r| matches!(r, ApiRequest::SendMessage { .. }))
+        .unwrap();
+    c.input(Input::Http {
+        id,
+        result: req.decode(sent.clone()),
+    });
+    c.dispatch("MESSAGE_CREATE", sent);
+    c.respond(&messages_of(A), page(span(0, 9), false));
+    assert_eq!(c.seen.rows.len(), 11);
+    assert_eq!(c.seen.rows.last().unwrap().id, "mine");
+}
+
+#[test]
+fn live_page_replaced_request_cannot_supply_its_old_tail() {
+    let mut c = above_end();
+    latest_refresh(&mut c);
+    let (id, req) = c.last(|r| *r == messages_of(A)).unwrap();
+    c.dispatch("MESSAGE_CREATE", msg(A, "old10", ALICE, 10));
+    reconnect(&mut c);
+    c.dispatch("MESSAGE_CREATE", msg(A, "old11", ALICE, 11));
+    c.input(Input::Http {
+        id,
+        result: req.decode(page(span(0, 10), false)),
+    });
+    c.respond(&messages_of(A), page(span(0, 9), false));
+    assert_eq!(c.seen.rows.len(), 11);
+    assert_eq!(c.seen.rows.last().unwrap().id, "old11");
+}
+
+#[test]
+fn live_page_a_create_cannot_join_history_even_at_the_old_edge_time() {
+    for at_end in [false, true] {
+        let mut c = above_end();
+        if at_end {
+            c.command(Command::SetAtBottom(true));
+        }
+        latest_refresh(&mut c);
+        let same_time = msg(A, "earlier-id", ALICE, 9);
+        c.dispatch("MESSAGE_CREATE", same_time.clone());
+        let mut rows = span(11, 16);
+        rows.insert(0, same_time);
+        c.respond(&messages_of(A), page(rows, true));
+        if at_end {
+            assert_eq!(c.seen.rows.len(), 7);
+        } else {
+            assert!(c.state.messages().unwrap().get("earlier-id").is_some());
+            c.command(Command::LoadNewer);
+            c.respond(&after(9), slice(10, 16));
+            assert!(c.state.messages().unwrap().get("earlier-id").is_some());
+            assert_eq!(c.seen.newer, (false, false));
+        }
+    }
+}
+
+#[test]
+fn live_page_delete_wins_over_a_delayed_duplicate_create() {
+    let mut c = detached();
+    c.command(Command::LoadNewer);
+    c.dispatch("MESSAGE_DELETE", json!({"channel_id":A,"id":"old15"}));
+    c.dispatch("MESSAGE_CREATE", msg(A, "old15", ALICE, 15));
+    c.respond(&after(9), slice(10, 16));
+    assert!(c.state.messages().unwrap().get("old15").is_none());
+}
+
+#[test]
+fn live_page_updates_without_creates_cannot_add_missing_rows() {
+    let mut c = above_end();
+    latest_refresh(&mut c);
+    let mut full = msg(A, "old4", ALICE, 4);
+    full["content"] = json!("full edit");
+    c.dispatch("MESSAGE_UPDATE", full);
+    c.dispatch("MESSAGE_UPDATE", msg(A, "other", ALICE, 18));
+    c.respond(&messages_of(A), page(span(0, 9), false));
+    visible(&c, 0, 9);
+    assert_eq!(
+        c.state.messages().unwrap().get("old4").unwrap().content,
+        "full edit"
+    );
+}
+
+#[test]
+fn live_page_prefetch_and_open_each_own_their_tail() {
+    let mut c = Client::online(three(), 0);
+    c.command(Command::PrefetchChannel(B.into()));
+    let (id, req) = c.last(|r| *r == messages_of(B)).unwrap();
+    c.dispatch("MESSAGE_CREATE", msg(B, "b2", ALICE, 2));
+    c.command(Command::SelectChannel(B.into()));
+    c.dispatch("MESSAGE_CREATE", msg(B, "b3", ALICE, 3));
+    c.input(Input::Http {
+        id,
+        result: req.decode(page(vec![], false)),
+    });
+    c.respond(&messages_of(B), page(vec![msg(B, "b1", ALICE, 1)], false));
+    assert_eq!(Client::ids(&c.seen.rows), ["b1", "b3"]);
+}
+
+#[test]
+fn live_page_own_http_confirmation_survives_before_the_echo() {
+    let mut c = above_end();
+    latest_refresh(&mut c);
+    c.command(own_send());
+    let mut sent = msg(A, "mine", ME, 40);
+    sent["nonce"] = json!("local");
+    let (id, req) = c
+        .last(|r| matches!(r, ApiRequest::SendMessage { .. }))
+        .unwrap();
+    c.input(Input::Http {
+        id,
+        result: req.decode(sent),
+    });
+    c.respond(&messages_of(A), page(span(0, 9), false));
+    assert_eq!(c.seen.rows.len(), 11);
+    assert_eq!(c.seen.rows.last().unwrap().id, "mine");
+}
+
+#[test]
+fn live_page_unloaded_parent_counts_the_new_reply_once() {
+    let mut c = Client::online(three(), 0);
+    c.command(Command::SelectChannel(B.into()));
+    c.dispatch("MESSAGE_CREATE", reply(B, "b2", ALICE, 2, "b1"));
+    c.respond(&messages_of(B), page(vec![msg(B, "b1", ALICE, 1)], false));
+    assert_eq!(c.row("b1").reply_count, 1);
+}
+
+#[test]
+fn live_page_loaded_reply_deleted_during_request_stays_deleted() {
+    let mut rows = three();
+    rows[0]["reply_count"] = json!(1);
+    let mut c = Client::online(rows.clone(), 0);
+    reconnect(&mut c);
+    c.dispatch("MESSAGE_DELETE", json!({"id":"m2","channel_id":A}));
+    c.respond(&messages_of(A), page(rows, false));
+    assert_eq!(c.row("m1").reply_count, 0);
+    assert_eq!(Client::ids(&c.seen.rows), ["m1", "m3"]);
+}
+
+#[test]
+fn live_page_offline_latest_uses_the_server_edge_even_after_confirmation() {
+    let mut c = above_end();
+    latest_refresh(&mut c);
+    confirm_offline(&mut c);
+    c.respond(&messages_of(A), page(span(0, 9), false));
+    socket(&mut c, GatewayEvent::Ready);
+    let fx = c.respond(&messages_of(A), page(span(11, 16), true));
+    gap_after_9(&mut c, &fx);
+}
+
+#[test]
+fn live_page_echo_of_the_edge_cannot_remove_it() {
+    let mut c = above_end();
+    c.dispatch("MESSAGE_CREATE", msg(A, "old10", ME, 10));
+    latest_refresh(&mut c);
+    c.dispatch("MESSAGE_CREATE", msg(A, "old10", ME, 10));
+    c.respond(&messages_of(A), page(span(12, 16), true));
+    c.command(Command::LoadNewer);
+    c.respond(&after(10), slice(11, 16));
+    visible(&c, 0, 16);
+}
+
+#[test]
+fn live_page_refresh_cannot_mark_a_new_tail_read() {
+    let mut c = detached_tail();
+    finish_reads(&mut c);
+    c.dispatch("MESSAGE_CREATE", msg(A, "old17", ALICE, 17));
+    c.respond(&around(A, "old16"), slice(4, 16));
+    visible(&c, 4, 17);
+    assert_eq!(c.mark_reads(), 0);
+}
+
+#[test]
+fn live_page_superseded_prefetch_never_replaces_a_later_open() {
+    let mut c = Client::online(three(), 0);
+    c.command(Command::PrefetchChannel(B.into()));
+    let (id, req) = c.last(|r| *r == messages_of(B)).unwrap();
+    c.dispatch("MESSAGE_CREATE", msg(B, "b1", ALICE, 1));
+    c.command(Command::SelectChannel(B.into()));
+    c.respond(&messages_of(B), page(vec![msg(B, "b2", ALICE, 2)], false));
+    c.command(Command::SelectChannel(A.into()));
+    c.input(Input::Http {
+        id,
+        result: req.decode(page(vec![], false)),
+    });
+    c.command(Command::SelectChannel(B.into()));
+    assert_eq!(Client::ids(&c.seen.rows), ["b2"]);
+}
+
+#[test]
+fn live_page_missing_replies_and_echo_count_once() {
+    for echoed in [false, true] {
+        let mut c = above_end();
+        latest_refresh(&mut c);
+        let mut rows = span(0, 9);
+        let m = reply(A, "old10", ME, 10, "old3");
+        c.dispatch("MESSAGE_CREATE", m.clone());
+        c.dispatch("MESSAGE_CREATE", m.clone());
+        rows[3]["reply_count"] = json!(if echoed { 6 } else { 5 });
+        if echoed {
+            rows.push(m);
+        }
+        c.respond(&messages_of(A), page(rows, false));
+        assert_eq!(c.row("old3").reply_count, 6);
+    }
+}
+
+#[test]
+fn live_page_deleted_unloaded_reply_corrects_only_a_page_that_counted_it() {
+    for counted in [false, true] {
+        let mut c = Client::online(three(), 0);
+        c.command(Command::SelectChannel(B.into()));
+        let mut parent = msg(B, "b1", ALICE, 1);
+        parent["reply_count"] = json!(if counted { 6 } else { 5 });
+        let mut rows = vec![parent];
+        if counted {
+            rows.push(reply(B, "b2", ME, 2, "b1"));
+        }
+        c.dispatch("MESSAGE_DELETE", json!({"channel_id":B,"id":"b2"}));
+        c.respond(&messages_of(B), page(rows, false));
+        assert_eq!(c.row("b1").reply_count, 5);
+    }
+}
+
+#[test]
+fn live_page_created_then_deleted_reply_is_net_zero() {
+    let mut c = above_end();
+    latest_refresh(&mut c);
+    c.dispatch("MESSAGE_CREATE", reply(A, "old10", ME, 10, "old3"));
+    c.dispatch("MESSAGE_DELETE", json!({"channel_id":A,"id":"old10"}));
+    let mut rows = span(0, 9);
+    rows[3]["reply_count"] = json!(5);
+    c.respond(&messages_of(A), page(rows, false));
+    assert_eq!(c.row("old3").reply_count, 5);
+}
+
+#[test]
+fn live_page_newer_keeps_the_local_reaction_removal() {
+    let mut c = detached();
+    c.command(Command::LoadNewer);
+    c.dispatch(
+        "REACTION_ADD",
+        json!({"message_id":"old3","channel_id":A,"user_id":ME,"emoji":"+1"}),
+    );
+    c.command(thumbs_up("old3"));
+    assert!(c
+        .state
+        .messages()
+        .unwrap()
+        .get("old3")
+        .unwrap()
+        .reactions
+        .is_empty());
+    c.respond(&after(9), slice(10, 16));
+    assert!(c
+        .state
+        .messages()
+        .unwrap()
+        .get("old3")
+        .unwrap()
+        .reactions
+        .is_empty());
+}
+
+#[test]
+fn live_page_author_does_not_turn_an_edit_into_a_replacement() {
+    let mut rows = span(5, 9);
+    rows[0]["is_pinned"] = json!(true);
+    rows[0]["reply_count"] = json!(4);
+    rows[0]["reactions"] = json!([{"emoji":"+1","count":1,"users":[ME]}]);
+    let mut c = Client::online(rows, 0);
+    latest_refresh(&mut c);
+    let mut edit = msg(A, "old5", ALICE, 5);
+    edit["content"] = json!("edited");
+    c.dispatch("MESSAGE_UPDATE", edit);
+    for after in [false, true] {
+        if after {
+            c.respond(&messages_of(A), page(span(7, 10), true));
+        }
+        let row = c.state.messages().unwrap().get("old5").unwrap();
+        assert_eq!(row.content, "edited");
+        assert!(row.is_pinned);
+        assert_eq!(row.reply_count, 4);
+        assert_eq!(row.reactions.len(), 1);
+    }
+}
+
+#[test]
+fn live_page_unseen_author_update_cannot_enter_older_history() {
+    let mut c = Client::online(span(5, 9), 0);
+    latest_refresh(&mut c);
+    c.dispatch("MESSAGE_UPDATE", msg(A, "old1", ALICE, 1));
+    c.respond(&messages_of(A), page(span(7, 10), true));
+    visible(&c, 5, 10);
+}
+
+#[test]
+fn live_page_embeds_only_do_not_certify_old_text() {
+    let mut c = above_end();
+    c.dispatch(
+        "MESSAGE_UPDATE",
+        json!({"id":"old3","channel_id":A,"content_revision":5,"embeds":[]}),
+    );
+    let m = c.state.messages().unwrap().get("old3").unwrap();
+    assert_eq!(m.content_revision.unwrap_or(0), 0);
+    c.dispatch(
+        "MESSAGE_UPDATE",
+        json!({"id":"old3","channel_id":A,"content_revision":4,"content":"four"}),
+    );
+    assert_eq!(
+        c.state.messages().unwrap().get("old3").unwrap().content,
+        "four"
+    );
+}
+
+#[test]
+fn live_page_embeds_only_keep_the_loaded_text_at_that_revision() {
+    let mut rows = span(0, 9);
+    rows[3]["content_revision"] = json!(5);
+    rows[3]["content"] = json!("five");
+    let mut c = Client::online(rows, 0);
+    latest_refresh(&mut c);
+    c.dispatch("MESSAGE_UPDATE",json!({"id":"old3","channel_id":A,"content_revision":5,"embeds":[{"url":"https://example.org"}]}));
+    let mut stale = span(0, 9);
+    stale[3]["content_revision"] = json!(3);
+    c.respond(&messages_of(A), page(stale, false));
+    let row = c.state.messages().unwrap().get("old3").unwrap();
+    assert_eq!(row.content, "five");
+    assert_eq!(row.content_revision, Some(5));
+    assert_eq!(row.embeds.len(), 1);
+}
+
+#[test]
+fn live_page_detached_duplicate_reply_never_adds_two_to_the_page() {
+    let mut c = reading("old3");
+    reconnect(&mut c);
+    let row = reply(A, "old17", ME, 17, "old3");
+    c.dispatch("MESSAGE_CREATE", row.clone());
+    c.dispatch("MESSAGE_CREATE", row);
+    c.respond(&around(A, "old3"), slice(1, 9));
+    assert_eq!(c.row("old3").reply_count, 1);
+    visible(&c, 1, 9);
+}
+
+#[test]
+fn live_page_newer_applies_patch_reaction_and_pin_to_incoming_rows() {
+    let mut c = detached();
+    c.command(Command::LoadNewer);
+    c.dispatch(
+        "MESSAGE_UPDATE",
+        json!({"id":"old12","channel_id":A,"content":"changed"}),
+    );
+    c.dispatch("MESSAGE_PIN", msg(A, "old12", ALICE, 12));
+    c.dispatch(
+        "REACTION_ADD",
+        json!({"message_id":"old12","channel_id":A,"user_id":ME,"emoji":"+1"}),
+    );
+    c.respond(&after(9), slice(10, 16));
+    let row = c.state.messages().unwrap().get("old12").unwrap();
+    assert_eq!(row.content, "changed");
+    assert!(row.is_pinned);
+    assert_eq!(row.reactions.len(), 1);
+}
+
+#[test]
+fn live_page_offline_around_and_prefetch_keep_the_server_cursor() {
+    for prefetch in [false, true] {
+        let mut c = Client::online(three(), 0);
+        c.command(own_send());
+        let (id, req) = c
+            .last(|r| matches!(r, ApiRequest::SendMessage { .. }))
+            .unwrap();
+        if prefetch {
+            c.command(Command::SelectChannel(B.into()));
+            c.asked.clear();
+            c.command(Command::PrefetchChannel(A.into()));
+            assert!(c.asked_for(&messages_of(A)));
+        } else {
+            c.command(jump(A, "old3"));
+        }
+        socket(&mut c, GatewayEvent::Closed);
+        let mut sent = msg(A, "old16", ME, 16);
+        sent["nonce"] = json!("local");
+        c.input(Input::Http {
+            id,
+            result: req.decode(sent),
+        });
+        if prefetch {
+            c.respond(&messages_of(A), page(span(1, 9), true));
+            c.command(Command::SelectChannel(A.into()));
+        } else {
+            c.respond(&around(A, "old3"), page(span(1, 9), true));
+        }
+        assert_eq!(c.seen.rows.last().unwrap().id, "old16");
+        c.command(Command::SetAtBottom(false));
+        c.command(Command::ScrollAt("old3".into()));
+        socket(&mut c, GatewayEvent::Ready);
+        c.respond(&messages_of(A), page(span(11, 16), true));
+        c.command(Command::LoadNewer);
+        assert!(c.asked_for(&after(9)));
+    }
+}
+
+#[test]
+fn removing_a_live_preview_clears_all_open_copies_immediately() {
+    let mut ours = msg(A, "mine", ME, 0);
+    ours["content"] = json!("https://a.example/");
+    ours["content_revision"] = json!(0);
+    ours["is_pinned"] = json!(true);
+    let mut c = Client::online(vec![ours.clone()], 0);
+    c.open_thread("mine", vec![]);
+    c.command(Command::Pins(PinsCommand::Open));
+    c.respond(&pins_of(A), json!([ours]));
+    let preview = |revision| {
+        json!({
+            "id":"mine", "channel_id":A, "content_revision":revision,
+            "embeds":[{"type":"link","url":"https://a.example/","rawTitle":"Preview"}]
+        })
+    };
+    let check = |c: &Client, shown: bool| {
+        let message = c.state.messages().unwrap().get("mine").unwrap();
+        assert_eq!(message.embeds.len(), usize::from(shown));
+        assert_eq!(message.content_revision, Some(0));
+        for rows in [&c.seen.rows, &c.seen.thread, &c.seen.pins] {
+            let row = rows.iter().find(|r| r.id == "mine").unwrap();
+            assert_eq!(row.embeds.contains("a.example"), shown, "{}", row.embeds);
+        }
+    };
+    c.dispatch("MESSAGE_UPDATE", preview(1));
+    check(&c, true);
+    c.command(Command::RemoveEmbeds("mine".into()));
+    check(&c, false);
+    c.dispatch("MESSAGE_UPDATE", preview(0));
+    check(&c, false);
+    c.dispatch("MESSAGE_UPDATE", preview(2));
+    check(&c, true);
+}

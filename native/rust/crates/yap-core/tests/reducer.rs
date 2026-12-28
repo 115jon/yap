@@ -801,9 +801,9 @@ fn partial_update_with_content_should_patch_and_mark_edited() {
 }
 
 #[test]
-fn full_update_with_author_should_upsert_the_whole_message() {
+fn an_update_with_author_is_still_a_patch() {
     let update = Dispatch::decode("MESSAGE_UPDATE", message_in(TEXT, "msg_fixture_0001"));
-    assert!(matches!(update, Some(Dispatch::MessageUpdate(_))));
+    assert!(matches!(update, Some(Dispatch::MessagePatch(_))));
 }
 
 #[test]
