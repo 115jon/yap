@@ -876,7 +876,7 @@ export function DateTimeField({
         id={id}
         type="datetime-local"
         value={toLocalInput(value)}
-        className="font-silk tabular-nums [color-scheme:dark] [:root[data-theme*=light]_&]:[color-scheme:light]"
+        className="font-silk tabular-nums"
         onChange={(event) => onChange(fromLocalInput(event.target.value))}
       />
     </FieldPlate>

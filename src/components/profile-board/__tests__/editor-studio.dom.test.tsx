@@ -75,6 +75,14 @@ describe("Profile studio", () => {
     expect(within(inspector()).getByText("40/40")).toBeInTheDocument();
   });
 
+  it("leaves the date field's light or dark parts to the page's theme", () => {
+    renderStudio(LOUD, "w-count");
+    const date = within(inspector()).getByLabelText("Counting down to");
+    expect(date).toHaveAttribute("type", "datetime-local");
+    // Every theme sets color-scheme on the page, and the field inherits it.
+    expect(date.className).not.toContain("color-scheme");
+  });
+
   it("resizes from the inspector within the allowed sizes", () => {
     const { container } = renderStudio(LOUD, "w-mood");
     const sizes = within(inspector()).getByRole("radiogroup", {
