@@ -34,6 +34,7 @@ import {
   type MainClientPayload,
 } from "../src/lib/gateway-protocol";
 import { clog } from "../src/lib/console-logger";
+import { IS_DELETED_USER_SQL } from "../src/lib/shown-status";
 import {
   isReconnectWithinGrace,
   shouldKeepResumableSession,
@@ -467,6 +468,8 @@ const RESUME_GRACE_PERIOD_MS = 120_000; // 2 min — keep session resumable afte
 /** How long a replaced voice session id answers Resume with SessionReplaced. */
 const REPLACED_VOICE_SESSION_TTL_MS = 60 * 60 * 1000;
 const REPLACED_VOICE_SESSIONS_STORAGE_KEY = "replacedVoiceSessions";
+/** A status that could not be written yet, one key per user. */
+const UNSAVED_STATUS_PREFIX = "unsaved-status:";
 /** Close reason (with CloseCode.SessionReplaced) when voice moves device. */
 const VOICE_SESSION_REPLACED_REASON = "Voice moved to another device";
 /** Room: its roster state (channel id, seq, fingerprints, retry deadline). */
@@ -558,10 +561,17 @@ export class MeetingRoom extends DurableObject<Env> {
   private profileRefreshCooldowns: Map<string, number> = new Map();
   /** Users whose stored status is being read again (retryStatusRead). */
   private statusRetries: Set<string> = new Set();
-  /** Waits before each retry; tests shorten them. */
+  /** Waits before each retry of a status read or write; tests shorten them. */
   private statusRetryDelaysMs = [1_000, 5_000, 30_000];
   /** The status each user chose last, for CHOSEN_STATUS_MEMORY_MS. */
   private chosenStatuses: Map<string, ChosenStatus> = new Map();
+  /** Chosen statuses that are not in the users row yet (persistPresence). */
+  private unsavedStatuses: Map<
+    string,
+    { status: PresenceStatus; trying: boolean }
+  > = new Map();
+  /** Each user's status write in flight; ends with its error, if any. */
+  private statusWrites: Map<string, Promise<string | null>> = new Map();
   private profileRequestCoordinator = new ProfileRequestCoordinator();
   /**
    * Who is a member of which server and who may see which channel, for
@@ -849,6 +859,15 @@ export class MeetingRoom extends DurableObject<Env> {
         );
       } catch (error) {
         log.error("Failed to restore game activities", error);
+      }
+
+      const unsaved = await this.ctx.storage.list<string>({
+        prefix: UNSAVED_STATUS_PREFIX,
+      });
+      for (const [key, status] of unsaved) {
+        if (!isPresenceStatus(status)) continue;
+        const userId = key.slice(UNSAVED_STATUS_PREFIX.length);
+        this.unsavedStatuses.set(userId, { status, trying: false });
       }
 
       // Restore voice channel members from per-channel keys (vc:members:*)
@@ -2433,6 +2452,9 @@ export class MeetingRoom extends DurableObject<Env> {
       frames: byFrame ? [...frames.slice(-20), status] : frames,
       lastFrameAt: byFrame ? now : (last?.lastFrameAt ?? 0),
     });
+    // Also after POST /api/presence, which has written the row: a write of
+    // ours for an older choice may have landed after it.
+    this.ctx.waitUntil(this.persistPresence(userId, status));
     const wasPresent = this.isPresent(userId);
     if (!this.setUserStatus(userId, status)) return;
     this.announcePresence(userId, wasPresent);
@@ -4453,6 +4475,11 @@ export class MeetingRoom extends DurableObject<Env> {
       // mint them here.
       const mintsMedia = admission.media !== "issued";
 
+      // Before the row is read, which a write may change meanwhile.
+      const keptStatus = admittedUserId
+        ? this.unsavedStatuses.get(admittedUserId)?.status
+        : undefined;
+
       // Run all async sub-tasks in parallel to reduce time-to-Ready.
       // Previously these ran sequentially, adding the SUM of their latencies.
       // Now total latency = max(single call) instead of sum(all calls).
@@ -4550,7 +4577,8 @@ export class MeetingRoom extends DurableObject<Env> {
           this.getSessionStatus(admittedUserId) ??
           (chosen && Date.now() - chosen.at <= CHOSEN_STATUS_MEMORY_MS
             ? chosen.status
-            : storedStatus);
+            : (keptStatus ?? storedStatus));
+        this.saveKeptStatus(admittedUserId);
       }
       // Their other sessions may still wait for a status that was not read.
       const othersChanged =
@@ -4986,6 +5014,7 @@ export class MeetingRoom extends DurableObject<Env> {
       // Game activity updates are not replayed: a resumed chat session gets
       // the presence (and activity) snapshot instead.
       if (this.roomSlug === VOICE_ROSTER_GATEWAY && resumedAttachment.user_id) {
+        this.saveKeptStatus(resumedAttachment.user_id);
         await this.gameActivity.prefetchAudience(resumedAttachment.user_id);
         if (!this.isSocketClosed(ws)) {
           this.sendPresenceList(ws, resumedAttachment.user_id);
@@ -5342,7 +5371,6 @@ export class MeetingRoom extends DurableObject<Env> {
     if (!isPresenceStatus(status)) return;
 
     if (session.user_id) {
-      this.ctx.waitUntil(this.persistPresence(session.user_id, status));
       this.changeUserStatus(session.user_id, status, true);
       return;
     }
@@ -5383,16 +5411,69 @@ export class MeetingRoom extends DurableObject<Env> {
     if (changed) this.gameActivity.schedule(userId);
   }
 
-  /** Persist presence immediately without blocking the WebSocket response. */
-  private async persistPresence(userId: string, status: string) {
+  /**
+   * Writes a chosen status to the users row, one write per user at a time,
+   * and tries again after a failure until a newer choice replaces it. When
+   * every try failed it stays in storage: Identify takes it before the row
+   * and tries again (saveKeptStatus). Until then the row has the old status.
+   */
+  private async persistPresence(userId: string, status: PresenceStatus) {
+    const key = UNSAVED_STATUS_PREFIX + userId;
+    // An older choice may be in storage.
+    if (this.unsavedStatuses.has(userId)) {
+      void this.ctx.storage.put(key, status).catch(() => {});
+    }
+    const choice = { status, trying: true };
+    this.unsavedStatuses.set(userId, choice);
+    const isNewest = () => this.unsavedStatuses.get(userId) === choice;
+    let error: string | null = null;
+    for (const delay of [0, ...this.statusRetryDelaysMs]) {
+      if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+      const write = (
+        this.statusWrites.get(userId) ?? Promise.resolve(null)
+      ).then(() => (isNewest() ? this.writeStatus(userId, status) : null));
+      this.statusWrites.set(userId, write);
+      error = await write;
+      if (this.statusWrites.get(userId) === write) {
+        this.statusWrites.delete(userId);
+      }
+      if (!isNewest()) return;
+      if (error === null) {
+        this.unsavedStatuses.delete(userId);
+        await this.ctx.storage.delete(key).catch(() => {});
+        return;
+      }
+      await this.ctx.storage.put(key, status).catch(() => {});
+      if (!isNewest()) return;
+    }
+    choice.trying = false;
+    presenceLog.error(
+      "A status could not be saved; kept for the next connect:",
+      error,
+    );
+  }
+
+  /** Tries a status again that an earlier outage left unsaved. */
+  private saveKeptStatus(userId: string) {
+    const kept = this.unsavedStatuses.get(userId);
+    if (!kept || kept.trying) return;
+    this.ctx.waitUntil(this.persistPresence(userId, kept.status));
+  }
+
+  /** Returns the error, if any. A deleted account keeps its row as it is. */
+  private async writeStatus(
+    userId: string,
+    status: PresenceStatus,
+  ): Promise<string | null> {
     try {
       await this.env.DB.prepare(
-        "UPDATE users SET status = ?, updated_at = ? WHERE id = ? AND status IS NOT ?",
+        `UPDATE users SET status = ?, updated_at = ? WHERE id = ? AND status IS NOT ? AND NOT ${IS_DELETED_USER_SQL}`,
       )
         .bind(status, new Date().toISOString(), userId, status)
         .run();
+      return null;
     } catch (e) {
-      presenceLog.error("D1 update failed:", e);
+      return e instanceof Error ? e.message : String(e);
     }
   }
 

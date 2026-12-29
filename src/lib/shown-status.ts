@@ -1,5 +1,11 @@
 // The username a deleted account's row gets (deletedUsername).
 const DELETED_USERNAME = /^deleted_user_[0-9a-f]{8}$/;
+/**
+ * The same as an SQL condition on a users row. D1 takes no GLOB pattern over
+ * 50 bytes, so the eight digits are not spelled out.
+ */
+export const IS_DELETED_USER_SQL =
+  "(username GLOB 'deleted_user_????????' AND substr(username, 14) NOT GLOB '*[^0-9a-f]*')";
 
 /**
  * A users row as someone else gets it. The stored status is the one the
