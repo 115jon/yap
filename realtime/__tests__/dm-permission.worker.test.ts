@@ -416,6 +416,59 @@ describe("the setting", () => {
     expect(JSON.stringify(own.body)).toContain('"dm_permission":"nobody"');
   });
 
+  it("is one of the settings only the user reads from their profile", async () => {
+    const alice = await newUser("alice");
+    const bob = await newUser("bob");
+    const read = async (viewer: typeof alice) => {
+      const answer = await call(
+        UserProfileRoute,
+        "GET",
+        viewer,
+        `/api/users/${bob.id}/profile`,
+        undefined,
+        { id: bob.id },
+      );
+      expect(answer.status).toBe(200);
+      return Object.keys(answer.body?.user ?? {});
+    };
+    const others = await read(alice);
+    const own = await read(bob);
+    expect(others.toSorted()).toEqual([
+      "avatar_display",
+      "avatar_url",
+      "badges",
+      "banner_content_type",
+      "banner_url",
+      "bio",
+      "connections",
+      "created_at",
+      "custom_status",
+      "display_name",
+      "display_name_style",
+      "entitlement",
+      "id",
+      "nameplate_content_type",
+      "nameplate_url",
+      "profile_accent_color",
+      "profile_background_color",
+      "profile_banner_color",
+      "pronouns",
+      "status",
+      "username",
+    ]);
+    expect(own.filter((field) => !others.includes(field)).sort()).toEqual([
+      "dm_permission",
+      "media_content_filter",
+      "share_activity",
+      "theme_family",
+      "theme_mode",
+      "theme_preference",
+      "theme_sync_enabled",
+      "updated_at",
+      "voice_join_notify",
+    ]);
+  });
+
   it("is never sent with the recipient of a new DM", async () => {
     const alice = await newUser("alice");
     const bob = await newUser("bob");

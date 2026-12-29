@@ -48,6 +48,39 @@ const connections = [
   },
 ];
 
+/** What `getMe` reads that is for the user alone. */
+const own = {
+  theme_preference: "miku-light",
+  theme_sync_enabled: 1,
+  theme_family: "miku",
+  theme_mode: "light",
+  media_content_filter: "off",
+  share_activity: false,
+  voice_join_notify: false,
+  dm_permission: "nobody",
+  updated_at: "2026-12-01T00:00:00.000Z",
+};
+const shown = {
+  id: "target",
+  username: "target",
+  display_name: "Target",
+  avatar_url: "/a.png",
+  avatar_display: null,
+  banner_url: "/b.webm",
+  banner_content_type: "video/webm",
+  nameplate_url: "/n.png",
+  nameplate_content_type: "image/png",
+  profile_accent_color: "#111111",
+  profile_background_color: "#222222",
+  profile_banner_color: "#333333",
+  display_name_style: null,
+  created_at: "2026-10-01T00:00:00.000Z",
+  bio: "hello",
+  pronouns: "they/them",
+  status: "dnd",
+  custom_status: "busy",
+};
+
 async function profile(viewer: string, target: string) {
   mocks.requireAuth.mockResolvedValue({ userId: viewer });
   const response = await GET({
@@ -77,6 +110,25 @@ describe("GET /api/users/:id/profile", () => {
     const { user } = await profile("viewer", "target");
     expect(user.entitlement).toEqual({ tier: "loud" });
     expect(user.badges).toEqual(badges);
+  });
+
+  it("keeps the user's settings, and any new column, from everyone else", async () => {
+    const row = {
+      ...shown,
+      ...own,
+      added_later: "private until named",
+      entitlement,
+      badges,
+      connections,
+    };
+    mocks.getMe.mockResolvedValue(row);
+    expect((await profile("viewer", "target")).user).toEqual({
+      ...shown,
+      entitlement: { tier: "loud" },
+      badges,
+      connections,
+    });
+    expect((await profile("target", "target")).user).toEqual(row);
   });
 
   it("shows a lapsed plan to others as free", async () => {
