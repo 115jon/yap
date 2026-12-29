@@ -201,6 +201,17 @@ describe("blank answers", () => {
   });
 });
 
+describe("the session store", () => {
+  it("sets the global that src/test/setup-dom.ts waits for", async () => {
+    render(<RootShell />);
+    await waitFor(() =>
+      expect(Symbol.for("better-auth:broadcast-channel") in globalThis).toBe(
+        true,
+      ),
+    );
+  });
+});
+
 describe("first sign-in with a Kova code", () => {
   it("lands signed in, not 'session expired', when the cookie mint fails", async () => {
     localStorage.setItem(
