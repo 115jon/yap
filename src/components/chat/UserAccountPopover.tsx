@@ -236,7 +236,7 @@ export default function UserAccountPopover({
     const value = customStatusInput.trim();
 
     if (value !== (user.custom_status || "")) {
-      updateStatus(currentStatus, value || undefined);
+      updateStatus(currentStatus, value || null);
     }
 
     setIsEditingCustomStatus(false);

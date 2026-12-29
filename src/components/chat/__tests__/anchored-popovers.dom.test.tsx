@@ -340,6 +340,32 @@ describe("UserAccountPopover status", () => {
     await waitFor(() => expect(document.activeElement).toBe(back));
   });
 
+  it("clears the custom status when its field is emptied", async () => {
+    const updateStatus = vi.fn();
+    render(
+      <Host onClose={vi.fn()}>
+        {(anchor, _ref, close) => (
+          <UserAccountPopover
+            user={me}
+            anchorEl={anchor}
+            onClose={close}
+            updateStatus={updateStatus}
+            onOpenProfileEditor={vi.fn()}
+          />
+        )}
+      </Host>,
+    );
+    openFromAnchor();
+    await screen.findByRole("dialog", { name: "User account options" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit custom status" }));
+    const input = screen.getByRole("textbox", { name: "Custom status" });
+    fireEvent.change(input, { target: { value: "" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(updateStatus).toHaveBeenCalledWith("online", null);
+  });
+
   it("Escape in the custom status field cancels the edit, not the popover", async () => {
     const onClose = vi.fn();
     const updateStatus = vi.fn();
