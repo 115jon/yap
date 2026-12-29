@@ -931,12 +931,13 @@ pub(super) struct SettingsPending {
     pub billing: Option<RequestId>,
 }
 
-/// A channel's Mark unread in flight. Requests can overtake each other, so
-/// what the user asks for meanwhile waits for it to settle.
+/// A channel's read or Mark unread in flight. Requests can overtake each
+/// other, so what the user asks for meanwhile waits for it to settle.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct UnreadFlight {
+pub(super) struct MarkFlight {
     pub id: RequestId,
-    /// The optimistic mark of the newest Mark unread, sent or waiting.
+    pub sent: NextMark,
+    /// The optimistic mark of `sent`, or of a Mark unread asked for since.
     pub mark: String,
     /// The mark the server holds, as far as we know.
     pub saved: Option<String>,
@@ -951,6 +952,13 @@ pub(super) enum NextMark {
     Read,
     /// From this message on.
     Unread(String),
+}
+
+impl MarkFlight {
+    /// A Mark unread waits: it overrules whatever the server says now.
+    pub fn unread_waits(&self) -> bool {
+        matches!(self.next, Some(NextMark::Unread(_)))
+    }
 }
 
 /// A message's text edit in flight. A newer edit waits for it to settle, so
@@ -994,10 +1002,10 @@ pub(super) struct Pending {
     pub notifications: Option<RequestId>,
     /// request → server id
     pub members: HashMap<RequestId, String>,
-    /// request → (channel, the mark before, the optimistic mark)
-    pub reads: HashMap<RequestId, (String, Option<String>, String)>,
-    /// channel → its Mark unread in flight
-    pub unreads: HashMap<String, UnreadFlight>,
+    /// request → (channel, the optimistic mark)
+    pub reads: HashMap<RequestId, (String, String)>,
+    /// channel → its read or Mark unread in flight
+    pub marks: HashMap<String, MarkFlight>,
     /// request → the edit it carries, at most one per message
     pub edits: HashMap<RequestId, EditFlight>,
     /// request → the message the delete removed, and whether it was in the
