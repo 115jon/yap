@@ -1,7 +1,7 @@
 import InlineEmojiText from "@/components/chat/InlineEmojiText";
 import { MiniAvatar } from "@/components/chat/MiniAvatar";
 import {
-  normalizeUserStatus,
+  livePresenceStatus,
   UserStatusDot,
 } from "@/components/chat/UserStatusDot";
 import { CountBadge } from "@/components/ui/badge";
@@ -13,6 +13,7 @@ import { getAuthAssetUrl } from "@/lib/platform";
 import type { AppTheme } from "@/lib/theme-preferences";
 import type { Channel, Server, User } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { useChatStore } from "@/stores/chat-store";
 import { Command } from "cmdk";
 import type { ReactNode } from "react";
 import { commandValue, SEARCH_MESSAGES_VALUE } from "./command-menu-filter";
@@ -141,6 +142,9 @@ function CommandDmRow({
   badge?: number;
 }) {
   const recipient = dm.recipient;
+  const connected = useChatStore((state) =>
+    state.onlineUsers.has(recipient?.id),
+  );
   const displayName = dmName(dm);
   return (
     <Command.Item
@@ -162,7 +166,7 @@ function CommandDmRow({
           size={20}
         />
         <UserStatusDot
-          status={normalizeUserStatus(recipient?.status)}
+          status={livePresenceStatus(recipient?.status, connected)}
           ring="bg-ply-3"
           className="absolute -right-1 -bottom-1 size-3"
         />
