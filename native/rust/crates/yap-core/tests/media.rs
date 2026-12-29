@@ -188,7 +188,9 @@ fn toggling_our_reaction_again_should_delete_it() {
         message_id: MSG.into(),
         emoji: "🔥".into(),
     };
-    client.command(toggle());
+    let fx = client.command(toggle());
+    let (id, _) = find(&fx, |r| matches!(r, ApiRequest::React { .. }));
+    client.answer(id, Ok(ApiResponse::Done));
     let fx = client.command(toggle());
     let (_, request) = find(&fx, |r| matches!(r, ApiRequest::React { .. }));
     assert_eq!(
