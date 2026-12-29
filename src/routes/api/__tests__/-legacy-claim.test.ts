@@ -74,6 +74,8 @@ const COLUMNS = [
   "display_name_style TEXT",
   "theme_preference TEXT",
   "theme_sync_enabled INTEGER",
+  "theme_family TEXT",
+  "theme_mode TEXT",
   "media_content_filter TEXT",
   "sound_settings TEXT",
   "created_at TEXT",

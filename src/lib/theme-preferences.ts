@@ -30,6 +30,28 @@ export function isAppTheme(
   return typeof value === "string" && APP_THEMES.includes(value as AppTheme);
 }
 
+export const THEME_FAMILIES = ["default", "miku", "spiderman"] as const;
+export const THEME_MODES = ["light", "dark", "system"] as const;
+
+export type ThemeFamily = (typeof THEME_FAMILIES)[number];
+export type ThemeMode = (typeof THEME_MODES)[number];
+
+/**
+ * Whether `theme_preference` names the same look as a family and a mode. The
+ * old ids have no "system" for Miku and Spider-Man, so there either of the
+ * family's two looks agrees.
+ */
+export function themeFamilyAgrees(
+  preference: AppTheme,
+  family: ThemeFamily,
+  mode: ThemeMode,
+): boolean {
+  if (family === "default") return preference === mode;
+  return mode === "system"
+    ? preference === `${family}-light` || preference === `${family}-dark`
+    : preference === `${family}-${mode}`;
+}
+
 export function isDarkAppTheme(theme: string | null | undefined): boolean {
   return (
     typeof theme === "string" && (theme === "dark" || theme.endsWith("-dark"))

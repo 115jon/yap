@@ -25,8 +25,14 @@ const GET = async ({ request, params }: any) => {
     // Someone else's profile carries only their tier; the plan's dates and
     // source are for the user themselves. Connections are the shown ones
     // only (getMe), and none for someone the user has blocked.
-    // "Who can DM you" is the user's own: no one else learns it.
-    const { dm_permission: _dmPermission, ...others } = user;
+    // "Who can DM you" and the theme's family and mode are the user's own:
+    // no one else learns them.
+    const {
+      dm_permission: _dmPermission,
+      theme_family: _themeFamily,
+      theme_mode: _themeMode,
+      ...others
+    } = user;
     const shown =
       targetUserId === currentUserId
         ? user
