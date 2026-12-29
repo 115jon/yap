@@ -320,14 +320,71 @@ fn presence_update_with_a_null_custom_status_should_clear_it() {
     assert_eq!(client.member(ALICE).custom_status, "");
 }
 
-#[test]
-fn member_add_should_list_the_newcomer_online() {
-    let mut client = Client::online();
+const DEE: &str = "user_fixture_dee";
+
+fn joins(client: &mut Client, id: &str, server_id: &str) {
     client.dispatch(
         "GUILD_MEMBER_ADD",
-        json!({ "server_id": SERVER, "user": user("user_fixture_dee", "dee", None, "online"), "roles": [] }),
+        json!({ "server_id": server_id, "user": user(id, id, None, "online"), "roles": [] }),
     );
-    assert!(client.member("user_fixture_dee").online);
+}
+
+fn leaves(client: &mut Client, id: &str) {
+    client.dispatch(
+        "GUILD_MEMBER_REMOVE",
+        json!({ "server_id": SERVER, "user_id": id }),
+    );
+}
+
+#[test]
+fn member_add_should_list_a_newcomer_who_is_not_connected_as_offline() {
+    let mut client = Client::online();
+    joins(&mut client, DEE, SERVER);
+    assert!(!client.member(DEE).online);
+}
+
+#[test]
+fn member_add_should_keep_a_connected_newcomers_status() {
+    let mut client = Client::online();
+    client.dispatch(
+        "PRESENCE_UPDATE",
+        json!({ "user_id": DEE, "status": "dnd" }),
+    );
+    joins(&mut client, DEE, SERVER);
+    let dee = client.member(DEE);
+    assert_eq!((dee.presence.as_str(), dee.online), ("dnd", true));
+}
+
+#[test]
+fn joining_a_server_should_keep_others_as_they_were() {
+    let mut client = Client::online();
+    joins(&mut client, ME, "srv_fixture_new");
+    assert!(client.member(ALICE).online);
+    assert!(!client.member("user_fixture_cy").online);
+}
+
+#[test]
+fn someone_who_leaves_should_stay_online_and_when_they_join_again() {
+    let mut client = Client::online();
+    leaves(&mut client, ALICE);
+    assert!(client.rows.iter().all(|r| r.id != ALICE));
+    // They share a DM, and may share another server.
+    assert_eq!(client.dms[0].presence, "online");
+    joins(&mut client, ALICE, SERVER);
+    assert!(client.member(ALICE).online);
+}
+
+#[test]
+fn someone_who_left_should_show_as_offline_once_they_disconnect() {
+    let mut client = Client::online();
+    leaves(&mut client, ALICE);
+    client.dispatch(
+        "PRESENCE_UPDATE",
+        json!({ "user_id": ALICE, "status": "offline", "platforms": [] }),
+    );
+    assert_eq!(client.dms[0].presence, "offline");
+    joins(&mut client, ALICE, SERVER);
+    assert!(!client.member(ALICE).online);
 }
 
 #[test]
