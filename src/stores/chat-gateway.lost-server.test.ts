@@ -447,3 +447,71 @@ describe.each(EVENTS)("voice members when losing a server: %s", (event) => {
     expect(shownVoice()).toEqual({ members: KEPT, startedAt: KEPT });
   });
 });
+
+describe("someone else joins or leaves a server", () => {
+  const BOB = "user-2";
+  const joins = (userId = BOB, serverId = "server-a") =>
+    dispatched("GUILD_MEMBER_ADD", {
+      server_id: serverId,
+      user: { id: userId, username: userId, status: "online" },
+      roles: [],
+    });
+  const leaves = (serverId = "server-a") =>
+    dispatched("GUILD_MEMBER_REMOVE", { user_id: BOB, server_id: serverId });
+  const connected = (...userIds: string[]) =>
+    dispatched("PRESENCE_LIST", {
+      users: userIds.map((user_id) => ({ user_id, status: "online" })),
+    });
+  const isOnline = () => useChatStore.getState().onlineUsers.has(BOB);
+  const isMember = () =>
+    (useChatStore.getState().membersByServerId["server-a"] ?? []).some(
+      (member) => member.user.id === BOB,
+    );
+
+  it("lists a newcomer who is not connected as offline", () => {
+    connected("user-1");
+    joins();
+    expect(isMember()).toBe(true);
+    expect(isOnline()).toBe(false);
+  });
+
+  it("keeps a connected newcomer online", () => {
+    connected("user-1", BOB);
+    joins();
+    expect(isMember()).toBe(true);
+    expect(isOnline()).toBe(true);
+  });
+
+  it("keeps the people of a server I join online", () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(null, { status: 503 })),
+    );
+    connected("user-1", BOB);
+    joins("user-1", "server-new");
+    expect(isOnline()).toBe(true);
+  });
+
+  it("keeps someone who leaves online, and when they join again", () => {
+    connected("user-1", BOB);
+    joins();
+    leaves();
+    expect(isMember()).toBe(false);
+    // They may be a friend or share another server.
+    expect(isOnline()).toBe(true);
+    joins();
+    expect(isMember()).toBe(true);
+    expect(isOnline()).toBe(true);
+  });
+
+  it("shows someone who left as offline once they disconnect", () => {
+    connected("user-1", BOB);
+    leaves();
+    dispatched("PRESENCE_UPDATE", {
+      user_id: BOB,
+      status: "offline",
+      platforms: [],
+    });
+    expect(isOnline()).toBe(false);
+  });
+});

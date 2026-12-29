@@ -18,6 +18,7 @@ import {
   ownProfileFileKey,
   purgeAccount,
   purgeDueAccountDeletions,
+  restoreAccount,
   requestAccountDeletion,
 } from "../../src/services/account-deletion.service";
 import { listBans } from "../../src/services/ban.service";
@@ -486,6 +487,18 @@ describe("restoring within the grace period", () => {
       request: req("GET", "/api/users/me", "alice-token"),
     });
     expect(me.status).toBe(200);
+  });
+
+  it("announces the member as a join does", async () => {
+    await deletion("POST", "alice-token", { confirm_username: "alice" });
+    const { broadcasts } = await restoreAccount(db, ALICE, Date.now());
+    const added = broadcasts.filter(
+      ({ event }) => event === "GUILD_MEMBER_ADD",
+    );
+    expect(added).toHaveLength(1);
+    expect(added[0]?.data).toMatchObject({
+      user: { id: ALICE, username: "alice", status: "online" },
+    });
   });
 
   it("does not rejoin a server that banned the account meanwhile", async () => {

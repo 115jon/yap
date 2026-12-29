@@ -494,7 +494,8 @@ export async function restoreAccount(
 
 /**
  * GUILD_MEMBER_ADD for a restored member, as a join announces it
- * (social.service), so open member lists show it again with its roles.
+ * (social.service), so open member lists show it again with its roles. The
+ * status says as little about being connected as in asShownToOthers.
  */
 async function memberAdded(
   db: Db,
@@ -527,7 +528,7 @@ async function memberAdded(
         username: shown.username,
         display_name: shown.display_name,
         avatar_url: shown.avatar_url,
-        status: "offline",
+        status: "online",
       },
       roles: (roles ?? []).map((role) => ({
         ...role,

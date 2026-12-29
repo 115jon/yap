@@ -1207,6 +1207,7 @@ export class MeetingRoom extends DurableObject<Env> {
           const status = this.applyPostedStatus(
             body.target_user_id,
             body.data.status,
+            body.data.final === true,
           );
           this.flushDirtyStorage();
           return Response.json({ status });
@@ -2466,14 +2467,19 @@ export class MeetingRoom extends DurableObject<Env> {
    * A status from POST /api/presence; returns the one that holds. Native
    * sends each change by op 26 too, and its requests can overtake each
    * other: one that belongs to an op 26 a newer op 26 replaced is late, and
-   * has overwritten the row.
+   * has overwritten the row. A `final` one never is.
    */
   private applyPostedStatus(
     userId: string,
     status: PresenceStatus,
+    final: boolean,
   ): PresenceStatus {
     const last = this.chosenStatuses.get(userId);
-    if (last && Date.now() - last.lastFrameAt <= POSTED_STATUS_LAG_MS) {
+    if (
+      !final &&
+      last &&
+      Date.now() - last.lastFrameAt <= POSTED_STATUS_LAG_MS
+    ) {
       const frame = last.frames.indexOf(status);
       if (frame >= 0) {
         last.frames[frame] = null;

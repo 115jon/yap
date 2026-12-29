@@ -582,7 +582,7 @@ export function createChatGateway(
           serverId: d.data.server_id,
           member: { user: d.data.user, roles: d.data.roles ?? [] },
         });
-        dispatch({ type: "USER_ONLINE", userId: d.data.user.id });
+        // Presence events alone say who is connected.
         break;
       case "GUILD_MEMBER_REMOVE": {
         const removedUserId = d.data.user_id;
@@ -597,7 +597,6 @@ export function createChatGateway(
             serverId: removedServerId,
             userId: removedUserId,
           });
-          dispatch({ type: "USER_OFFLINE", userId: removedUserId });
         }
         break;
       }

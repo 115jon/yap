@@ -611,16 +611,18 @@ export async function broadcastToUser(
  * Tells the global gateway the status a user chose. It applies it to their
  * sessions and announces it. Returns the status that holds there now (a newer
  * one may have arrived first), or null when the gateway did not answer twice.
+ * `final`: not the user's own choice, so never late.
  */
 export async function setGatewayStatus(
   userId: string,
   status: string,
+  { final = false } = {},
 ): Promise<string | null> {
   for (let attempt = 0; attempt < 2; attempt++) {
     const response = await sendToGateway(
       { target_user_id: userId },
       "PRESENCE_UPDATE",
-      { user_id: userId, status },
+      { user_id: userId, status, ...(final && { final }) },
     );
     if (!response) continue;
     const answer = (await response.json().catch(() => null)) as {

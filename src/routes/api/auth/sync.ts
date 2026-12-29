@@ -6,16 +6,25 @@ import {
   apiSuccess,
   broadcastToUserServers,
   getDB,
+  setGatewayStatus,
 } from "@/lib/api-helpers";
 import { cacheGetStrict, cacheSetStrict } from "@/lib/cache";
 import { logger } from "@/lib/logger";
 import { liveSessionCache } from "@/server/kova-session-cache";
 import { closeSignedOutSockets } from "@/services/user-sockets.service";
 import { applyProfileThemeDefaults } from "@/lib/profile-customization";
+import {
+  shownProfile,
+  shownProfileChanged,
+  writeProfile,
+} from "@/lib/shown-profile";
 import { normalizeUsernameForStorage } from "@/lib/validations";
 import { checkRateLimitDO, RATE_LIMITS } from "@/lib/rate-limit";
 import { isFeatureEnabled } from "@/services/site-flags.service";
-import type { D1Database } from "@cloudflare/workers-types";
+import type {
+  D1Database,
+  D1PreparedStatement,
+} from "@cloudflare/workers-types";
 
 type RalphAuthWebhook = {
   id?: string;
@@ -51,6 +60,7 @@ const WEBHOOK_TOLERANCE_MS = 300_000;
 /** Outlives the window on both sides of the clock, so a replay cannot slip past. */
 const DELIVERY_TTL_S = 660;
 const MAX_DELIVERY_ID_LENGTH = 128;
+const GATEWAY_WAIT_MS = 3_000;
 
 const deliveryKey = (id: string) => `kova-webhook:delivery:${id}`;
 
@@ -91,32 +101,20 @@ function entriesForThisApp(
   );
 }
 
-async function syncAndBroadcast(
+/** Runs `write`; the user's servers hear of a change they can see. */
+async function syncProfile(
   db: D1Database,
   userId: string,
-  username: string,
   event: string,
+  write: D1PreparedStatement,
 ): Promise<void> {
-  const userRow = (await db
-    .prepare(
-      `SELECT username, avatar_url, avatar_display, updated_at FROM users WHERE id = ?`,
-    )
-    .bind(userId)
-    .first()) as {
-    username: string | null;
-    avatar_url: string | null;
-    avatar_display: string | null;
-    updated_at: string | null;
-  } | null;
-
+  const { before, after } = await writeProfile(db, userId, write);
   logger.info("User synced from Ralph Auth webhook", { userId, event });
-
+  if (!after || !shownProfileChanged(before, after)) return;
   await broadcastToUserServers(userId, "USER_PROFILE_UPDATE", {
     user_id: userId,
-    username: userRow?.username ?? username,
-    avatar_url: userRow?.avatar_url ?? null,
-    avatar_display: userRow?.avatar_display ?? null,
-    updated_at: userRow?.updated_at ?? null,
+    ...shownProfile(after),
+    updated_at: after.updated_at,
   });
 }
 
@@ -290,7 +288,7 @@ async function handleEvent(
         logger.info("Sign-up refused while sign-ups are paused", { userId });
         return apiSuccess({ received: true, skipped: "signups_paused" });
       }
-      await db
+      const write = db
         .prepare(
           `INSERT INTO users (id, username, display_name, avatar_url, bio, status, profile_accent_color, profile_background_color, created_at)
          VALUES (?, ?, ?, ?, ?, 'online', ?, ?, ?)
@@ -316,10 +314,8 @@ async function handleEvent(
           defaultProfileTheme.profile_accent_color,
           defaultProfileTheme.profile_background_color,
           new Date().toISOString(),
-        )
-        .run();
-
-      await syncAndBroadcast(db, userId, username, event);
+        );
+      await syncProfile(db, userId, event, write);
       break;
     }
     // A payload that leaves a field out keeps what Yap has: only a username it
@@ -331,7 +327,7 @@ async function handleEvent(
       const avatarProvided = ["avatarUrl", "imageUrl", "image"].some(
         (key) => key in user,
       );
-      await db
+      const write = db
         .prepare(
           `UPDATE users SET
            username = COALESCE(?, username),
@@ -356,10 +352,8 @@ async function handleEvent(
           avatarUrl,
           bio,
           userId,
-        )
-        .run();
-
-      await syncAndBroadcast(db, userId, username, event);
+        );
+      await syncProfile(db, userId, event, write);
       break;
     }
     case "user.deleted":
@@ -377,6 +371,12 @@ async function handleEvent(
         logger.error("Revocation marker not written", { userId, error });
         return apiError("Could not record the revocation", 503);
       }
+      // The gateway may still be trying to save an older status. The delivery
+      // does not depend on its answer.
+      await Promise.race([
+        setGatewayStatus(userId, "offline", { final: true }),
+        new Promise((resolve) => setTimeout(resolve, GATEWAY_WAIT_MS)),
+      ]);
       logger.info("User deleted from Ralph Auth webhook", { userId });
       break;
     }
