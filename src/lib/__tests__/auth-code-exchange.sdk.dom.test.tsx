@@ -167,7 +167,7 @@ describe("blank answers", () => {
     await waitFor(() =>
       expect(screen.getByTestId("error")).toHaveTextContent("INVALID_CODE"),
     );
-    expect(getAuthExchangeStatus()).toBe("failed");
+    await waitFor(() => expect(getAuthExchangeStatus()).toBe("failed"));
     expect(getStoredKovaAuthSessionToken()).toBeNull();
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
@@ -185,6 +185,7 @@ describe("blank answers", () => {
     await waitFor(() =>
       expect(screen.getByTestId("error")).toHaveTextContent("INVALID_CODE"),
     );
+    await waitFor(() => expect(getAuthExchangeStatus()).toBe("failed"));
     mintAnswer = () => Response.json({});
     await act(async () => {
       expect(await recoverAppSession("tok_live")).toBeNull();
@@ -473,7 +474,7 @@ describe("a code exchange the server could not finish", () => {
     await waitFor(() =>
       expect(screen.getByTestId("error")).toHaveTextContent("EXCHANGE_FAILED"),
     );
-    expect(getAuthExchangeStatus()).toBe("failed");
+    await waitFor(() => expect(getAuthExchangeStatus()).toBe("failed"));
     expect(getStoredKovaAuthSessionToken()).toBeNull();
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
