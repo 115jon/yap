@@ -2716,7 +2716,7 @@ impl State {
             return self.on_sent(fx, &nonce, result);
         }
         if let Some(change) = pending.reactions.remove(&id) {
-            return self.on_reacted(fx, id, change, result);
+            return self.on_reacted(fx, change, result);
         }
         if let Some(local_id) = pending.uploads.remove(&id) {
             return self.on_uploaded(fx, &local_id, result);
@@ -4461,6 +4461,7 @@ impl State {
     fn on_dispatch(&mut self, fx: &mut Effects, dispatch: Dispatch) {
         let active = self.active_channel.clone().unwrap_or_default();
         self.record_page_event(&dispatch);
+        let dispatch = self.pending.hear_reaction(dispatch);
         self.panels_dispatch(&dispatch);
         match dispatch {
             Dispatch::MessageCreate(message) => self.on_message_create(fx, *message),
@@ -4522,6 +4523,10 @@ impl State {
             Dispatch::ReactionRemove(event) => self.on_reaction_event(fx, &event, false),
             Dispatch::MessageDelete(delete) => {
                 self.pending.drop_waiting_edit(&delete.id);
+                let reactions = self.pending.reactions.values_mut();
+                for change in reactions.filter(|c| c.message_id == delete.id) {
+                    change.next = None;
+                }
                 let here = delete.channel_id.as_deref().is_none_or(|c| c == active);
                 let Some(at) = self
                     .messages

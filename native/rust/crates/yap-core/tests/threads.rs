@@ -93,7 +93,7 @@ fn threads(request: ThreadRequest) -> ApiRequest {
     ApiRequest::Threads(request)
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Seen {
     rows: Vec<MessageRow>,
     thread: Vec<MessageRow>,
@@ -103,6 +103,7 @@ struct Seen {
     newer: (bool, bool),
 }
 
+#[derive(Clone)]
 struct Client {
     state: State,
     asked: Vec<(RequestId, ApiRequest)>,
@@ -1147,6 +1148,44 @@ fn a_refused_unpin_does_not_bring_a_refused_edit_back() {
     assert_eq!(c.seen.pins[0].body, "text of old");
 }
 
+/// Alice's pinned message, which only the pins have, with its unpin in flight.
+fn unpinning() -> Client {
+    let mut c = Client::online(three(), perm::MANAGE_MESSAGES);
+    let mut old = msg(A, "old", ALICE, 0);
+    old["is_pinned"] = json!(true);
+    c.command(Command::Pins(PinsCommand::Open));
+    c.respond(&pins_of(A), json!([old]));
+    c.command(Command::Pins(PinsCommand::SetPinned {
+        message_id: "old".into(),
+        pinned: false,
+    }));
+    assert!(c.seen.pins.is_empty());
+    c
+}
+
+#[test]
+fn a_refused_unpin_comes_back_with_the_newest_text() {
+    let mut c = unpinning();
+    c.dispatch("MESSAGE_UPDATE", confirmed_edit("old", 2, "newest"));
+    // An older update can come late.
+    c.dispatch("MESSAGE_UPDATE", confirmed_edit("old", 1, "older"));
+    c.fail(&set_pin("old", false), 500);
+    assert_eq!(Client::ids(&c.seen.pins), ["old"]);
+    assert_eq!(c.seen.pins[0].body, "newest");
+    assert!(c.seen.pins[0].pinned);
+}
+
+#[test]
+fn a_refused_unpin_does_not_bring_a_deleted_message_back() {
+    // Another message's delete changes nothing.
+    for (deleted, pins) in [("old", &[][..]), ("m3", &["old"][..])] {
+        let mut c = unpinning();
+        c.dispatch("MESSAGE_DELETE", json!({ "id": deleted, "channel_id": A }));
+        c.fail(&set_pin("old", false), 500);
+        assert_eq!(Client::ids(&c.seen.pins), pins, "{deleted}");
+    }
+}
+
 /// Our reply, which only the thread has, as the pins' answer lists it.
 fn pinned_reply(text: &str, revision: i64) -> Value {
     let mut pin = reply(A, "r9", ME, 9, "m1");
@@ -1516,6 +1555,401 @@ fn a_second_removal_of_the_same_reaction_sends_nothing() {
         );
         remove_alices(&mut c);
         assert_eq!(sent(&c), 2, "{id}: reacted again");
+    }
+}
+
+/// My +1 on `id`, everywhere the client keeps the message.
+fn my_chip(client: &Client, id: &str) -> bool {
+    let mut copies = Vec::new();
+    let open = client.state.messages().filter(|log| log.channel_id == A);
+    if let Some(message) = open.and_then(|log| log.get(id)) {
+        copies.push(!message.reactions.is_empty());
+    }
+    if let Some(message) = client.state.warm().get(A).and_then(|e| e.log.get(id)) {
+        copies.push(!message.reactions.is_empty());
+    }
+    if let Some(row) = thread_row(client, id) {
+        copies.push(row.reactions.contains("+1"));
+    }
+    assert!(!copies.is_empty(), "no copy of {id}");
+    assert!(copies.iter().all(|on| *on == copies[0]), "{id}: {copies:?}");
+    copies[0]
+}
+
+fn my_reaction_event(client: &mut Client, id: &str, add: bool) {
+    let event = if add {
+        "REACTION_ADD"
+    } else {
+        "REACTION_REMOVE"
+    };
+    client.dispatch(
+        event,
+        json!({ "message_id": id, "channel_id": A, "user_id": ME, "emoji": "+1" }),
+    );
+}
+
+/// The reactions `fx` sends: the request, and whether it adds.
+fn reactions_sent(fx: &[Effect]) -> Vec<(RequestId, bool)> {
+    let sent = fx.iter().filter_map(|e| match e {
+        Effect::Http {
+            id,
+            request: ApiRequest::React { add, .. },
+            ..
+        } => Some((*id, *add)),
+        _ => None,
+    });
+    sent.collect()
+}
+
+fn answer_reaction(client: &mut Client, id: RequestId, taken: bool) -> Vec<Effect> {
+    let result = if taken {
+        Ok(ApiResponse::Done)
+    } else {
+        Err(ApiError::Network("offline".into()))
+    };
+    client.input(Input::Http { id, result })
+}
+
+/// One chip, its server, and what is on the way between them.
+#[derive(Clone)]
+struct ChipWorld {
+    client: Client,
+    id: &'static str,
+    /// Everything but the toggles happens with another channel open.
+    kept: bool,
+    server: bool,
+    /// Not handled yet. `None`: the client gave it up already.
+    sent: Vec<(Option<RequestId>, bool)>,
+    answers: Vec<(RequestId, bool)>,
+    events: Vec<bool>,
+    toggles: usize,
+    timeouts: usize,
+    story: Vec<String>,
+}
+
+impl ChipWorld {
+    fn then(&self, step: String, act: impl FnOnce(&mut Self)) -> Self {
+        let mut next = self.clone();
+        next.story.push(step);
+        act(&mut next);
+        next
+    }
+
+    fn toggle(&mut self) {
+        self.toggles -= 1;
+        if self.kept {
+            self.client.command(Command::SelectChannel(A.into()));
+        }
+        let wish = !my_chip(&self.client, self.id);
+        let fx = self.client.command(thumbs_up(self.id));
+        self.send(&fx);
+        assert_eq!(my_chip(&self.client, self.id), wish, "{:?}", self.story);
+        if self.kept {
+            self.client.command(Command::SelectChannel(B.into()));
+        }
+    }
+
+    fn send(&mut self, fx: &[Effect]) {
+        let sent = reactions_sent(fx).into_iter();
+        self.sent.extend(sent.map(|(id, add)| (Some(id), add)));
+    }
+
+    /// The server says nothing when it removes what is not there.
+    fn take(&mut self, at: usize) {
+        let (id, add) = self.sent.remove(at);
+        if add || self.server {
+            self.events.push(add);
+        }
+        self.server = add;
+        self.answers.extend(id.map(|id| (id, true)));
+    }
+
+    /// Every way on from here. With nothing left on the way, the chip is
+    /// what the server has. Returns how often that happened.
+    fn explore(&self) -> usize {
+        let mut nexts = Vec::new();
+        if self.toggles > 0 {
+            nexts.push(self.then("toggle".into(), Self::toggle));
+        }
+        for (at, (id, add)) in self.sent.iter().enumerate() {
+            nexts.push(self.then(format!("taken {add}"), |w| w.take(at)));
+            let Some(id) = *id else { continue };
+            nexts.push(self.then(format!("refused {add}"), |w| {
+                w.sent.remove(at);
+                w.answers.push((id, false));
+            }));
+            if self.timeouts > 0 {
+                nexts.push(self.then(format!("times out {add}"), |w| {
+                    w.timeouts -= 1;
+                    w.sent[at].0 = None;
+                    w.answers.push((id, false));
+                }));
+            }
+        }
+        for (at, (id, taken)) in self.answers.iter().enumerate() {
+            nexts.push(self.then(format!("answer {taken}"), |w| {
+                w.answers.remove(at);
+                let fx = answer_reaction(&mut w.client, *id, *taken);
+                w.send(&fx);
+            }));
+        }
+        if let Some(add) = self.events.first() {
+            nexts.push(self.then(format!("event {add}"), |w| {
+                w.events.remove(0);
+                my_reaction_event(&mut w.client, w.id, *add);
+            }));
+        }
+        let mut ends = 0;
+        if self.sent.is_empty() && self.answers.is_empty() && self.events.is_empty() {
+            let shown = my_chip(&self.client, self.id);
+            assert_eq!(
+                shown, self.server,
+                "{} kept {}: {:?}",
+                self.id, self.kept, self.story
+            );
+            ends = 1;
+        }
+        ends + nexts.iter().map(Self::explore).sum::<usize>()
+    }
+}
+
+/// m3 is only in the list, r9 only in the thread.
+fn chip_worlds(toggles: usize, timeouts: usize) -> Vec<ChipWorld> {
+    let mut worlds = Vec::new();
+    for (id, kept) in [("m3", false), ("m3", true), ("r9", false)] {
+        for on in [false, true] {
+            let mut client = thread_only_reply();
+            if on {
+                my_reaction_event(&mut client, id, true);
+            }
+            if kept {
+                client.command(Command::SelectChannel(B.into()));
+            }
+            worlds.push(ChipWorld {
+                client,
+                id,
+                kept,
+                server: on,
+                sent: Vec::new(),
+                answers: Vec::new(),
+                events: Vec::new(),
+                toggles,
+                timeouts,
+                story: vec![format!("starts {on}")],
+            });
+        }
+    }
+    worlds
+}
+
+#[test]
+fn a_chip_ends_as_the_server_has_it_whatever_the_order() {
+    for world in chip_worlds(3, 0) {
+        assert!(world.explore() > 100);
+    }
+}
+
+#[test]
+fn a_chip_ends_as_the_server_has_it_after_a_timeout() {
+    for world in chip_worlds(2, 1) {
+        assert!(world.explore() > 100);
+    }
+}
+
+#[test]
+fn only_the_newest_toggle_goes_out_after_the_answer() {
+    // How often it is toggled, whether the server takes the first, what follows.
+    let cases = [
+        (1, true, None),
+        (1, false, None),
+        (2, true, Some(false)),
+        (2, false, None),
+        (3, true, None),
+        (3, false, Some(true)),
+    ];
+    for (toggles, taken, follows) in cases {
+        let mut c = Client::online(three(), 0);
+        let first = reactions_sent(&c.command(thumbs_up("m3")));
+        assert_eq!(first.len(), 1);
+        for _ in 1..toggles {
+            assert_eq!(reactions_sent(&c.command(thumbs_up("m3"))), []);
+        }
+        let fx = answer_reaction(&mut c, first[0].0, taken);
+        let sent = reactions_sent(&fx);
+        let sent = sent.iter().map(|(_, add)| *add);
+        assert!(sent.eq(follows), "{toggles} toggles, taken {taken}");
+        let shown = follows.unwrap_or(taken);
+        assert_eq!(my_chip(&c, "m3"), shown, "{toggles} toggles, taken {taken}");
+    }
+}
+
+/// An event of the first toggle, or from another device, is not shown while
+/// the newest wish waits.
+#[test]
+fn an_event_does_not_change_a_chip_with_a_toggle_in_flight() {
+    let mut c = Client::online(three(), 0);
+    c.command(thumbs_up("m3"));
+    c.command(thumbs_up("m3"));
+    my_reaction_event(&mut c, "m3", true);
+    assert!(!my_chip(&c, "m3"));
+}
+
+#[test]
+fn a_removal_on_another_device_during_a_toggle_counts() {
+    for taken in [true, false] {
+        // Added here, then taken off there.
+        let mut c = Client::online(three(), 0);
+        let on = reactions_sent(&c.command(thumbs_up("m3")));
+        my_reaction_event(&mut c, "m3", true);
+        my_reaction_event(&mut c, "m3", false);
+        answer_reaction(&mut c, on[0].0, taken);
+        assert!(!my_chip(&c, "m3"), "added, taken {taken}");
+        // Taken off here and there.
+        my_reaction_event(&mut c, "m3", true);
+        let off = reactions_sent(&c.command(thumbs_up("m3")));
+        my_reaction_event(&mut c, "m3", false);
+        answer_reaction(&mut c, off[0].0, taken);
+        assert!(!my_chip(&c, "m3"), "removed, taken {taken}");
+    }
+}
+
+/// The page can be from before or after the server took the toggle.
+#[test]
+fn a_page_during_a_toggle_leaves_the_chip_right() {
+    for case in 0..8 {
+        let [on, in_page, taken] = [1, 2, 4].map(|bit| case & bit != 0);
+        if !taken && in_page != on {
+            continue;
+        }
+        let mut c = Client::online(three(), 0);
+        if on {
+            my_reaction_event(&mut c, "m3", true);
+        }
+        reconnect(&mut c);
+        let sent = reactions_sent(&c.command(thumbs_up("m3")));
+        let mut rows = three();
+        if in_page {
+            rows[2]["reactions"] = json!([{ "emoji": "+1", "count": 1, "users": [ME] }]);
+        }
+        c.respond(&messages_of(A), page(rows, true));
+        answer_reaction(&mut c, sent[0].0, taken);
+        let server = if taken { !on } else { on };
+        assert_eq!(
+            my_chip(&c, "m3"),
+            server,
+            "on {on} page {in_page} taken {taken}"
+        );
+    }
+}
+
+/// A page read before the toggle takes the chip away until something about
+/// the chip is heard: its event, or the answer that sends the next wish.
+#[test]
+fn a_chip_a_page_took_away_comes_back_before_the_last_answer() {
+    let mut c = Client::online(three(), 0);
+    reconnect(&mut c);
+    c.command(thumbs_up("m3"));
+    c.respond(&messages_of(A), page(three(), true));
+    my_reaction_event(&mut c, "m3", true);
+    assert!(my_chip(&c, "m3"));
+
+    let mut c = Client::online(three(), 0);
+    reconnect(&mut c);
+    let first = reactions_sent(&c.command(thumbs_up("m3")));
+    c.command(thumbs_up("m3"));
+    let mut rows = three();
+    rows[2]["reactions"] = json!([{ "emoji": "+1", "count": 1, "users": [ME] }]);
+    c.respond(&messages_of(A), page(rows, true));
+    let fx = answer_reaction(&mut c, first[0].0, true);
+    let next = reactions_sent(&fx);
+    assert!(!my_chip(&c, "m3"));
+    // Not confirmed yet: the disk does not get it.
+    let written = |e: &Effect| {
+        matches!(
+            e,
+            Effect::CacheWrite {
+                write: CacheWrite::Messages { .. },
+                ..
+            }
+        )
+    };
+    assert!(!fx.iter().any(written));
+    answer_reaction(&mut c, next[0].0, true);
+    assert!(!my_chip(&c, "m3"));
+}
+
+#[test]
+fn someone_who_reacts_again_during_their_removal_stays() {
+    for id in ["r9", "m2"] {
+        let mut c = Client::moderator();
+        c.open_thread(
+            "m1",
+            vec![reply(A, "m2", ME, 1, "m1"), reply(A, "r9", ALICE, 9, "m1")],
+        );
+        thumbs_from_both(&mut c, id);
+        remove_alices(&mut c);
+        for event in ["REACTION_REMOVE", "REACTION_ADD"] {
+            c.dispatch(
+                event,
+                json!({ "message_id": id, "channel_id": A, "user_id": ALICE, "emoji": "+1" }),
+            );
+            assert_eq!(thumbs(&c.seen.thread, id), (1, true), "{id} {event}");
+        }
+        c.respond(&removal_of_alices(id), json!({}));
+        assert_eq!(thumbs(&c.seen.thread, id), (2, true), "{id}");
+    }
+}
+
+#[test]
+fn two_chips_on_a_message_do_not_wait_for_each_other() {
+    let mut c = Client::online(three(), 0);
+    let fire = Command::ToggleReaction {
+        message_id: "m3".into(),
+        emoji: "🔥".into(),
+    };
+    let first = reactions_sent(&c.command(thumbs_up("m3")));
+    let second = reactions_sent(&c.command(fire));
+    assert_eq!((first.len(), second.len()), (1, 1));
+    answer_reaction(&mut c, first[0].0, false);
+    let log = c.state.messages().unwrap();
+    let reactions = &log.get("m3").unwrap().reactions;
+    let chips: Vec<&str> = reactions.iter().map(|r| r.emoji.as_str()).collect();
+    assert_eq!(chips, ["🔥"]);
+}
+
+#[test]
+fn a_waiting_toggle_goes_with_its_message_but_not_with_its_channel() {
+    for (id, deleted) in [("m3", true), ("r9", true), ("m3", false), ("r9", false)] {
+        let mut c = thread_only_reply();
+        let first = reactions_sent(&c.command(thumbs_up(id)));
+        c.command(thumbs_up(id));
+        if deleted {
+            c.dispatch("MESSAGE_DELETE", json!({ "channel_id": A, "id": id }));
+        } else {
+            c.command(Command::SelectChannel(B.into()));
+        }
+        let fx = answer_reaction(&mut c, first[0].0, true);
+        let sent = reactions_sent(&fx).len();
+        assert_eq!(sent, usize::from(!deleted), "{id} deleted {deleted}");
+    }
+}
+
+#[test]
+fn a_waiting_toggle_goes_with_the_session() {
+    for unauthorized in [true, false] {
+        let mut c = Client::online(three(), 0);
+        let first = reactions_sent(&c.command(thumbs_up("m3")));
+        c.command(thumbs_up("m3"));
+        let fx = if unauthorized {
+            let id = first[0].0;
+            let result = Err(ApiError::Unauthorized);
+            c.input(Input::Http { id, result })
+        } else {
+            c.command(Command::SignOut);
+            answer_reaction(&mut c, first[0].0, true)
+        };
+        assert_eq!(reactions_sent(&fx), [], "401 {unauthorized}");
+        assert!(c.state.session().is_none());
     }
 }
 

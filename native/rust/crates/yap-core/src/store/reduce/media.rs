@@ -7,6 +7,7 @@ use yap_protocol::rest::{Attachment, GifItem, UploadedFile};
 use super::{Effects, ViewDiff};
 use crate::api::ApiError;
 use crate::gif_favorite;
+use crate::store::extras::ExtrasRequest;
 use crate::store::favorites::FavoritesCommand;
 use crate::store::state::{GifOp, ReactionChange, State, Upload, UploadStatus};
 use crate::store::view::media;
@@ -153,28 +154,68 @@ impl State {
             .reactions
             .iter()
             .any(|r| r.emoji == emoji && r.users.contains(&me));
-        let add = !mine;
-        let request = ApiRequest::React {
-            channel_id: channel_id.clone(),
+        self.change_reaction(fx, channel_id, (message_id, emoji, &me), !mine);
+    }
+
+    /// Shows the change at once and sends it, or lets it wait for the one
+    /// in flight on the same chip.
+    pub(super) fn change_reaction(
+        &mut self,
+        fx: &mut Effects,
+        channel_id: String,
+        (message_id, emoji, user_id): (&str, &str, &str),
+        added: bool,
+    ) {
+        let change = ReactionChange {
+            channel_id,
             message_id: message_id.to_owned(),
             emoji: emoji.to_owned(),
-            add,
+            user_id: user_id.to_owned(),
+            added,
+            held: !added,
+            heard: false,
+            next: None,
         };
-        if let Some(id) = self.http(fx, request) {
-            let change = ReactionChange {
-                channel_id,
-                message_id: message_id.to_owned(),
-                emoji: emoji.to_owned(),
-                user_id: me.clone(),
-                added: add,
-                outdated: false,
-            };
-            self.pending.reactions.insert(id, change);
+        let mut flights = self.pending.reactions.values_mut();
+        if let Some(flight) = flights.find(|c| c.chip() == change.chip()) {
+            flight.next = Some(change.added);
+        } else {
+            self.send_reaction(fx, change.clone());
         }
         // After the change is pending: the cache holds the chip back until
         // the server answers.
-        self.react_row(fx, message_id, emoji, &me, add);
-        self.react_thread_copy(message_id, emoji, &me, add);
+        self.show_reaction(fx, &change, change.added);
+    }
+
+    fn send_reaction(&mut self, fx: &mut Effects, change: ReactionChange) {
+        let (channel_id, message_id) = (change.channel_id.clone(), change.message_id.clone());
+        let (emoji, add) = (change.emoji.clone(), change.added);
+        let request = if self.me().is_some_and(|me| me.id == change.user_id) {
+            ApiRequest::React {
+                channel_id,
+                message_id,
+                emoji,
+                add,
+            }
+        } else {
+            ApiRequest::Extras(ExtrasRequest::RemoveReaction {
+                channel_id,
+                message_id,
+                emoji,
+                target_user_id: change.user_id.clone(),
+            })
+        };
+        if let Some(id) = self.http(fx, request) {
+            self.pending.reactions.insert(id, change);
+        }
+    }
+
+    /// The chip on every copy of the message.
+    fn show_reaction(&mut self, fx: &mut Effects, change: &ReactionChange, on: bool) {
+        let (id, emoji, user) = change.chip();
+        self.react_row(fx, id, emoji, user, on);
+        self.warm_react(fx, None, (id, emoji, user), on);
+        self.react_thread_copy(id, emoji, user, on);
     }
 
     /// Applies one reaction change to the open channel's row.
@@ -204,42 +245,28 @@ impl State {
     pub(super) fn on_reacted(
         &mut self,
         fx: &mut Effects,
-        id: RequestId,
-        change: ReactionChange,
+        mut change: ReactionChange,
         result: Result<ApiResponse, ApiError>,
     ) {
         match result {
-            Ok(_) => {
-                for (earlier, c) in &mut self.pending.reactions {
-                    c.outdated |= earlier.0 < id.0 && c.same_chip(&change);
-                }
-            }
+            Ok(_) if change.heard => {}
+            Ok(_) => change.held = change.added,
             Err(error) if error.is_unauthorized() => return self.fail(fx, &error),
-            Err(error) => {
-                let ReactionChange {
-                    channel_id,
-                    message_id,
-                    emoji,
-                    user_id,
+            // Refused over a block: the DM's composer says why, while open.
+            Err(error) => _ = self.note_dm_refusal(fx, &change.channel_id, &error),
+        }
+        match change.next.take().filter(|wish| *wish != change.held) {
+            Some(added) => {
+                let next = ReactionChange {
                     added,
-                    outdated,
-                } = &change;
-                let later = self.pending.reactions.iter_mut();
-                let later = later.filter(|(later, c)| later.0 > id.0 && c.same_chip(&change));
-                if *outdated {
-                    // The row already shows what the server has.
-                } else if let Some((_, next)) = later.min_by_key(|(later, _)| later.0) {
-                    // Toggled again since: that one now goes back to where
-                    // this one started, if it is refused too.
-                    next.added = *added;
-                } else {
-                    self.react_row(fx, message_id, emoji, user_id, !added);
-                    self.warm_react(fx, None, (message_id, emoji, user_id), !added);
-                    self.react_thread_copy(message_id, emoji, user_id, !added);
-                }
-                // Refused over a block: the DM's composer says why, while open.
-                self.note_dm_refusal(fx, channel_id, &error);
+                    heard: false,
+                    ..change.clone()
+                };
+                self.send_reaction(fx, next);
+                // Again: a page can have landed since.
+                self.show_reaction(fx, &change, added);
             }
+            None => self.show_reaction(fx, &change, change.held),
         }
         // Answered: the cache may take what waited for it.
         match self.warm.channel_of(&change.message_id) {

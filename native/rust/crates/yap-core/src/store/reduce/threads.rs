@@ -30,6 +30,17 @@ fn by_time(message: &Message) -> Option<i64> {
     parse_rfc3339(&message.created_at)
 }
 
+/// Applies an update to a copy outside a log; whether it took it.
+fn patch_one(message: &mut Message, patch: &MessagePatch) -> bool {
+    let mut one = MessageLog::new(&message.channel_id);
+    one.upsert(message.clone());
+    let taken = one.patch(patch).is_some();
+    if let Some(patched) = one.get(&patch.id).filter(|_| taken) {
+        message.clone_from(patched);
+    }
+    taken
+}
+
 impl State {
     /// The open channel's list does not reach the newest message (a jump's
     /// window): nothing is marked read and live messages are not appended
@@ -1048,14 +1059,15 @@ impl State {
             Dispatch::MessagePatch(patch) => {
                 thread_changed = thread.log.patch(patch).is_some();
                 if let Load::Ready(list) = &mut self.panels.pins.load {
-                    if let Some(at) = list.iter().position(|m| m.id == patch.id) {
-                        let mut one = MessageLog::new(&list[at].channel_id);
-                        one.upsert(list[at].clone());
-                        if one.patch(patch).is_some() {
-                            if let Some(patched) = one.get(&patch.id) {
-                                list[at] = patched.clone();
-                                pins_changed = true;
-                            }
+                    if let Some(pin) = list.iter_mut().find(|m| m.id == patch.id) {
+                        pins_changed = patch_one(pin, patch);
+                    }
+                }
+                // A refused unpin puts this copy back.
+                for op in self.panels.pending.values_mut() {
+                    if let PanelOp::SetPin { message, .. } = op {
+                        if message.id == patch.id {
+                            patch_one(message, patch);
                         }
                     }
                 }
@@ -1070,6 +1082,10 @@ impl State {
                     list.retain(|m| m.id != delete.id);
                     pins_changed = list.len() != before;
                 }
+                // A refused unpin has nothing to put back.
+                self.panels.pending.retain(
+                    |_, op| !matches!(op, PanelOp::SetPin { message, .. } if message.id == delete.id),
+                );
             }
             Dispatch::ReactionAdd(event) | Dispatch::ReactionRemove(event) => {
                 let add = matches!(dispatch, Dispatch::ReactionAdd(_));
