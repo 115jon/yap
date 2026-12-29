@@ -73,8 +73,17 @@ describe("safeFetch", () => {
     expect(signal.aborted).toBe(true);
   });
 
-  it("uses the default timeout", () => {
+  it("passes the default timeout signal to fetch", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response());
+
+    await safeFetch("https://example.com");
+
     expect(DEFAULT_FETCH_TIMEOUT_MS).toBeGreaterThan(0);
+    expect(timeout).toHaveBeenCalledWith(DEFAULT_FETCH_TIMEOUT_MS);
+    expect(fetch.mock.calls[0][1]?.signal).toBe(timeout.mock.results[0].value);
   });
 });
 
