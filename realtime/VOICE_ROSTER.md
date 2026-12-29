@@ -146,8 +146,7 @@ web tabs still send these. All are accepted with unchanged payload schemas:
   room socket's op 15 does). `stream_preview_url`, `spatial_audio_enabled`,
   `spatial_audio_high_fidelity` and `spatial_audio_state` still apply, as hints
   on a member the room reported: in the hint channel if the room has the user
-  there, else in the only channel the user is in. The S->C op 15 echo to other
-  global sessions is unchanged.
+  there, else in the only channel the user is in. The gateway sends no op 15 itself.
 
 ## Wire changes (for client implementers)
 

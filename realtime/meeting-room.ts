@@ -2711,10 +2711,12 @@ export class MeetingRoom extends DurableObject<Env> {
    * held session is still in the call: its abrupt close broadcast no leave
    * and its voice tracks stay. Clients replace their participant list with
    * this roster, so leaving it out made them drop that participant, and its
-   * streams (a screen share included), until they rejoined.
+   * streams (a screen share included), until they rejoined. Empty on the
+   * global gateway, which has no voice participants.
    */
   private buildRoomRoster(exceptWs?: WebSocket): VoiceState[] {
     const participants: VoiceState[] = [];
+    if (this.socketRole === "global") return participants;
     const liveIds = new Set<string>();
     for (const [otherWs, data] of this.sessions) {
       liveIds.add(data.id);
@@ -2778,6 +2780,7 @@ export class MeetingRoom extends DurableObject<Env> {
     participant: WsAttachment,
     spatialAudioState?: SpatialAudioState,
   ) {
+    if (this.socketRole === "global") return;
     const liveSessionIds = new Set(
       [...this.sessions.values()].map((session) => session.id),
     );
@@ -5482,6 +5485,13 @@ export class MeetingRoom extends DurableObject<Env> {
   }
 
   private broadcast(msg: ServerMsg, excludeWs?: WebSocket) {
+    // Op 15 and 16 are for voice rooms. No client reads them on the global
+    // gateway: it has voice channel events and USER_PROFILE_UPDATE instead.
+    if (
+      (msg.op === Op.VoiceStateUpdate || msg.op === Op.ProfileUpdate) &&
+      this.socketRole === "global"
+    )
+      return;
     const liveSessionIds = new Set(
       [...this.sessions.values()].map((session) => session.id),
     );
