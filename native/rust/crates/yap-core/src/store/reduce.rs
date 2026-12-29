@@ -1648,21 +1648,27 @@ impl State {
         {
             return;
         }
-        if let Some(divider) = self
-            .divider
-            .as_mut()
-            .filter(|d| d.banner || (returned && !d.locked))
-        {
-            divider.banner = false;
-            divider.locked |= returned;
-            self.emit_unread(fx);
-        }
+        self.drop_banner(fx, returned);
         // A Mark unread waits for the user.
         if self.read_held() {
             return;
         }
         self.mark_read(fx, &channel, None);
         self.read_seen_mentions(fx, false);
+    }
+
+    /// Hides the banner; the "New" line stays. A locked line gives way to
+    /// the next message that arrives while away.
+    fn drop_banner(&mut self, fx: &mut Effects, lock: bool) {
+        if let Some(divider) = self
+            .divider
+            .as_mut()
+            .filter(|d| d.banner || (lock && !d.locked))
+        {
+            divider.banner = false;
+            divider.locked |= lock;
+            self.emit_unread(fx);
+        }
     }
 
     /// Where the divider goes in `log`: above the first message after the
@@ -4818,6 +4824,10 @@ impl State {
         if here && !self.detached() && !self.restoring() && self.chat_on_screen() {
             self.bump_last_message(channel, at);
             self.mark_read(fx, channel, Some(at));
+            // Something newer than our message keeps its banner.
+            if !self.has_unread(channel) {
+                self.drop_banner(fx, true);
+            }
         }
     }
 

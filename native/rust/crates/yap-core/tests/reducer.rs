@@ -3606,6 +3606,67 @@ fn the_first_confirmation_of_an_own_send_marks_read_and_the_second_does_not() {
     }
 }
 
+/// The "New" line: its message, its count and whether the banner shows.
+fn new_line(client: &Client) -> Option<(&str, i64, bool)> {
+    let line = client.state.divider()?;
+    Some((line.message_id.as_str(), line.count, line.banner))
+}
+
+#[test]
+fn an_own_send_hides_the_banner_and_keeps_the_new_line() {
+    for [first, second] in BOTH_ORDERS {
+        let mut client = live_read_client();
+        hold_answered(&mut client);
+        let (line, count, banner) = new_line(&client).expect("a line");
+        assert!(banner);
+        let line = line.to_owned();
+        let id = own_send(&mut client);
+        assert_eq!(new_line(&client), Some((line.as_str(), count, true)));
+        confirm(&mut client, id, first);
+        assert_eq!(new_line(&client), Some((line.as_str(), count, false)));
+        // The second confirmation leaves a banner that came in between.
+        hold_answered(&mut client);
+        let later = new_line(&client).map(|(id, n, b)| (id.to_owned(), n, b));
+        assert!(later.as_ref().is_some_and(|l| l.2));
+        confirm(&mut client, id, second);
+        let now = new_line(&client).map(|(id, n, b)| (id.to_owned(), n, b));
+        assert_eq!(now, later, "{second:?}");
+    }
+}
+
+#[test]
+fn an_own_message_from_elsewhere_starts_a_new_line_for_the_next_one() {
+    let mut client = live_read_client();
+    client.command(Command::SetFocused(false));
+    hold_answered(&mut client);
+    own_echo(&mut client);
+    assert!(new_line(&client).is_some_and(|(id, _, banner)| id == "m2" && !banner));
+    message_after_own(&mut client);
+    assert_eq!(new_line(&client), Some(("x2", 1, true)));
+}
+
+#[test]
+fn an_own_message_that_does_not_read_the_channel_keeps_the_banner() {
+    // Older than the mark.
+    let mut client = live_read_client();
+    hold_answered(&mut client);
+    client.dispatch("MESSAGE_CREATE", msg(TEXT, "own", ME, A1));
+    assert!(new_line(&client).is_some_and(|l| l.2));
+    // Someone wrote after it, before its answer.
+    let mut client = live_read_client();
+    client.command(Command::SetFocused(false));
+    let id = own_send(&mut client);
+    message_after_own(&mut client);
+    confirm(&mut client, id, Confirmed::Answer);
+    assert_eq!(client.state.read_at(TEXT), Some(A3));
+    assert_eq!(new_line(&client), Some(("x2", 1, true)));
+    // In another channel.
+    let mut client = live_read_client();
+    hold_answered(&mut client);
+    client.dispatch("MESSAGE_CREATE", msg(SECOND_TEXT, "own", ME, A3));
+    assert!(new_line(&client).is_some_and(|l| l.2));
+}
+
 #[test]
 fn an_own_send_without_an_echo_marks_read_in_the_background() {
     let mut client = live_read_client();
