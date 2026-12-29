@@ -2136,13 +2136,19 @@ export async function generateMessageNotifications(
   } | null;
 
   const serverId = channelInfo?.server_id ?? null;
+  const isDm = channelInfo?.channel_type === "dm";
+  // Only DMs, replies and mentions can create inbox entries. All-message
+  // pushes check their own audience separately in generateAllMessagePushes.
+  if (!isDm && !opts.replyToId && !opts.content.includes("@")) {
+    return broadcasts;
+  }
+
   // Nobody on either side of a block with the author hears from them: no
   // mention, reply or DM notification, so no inbox entry and no push either.
   const blocked = await usersBlockedEitherWay(db, opts.authorId);
   for (const blockedId of blocked) notifiedUserIds.add(blockedId);
   // Each recipient's level and mute for this channel (or DM) decide whether
   // the message notifies them at all (src/lib/notification-levels.ts).
-  const isDm = channelInfo?.channel_type === "dm";
   const channelRef = { id: opts.channelId, serverId, isDm };
   const notifiable = async (
     userIds: readonly string[],
