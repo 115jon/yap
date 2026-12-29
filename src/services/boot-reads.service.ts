@@ -61,8 +61,12 @@ export async function fetchVisibleChannels(
  * The server's members with their current presence. Members only; the
  * caller checks membership. A member with no stored status reads as online.
  */
-export function fetchServerMembers(db: D1Database, serverId: string) {
-  return listServerMembers(db, serverId, { defaultStatus: "online" });
+export function fetchServerMembers(
+  db: D1Database,
+  serverId: string,
+  viewerId: string,
+) {
+  return listServerMembers(db, serverId, viewerId, { defaultStatus: "online" });
 }
 
 /**

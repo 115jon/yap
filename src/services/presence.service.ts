@@ -69,22 +69,15 @@ export async function updatePresence(
       .bind(input.status, customStatus, userId, input.status, customStatus)
       .run();
 
-    const presenceChanged = updateResult.meta?.changes !== 0;
-
-    if (!presenceChanged) {
+    if (updateResult.meta?.changes === 0) {
       const user = await db
         .prepare("SELECT id FROM users WHERE id = ?")
         .bind(userId)
         .first();
       if (!user) throw ServiceError.notFound("User not found");
-
-      return {
-        status: input.status,
-        custom_status: customStatus,
-        broadcasts: [],
-      };
     }
 
+    // Also when the row already had both: the gateway decides who hears it.
     return {
       status: input.status,
       custom_status: customStatus,

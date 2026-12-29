@@ -346,10 +346,14 @@ describe("who hears about a theme", () => {
     const user = await newUser("ada");
     const other = await openGateway(user);
     await save(user, MIKU);
+    // The profile itself comes in an event of its own, without a theme.
     await vi.waitFor(() =>
-      expect(other.profileUpdates().map(theme)).toEqual([
-        ["miku-dark", true, "miku", "system"],
-      ]),
+      expect(
+        other
+          .profileUpdates()
+          .filter((update) => "theme_preference" in update)
+          .map(theme),
+      ).toEqual([["miku-dark", true, "miku", "system"]]),
     );
     await save(user, { themeSyncEnabled: false });
     await vi.waitFor(() =>
@@ -383,10 +387,11 @@ describe("who hears about a theme", () => {
       );
     const own = await openGateway(user, serverId);
     const others = await openGateway(friend, serverId);
-    // The subscription has no answer: save until the friend hears one.
+    // The subscription has no answer: save until the friend hears one, a new
+    // text each time, as a save that changes nothing they see is not sent.
     await vi.waitFor(
       async () => {
-        await save(user, { bio: "before" });
+        await save(user, { bio: `before ${crypto.randomUUID()}` });
         expect(others.profileUpdates()).not.toEqual([]);
         expect(own.profileUpdates()).not.toEqual([]);
       },

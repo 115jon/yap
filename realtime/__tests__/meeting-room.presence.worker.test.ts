@@ -315,6 +315,7 @@ async function shareServer(...userIds: string[]) {
       .bind(serverId, userId)
       .run();
   }
+  return serverId;
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -799,5 +800,193 @@ describe("MeetingRoom presence from POST /api/presence", () => {
     expect(updates(watcher, user).map((data) => data.status)).toEqual(
       now === "online" ? ["online"] : [],
     );
+  });
+});
+
+/** What POST /api/presence sends each of the user's servers. */
+const sendText = (
+  name: string,
+  serverId: string,
+  userId: string,
+  status: string,
+  text: string,
+) =>
+  roomOf(name).fetch("https://internal/broadcast", {
+    method: "POST",
+    body: JSON.stringify({
+      server_id: serverId,
+      event: "PRESENCE_UPDATE",
+      data: { user_id: userId, status, custom_status: text },
+    }),
+  });
+
+const hasText = (userId: string, text: string) => (frame: Frame) =>
+  frame.d?.event === "PRESENCE_UPDATE" &&
+  frame.d.data.user_id === userId &&
+  frame.d.data.custom_status === text;
+
+const texts = (client: Client, userId: string, from = 0) =>
+  updates(client, userId, from)
+    .filter((data) => "custom_status" in data)
+    .map((data) => [data.status, data.custom_status]);
+
+/** Two devices of one person and someone else, all in the same servers. */
+async function sharedServers(status = "online", count = 1) {
+  const { name, watcher, watcherId } = await roomWithWatcher();
+  const user = await person(status);
+  const servers: string[] = [];
+  for (let i = 0; i < count; i++) {
+    servers.push(await shareServer(watcherId, user));
+  }
+  const first = await connect(name, user);
+  const second = await connect(name, user);
+  for (const client of [watcher, first, second]) {
+    for (const server_id of servers) {
+      send(client, GatewayOp.ServerSubscribe, { server_id });
+    }
+  }
+  await vi.waitFor(async () => {
+    const counts = await runInDurableObject(roomOf(name), (instance) => {
+      const { serverSubscriptions } = instance as unknown as {
+        serverSubscriptions: Map<string, Set<WebSocket>>;
+      };
+      return servers.map((id) => serverSubscriptions.get(id)?.size);
+    });
+    expect(counts).toEqual(servers.map(() => 3));
+  }, SETTLE);
+  return { name, watcher, watcherId, user, servers, first, second };
+}
+
+describe("MeetingRoom custom status events", () => {
+  it("reach everyone in the server while the person is present", async () => {
+    const { name, watcher, user, servers, first } = await sharedServers();
+    await sendText(name, servers[0], user, "online", "hello");
+    for (const client of [watcher, first]) {
+      await waitForFrame(client, hasText(user, "hello"));
+      expect(texts(client, user)).toEqual([["online", "hello"]]);
+    }
+  });
+
+  it("reach only the person's own devices while offline", async () => {
+    const { name, watcher, user, servers, first, second } =
+      await sharedServers("offline");
+    await sendText(name, servers[0], user, "offline", "hello");
+    await waitForFrame(first, hasText(user, "hello"));
+    await waitForFrame(second, hasText(user, "hello"));
+    await mark(name, watcher);
+    expect(updates(watcher, user)).toEqual([]);
+  });
+
+  it("follow one plain offline with nothing", async () => {
+    const { name, watcher, user, servers, first } = await sharedServers();
+    const from = watcher.frames.length;
+    await postStatus(name, user, "offline");
+    await sendText(name, servers[0], user, "offline", "hello");
+    await waitForFrame(first, hasText(user, "hello"));
+    await mark(name, watcher);
+    expect(updates(watcher, user, from)).toEqual([gone(user)]);
+  });
+
+  it("carry the status that holds when they are sent", async () => {
+    const { name, watcher, user, servers, first } = await sharedServers();
+    setStatus(first, "dnd");
+    await waitForFrame(first, isUpdate(user, "dnd"));
+    await sendText(name, servers[0], user, "online", "late");
+    for (const client of [watcher, first]) {
+      await waitForFrame(client, hasText(user, "late"));
+      expect(texts(client, user)).toEqual([["dnd", "late"]]);
+    }
+  });
+
+  it("stop when the person leaves during the membership read", async () => {
+    const { name, watcher, user, servers, first, second } =
+      await sharedServers();
+    const from = watcher.frames.length;
+    let reached = false;
+    let released = false;
+    await runInDurableObject(roomOf(name), (instance) => {
+      const room = instance as unknown as Record<
+        string,
+        (...args: unknown[]) => Promise<unknown>
+      >;
+      const read = room.resolveServerMembership;
+      room.resolveServerMembership = async function (...args) {
+        const members = await read.apply(this, args);
+        reached = true;
+        while (!released) await sleep(5);
+        return members;
+      };
+    });
+    const sent = sendText(name, servers[0], user, "online", "late");
+    await vi.waitFor(() => expect(reached).toBe(true), SETTLE);
+    setStatus(first, "offline");
+    await waitForFrame(first, isUpdate(user, "offline"));
+    released = true;
+    await sent;
+    await waitForFrame(second, hasText(user, "late"));
+    await mark(name, watcher);
+    expect(updates(watcher, user, from)).toEqual([gone(user)]);
+    expect(texts(second, user)).toEqual([["offline", "late"]]);
+  });
+
+  it("bring a text written while offline once the person is back", async () => {
+    const { name, watcher, user, servers, first } =
+      await sharedServers("offline");
+    await sendText(name, servers[0], user, "offline", "new");
+    const from = watcher.frames.length;
+    setStatus(first, "online");
+    await waitForFrame(watcher, isUpdate(user, "online"), from);
+    await postStatus(name, user, "online");
+    await sendText(name, servers[0], user, "online", "new");
+    await waitForFrame(watcher, hasText(user, "new"), from);
+    expect(texts(watcher, user)).toEqual([["online", "new"]]);
+  });
+
+  it("wait for no one who was away while the person is offline", async () => {
+    const { name, watcher, watcherId, user, servers, first } =
+      await sharedServers();
+    watcher.socket.close(1000, "lost");
+    await waitUntilHeld(name, watcher);
+    await sendText(name, servers[0], user, "online", "before");
+    setStatus(first, "offline");
+    await waitForFrame(first, isUpdate(user, "offline"));
+    await sendText(name, servers[0], user, "offline", "after");
+    await waitForFrame(first, hasText(user, "after"));
+    const back = await resume(name, watcherId, watcher);
+    await mark(name, back);
+    expect(texts(back, user)).toEqual([["online", "before"]]);
+    expect(updates(back, user).at(-1)).toEqual(gone(user));
+  });
+
+  it("reach own devices through every shared server", async () => {
+    const { name, user, servers, first, second } = await sharedServers(
+      "offline",
+      2,
+    );
+    for (const server of servers) {
+      await sendText(name, server, user, "offline", "hello");
+    }
+    for (const client of [first, second]) {
+      await vi.waitFor(
+        () =>
+          expect(texts(client, user)).toEqual([
+            ["offline", "hello"],
+            ["offline", "hello"],
+          ]),
+        SETTLE,
+      );
+    }
+  });
+
+  it("announce nobody who has no open session", async () => {
+    const { name, watcher, watcherId } = await roomWithWatcher();
+    const user = await person("online");
+    const server = await shareServer(watcherId, user);
+    send(watcher, GatewayOp.ServerSubscribe, { server_id: server });
+    await mark(name, watcher);
+    await postStatus(name, user, "online");
+    await sendText(name, server, user, "online", "hello");
+    await mark(name, watcher);
+    expect(naming(watcher, user)).toEqual([]);
   });
 });

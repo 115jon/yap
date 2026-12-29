@@ -128,8 +128,8 @@ describe("fetchServerMembers", () => {
       ],
     });
 
-    await fetchServerMembers(db as never, SERVER_ID);
-    const members = await fetchServerMembers(db as never, SERVER_ID);
+    await fetchServerMembers(db as never, SERVER_ID, USER_ID);
+    const members = await fetchServerMembers(db as never, SERVER_ID, USER_ID);
 
     expect(members[0].user.status).toBe("online");
     expect(db.getCalls("FROM server_members sm")).toHaveLength(2);

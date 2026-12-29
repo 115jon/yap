@@ -3,6 +3,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { apiError, apiSuccess, getDB, requireAuth } from "@/lib/api-helpers";
 import { effectiveTier } from "@/lib/entitlements";
 import { ServiceError } from "@/lib/service-error";
+import { asShownToOthers } from "@/lib/shown-status";
 import { isPendingDeletion } from "@/services/account-deletion.service";
 import { hasBlocked } from "@/services/connection.service";
 import {
@@ -59,8 +60,10 @@ const GET = async ({ request, params }: any) => {
       targetUserId === currentUserId
         ? user
         : {
-            ...Object.fromEntries(
-              SHOWN_TO_OTHERS.map((field) => [field, user[field]]),
+            ...asShownToOthers(
+              Object.fromEntries(
+                SHOWN_TO_OTHERS.map((field) => [field, user[field]]),
+              ),
             ),
             entitlement: { tier: effectiveTier(user.entitlement) },
             connections: blocked || pending ? [] : (user.connections ?? []),

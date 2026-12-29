@@ -420,7 +420,7 @@ describe("listServerMembers", () => {
       ],
     });
 
-    const result = await listServerMembers(db as any, SERVER_ID);
+    const result = await listServerMembers(db as any, SERVER_ID, "viewer");
     expect(result).toHaveLength(2);
     expect(result[0].user.id).toBe(USER_ID);
     expect(result[0].user.username).toBe("testuser");
@@ -452,7 +452,7 @@ describe("listServerMembers", () => {
       results: [memberRow({ roles_json: rolesJson })],
     });
 
-    const result = await listServerMembers(db as any, SERVER_ID);
+    const result = await listServerMembers(db as any, SERVER_ID, "viewer");
     expect(result[0].roles).toHaveLength(1);
     expect(result[0].roles[0].name).toBe("Admin");
     expect(result[0].roles[0].is_default).toBe(false);
@@ -460,7 +460,7 @@ describe("listServerMembers", () => {
 
   it("returns empty array when no members", async () => {
     db.mockQuery("FROM server_members sm", { results: [] });
-    const result = await listServerMembers(db as any, SERVER_ID);
+    const result = await listServerMembers(db as any, SERVER_ID, "viewer");
     expect(result).toEqual([]);
   });
 });

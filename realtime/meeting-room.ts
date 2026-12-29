@@ -5838,6 +5838,8 @@ export class MeetingRoom extends DurableObject<Env> {
           uniqueUserIds,
         )
       : null;
+    // Nothing is awaited from here on.
+    const messageFor = this.presenceEventFor(msg);
     let resumableChanged = false;
     for (const { ws, session } of candidates) {
       if (!members.has(session.user_id as string)) {
@@ -5859,12 +5861,32 @@ export class MeetingRoom extends DurableObject<Env> {
       const scope: ReplayEntry["scope"] = channelId
         ? { kind: "channel", channelId }
         : { kind: "server", serverId };
-      if (ws) this.sendReplayable(ws, session, msg, scope);
-      else this.queueResumable(session, msg, scope);
+      const own = messageFor ? messageFor(session.user_id as string) : msg;
+      if (!own) continue;
+      if (ws) this.sendReplayable(ws, session, own, scope);
+      else this.queueResumable(session, own, scope);
     }
     if (subscribers && subscribers.size === 0)
       this.serverSubscriptions.delete(serverId);
     if (resumableChanged) this.persistResumableSessions();
+  }
+
+  /**
+   * A server's PRESENCE_UPDATE (the custom status) as each user gets it now:
+   * with the status that holds, and for others only while the person is
+   * present. Null for any other event.
+   */
+  private presenceEventFor(
+    msg: ServerMsg,
+  ): ((viewerId: string) => ServerMsg | null) | null {
+    if (msg.op !== Op.Dispatch || !this.isPlainObject(msg.d)) return null;
+    const { event, data } = msg.d;
+    if (event !== "PRESENCE_UPDATE" || !this.isPlainObject(data)) return null;
+    const userId = String(data.user_id);
+    const present = this.isPresent(userId);
+    const status = this.getSessionStatus(userId) ?? data.status;
+    const held = { ...msg, d: { event, data: { ...data, status } } };
+    return (viewerId) => (present || viewerId === userId ? held : null);
   }
 
   /** Whether this object may keep access answers (and hear their changes). */

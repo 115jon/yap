@@ -1427,7 +1427,15 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       // Don't add duplicates
       if (currentMembers.some((m) => m.user.id === action.member.user.id))
         return state;
-      const nextMembers = [...currentMembers, action.member];
+      // The event tells everyone the same status; the user knows their own.
+      const added =
+        action.member.user.id === state.user?.id
+          ? {
+              ...action.member,
+              user: { ...action.member.user, status: state.user.status },
+            }
+          : action.member;
+      const nextMembers = [...currentMembers, added];
       return {
         ...state,
         members: isActive ? nextMembers : state.members,

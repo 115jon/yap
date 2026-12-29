@@ -3,6 +3,7 @@
  */
 
 import { ServiceError } from "@/lib/service-error";
+import { asShownToOthers } from "@/lib/shown-status";
 import type { D1Database } from "@cloudflare/workers-types";
 import type { BroadcastDescriptor } from "./server.service";
 import {
@@ -53,7 +54,7 @@ export function parseRelationships(
 ): Relationship[] {
   const results = (result?.results ?? []) as Record<string, unknown>[];
   return results.map((row: Record<string, unknown>) => ({
-    user: {
+    user: asShownToOthers({
       id: row.target_user_id,
       username: row.username,
       display_name: row.display_name ?? null,
@@ -61,7 +62,7 @@ export function parseRelationships(
       avatar_display: row.avatar_display,
       status: row.status,
       custom_status: row.custom_status,
-    },
+    }),
     type: row.type as number,
     created_at: row.created_at,
   }));
@@ -78,12 +79,14 @@ export async function sendFriendRequest(
   type: number;
   broadcasts: BroadcastDescriptor[];
 }> {
-  const target = (await db
-    .prepare(
-      `SELECT id, username, display_name, avatar_url, avatar_display, status, custom_status FROM users WHERE username = ?`,
-    )
-    .bind(targetUsername.trim())
-    .first()) as Record<string, unknown> | null;
+  const target = asShownToOthers(
+    await db
+      .prepare(
+        `SELECT id, username, display_name, avatar_url, avatar_display, status, custom_status FROM users WHERE username = ?`,
+      )
+      .bind(targetUsername.trim())
+      .first<Record<string, unknown>>(),
+  );
 
   if (!target) {
     throw ServiceError.notFound("User not found");
@@ -156,12 +159,14 @@ export async function sendFriendRequest(
   ]);
 
   // Fetch current user for broadcasts
-  const currentUser = await db
-    .prepare(
-      `SELECT id, username, display_name, avatar_url, avatar_display, status, custom_status FROM users WHERE id = ?`,
-    )
-    .bind(userId)
-    .first();
+  const currentUser = asShownToOthers(
+    await db
+      .prepare(
+        `SELECT id, username, display_name, avatar_url, avatar_display, status, custom_status FROM users WHERE id = ?`,
+      )
+      .bind(userId)
+      .first(),
+  );
 
   return {
     user: {
@@ -274,18 +279,22 @@ export async function acceptFriendRequest(
     await throwRequestGone(db, userId, targetUserId);
   }
 
-  const userA = await db
-    .prepare(
-      `SELECT id, username, display_name, avatar_url, avatar_display, status, custom_status FROM users WHERE id = ?`,
-    )
-    .bind(userId)
-    .first();
-  const userB = await db
-    .prepare(
-      `SELECT id, username, display_name, avatar_url, avatar_display, status, custom_status FROM users WHERE id = ?`,
-    )
-    .bind(targetUserId)
-    .first();
+  const userA = asShownToOthers(
+    await db
+      .prepare(
+        `SELECT id, username, display_name, avatar_url, avatar_display, status, custom_status FROM users WHERE id = ?`,
+      )
+      .bind(userId)
+      .first(),
+  );
+  const userB = asShownToOthers(
+    await db
+      .prepare(
+        `SELECT id, username, display_name, avatar_url, avatar_display, status, custom_status FROM users WHERE id = ?`,
+      )
+      .bind(targetUserId)
+      .first(),
+  );
 
   return {
     type: 0,
@@ -334,12 +343,14 @@ export async function blockUser(
       .bind(targetUserId, userId),
   ]);
 
-  const userB = await db
-    .prepare(
-      `SELECT id, username, display_name, avatar_url, avatar_display, status, custom_status FROM users WHERE id = ?`,
-    )
-    .bind(targetUserId)
-    .first();
+  const userB = asShownToOthers(
+    await db
+      .prepare(
+        `SELECT id, username, display_name, avatar_url, avatar_display, status, custom_status FROM users WHERE id = ?`,
+      )
+      .bind(targetUserId)
+      .first(),
+  );
 
   const broadcasts: BroadcastDescriptor[] = [
     {
@@ -455,7 +466,7 @@ export function parseDMs(
     channel_type: "dm" as const,
     name: row.other_display_name ?? row.other_username,
     created_at: row.created_at,
-    recipient: {
+    recipient: asShownToOthers({
       id: row.other_user_id,
       username: row.other_username,
       display_name: row.other_display_name ?? null,
@@ -463,7 +474,7 @@ export function parseDMs(
       avatar_display: row.other_avatar_display,
       status: row.other_status,
       custom_status: row.other_custom_status,
-    },
+    }),
   }));
 }
 
@@ -503,7 +514,8 @@ export async function getOrCreateDM(
     throw ServiceError.notFound("User not found");
   }
   // Their "who can DM you" setting is theirs alone: it never goes out.
-  const { dm_permission: targetDmPermission, ...target } = targetRow;
+  const { dm_permission: targetDmPermission, ...target } =
+    asShownToOthers(targetRow);
 
   // Check existing DM
   const existing = await db
@@ -559,12 +571,14 @@ export async function getOrCreateDM(
       .bind(channelId, targetUserId),
   ]);
 
-  const currentUser = await db
-    .prepare(
-      `SELECT id, username, display_name, avatar_url, avatar_display, status, custom_status FROM users WHERE id = ?`,
-    )
-    .bind(userId)
-    .first();
+  const currentUser = asShownToOthers(
+    await db
+      .prepare(
+        `SELECT id, username, display_name, avatar_url, avatar_display, status, custom_status FROM users WHERE id = ?`,
+      )
+      .bind(userId)
+      .first(),
+  );
 
   return {
     isNew: true,

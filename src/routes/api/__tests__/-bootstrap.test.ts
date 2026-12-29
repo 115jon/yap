@@ -496,7 +496,13 @@ describe("GET /api/bootstrap in two round trips", () => {
         {
           user_id: "user-1",
           username: "alice",
-          status: null,
+          status: "offline",
+          roles_json: "[]",
+        },
+        {
+          user_id: "user-2",
+          username: "bob",
+          status: "offline",
           roles_json: "[]",
         },
       ],
@@ -541,7 +547,10 @@ describe("GET /api/bootstrap in two round trips", () => {
       channelId: "one-general",
       messages: { messages: [{ id: "m1" }], hasMoreBefore: false },
     });
-    expect(body.active?.members).toMatchObject([{ user: { id: "user-1" } }]);
+    expect(body.active?.members).toMatchObject([
+      { user: { id: "user-1", status: "offline" } },
+      { user: { id: "user-2", status: "online" } },
+    ]);
     for (const read of [
       mocks.fetchUserServers,
       mocks.fetchVisibleChannels,
