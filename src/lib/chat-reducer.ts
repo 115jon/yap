@@ -1964,14 +1964,26 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         presence: (typeof action.users)[number] | undefined,
       ): User => {
         if (!presence) return input;
+        const platforms = presence.platforms ?? [];
+        const customStatus =
+          presence.customStatus === undefined
+            ? input.custom_status
+            : presence.customStatus;
+        if (
+          input.status === presence.status &&
+          Object.hasOwn(input, "custom_status") &&
+          input.custom_status === customStatus &&
+          input.presence_platforms?.length === platforms.length &&
+          input.presence_platforms.every(
+            (platform, i) => platform === platforms[i],
+          )
+        )
+          return input;
         return {
           ...input,
           status: presence.status,
-          custom_status:
-            presence.customStatus === undefined
-              ? input.custom_status
-              : presence.customStatus,
-          presence_platforms: presence.platforms ?? [],
+          custom_status: customStatus,
+          presence_platforms: platforms,
         };
       };
 
@@ -2013,30 +2025,29 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           user: applyPresenceToUser(relationship.user, presence),
         };
       });
-      const updatedMessages = state.messages.map((message) => {
-        if (!message.author) return message;
-        const presence = presenceByUserId.get(message.author.id);
-        if (!presence) return message;
-        return {
-          ...message,
-          author: applyPresenceToUser(message.author, presence),
-        };
-      });
-      const updatedMessagesByChannelId = Object.fromEntries(
-        Object.entries(state.messagesByChannelId).map(
-          ([channelId, messages]) => [
-            channelId,
-            messages.map((message) => {
-              if (!message.author) return message;
-              const presence = presenceByUserId.get(message.author.id);
-              if (!presence) return message;
-              return {
-                ...message,
-                author: applyPresenceToUser(message.author, presence),
-              };
-            }),
-          ],
-        ),
+      const updateAuthors = (messages: Message[]) => {
+        let updated = messages;
+        for (const [index, message] of messages.entries()) {
+          if (!message.author) continue;
+          const author = applyPresenceToUser(
+            message.author,
+            presenceByUserId.get(message.author.id),
+          );
+          if (author === message.author) continue;
+          if (updated === messages) updated = messages.slice();
+          updated[index] = { ...message, author };
+        }
+        return updated;
+      };
+      // The open page usually shares the cache's array. A separate page
+      // can contain newer edits, so reuse only an exact match.
+      const updatedMessages = updateAuthors(state.messages);
+      const updatedMessagesByChannelId = mapMessageCaches(
+        state.messagesByChannelId,
+        (messages) =>
+          messages === state.messages
+            ? updatedMessages
+            : updateAuthors(messages),
       );
 
       return {
