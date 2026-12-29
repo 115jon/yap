@@ -19,7 +19,7 @@ use super::view::{
     ServerRow, SettingsView, UploadRow, VoiceMemberRow, VoiceTileRow,
 };
 use super::ProfileAsset;
-use super::{CallId, Occupant, RequestId, SessionId, SignInId, VoiceMember};
+use super::{CallId, Dispatch, Occupant, RequestId, SessionId, SignInId, VoiceMember};
 use crate::api::{ApiError, Token};
 use crate::shell::{BadgeView, Toasted};
 
@@ -1020,7 +1020,7 @@ pub(super) struct Pending {
     /// request → (channel id, asked at ms, gateway generation then) of a
     /// hovered channel's page
     pub prefetch: HashMap<RequestId, (String, i64, u64)>,
-    /// request → the reaction change to undo if it fails
+    /// request → the reaction change it asks for, one per chip
     pub reactions: HashMap<RequestId, ReactionChange>,
     /// request → local id of the upload
     pub uploads: HashMap<RequestId, String>,
@@ -1069,9 +1069,32 @@ impl Pending {
             edit.text.clone_from(&edit.sent);
         }
     }
+
+    /// An event for a chip with a change in flight: `held` takes it, and
+    /// what the rows get to see is the user's newest wish.
+    pub fn hear_reaction(&mut self, dispatch: Dispatch) -> Dispatch {
+        let (event, add) = match dispatch {
+            Dispatch::ReactionAdd(event) => (event, true),
+            Dispatch::ReactionRemove(event) => (event, false),
+            other => return other,
+        };
+        let mut changes = self.reactions.values_mut();
+        let chip = (&event.message_id, &event.emoji, &event.user_id);
+        let shown = changes.find(|c| c.chip() == chip).map_or(add, |change| {
+            change.held = add;
+            change.heard |= add == change.added;
+            change.next.unwrap_or(change.added)
+        });
+        if shown {
+            Dispatch::ReactionAdd(event)
+        } else {
+            Dispatch::ReactionRemove(event)
+        }
+    }
 }
 
-/// An optimistic reaction add or remove, undone if the server refuses.
+/// A reaction add or remove in flight, shown at once. Requests can overtake
+/// each other, so what the user asks for meanwhile waits for its answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReactionChange {
     pub channel_id: String,
@@ -1079,14 +1102,17 @@ pub struct ReactionChange {
     pub emoji: String,
     pub user_id: String,
     pub added: bool,
-    /// The server took a later toggle: a refusal changes nothing.
-    pub outdated: bool,
+    /// Whether the server has the reaction, as far as we know.
+    pub held: bool,
+    /// An event said `added` since: it counts, not the answer.
+    pub heard: bool,
+    /// The newest wish since; it replaces an older one.
+    pub next: Option<bool>,
 }
 
 impl ReactionChange {
-    pub fn same_chip(&self, other: &Self) -> bool {
+    pub fn chip(&self) -> (&String, &String, &String) {
         (&self.message_id, &self.emoji, &self.user_id)
-            == (&other.message_id, &other.emoji, &other.user_id)
     }
 }
 
