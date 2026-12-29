@@ -682,10 +682,7 @@ impl State {
             self.pending.servers = self.http(fx, ApiRequest::Servers);
         }
         self.remember_user(&user);
-        // A member who just joined is online (chat-gateway.ts `USER_ONLINE`).
-        if self.presence.listed && !self.presence.live.contains_key(&user.id) {
-            self.presence.live.insert(user.id.clone(), "online");
-        }
+        // Presence events alone say who is connected.
         if let Some(list) = self.members.get_mut(&server_id) {
             match list.iter().position(|m| m.user.id == user.id) {
                 // An update keeps when they joined.
