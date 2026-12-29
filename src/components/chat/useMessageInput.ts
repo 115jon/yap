@@ -288,20 +288,17 @@ export function useMessageInput({
       )
     : null;
 
-  const mentionCandidates = useMemo(
-    () =>
-      mentionQuery
-        ? members
-            .map((m: any) => m.user)
-            .filter((u: User) =>
-              u.username
-                .toLowerCase()
-                .includes(mentionQuery.text.toLowerCase()),
-            )
-            .slice(0, 5)
-        : [],
-    [members, mentionQuery],
-  );
+  const mentionCandidates = useMemo(() => {
+    if (!mentionQuery) return [];
+    const query = mentionQuery.text.toLowerCase();
+    const matches: User[] = [];
+    for (const { user } of members) {
+      if (!user.username.toLowerCase().includes(query)) continue;
+      matches.push(user);
+      if (matches.length === 5) break;
+    }
+    return matches;
+  }, [members, mentionQuery]);
 
   const updateMentionQuery = useCallback(
     (textValue: string, selectionStart: number) => {
