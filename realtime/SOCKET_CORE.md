@@ -251,7 +251,8 @@ socket's), which this close is none of.
 
 ¹ Without `promote_standby`. On the global socket op 15 sets the member's
 stream preview and spatial-audio fields on the sidebar. Mute, deafen, camera
-and share go on the room socket.
+and share go on the room socket. The gateway sends neither op 15 nor
+op 16, and the `participants` of its Ready and Resumed are empty.
 
 Rate limits (per minute):
 

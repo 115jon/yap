@@ -409,6 +409,20 @@ async function waitForResumableSession(roomName: string, sessionId: string) {
   );
 }
 
+/** The identity the object keeps for a session, live or held for resume. */
+function storedSession(roomName: string, sessionId: string) {
+  return runInDurableObject(meetingRoom(roomName), (instance) => {
+    const { sessions, resumableSessions } = instance as unknown as {
+      sessions: Map<WebSocket, Record<string, unknown>>;
+      resumableSessions: Map<string, Record<string, unknown>>;
+    };
+    const session =
+      [...sessions.values()].find(({ id }) => id === sessionId) ??
+      resumableSessions.get(sessionId);
+    return session && { ...session };
+  });
+}
+
 async function hasMessageWithOpcode(
   socket: WebSocket,
   opcode: number,
@@ -911,8 +925,9 @@ describe("MeetingRoom lifecycle", () => {
     const roomName = crypto.randomUUID();
     const source = await openMeetingSocket(roomName, userId);
     const ready = await identifyMeetingSocket(source);
-    const observer = await openMeetingSocket(roomName, "profile-observer");
-    await identifyMeetingSocket(observer);
+    const observerId = `profile-observer-${crypto.randomUUID()}`;
+    const observer = await openMeetingSocket(roomName, observerId);
+    const observerReady = await identifyMeetingSocket(observer);
 
     const profileUpdate = nextMessageWithOpcode(observer, 16);
     source.send(JSON.stringify({ op: 17, d: {} }));
@@ -920,9 +935,36 @@ describe("MeetingRoom lifecycle", () => {
     await expect(profileUpdate).resolves.toMatchObject({
       op: 16,
       d: {
+        participant_id: ready.participant_id,
+        name: "profile-refresh-user",
+        username: "profile-refresh-user",
         display_name: null,
         avatar_url: null,
         avatar_display: null,
+      },
+    });
+
+    // The other participant's refresh carries set values.
+    await env.DB.prepare(
+      "INSERT INTO users (id, username, display_name, avatar_url, avatar_display) VALUES (?, 'observer-user', 'Shown Name', '/api/avatars/shown.png', 'frame:shown')",
+    )
+      .bind(observerId)
+      .run();
+    const fullUpdate = nextMessageWithOpcodeMatching(
+      source,
+      16,
+      (message) =>
+        (message.d as { participant_id?: string }).participant_id ===
+        observerReady.participant_id,
+    );
+    observer.send(JSON.stringify({ op: 17, d: {} }));
+    await expect(fullUpdate).resolves.toMatchObject({
+      d: {
+        name: "Shown Name",
+        username: "observer-user",
+        display_name: "Shown Name",
+        avatar_url: "/api/avatars/shown.png",
+        avatar_display: "frame:shown",
       },
     });
 
@@ -1082,13 +1124,6 @@ describe("MeetingRoom lifecycle", () => {
         ).data?.members?.some((member) => member.name === "New Display") ??
         false,
     );
-    const staleProfileUpdate = nextMessageWithOpcodeMatching(
-      stale,
-      16,
-      (message) =>
-        (message.d as { participant_id?: string }).participant_id ===
-        staleReady.participant_id,
-    );
     fresh.send(JSON.stringify({ op: 17, d: {} }));
     await expect(refreshed).resolves.toMatchObject({
       d: {
@@ -1105,15 +1140,14 @@ describe("MeetingRoom lifecycle", () => {
         },
       },
     });
-    await expect(staleProfileUpdate).resolves.toMatchObject({
-      d: {
-        participant_id: staleReady.participant_id,
-        name: "New Display",
-        username: "new-user",
-        display_name: "New Display",
-        avatar_url: "/api/avatars/new.png",
-        avatar_display: "frame:new",
-      },
+    await expect(
+      storedSession(roomName, staleReady.participant_id),
+    ).resolves.toMatchObject({
+      name: "New Display",
+      username: "new-user",
+      display_name: "New Display",
+      avatar_url: "/api/avatars/new.png",
+      avatar_display: "frame:new",
     });
 
     const staleDisconnect = nextDispatchEventMatching(
@@ -1166,16 +1200,13 @@ describe("MeetingRoom lifecycle", () => {
       }),
     );
 
-    const resumedPayload = await resumedResponse;
+    await resumedResponse;
     await pushRoster(roomName, channelId, [
       rosterMember(userId, staleIdentity),
     ]);
-    const resumedParticipant = (
-      resumedPayload.d as { participants: Array<Record<string, unknown>> }
-    ).participants.find(
-      (participant) => participant.id === staleReady.participant_id,
-    );
-    expect(resumedParticipant).toMatchObject({
+    await expect(
+      storedSession(roomName, staleReady.participant_id),
+    ).resolves.toMatchObject({
       name: "New Display",
       username: "new-user",
       display_name: "New Display",
@@ -1200,7 +1231,6 @@ describe("MeetingRoom lifecycle", () => {
       },
     });
 
-    const resumedUpdate = nextMessageWithOpcode(fresh, 15);
     const resumedState = nextDispatchEventMatching(
       fresh,
       "VOICE_CHANNEL_STATE_UPDATE",
@@ -1219,20 +1249,6 @@ describe("MeetingRoom lifecycle", () => {
     await pushRoster(roomName, channelId, [
       rosterMember(userId, { ...staleIdentity, self_mute: false }),
     ]);
-    await expect(resumedUpdate).resolves.toMatchObject({
-      d: {
-        action: "update",
-        participant: {
-          id: staleReady.participant_id,
-          name: "New Display",
-          username: "new-user",
-          display_name: "New Display",
-          avatar_url: "/api/avatars/new.png",
-          avatar_display: "frame:new",
-          self_mute: false,
-        },
-      },
-    });
     await expect(resumedState).resolves.toMatchObject({
       d: {
         data: {
@@ -1249,6 +1265,13 @@ describe("MeetingRoom lifecycle", () => {
         },
       },
     });
+
+    // Its own op 15 was taken, with the identity unchanged.
+    await vi.waitFor(async () =>
+      expect(
+        await storedSession(roomName, staleReady.participant_id),
+      ).toMatchObject({ name: "New Display", self_mute: false }),
+    );
 
     fresh.close();
     resumed.close();
@@ -1473,7 +1496,7 @@ describe("MeetingRoom lifecycle", () => {
         setTimeout(() => reject(new Error("first socket timed out")), 1_000),
       ),
     ]);
-    await identifyMeetingSocket(first);
+    const firstReady = await identifyMeetingSocket(first);
 
     const stale = await openGlobalSocket(roomName, userId);
     const staleReady = await identifyMeetingSocket(stale);
@@ -1481,7 +1504,7 @@ describe("MeetingRoom lifecycle", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
 
     const second = await openGlobalSocket(roomName, userId);
-    await identifyMeetingSocket(second);
+    const secondReady = await identifyMeetingSocket(second);
 
     await env.DB.prepare(
       "UPDATE users SET username = ?, display_name = ?, avatar_url = ?, avatar_display = ? WHERE id = ?",
@@ -1495,36 +1518,19 @@ describe("MeetingRoom lifecycle", () => {
       )
       .run();
 
-    const firstProfile = nextMessageWithOpcodeMatching(
-      first,
-      16,
-      (message) => (message.d as { name?: string }).name === "New Display",
-    );
-    const secondProfile = nextMessageWithOpcodeMatching(
-      second,
-      16,
-      (message) => (message.d as { name?: string }).name === "New Display",
-    );
-
     const identifyRefresh = await openGlobalSocket(roomName, userId);
     await identifyMeetingSocket(identifyRefresh);
 
-    await expect(firstProfile).resolves.toMatchObject({
-      d: {
+    for (const { participant_id } of [firstReady, secondReady]) {
+      await expect(
+        storedSession(roomName, participant_id),
+      ).resolves.toMatchObject({
         name: "New Display",
         username: "new-user",
         avatar_url: "/api/avatars/new.png",
         avatar_display: "frame:new",
-      },
-    });
-    await expect(secondProfile).resolves.toMatchObject({
-      d: {
-        name: "New Display",
-        username: "new-user",
-        avatar_url: "/api/avatars/new.png",
-        avatar_display: "frame:new",
-      },
-    });
+      });
+    }
 
     const resumed = await openGlobalSocket(roomName, userId);
     const resumedResponse = nextMessageWithOpcode(resumed, 9);
@@ -1534,13 +1540,10 @@ describe("MeetingRoom lifecycle", () => {
         d: { session_id: staleReady.participant_id, seq_ack: 0 },
       }),
     );
-    const resumedPayload = await resumedResponse;
-    const resumedParticipant = (
-      resumedPayload.d as { participants: Array<Record<string, unknown>> }
-    ).participants.find(
-      (participant) => participant.id === staleReady.participant_id,
-    );
-    expect(resumedParticipant).toMatchObject({
+    await resumedResponse;
+    await expect(
+      storedSession(roomName, staleReady.participant_id),
+    ).resolves.toMatchObject({
       name: "New Display",
       username: "new-user",
       avatar_url: "/api/avatars/new.png",
