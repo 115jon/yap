@@ -335,7 +335,7 @@ async function roomWithWatcher() {
 
 beforeAll(async () => {
   for (const sql of [
-    "CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, username TEXT NOT NULL, status TEXT, updated_at TEXT, share_activity INTEGER NOT NULL DEFAULT 1)",
+    "CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, username TEXT NOT NULL, status TEXT, custom_status TEXT, updated_at TEXT, share_activity INTEGER NOT NULL DEFAULT 1)",
     "CREATE TABLE IF NOT EXISTS server_members (server_id TEXT NOT NULL, user_id TEXT NOT NULL, PRIMARY KEY (server_id, user_id))",
     "CREATE TABLE IF NOT EXISTS relationships (user_id TEXT NOT NULL, target_user_id TEXT NOT NULL, type INTEGER NOT NULL, PRIMARY KEY (user_id, target_user_id))",
     "CREATE TABLE IF NOT EXISTS dm_recipients (channel_id TEXT NOT NULL, user_id TEXT NOT NULL, PRIMARY KEY (channel_id, user_id))",
@@ -800,6 +800,283 @@ describe("MeetingRoom presence from POST /api/presence", () => {
     expect(updates(watcher, user).map((data) => data.status)).toEqual(
       now === "online" ? ["online"] : [],
     );
+  });
+});
+
+/** The user's status writes by the room; `write.before` can fail or hold one. */
+async function watchStatusWrites(name: string, user: string) {
+  const write = {
+    tried: [] as string[],
+    before: (_status: string): Promise<void> | void => {},
+  };
+  await runInDurableObject(roomOf(name), (instance) => {
+    const room = instance as unknown as { env: { DB: D1Database } };
+    room.env.DB = new Proxy(room.env.DB, {
+      get(target, key) {
+        const value = Reflect.get(target, key);
+        if (key !== "prepare")
+          return typeof value === "function" ? value.bind(target) : value;
+        return (sql: string) => {
+          const statement = target.prepare(sql);
+          if (!sql.startsWith("UPDATE users SET status")) return statement;
+          return {
+            bind: (...values: string[]) => ({
+              run: async () => {
+                if (values.includes(user)) {
+                  write.tried.push(values[0]);
+                  await write.before(values[0]);
+                }
+                return statement.bind(...values).run();
+              },
+            }),
+          };
+        };
+      },
+    });
+  });
+  return write;
+}
+
+const unavailable = () => {
+  throw new Error("unavailable");
+};
+
+const waitForStored = (userId: string, status: string) =>
+  vi.waitFor(
+    async () => expect(await storedStatus(userId)).toBe(status),
+    SETTLE,
+  );
+
+/** The statuses the room keeps in storage because no write succeeded. */
+const keptStatuses = (name: string) =>
+  runInDurableObject(roomOf(name), async (_instance, state) => [
+    ...(await state.storage.list({ prefix: "unsaved-status:" })).values(),
+  ]);
+
+const waitForKept = (name: string, ...statuses: string[]) =>
+  vi.waitFor(
+    async () => expect(await keptStatuses(name)).toEqual(statuses),
+    SETTLE,
+  );
+
+/** What POST /api/presence writes before it tells the gateway. */
+const storePosted = (userId: string, status: string, text: string) =>
+  env.DB.prepare("UPDATE users SET custom_status = ?, status = ? WHERE id = ?")
+    .bind(text, status, userId)
+    .run();
+
+const storedText = async (userId: string) =>
+  (
+    await env.DB.prepare("SELECT custom_status FROM users WHERE id = ?")
+      .bind(userId)
+      .first<{ custom_status: string }>()
+  )?.custom_status;
+
+/** Leaves no session of anyone and no recent choice, as after a while. */
+const forgetSessions = (name: string) =>
+  runInDurableObject(roomOf(name), (instance) => {
+    const room = instance as unknown as {
+      resumableSessions: Map<string, unknown>;
+      chosenStatuses: Map<string, unknown>;
+    };
+    room.resumableSessions.clear();
+    room.chosenStatuses.clear();
+  });
+
+describe("MeetingRoom status writes", () => {
+  /** A connected person whose stored status is "online". */
+  async function setUp(...retryDelays: number[]) {
+    const { name, watcher } = await roomWithWatcher();
+    const user = await person("online");
+    const client = await connect(name, user);
+    await setRetryDelays(name, ...retryDelays);
+    const write = await watchStatusWrites(name, user);
+    return { name, watcher, user, client, write };
+  }
+
+  it("retries with the newest choice only", async () => {
+    const { user, client, write } = await setUp(...Array(100).fill(25));
+    write.before = unavailable;
+    setStatus(client, "dnd");
+    await vi.waitFor(
+      () => expect(write.tried.length).toBeGreaterThan(1),
+      SETTLE,
+    );
+    setStatus(client, "idle");
+    await vi.waitFor(() => expect(write.tried).toContain("idle"), SETTLE);
+    write.before = () => {};
+    await waitForStored(user, "idle");
+    await sleep(100);
+    expect(write.tried.slice(write.tried.indexOf("idle"))).not.toContain("dnd");
+    expect(await storedStatus(user)).toBe("idle");
+  });
+
+  it("ends on the last choice when the first write is slow", async () => {
+    const { user, client, write } = await setUp();
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    write.before = (status) => (status === "dnd" ? held : undefined);
+    setStatus(client, "dnd");
+    await vi.waitFor(() => expect(write.tried).toEqual(["dnd"]), SETTLE);
+    setStatus(client, "offline");
+    await waitForFrame(client, isUpdate(user, "offline"));
+    await sleep(50);
+    release();
+    await waitForStored(user, "offline");
+    await sleep(100);
+    expect(await storedStatus(user)).toBe("offline");
+  });
+
+  it("leaves a newer status and text from POST /api/presence", async () => {
+    const { name, user, client, write } = await setUp(...Array(100).fill(25));
+    write.before = unavailable;
+    setStatus(client, "dnd");
+    await waitForKept(name, "dnd");
+    await storePosted(user, "idle", "hello");
+    expect(await postStatus(name, user, "idle")).toBe("idle");
+    write.before = () => {};
+    await waitForKept(name);
+    await sleep(100);
+    expect(await storedStatus(user)).toBe("idle");
+    expect(await storedText(user)).toBe("hello");
+  });
+
+  it("puts a posted status back that a retry has just overwritten", async () => {
+    const { name, user, client, write } = await setUp(...Array(100).fill(25));
+    write.before = unavailable;
+    setStatus(client, "dnd");
+    await waitForKept(name, "dnd");
+    await storePosted(user, "idle", "hello");
+    write.before = () => {};
+    await waitForStored(user, "dnd");
+    // However long ago the choice was that the retry has written.
+    await waitForKept(name);
+    await forgetSessions(name);
+    expect(await postStatus(name, user, "idle")).toBe("idle");
+    await waitForStored(user, "idle");
+    expect(await storedText(user)).toBe("hello");
+  });
+
+  it("saves the choice of someone who has left", async () => {
+    const { name, user, client, write } = await setUp(...Array(100).fill(25));
+    write.before = unavailable;
+    setStatus(client, "offline");
+    await waitForKept(name, "offline");
+    client.socket.close(1000, "bye");
+    await waitUntilHeld(name, client);
+    await forgetSessions(name);
+    write.before = () => {};
+    await waitForStored(user, "offline");
+    await waitForKept(name);
+  });
+
+  it("connects with the choice that is not saved yet", async () => {
+    const { name, watcher, user, client, write } = await setUp();
+    write.before = unavailable;
+    setStatus(client, "offline");
+    await waitForKept(name, "offline");
+    client.socket.close(1000, "bye");
+    await waitUntilHeld(name, client);
+    await forgetSessions(name);
+    await mark(name, watcher);
+    const from = watcher.frames.length;
+
+    const back = await connect(name, user);
+    expect(listed(back, user)).toMatchObject([{ status: "offline" }]);
+    expect(await storedStatus(user)).toBe("online");
+    await mark(name, watcher);
+    expect(naming(watcher, user, from)).toEqual([]);
+  });
+
+  it("keeps an unsaved choice across a restart of the object", async () => {
+    const { name, user, client, write } = await setUp();
+    write.before = unavailable;
+    setStatus(client, "offline");
+    await waitForKept(name, "offline");
+    await runInDurableObject(roomOf(name), (_instance, state) => {
+      state.abort("reset");
+    }).catch(() => {});
+    expect(await keptStatuses(name)).toEqual(["offline"]);
+    expect(await storedStatus(user)).toBe("online");
+
+    // The restarted object has the same `env`.
+    write.before = () => {};
+    const watcher = await connect(name, await person("online"));
+    const back = await connect(name, user);
+    expect(listed(back, user)).toMatchObject([{ status: "offline" }]);
+    await waitForStored(user, "offline");
+    await waitForKept(name);
+    await mark(name, watcher);
+    expect(naming(watcher, user)).toEqual([]);
+  });
+
+  it("replaces an older unsaved choice in storage at once", async () => {
+    const { name, client, write } = await setUp();
+    write.before = unavailable;
+    setStatus(client, "dnd");
+    await waitForKept(name, "dnd");
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    write.before = () => held;
+    setStatus(client, "offline");
+    await waitForKept(name, "offline");
+    release();
+    await waitForKept(name);
+  });
+
+  it("stops after a few tries with one log line", async () => {
+    const { name, user, client, write } = await setUp(5, 10, 15);
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const lines = () =>
+        error.mock.calls
+          .map((call) => call.map(String).join(" "))
+          .filter((line) => line.includes("status"));
+      write.before = unavailable;
+      setStatus(client, "dnd");
+      await vi.waitFor(() => expect(lines()).toHaveLength(1), SETTLE);
+      write.before = () => {};
+      await sleep(100);
+      expect(write.tried).toEqual(["dnd", "dnd", "dnd", "dnd"]);
+      expect(lines()).toHaveLength(1);
+      expect(lines()[0]).not.toContain(user);
+      expect(await storedStatus(user)).toBe("online");
+    } finally {
+      error.mockRestore();
+    }
+
+    // The next connect or resume tries again.
+    client.socket.close(1000, "lost");
+    await waitUntilHeld(name, client);
+    await resume(name, user, client);
+    await waitForStored(user, "dnd");
+    await waitForKept(name);
+    expect(write.tried).toHaveLength(5);
+  });
+
+  it("leaves the row of a deleted account", async () => {
+    const { name, user, client, write } = await setUp(...Array(100).fill(25));
+    write.before = unavailable;
+    setStatus(client, "dnd");
+    await waitForKept(name, "dnd");
+    await env.DB.prepare(
+      "UPDATE users SET username = ?, status = 'offline' WHERE id = ?",
+    )
+      .bind(`deleted_user_${crypto.randomUUID().slice(0, 8)}`, user)
+      .run();
+    write.before = () => {};
+    await waitForKept(name);
+    setStatus(client, "idle");
+    await vi.waitFor(() => expect(write.tried).toContain("idle"), SETTLE);
+    await sleep(50);
+    expect(await storedStatus(user)).toBe("offline");
+
+    // A name that only looks like one is an account like any other.
+    await env.DB.prepare("UPDATE users SET username = ? WHERE id = ?")
+      .bind("deleted_user_gardener", user)
+      .run();
+    setStatus(client, "dnd");
+    await waitForStored(user, "dnd");
   });
 });
 
