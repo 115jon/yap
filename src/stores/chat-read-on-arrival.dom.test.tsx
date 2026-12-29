@@ -786,6 +786,7 @@ describe("reading the open channel on arrival", () => {
       // starts: on a busy machine that alone can outlast a test's limit.
       await import("@/components/chat/SettingsModal");
       await import("@/components/chat/ServerSettingsModal");
+      await import("@/components/chat/DMCallRegion");
     }, 180_000);
     const beforeCall = useCallStore.getState();
     const beforeVoice = useCallVoiceStore.getState();
