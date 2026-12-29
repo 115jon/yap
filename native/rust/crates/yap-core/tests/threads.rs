@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use serde_json::{json, Value};
 use yap_core::admin::perm;
+use yap_core::store::extras::{ExtrasCommand, ExtrasRequest};
 use yap_core::store::view::MessageRow;
 use yap_core::store::{
     message_link, reduce, ApiRequest, ApiResponse, CacheWrite, Command, Dispatch, Effect,
@@ -188,6 +189,17 @@ impl Client {
     /// Signed in, channel A open with `messages`, members loaded with my
     /// role's `permissions`, read states answered, the list at its end.
     fn online(messages: Vec<Value>, permissions: i64) -> Self {
+        Self::online_in(tree(), messages, permissions)
+    }
+
+    /// `online` with [`three`], allowed to manage messages in A itself too.
+    fn moderator() -> Self {
+        let mut tree = tree();
+        tree["channels"][0]["permissions"] = json!(perm::MANAGE_MESSAGES);
+        Self::online_in(tree, three(), perm::MANAGE_MESSAGES)
+    }
+
+    fn online_in(tree: Value, messages: Vec<Value>, permissions: i64) -> Self {
         let mut client = Self {
             state: State::new(BASE),
             asked: Vec::new(),
@@ -199,7 +211,7 @@ impl Client {
         let channels = ApiRequest::Channels {
             server_id: SERVER.into(),
         };
-        client.respond(&channels, tree());
+        client.respond(&channels, tree);
         client.respond(&messages_of(A), page(messages, true));
         let members_request = ApiRequest::Members {
             server_id: SERVER.into(),
@@ -1398,6 +1410,113 @@ fn a_refused_thread_reaction_should_be_taken_back() {
     };
     client.fail(&react, 500);
     assert!(thread_row(&client, "r9").is_some_and(|r| !r.reactions.contains("+1")));
+}
+
+/// Alice's and my +1 on `id`, with the list of who reacted open.
+fn thumbs_from_both(client: &mut Client, id: &str) {
+    for user in [ALICE, ME] {
+        client.dispatch(
+            "REACTION_ADD",
+            json!({ "message_id": id, "channel_id": A, "user_id": user, "emoji": "+1" }),
+        );
+    }
+    client.command(Command::Extras(ExtrasCommand::ShowReactions {
+        message_id: id.into(),
+        emoji: None,
+    }));
+}
+
+fn remove_alices(client: &mut Client) -> Vec<Effect> {
+    client.command(Command::Extras(ExtrasCommand::RemoveReaction {
+        emoji: "+1".into(),
+        user_id: ALICE.into(),
+    }))
+}
+
+fn removal_of_alices(id: &str) -> ApiRequest {
+    ApiRequest::Extras(ExtrasRequest::RemoveReaction {
+        channel_id: A.into(),
+        message_id: id.into(),
+        emoji: "+1".into(),
+        target_user_id: ALICE.into(),
+    })
+}
+
+/// The people the open list names after `fx`, when it changed.
+fn named(fx: &[Effect]) -> Option<Vec<String>> {
+    fx.iter().rev().find_map(|e| match e {
+        Effect::View(ViewUpdate::Extras(view)) => {
+            let people = view.reactions.people.iter();
+            Some(people.map(|p| p.user_id.clone()).collect())
+        }
+        _ => None,
+    })
+}
+
+/// The +1 on `id`: how many, and whether mine is one of them.
+fn thumbs(rows: &[MessageRow], id: &str) -> (i64, bool) {
+    let row = rows.iter().find(|r| r.id == id).expect("a row");
+    let chips: Vec<Value> = serde_json::from_str(&row.reactions).expect("chips");
+    let chip = chips.iter().find(|c| c["emoji"] == "+1").expect("a chip");
+    (chip["count"].as_i64().unwrap(), chip["mine"] == true)
+}
+
+/// r9 is only in the thread, m2 in the list and the thread.
+#[test]
+fn a_moderator_removal_reaches_every_copy_and_a_refusal_puts_it_back() {
+    for id in ["r9", "m2"] {
+        for refused in [false, true] {
+            let mut c = Client::moderator();
+            c.open_thread(
+                "m1",
+                vec![reply(A, "m2", ME, 1, "m1"), reply(A, "r9", ALICE, 9, "m1")],
+            );
+            thumbs_from_both(&mut c, id);
+            assert_eq!(thumbs(&c.seen.thread, id), (2, true));
+            let fx = remove_alices(&mut c);
+            assert_eq!(named(&fx), Some(vec![ME.to_owned()]), "{id}");
+            // Mine is the one left.
+            assert_eq!(thumbs(&c.seen.thread, id), (1, true), "{id}");
+            if refused {
+                let fx = c.fail(&removal_of_alices(id), 500);
+                let people = named(&fx).expect("the list changed");
+                assert!(people.contains(&ALICE.to_owned()) && people.contains(&ME.to_owned()));
+            } else {
+                c.respond(&removal_of_alices(id), json!({}));
+            }
+            let after = (if refused { 2 } else { 1 }, true);
+            assert_eq!(thumbs(&c.seen.thread, id), after, "{id}");
+            if id == "m2" {
+                assert_eq!(thumbs(&c.seen.rows, id), after);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_second_removal_of_the_same_reaction_sends_nothing() {
+    for id in ["r9", "m2"] {
+        let mut c = Client::moderator();
+        c.open_thread("m1", vec![reply(A, "r9", ALICE, 9, "m1")]);
+        thumbs_from_both(&mut c, id);
+        let sent = |c: &Client| {
+            let removal = removal_of_alices(id);
+            c.asked.iter().filter(|(_, r)| *r == removal).count()
+        };
+        remove_alices(&mut c);
+        remove_alices(&mut c);
+        assert_eq!(sent(&c), 1, "{id}: in flight");
+        c.respond(&removal_of_alices(id), json!({}));
+        remove_alices(&mut c);
+        assert_eq!(sent(&c), 1, "{id}: answered");
+        // Someone who reacted again can be removed again.
+        c.dispatch(
+            "REACTION_ADD",
+            json!({ "message_id": id, "channel_id": A, "user_id": ALICE, "emoji": "+1" }),
+        );
+        remove_alices(&mut c);
+        assert_eq!(sent(&c), 2, "{id}: reacted again");
+    }
 }
 
 // The member list's Threads tab

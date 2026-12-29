@@ -1242,6 +1242,10 @@ impl State {
                 fx.view(ViewUpdate::ThreadMessages(Box::new(diff)));
             }
             self.panels.thread_rows = rows;
+            // Who reacted can be open over a reply only the thread has.
+            if self.extras.reactions.is_some() {
+                self.sync_extras(fx);
+            }
         }
         if std::mem::take(&mut self.panels.pins_dirty) {
             let rows = self.pin_rows();
