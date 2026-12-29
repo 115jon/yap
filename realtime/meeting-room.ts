@@ -2566,19 +2566,34 @@ export class MeetingRoom extends DurableObject<Env> {
    * use sendPresenceList.
    */
   private buildPresenceListPayload(viewerId?: string) {
-    const userIds = new Set<string>();
-
-    // A standby socket is warm, not present: nobody is told of it until it
-    // is claimed (PRESENCE_UPDATE on promotion).
+    // Match the single-user snapshot's first known status and platform
+    // order without scanning every socket again for each user.
+    const byUser = new Map<
+      string,
+      {
+        user_id: string;
+        status: PresenceStatus | undefined;
+        platforms: PresencePlatform[];
+      }
+    >();
     for (const [, session] of this.sessions) {
-      if (session.user_id && !session.standby) userIds.add(session.user_id);
+      const userId = session.user_id;
+      if (!userId || session.standby) continue;
+      let snapshot = byUser.get(userId);
+      if (!snapshot) {
+        snapshot = { user_id: userId, status: undefined, platforms: [] };
+        byUser.set(userId, snapshot);
+      }
+      snapshot.status ||= session.status;
+      const platform = normalizePresencePlatform(session.platform);
+      if (platform && !snapshot.platforms.includes(platform)) {
+        snapshot.platforms.push(platform);
+      }
     }
-    const snapshots = [...userIds]
-      .map((userId) => this.buildPresenceSnapshotForUser(userId))
-      .filter(
-        ({ user_id, status }) =>
-          status && (status !== "offline" || user_id === viewerId),
-      );
+    const snapshots = [...byUser.values()].filter(
+      ({ user_id, status }) =>
+        status && (status !== "offline" || user_id === viewerId),
+    );
 
     const { activities, catchUp } = this.gameActivity.forPresenceList(
       viewerId,
