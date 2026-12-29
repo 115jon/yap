@@ -10,6 +10,7 @@ import {
   createRealtimeAdmissionContext,
 } from "../realtime-admission";
 import { GatewayOp } from "../../src/lib/gateway-protocol";
+import { deliverAccountWebhook } from "./account-webhook";
 
 // Presence in a room (realtime/meeting-room.ts): what a person's own devices
 // and what everyone else hears when a status changes or a device comes and goes.
@@ -407,6 +408,24 @@ describe("MeetingRoom presence for others", () => {
     two.socket.close(1000, "done");
     await mark(name, watcher);
     expect(naming(watcher, user)).toEqual([]);
+  });
+
+  it("announces someone whose sessions are all ended as offline", async () => {
+    const { name, watcher } = await roomWithWatcher();
+    const user = await person("online");
+    await connect(name, user);
+    const held = await connect(name, user);
+    held.socket.close(1000, "lost");
+    await waitUntilHeld(name, held);
+    const response = await roomOf(name).fetch(
+      "https://internal/admin/disconnect-user",
+      { method: "POST", body: JSON.stringify({ user_id: user }) },
+    );
+    expect(response.status).toBe(200);
+    await mark(name, watcher);
+    expect(updates(watcher, user).at(-1)).toEqual(gone(user));
+    const later = await connect(name, await person("online"));
+    expect(listed(later, user)).toEqual([]);
   });
 
   it("keeps a person online until their last device closes", async () => {
@@ -818,7 +837,7 @@ async function watchStatusWrites(name: string, user: string) {
           return typeof value === "function" ? value.bind(target) : value;
         return (sql: string) => {
           const statement = target.prepare(sql);
-          if (!sql.startsWith("UPDATE users SET status")) return statement;
+          if (!sql.startsWith("UPDATE users SET status = ?")) return statement;
           return {
             bind: (...values: string[]) => ({
               run: async () => {
@@ -1022,6 +1041,26 @@ describe("MeetingRoom status writes", () => {
     await waitForKept(name, "offline");
     release();
     await waitForKept(name);
+  });
+
+  it("ends a retry when the sign-in service deletes the account", async () => {
+    const name = "global-gateway";
+    const user = await person("online");
+    const client = await connect(name, user);
+    await setRetryDelays(name, ...Array(100).fill(25));
+    const write = await watchStatusWrites(name, user);
+    write.before = unavailable;
+    // The earlier "offline" must not make the webhook's look late.
+    setStatus(client, "offline");
+    setStatus(client, "dnd");
+    await waitForKept(name, "dnd");
+    expect(
+      (await deliverAccountWebhook("user.deleted", { userId: user })).status,
+    ).toBe(200);
+    write.before = () => {};
+    await waitForKept(name);
+    await sleep(100);
+    expect(await storedStatus(user)).toBe("offline");
   });
 
   it("stops after a few tries with one log line", async () => {

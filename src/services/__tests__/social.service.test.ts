@@ -609,6 +609,7 @@ describe("joinServer", () => {
       (broadcast) => broadcast.event === "GUILD_MEMBER_ADD",
     );
     if (!memberAdd) throw new Error("Expected a GUILD_MEMBER_ADD broadcast");
+    expect(memberAdd.data).toMatchObject({ user: { status: "online" } });
     expect((memberAdd.data as { roles: unknown[] }).roles[0]).toMatchObject({
       id: "role_everyone",
       is_default: true,

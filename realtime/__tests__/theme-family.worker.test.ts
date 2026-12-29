@@ -25,6 +25,7 @@ import {
   createRealtimeAdmissionContext,
 } from "../realtime-admission";
 import { setTestRequestHeaders } from "../test-shims/react-start-server";
+import { deliverAccountWebhook } from "./account-webhook";
 
 type RouteModule = { Route: { options: unknown } };
 const loadRoute = (path: string) =>
@@ -424,5 +425,62 @@ describe("who hears about a theme", () => {
     expect(seen.body.user).not.toHaveProperty("theme_mode");
     own.socket.close();
     others.socket.close();
+  });
+});
+
+describe("a profile from the account webhook", () => {
+  it("is announced once, whole and without the theme", async () => {
+    const user = await mikuUser();
+    const serverId = crypto.randomUUID();
+    await run(
+      `INSERT INTO servers (id, name, owner_id, created_at) VALUES (?, 'S', ?, ?)`,
+      serverId,
+      user.id,
+      new Date().toISOString(),
+    );
+    const other = await newUser("other");
+    for (const member of [user, other])
+      await run(
+        `INSERT INTO server_members (server_id, user_id, joined_at) VALUES (?, ?, ?)`,
+        serverId,
+        member.id,
+        new Date().toISOString(),
+      );
+    const { socket, profileUpdates } = await openGateway(other, serverId);
+    const about = () => profileUpdates().filter((d) => d.user_id === user.id);
+    const deliver = async (bio: string, imageUrl: string) => {
+      const data = { userId: user.id, displayName: "Mik", bio, imageUrl };
+      const response = await deliverAccountWebhook("user.updated", data);
+      expect(response.status).toBe(200);
+    };
+
+    // The subscription has no answer: save until the other account hears one.
+    // Not the bio, as one written here wins over the webhook's.
+    await vi.waitFor(
+      async () => {
+        await save(user, { pronouns: crypto.randomUUID().slice(0, 8) });
+        expect(about()).not.toEqual([]);
+      },
+      { timeout: 4_000, interval: 50 },
+    );
+    await deliver("hello", "https://cdn.test/start.png");
+    await vi.waitFor(() =>
+      expect(about().at(-1)).toMatchObject({
+        display_name: "Mik",
+        bio: "hello",
+        avatar_url: "https://cdn.test/start.png",
+      }),
+    );
+    expect(Object.keys(about().at(-1)!)).not.toContain("theme_family");
+
+    const last = `https://cdn.test/${crypto.randomUUID()}.png`;
+    await deliver("hello", last);
+    await deliver("hello", last);
+    await deliver("hello", "https://cdn.test/end.png");
+    await vi.waitFor(() =>
+      expect(about().at(-1)?.avatar_url).toBe("https://cdn.test/end.png"),
+    );
+    expect(about().filter((d) => d.avatar_url === last)).toHaveLength(1);
+    socket.close(1000, "done");
   });
 });

@@ -20,6 +20,11 @@ import {
   usesYapDisplayNameStyle,
 } from "@/lib/profile-customization";
 import { looseStruct, safeParse } from "@/lib/schema";
+import {
+  readProfile,
+  shownProfile,
+  shownProfileChanged,
+} from "@/lib/shown-profile";
 import { readJsonBody } from "@/lib/validate-body";
 import { Schema } from "effect";
 import {
@@ -62,66 +67,6 @@ const profilePatchSchema = looseStruct({
   bio: Schema.optional(Schema.Unknown),
   pronouns: Schema.optional(Schema.Unknown),
 });
-
-function readProfile(db: ReturnType<typeof getDB>, userId: string) {
-  return withPronounsColumn(db, () =>
-    db
-      .prepare(
-        `SELECT id, username, display_name, avatar_url, avatar_display, banner_url, banner_content_type, nameplate_url, nameplate_content_type, profile_accent_color, profile_background_color, profile_banner_color, display_name_style, theme_preference, theme_sync_enabled, theme_family, theme_mode, media_content_filter, share_activity, voice_join_notify, dm_permission, updated_at, bio, pronouns FROM users WHERE id = ?`,
-      )
-      .bind(userId)
-      .first<{
-        id: string;
-        username: string;
-        display_name: string | null;
-        avatar_url: string | null;
-        avatar_display: string | null;
-        banner_url: string | null;
-        banner_content_type: string | null;
-        nameplate_url: string | null;
-        nameplate_content_type: string | null;
-        profile_accent_color: string | null;
-        profile_background_color: string | null;
-        profile_banner_color: string | null;
-        display_name_style: string | null;
-        theme_preference: string | null;
-        theme_sync_enabled: number;
-        theme_family: string | null;
-        theme_mode: string | null;
-        media_content_filter: string;
-        share_activity: number | null;
-        voice_join_notify: number | null;
-        dm_permission: string | null;
-        updated_at: string | null;
-        bio: string | null;
-        pronouns: string | null;
-      }>(),
-  );
-}
-
-/** The fields of a users row that the user's servers hear about. */
-function shownProfile(row: Awaited<ReturnType<typeof readProfile>>) {
-  return {
-    username: row?.username,
-    display_name: row?.display_name ?? null,
-    avatar_url: row?.avatar_url ?? null,
-    avatar_display: row?.avatar_display ?? null,
-    banner_url: row?.banner_url ?? null,
-    banner_content_type: row?.banner_content_type ?? null,
-    nameplate_url: row?.nameplate_url ?? null,
-    nameplate_content_type: row?.nameplate_content_type ?? null,
-    ...applyProfileThemeDefaults({
-      profile_accent_color: row?.profile_accent_color,
-      profile_background_color: row?.profile_background_color,
-      profile_banner_color: row?.profile_banner_color,
-    }),
-    display_name_style: normalizeDisplayNameStyle(
-      row?.display_name_style ?? null,
-    ),
-    bio: row?.bio ?? null,
-    pronouns: row?.pronouns ?? null,
-  };
-}
 
 export const PATCH = async ({ request: req }: any) => {
   const authResult = await requireAuth();
@@ -511,17 +456,15 @@ export const PATCH = async ({ request: req }: any) => {
     const shown = shownProfile(updatedUser);
     // The user's servers hear a change they can see. After any other save
     // only the user's own sessions hear it.
-    const changed =
-      JSON.stringify(shown) !== JSON.stringify(shownProfile(previousUser));
-    await (changed ? broadcastToUserServers : broadcastToUser)(
-      userId,
-      "USER_PROFILE_UPDATE",
-      {
-        user_id: userId,
-        ...shown,
-        updated_at: updatedUser?.updated_at ?? null,
-      },
-    );
+    await (
+      shownProfileChanged(previousUser, updatedUser)
+        ? broadcastToUserServers
+        : broadcastToUser
+    )(userId, "USER_PROFILE_UPDATE", {
+      user_id: userId,
+      ...shown,
+      updated_at: updatedUser?.updated_at ?? null,
+    });
 
     if (normalizedMediaContentFilter !== undefined) {
       await broadcastToUser(userId, "USER_PROFILE_UPDATE", {

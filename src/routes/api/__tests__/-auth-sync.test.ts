@@ -12,6 +12,10 @@ const hoisted = vi.hoisted(() => ({
   binds: [] as Array<{ sql: string; args: unknown[] }>,
   deliveries: new Map<string, unknown>(),
   deliveryKvDown: false,
+  /** The first word of each statement, per batch. */
+  batches: [] as string[][],
+  /** What each read of the profile finds, in order. */
+  profiles: [] as Array<Record<string, unknown> | null>,
 }));
 
 vi.mock("@/lib/cache", async (importOriginal) => {
@@ -40,6 +44,7 @@ vi.mock("@/lib/api-helpers", async (importOriginal) => {
   return {
     ...actual,
     broadcastToUserServers: vi.fn(async () => undefined),
+    setGatewayStatus: vi.fn(async () => "offline"),
     getDB: () => ({
       prepare: (sql: string) => {
         hoisted.statements.push(sql);
@@ -50,8 +55,18 @@ vi.mock("@/lib/api-helpers", async (importOriginal) => {
           },
           run: async () => ({ success: true }),
           first: async () => null,
+          sql,
         };
         return statement;
+      },
+      batch: async (statements: Array<{ sql: string }>) => {
+        hoisted.batches.push(statements.map(({ sql }) => sql.split(" ")[0]!));
+        return statements.map(({ sql }) => {
+          const row = sql.startsWith("SELECT")
+            ? hoisted.profiles.shift()
+            : undefined;
+          return { results: row ? [row] : [] };
+        });
       },
     }),
   };
@@ -72,7 +87,7 @@ vi.mock("@/services/site-flags.service", () => ({
   isFeatureEnabled: vi.fn(async () => true),
 }));
 
-import { broadcastToUserServers } from "@/lib/api-helpers";
+import { broadcastToUserServers, setGatewayStatus } from "@/lib/api-helpers";
 import { closeSignedOutSockets } from "@/services/user-sockets.service";
 import { POST } from "../auth/sync";
 
@@ -140,7 +155,10 @@ beforeEach(() => {
   hoisted.binds.length = 0;
   hoisted.deliveries.clear();
   hoisted.deliveryKvDown = false;
+  hoisted.batches.length = 0;
+  hoisted.profiles.length = 0;
   vi.mocked(broadcastToUserServers).mockClear();
+  vi.mocked(setGatewayStatus).mockClear();
   vi.mocked(closeSignedOutSockets).mockReset();
   vi.mocked(closeSignedOutSockets).mockResolvedValue(1);
 });
@@ -562,7 +580,44 @@ describe("POST /api/auth/sync closes the sockets of revoked sessions", () => {
   );
 });
 
+describe("POST /api/auth/sync user.deleted", () => {
+  it.each([
+    ["answers", async () => "offline"],
+    ["fails", async () => null],
+    ["hangs", () => new Promise<null>(() => {})],
+  ])("sets the user offline when the gateway %s", async (_how, gateway) => {
+    const kv = world();
+    vi.mocked(setGatewayStatus).mockImplementationOnce(() => {
+      // A gateway that hangs must not keep the marker from being written.
+      expect(kv.size).toBe(1);
+      return gateway();
+    });
+    const response = await POST({
+      request: await signed({
+        event: "user.deleted",
+        data: { userId: "user-1" },
+      }),
+    });
+    expect(response.status).toBe(200);
+    expect(setGatewayStatus).toHaveBeenCalledExactlyOnceWith(
+      "user-1",
+      "offline",
+      { final: true },
+    );
+  });
+});
+
 describe("POST /api/auth/sync profile events", () => {
+  const ROW = {
+    id: "user-1",
+    username: "someone",
+    display_name: "Some One",
+    avatar_url: null,
+    bio: "hi",
+    dm_permission: "everyone",
+    theme_preference: "dark",
+    updated_at: "2026-01-01T00:00:00.000Z",
+  };
   const profileUpdates = () =>
     hoisted.binds.filter((entry) => entry.sql.includes("UPDATE users SET\n"));
 
@@ -570,6 +625,11 @@ describe("POST /api/auth/sync profile events", () => {
     "%s updates the profile from the payload and broadcasts it",
     async (event) => {
       world();
+      hoisted.profiles.push(ROW, {
+        ...ROW,
+        username: "newname",
+        display_name: "New Name",
+      });
       const response = await POST({
         request: await signed({
           event,
@@ -582,6 +642,7 @@ describe("POST /api/auth/sync profile events", () => {
         }),
       });
       expect(response.status).toBe(200);
+      expect(hoisted.batches).toEqual([["SELECT", "UPDATE", "SELECT"]]);
       const [update] = profileUpdates();
       expect(update?.args).toEqual([
         "newname",
@@ -594,17 +655,45 @@ describe("POST /api/auth/sync profile events", () => {
       expect(broadcastToUserServers).toHaveBeenCalledWith(
         "user-1",
         "USER_PROFILE_UPDATE",
-        expect.objectContaining({ user_id: "user-1", username: "newname" }),
+        expect.objectContaining({
+          user_id: "user-1",
+          username: "newname",
+          display_name: "New Name",
+          bio: "hi",
+          updated_at: ROW.updated_at,
+        }),
       );
       // Everyone who shares a server hears this one: no theme in it.
       const [, , told] = vi.mocked(broadcastToUserServers).mock.calls[0]!;
       expect(told).not.toHaveProperty("theme_preference");
       expect(told).not.toHaveProperty("theme_sync_enabled");
+      expect(told).not.toHaveProperty("dm_permission");
+    },
+  );
+
+  it.each(["user.updated", "user.signUp"])(
+    "%s that changes nothing others see tells nobody",
+    async (event) => {
+      world();
+      hoisted.profiles.push(ROW, { ...ROW, dm_permission: "friends" });
+      const response = await POST({
+        request: await signed({
+          event,
+          data: { userId: "user-1", username: ROW.username },
+        }),
+      });
+      expect(response.status).toBe(200);
+      expect(hoisted.profiles).toEqual([]);
+      expect(broadcastToUserServers).not.toHaveBeenCalled();
     },
   );
 
   it("user.avatarUpdated writes the avatar and leaves the username alone", async () => {
     world();
+    hoisted.profiles.push(ROW, {
+      ...ROW,
+      avatar_url: "https://cdn.test/b.png",
+    });
     const response = await POST({
       request: await signed({
         event: "user.avatarUpdated",
