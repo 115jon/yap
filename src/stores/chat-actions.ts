@@ -1,4 +1,5 @@
 import { anySignal } from "@/lib/any-signal";
+import { withAuthDeadline } from "@/lib/auth-deadline";
 import { DEFAULT_FETCH_TIMEOUT_MS } from "@/lib/safe-fetch";
 import type { HistoryRefresh } from "./chat-history";
 import {
@@ -1158,6 +1159,40 @@ export function createChatActions(
     dispatch({ type: "REMOVE_SERVER", serverId });
   };
 
+  type StatusWrite = { status: string; custom_status: string | null };
+  let statusQueue: { owner: AbortSignal; next?: StatusWrite } | undefined;
+  /**
+   * One write at a time: two at once can arrive in either order, and the last
+   * choice has to win. Choices made meanwhile replace each other.
+   */
+  const saveStatus = async (write: StatusWrite) => {
+    const owner = accountSignal();
+    if (statusQueue?.owner === owner) {
+      statusQueue.next = write;
+      return;
+    }
+    const queue: typeof statusQueue = { owner, next: write };
+    statusQueue = queue;
+    while (queue.next && accountIsCurrent(owner)) {
+      const sent = queue.next;
+      queue.next = undefined;
+      try {
+        await withAuthDeadline(DEFAULT_FETCH_TIMEOUT_MS, (signal) =>
+          apiPost("/api/presence", sent, { signal }),
+        );
+        toast.dismiss("status");
+      } catch (error) {
+        console.error(error);
+        if (!queue.next && accountIsCurrent(owner))
+          toast.error(describeApiError(error, "update your status"), {
+            id: "status",
+            account: true,
+          });
+      }
+    }
+    if (statusQueue === queue) statusQueue = undefined;
+  };
+
   const updateStatus = (
     status: "online" | "idle" | "dnd" | "offline",
     custom_status?: string | null,
@@ -1168,7 +1203,11 @@ export function createChatActions(
       localStorage.setItem("user-status", status);
     }
 
-    apiPost("/api/presence", { status, custom_status }).catch(console.error);
+    // The server clears a custom status the write leaves out.
+    void saveStatus({
+      status,
+      custom_status: get().user?.custom_status ?? null,
+    });
   };
 
   const loadProfileFrom = async (
