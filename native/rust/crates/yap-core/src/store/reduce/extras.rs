@@ -376,7 +376,7 @@ impl State {
             return;
         };
         let request = ApiRequest::Extras(ExtrasRequest::RemoveReaction {
-            channel_id,
+            channel_id: channel_id.clone(),
             message_id: message_id.clone(),
             emoji: emoji.to_owned(),
             target_user_id: user_id.to_owned(),
@@ -384,6 +384,7 @@ impl State {
         // Answered like our own reactions: a refusal puts it back.
         if let Some(id) = self.http(fx, request) {
             let change = crate::store::ReactionChange {
+                channel_id,
                 message_id: message_id.clone(),
                 emoji: emoji.to_owned(),
                 user_id: user_id.to_owned(),

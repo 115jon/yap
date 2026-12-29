@@ -1066,6 +1066,7 @@ impl Pending {
 /// An optimistic reaction add or remove, undone if the server refuses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReactionChange {
+    pub channel_id: String,
     pub message_id: String,
     pub emoji: String,
     pub user_id: String,
