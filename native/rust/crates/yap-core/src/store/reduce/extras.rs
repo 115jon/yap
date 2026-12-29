@@ -13,7 +13,7 @@ use crate::store::extras::{
     self as x, created_ms, ExtrasCommand, ExtrasOp, ExtrasRequest, ExtrasResponse, ExtrasView,
     Fetch, MediaTab, UsernameCheck, ALL_OTHER_SESSIONS,
 };
-use crate::store::state::{NextMark, State, UnreadFlight};
+use crate::store::state::{MarkFlight, NextMark, State};
 use crate::store::time::{format_rfc3339, parse_rfc3339};
 use crate::store::view::{self, ViewUpdate};
 use crate::store::{ApiRequest, ApiResponse, Effect, RequestId};
@@ -621,7 +621,7 @@ impl State {
             .read_states
             .insert(channel_id.clone(), optimistic.clone());
         self.extras.unread_hold = Some(channel_id.clone());
-        if let Some(flight) = self.pending.unreads.get_mut(&channel_id) {
+        if let Some(flight) = self.pending.marks.get_mut(&channel_id) {
             flight.mark = optimistic;
             flight.next = Some(NextMark::Unread(message_id.to_owned()));
         } else {
@@ -643,28 +643,29 @@ impl State {
     ) {
         let request = ExtrasRequest::MarkUnread {
             channel_id: channel_id.clone(),
-            message_id,
+            message_id: message_id.clone(),
         };
         let op = ExtrasOp::MarkUnread {
             channel_id: channel_id.clone(),
             optimistic: mark.clone(),
         };
         if let Some(id) = self.extras_http(fx, request, op) {
-            let flight = UnreadFlight {
+            let flight = MarkFlight {
                 id,
+                sent: NextMark::Unread(message_id),
                 mark,
                 saved,
                 heard: false,
                 next: None,
             };
-            self.pending.unreads.insert(channel_id, flight);
+            self.pending.marks.insert(channel_id, flight);
         }
     }
 
-    /// The Mark unread `id` was answered with the server's mark, or refused.
-    /// What was asked for meanwhile goes out now and has set the local mark
-    /// already; with nothing waiting that takes the server's.
-    fn unread_settled(
+    /// The read or Mark unread `id` was answered with the server's mark, or
+    /// refused. What was asked for meanwhile goes out now and has set the
+    /// local mark already; with nothing waiting that takes the server's.
+    pub(super) fn mark_settled(
         &mut self,
         fx: &mut Effects,
         id: RequestId,
@@ -673,13 +674,13 @@ impl State {
     ) {
         if self
             .pending
-            .unreads
+            .marks
             .get(&channel_id)
             .is_none_or(|f| f.id != id)
         {
             return;
         }
-        let Some(flight) = self.pending.unreads.remove(&channel_id) else {
+        let Some(flight) = self.pending.marks.remove(&channel_id) else {
             return;
         };
         let refused = answered.is_none();
@@ -698,9 +699,15 @@ impl State {
                 self.send_unread(fx, channel_id, message_id, flight.mark, saved);
                 return;
             }
+            // A read keeps a mark that moved since.
+            None if flight.sent == NextMark::Read
+                && (!refused || self.read_states.get(&channel_id) != Some(&flight.mark)) =>
+            {
+                return;
+            }
             None => {}
         }
-        if refused {
+        if refused && flight.sent != NextMark::Read {
             if self.extras.unread_hold.as_ref() == Some(&channel_id) {
                 self.release_read_hold();
             }
@@ -1029,7 +1036,7 @@ impl State {
                     Ok(_) => Some(optimistic),
                     Err(_) => None,
                 };
-                self.unread_settled(fx, id, channel_id, answered);
+                self.mark_settled(fx, id, channel_id, answered);
             }
             (ExtrasOp::Share, result) => {
                 if self.extras.share_busy != Some(id) {

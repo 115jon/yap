@@ -40,8 +40,9 @@ use yap_protocol::rest::{ChannelType, Message, MessagePatch, ReadState, ReplyTo,
 use yap_protocol::{Frame, GatewayOp};
 
 use super::state::{
-    pending_id, Boot, Divider, EditFlight, MessageLog, NextMark, Outgoing, Pending, Phase,
-    ServerChannels, Session, Standby, Startup, State, Typer, VoiceCall, VoicePrefs, SCROLL_BOTTOM,
+    pending_id, Boot, Divider, EditFlight, MarkFlight, MessageLog, NextMark, Outgoing, Pending,
+    Phase, ServerChannels, Session, Standby, Startup, State, Typer, VoiceCall, VoicePrefs,
+    SCROLL_BOTTOM,
 };
 use super::time::{is_after, parse_rfc3339, Stamp};
 use super::view::{
@@ -1516,11 +1517,9 @@ impl State {
         let moves = previous.as_deref().is_none_or(|read| is_after(&mark, read));
         // Another device can have moved the local mark on while the server
         // has yet to handle our Mark unread.
-        let overrules = self
-            .pending
-            .unreads
-            .get(channel_id)
-            .is_some_and(|f| f.next != Some(NextMark::Read) && is_after(&mark, &f.mark));
+        let overrules = self.pending.marks.get(channel_id).is_some_and(|f| {
+            f.next.as_ref().unwrap_or(&f.sent) != &NextMark::Read && is_after(&mark, &f.mark)
+        });
         if !moves && !overrules {
             return;
         }
@@ -1532,19 +1531,19 @@ impl State {
         if moves {
             self.read_states.insert(channel_id.to_owned(), mark.clone());
         }
-        match self.pending.unreads.get_mut(channel_id) {
+        match self.pending.marks.get_mut(channel_id) {
             Some(flight) => flight.next = Some(NextMark::Read),
             None => self.put_read(fx, channel_id, previous, mark),
         }
         self.sync_badges(fx);
     }
 
-    /// `previous` is what a refusal goes back to.
+    /// `saved` is the mark the server holds: a refusal goes back to it.
     fn put_read(
         &mut self,
         fx: &mut Effects,
         channel_id: &str,
-        previous: Option<String>,
+        saved: Option<String>,
         mark: String,
     ) {
         let request = ApiRequest::MarkRead {
@@ -1553,7 +1552,16 @@ impl State {
         if let Some(id) = self.http(fx, request) {
             self.pending
                 .reads
-                .insert(id, (channel_id.to_owned(), previous, mark));
+                .insert(id, (channel_id.to_owned(), mark.clone()));
+            let flight = MarkFlight {
+                id,
+                sent: NextMark::Read,
+                mark,
+                saved,
+                heard: false,
+                next: None,
+            };
+            self.pending.marks.insert(channel_id.to_owned(), flight);
         }
     }
 
@@ -1564,14 +1572,15 @@ impl State {
             .get(&read.channel_id)
             .is_some_and(|mine| is_after(mine, &read.last_read_at));
         let mut waits = false;
-        if let Some(flight) = self.pending.unreads.get_mut(&read.channel_id) {
+        if let Some(flight) = self.pending.marks.get_mut(&read.channel_id) {
             flight.saved = Some(read.last_read_at.clone());
             flight.heard = true;
-            waits = flight.next == Some(NextMark::Read);
+            waits = flight.unread_waits() || (older && flight.next.is_some());
         }
-        // The waiting read will overrule an older mark. Otherwise the
-        // server's order counts: it broadcasts a write before it answers.
-        if waits && older {
+        // What waits will overrule this: a Mark unread any mark, a read an
+        // older one. Otherwise the server's order counts: it broadcasts a
+        // write before it answers.
+        if waits {
             return;
         }
         self.read_states.insert(read.channel_id, read.last_read_at);
@@ -2695,7 +2704,7 @@ impl State {
             return self.on_profile_fetch(fx, &user_id, epoch, result);
         }
         if let Some(read) = pending.reads.remove(&id) {
-            return self.on_marked(fx, read, result);
+            return self.on_marked(fx, id, read, result);
         }
         if let Some(edit) = pending.edits.remove(&id) {
             return self.on_edited(fx, edit, result);
@@ -3791,7 +3800,7 @@ impl State {
                 list.channels
                     .iter()
                     // One with a Mark unread in flight turns unread again.
-                    .filter(|c| self.has_unread(&c.id) || self.pending.unreads.contains_key(&c.id))
+                    .filter(|c| self.has_unread(&c.id) || self.pending.marks.contains_key(&c.id))
                     .map(|c| c.id.clone())
                     .collect()
             })
@@ -4841,11 +4850,12 @@ impl State {
         };
         // Marks made while it was in flight are newer: keep the later one.
         for read in states.read_states {
-            let newer = self
+            let mut newer = self
                 .read_states
                 .get(&read.channel_id)
                 .is_none_or(|mine| is_after(&read.last_read_at, mine));
-            if let Some(flight) = self.pending.unreads.get_mut(&read.channel_id) {
+            if let Some(flight) = self.pending.marks.get_mut(&read.channel_id) {
+                newer &= !flight.unread_waits();
                 if flight
                     .saved
                     .as_ref()
@@ -4961,29 +4971,14 @@ impl State {
     fn on_marked(
         &mut self,
         fx: &mut Effects,
-        (channel, previous, mark): (String, Option<String>, String),
+        id: RequestId,
+        (channel, mark): (String, String),
         result: Result<ApiResponse, ApiError>,
     ) {
         match result {
-            Ok(_) => {}
+            Ok(_) => self.mark_settled(fx, id, channel, Some(mark)),
             Err(error) if error.is_unauthorized() => self.fail(fx, &error),
-            // Roll back unless a newer mark replaced ours.
-            Err(_) => {
-                // A Mark unread or a newer read has set the local mark since.
-                if let Some(flight) = self.pending.unreads.get_mut(&channel) {
-                    if flight.saved.as_ref() == Some(&mark) {
-                        flight.saved = previous;
-                    }
-                    return;
-                }
-                if self.read_states.get(&channel) == Some(&mark) {
-                    match previous {
-                        Some(previous) => self.read_states.insert(channel, previous),
-                        None => self.read_states.remove(&channel),
-                    };
-                    self.sync_badges(fx);
-                }
-            }
+            Err(_) => self.mark_settled(fx, id, channel, None),
         }
     }
 

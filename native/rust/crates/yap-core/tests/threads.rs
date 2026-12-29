@@ -118,6 +118,16 @@ impl Client {
                 _ => {}
             }
         }
+        // The server takes a read at once: these tests count them.
+        for effect in &fx {
+            if let Effect::Http { id, request, .. } = effect {
+                if matches!(request, ApiRequest::MarkRead { .. }) {
+                    let result = request.decode(json!({}));
+                    let more = reduce(&mut self.state, Input::Http { id: *id, result });
+                    assert!(more.is_empty(), "{more:?}");
+                }
+            }
+        }
         fx
     }
 
