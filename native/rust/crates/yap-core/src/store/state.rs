@@ -1191,8 +1191,9 @@ pub struct Divider {
     pub count: i64,
     /// The banner shows until the list reaches its end.
     pub banner: bool,
-    /// Seen at the end when the window came back into focus: the next
-    /// batch that arrives while away moves it (useChatArea.ts `onReturn`).
+    /// Seen at the end when the window came back into focus, or read by a
+    /// message of ours: the next batch that arrives while away moves it
+    /// (useChatArea.ts `markReadAtEnd`).
     pub locked: bool,
 }
 
