@@ -364,20 +364,23 @@ describe("MeetingRoom game activity", () => {
         d: { status: "offline" },
       }),
     );
+    // Clients drop the activity with a plain "offline".
     const hidden = await waitForFrame(
       mateClient,
-      (frame) =>
-        frame.d?.data?.user_id === player &&
-        frame.d.data.game_activity === null,
+      (frame) => frame.d?.data?.user_id === player,
       from,
     );
-    expect(hidden.d.data.status).toBe("offline");
+    expect(hidden.d.data).toEqual({
+      user_id: player,
+      status: "offline",
+      platforms: [],
+    });
     const viewer = await connect(objectName, `${mate}-viewer`);
     await shareServer(`server-${crypto.randomUUID()}`, [
       player,
       `${mate}-viewer`,
     ]);
-    expect(activityOf(lastPresenceList(viewer), player)).toBeNull();
+    expect(activityOf(lastPresenceList(viewer), player)).toBeUndefined();
 
     from = mateClient.frames.length;
     playerClient.socket.send(

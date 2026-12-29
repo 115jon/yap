@@ -1,7 +1,13 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { Schema } from "effect";
 
-import { apiSuccess, getDB, requireAuth } from "@/lib/api-helpers";
+import {
+  apiError,
+  apiSuccess,
+  getDB,
+  requireAuth,
+  setGatewayStatus,
+} from "@/lib/api-helpers";
 import { looseStruct, withDefault } from "@/lib/schema";
 import { ServiceError } from "@/lib/service-error";
 import { validateBody } from "@/lib/validate-body";
@@ -43,12 +49,25 @@ export const POST = async ({ request, params: _params }: any) => {
       custom_status: body.custom_status,
     });
 
-    for (const broadcast of result.broadcasts) {
-      await executeBroadcast(broadcast);
+    // First the user's own sessions; also when the row already had the
+    // status, since theirs may differ.
+    const applied = await setGatewayStatus(userId, result.status);
+    // Otherwise a newer status replaced it.
+    if (applied === null || applied === result.status) {
+      for (const broadcast of result.broadcasts) {
+        await executeBroadcast(broadcast);
+      }
+    }
+    if (applied === null) {
+      return apiError(
+        "Your status is saved, but others may still see the old one",
+        503,
+        "STATUS_NOT_APPLIED",
+      );
     }
 
     return apiSuccess({
-      status: result.status,
+      status: applied,
       custom_status: result.custom_status,
     });
   } catch (e) {

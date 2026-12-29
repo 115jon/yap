@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   blockUser: vi.fn(),
   removeRelationship: vi.fn(),
   updatePresence: vi.fn(),
+  setGatewayStatus: vi.fn(),
   listNotifications: vi.fn(),
   markNotificationsRead: vi.fn(),
 }));
@@ -23,6 +24,7 @@ vi.mock("@/lib/api-helpers", () => ({
   getDB: mocks.getDB,
   getEnv: mocks.getEnv,
   requireAuth: mocks.requireAuth,
+  setGatewayStatus: mocks.setGatewayStatus,
 }));
 
 vi.mock("@/services/service-helpers", () => ({
@@ -97,6 +99,9 @@ describe("social request body validation", () => {
     mocks.acceptFriendRequest.mockResolvedValue({ type: 0, broadcasts: [] });
     mocks.blockUser.mockResolvedValue({ type: 1, broadcasts: [] });
     mocks.removeRelationship.mockResolvedValue({ broadcasts: [] });
+    mocks.setGatewayStatus.mockImplementation(
+      async (_userId: string, status: string) => status,
+    );
     mocks.updatePresence.mockResolvedValue({
       status: "online",
       custom_status: null,
@@ -120,6 +125,56 @@ describe("social request body validation", () => {
 
     expect(response.status).toBe(200);
     expect(mocks.executeBroadcast).toHaveBeenCalled();
+  });
+
+  it("applies the status before other broadcasts, changed or not", async () => {
+    const order: string[] = [];
+    mocks.setGatewayStatus.mockImplementation(
+      async (_userId: string, status: string) => {
+        order.push(`gateway ${status}`);
+        return status;
+      },
+    );
+    mocks.executeBroadcast.mockImplementation(async () => {
+      order.push("server");
+    });
+    const post = () =>
+      postPresence({ request: jsonRequest({ status: "online" }), params: {} });
+
+    await post();
+    expect(order).toEqual(["gateway online", "server"]);
+
+    mocks.updatePresence.mockResolvedValueOnce({
+      status: "online",
+      custom_status: null,
+      broadcasts: [],
+    });
+    await post();
+    expect(order).toEqual(["gateway online", "server", "gateway online"]);
+  });
+
+  it("answers with the newer status when one replaced it", async () => {
+    mocks.setGatewayStatus.mockResolvedValueOnce("offline");
+
+    const response = await postPresence({
+      request: jsonRequest({ status: "online" }),
+      params: {},
+    });
+
+    expect(await response.json()).toMatchObject({ status: "offline" });
+    expect(mocks.executeBroadcast).not.toHaveBeenCalled();
+  });
+
+  it("answers 503 when the gateway did not take the status", async () => {
+    mocks.setGatewayStatus.mockResolvedValueOnce(null);
+
+    const response = await postPresence({
+      request: jsonRequest({ status: "online" }),
+      params: {},
+    });
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ code: "STATUS_NOT_APPLIED" });
   });
 
   it("does not broadcast when the presence write fails", async () => {

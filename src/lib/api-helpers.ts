@@ -514,13 +514,14 @@ type BroadcastTarget =
 /**
  * Send one dispatch to the global gateway Durable Object. Delivery is best
  * effort: a failure is not raised to the route. It is logged as one flat
- * object (target and event, never the payload) so dropped fan-out shows up.
+ * object (target and event, never the payload) so dropped fan-out shows up,
+ * and answered with null.
  */
 async function sendToGateway(
   target: BroadcastTarget,
   event: string,
   data: unknown,
-): Promise<void> {
+): Promise<Response | null> {
   try {
     const doId = env.MEETING_ROOM.idFromName("global-gateway");
     const stub = env.MEETING_ROOM.get(doId);
@@ -533,11 +534,14 @@ async function sendToGateway(
     );
     if (!response.ok) {
       logDroppedBroadcast(target, event, { status: response.status });
+      return null;
     }
+    return response;
   } catch (error) {
     logDroppedBroadcast(target, event, {
       error: error instanceof Error ? error.name : "unknown",
     });
+    return null;
   }
 }
 
@@ -601,4 +605,28 @@ export async function broadcastToUser(
   data: any,
 ): Promise<void> {
   await sendToGateway({ target_user_id: userId }, event, data);
+}
+
+/**
+ * Tells the global gateway the status a user chose. It applies it to their
+ * sessions and announces it. Returns the status that holds there now (a newer
+ * one may have arrived first), or null when the gateway did not answer twice.
+ */
+export async function setGatewayStatus(
+  userId: string,
+  status: string,
+): Promise<string | null> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const response = await sendToGateway(
+      { target_user_id: userId },
+      "PRESENCE_UPDATE",
+      { user_id: userId, status },
+    );
+    if (!response) continue;
+    const answer = (await response.json().catch(() => null)) as {
+      status?: string;
+    } | null;
+    return answer?.status ?? status;
+  }
+  return null;
 }

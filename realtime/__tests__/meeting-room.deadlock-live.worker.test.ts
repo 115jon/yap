@@ -60,11 +60,12 @@ function gateway(objectName: string) {
 async function waitForFrame(
   client: Client,
   predicate: (frame: Frame) => boolean,
+  from = 0,
 ): Promise<Frame> {
   let found: Frame | undefined;
   await vi.waitFor(
     () => {
-      found = [...client.frames].reverse().find(predicate);
+      found = client.frames.slice(from).reverse().find(predicate);
       expect(found).toBeDefined();
     },
     { timeout: 3_000, interval: 5 },
@@ -269,6 +270,47 @@ describe("Deadlock live state through the gateway", () => {
     for (const client of [aClient, bClient, viewer]) {
       client.socket.close(1000, "done");
     }
+  });
+
+  it("updates the party when a member's status changes", async () => {
+    const objectName = crypto.randomUUID();
+    const serverId = `server-${crypto.randomUUID()}`;
+    const a = await player(serverId);
+    const b = await player(serverId);
+    await setBroadcastInterval(objectName, 10);
+    const aClient = await connect(objectName, a.userId);
+    const bClient = await connect(objectName, b.userId);
+    const inMatch = (own: typeof a, other: typeof a) =>
+      deadlock({
+        phase: "in_match",
+        account_id: own.accountId,
+        party: [other.accountId],
+      });
+    const partyOfB = (frame: Frame) =>
+      frame.d?.data?.user_id === b.userId &&
+      frame.d.data.game_activity?.game?.party_user_ids?.[0];
+    send(aClient, inMatch(a, b));
+    send(bClient, inMatch(b, a));
+    await waitForFrame(bClient, (frame) => partyOfB(frame) === a.userId);
+
+    const setStatus = (status: string) =>
+      aClient.socket.send(
+        JSON.stringify({ op: GatewayOp.PresenceUpdate, d: { status } }),
+      );
+    let from = bClient.frames.length;
+    setStatus("offline");
+    await waitForFrame(
+      bClient,
+      (frame) =>
+        frame.d?.data?.user_id === b.userId &&
+        frame.d.data.game_activity &&
+        !partyOfB(frame),
+      from,
+    );
+    from = bClient.frames.length;
+    setStatus("online");
+    await waitForFrame(bClient, (frame) => partyOfB(frame) === a.userId, from);
+    for (const client of [aClient, bClient]) client.socket.close(1000, "done");
   });
 
   it("never names a member who hides Steam from their profile", async () => {

@@ -65,7 +65,8 @@ interface ActivitySession {
 
 interface PresenceSnapshot {
   user_id: string;
-  status: string;
+  /** Undefined while it could not be read. */
+  status: string | undefined;
   platforms: unknown[];
 }
 
@@ -323,6 +324,23 @@ export class GameActivityRegistry {
     }
   }
 
+  /** The audience dropped what it heard: the next flush sends it again. */
+  forgetSent(userId: string) {
+    const state = this.broadcasts.get(userId);
+    if (state) state.lastSentKey = "";
+  }
+
+  /**
+   * The user's status changed, announced already: their activity is hidden
+   * or shown, and named or not in the party of others.
+   */
+  presenceChanged(userId: string) {
+    for (const entry of this.bySession.values()) {
+      if (entry.userId === userId) this.refreshParty(entry.activity, null);
+    }
+    if (this.hasActivityFor(userId)) this.schedule(userId);
+  }
+
   /** The user has an activity, or their audience last heard one. */
   hasActivityFor(userId: string): boolean {
     const state = this.broadcasts.get(userId);
@@ -348,7 +366,7 @@ export class GameActivityRegistry {
   /** `visible` before `present`: the stored activity, claims and all. */
   private storedVisible(userId: string): GameActivity | null {
     if (this.shareByUser.get(userId) !== true) return null;
-    if (this.host.presenceSnapshot(userId).status === "offline") return null;
+    if (!this.isPresent(userId)) return null;
     let newest: SessionActivity | null = null;
     for (const [, session] of this.host.sessions()) {
       if (session.user_id !== userId) continue;
@@ -358,6 +376,11 @@ export class GameActivityRegistry {
       }
     }
     return newest?.activity ?? null;
+  }
+
+  private isPresent(userId: string): boolean {
+    const { status } = this.host.presenceSnapshot(userId);
+    return status !== undefined && status !== "offline";
   }
 
   /** "Share my activity" changed (USER_PROFILE_UPDATE from the profile route). */
@@ -419,19 +442,23 @@ export class GameActivityRegistry {
     // Build after the await: the value sent is the latest one.
     const activity = this.visible(userId);
     state.lastSentKey = activityKey(activity);
+    const snapshot = this.host.presenceSnapshot(userId);
     const msg = {
       op: this.host.dispatchOp,
       d: {
         event: "PRESENCE_UPDATE",
-        data: {
-          ...this.host.presenceSnapshot(userId),
-          game_activity: activity,
-        },
+        data: { ...snapshot, game_activity: activity },
       },
     };
+    // Others drop the activity with the "offline" they were already sent.
+    const present = this.isPresent(userId);
     for (const [ws, session] of this.host.sessions()) {
       if (!session.user_id) continue;
-      if (session.user_id !== userId && !audience.has(session.user_id)) {
+      if (
+        session.user_id === userId
+          ? !snapshot.status
+          : !present || !audience.has(session.user_id)
+      ) {
         continue;
       }
       if (!this.host.canDeliver(ws)) continue;
