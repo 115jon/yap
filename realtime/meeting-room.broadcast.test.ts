@@ -12,6 +12,12 @@ vi.mock("cloudflare:workers", () => ({
 function gateway(fields: object) {
   return Object.assign(Object.create(MeetingRoom.prototype), fields) as {
     buildPresenceListPayload(viewerId: string): unknown;
+    fetch(request: Request): Promise<Response>;
+    makeReplayEntry(
+      session: { outbound_seq: number },
+      msg: unknown,
+    ): { seq: number };
+    trimReplayBuffer(entries: unknown[]): unknown[];
   };
 }
 
@@ -65,5 +71,84 @@ describe("gateway presence lists", () => {
     });
     expect(forPresenceList).toHaveBeenCalledWith("self", ["a", "b", "self"]);
     expect(scans).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("gateway replay accounting", () => {
+  function replayRoom() {
+    const dispatch = vi.fn(async (_serverId: string, _message: unknown) => {});
+    const room = gateway({
+      restReplayMessages: new WeakSet(),
+      replayBytes: new WeakMap(),
+      broadcastToServerMembers: dispatch,
+      flushDirtyStorage: vi.fn(),
+    });
+    const post = async (event: string, content: string) => {
+      const response = await room.fetch(
+        new Request("https://internal/broadcast", {
+          method: "POST",
+          body: JSON.stringify({
+            server_id: "s",
+            event,
+            data: { channel_id: "c", content },
+          }),
+        }),
+      );
+      expect(response.status).toBe(200);
+      return dispatch.mock.lastCall?.[1];
+    };
+    return { room, post };
+  }
+
+  it("measures detached REST entries once, keeping the count, byte cap and sequence", async () => {
+    const { room, post } = replayRoom();
+    const create = await post("MESSAGE_CREATE", "👋".repeat(40000));
+    const typing = await post("TYPING_START", "");
+    const session = { outbound_seq: 8 };
+    const first = room.makeReplayEntry(session, create);
+    const middle = room.makeReplayEntry(session, typing);
+    const last = room.makeReplayEntry(session, create);
+    expect(room.trimReplayBuffer([first, middle, last])).toEqual([
+      middle,
+      last,
+    ]);
+    const entries = Array.from({ length: 101 }, () =>
+      room.makeReplayEntry(session, typing),
+    );
+    expect(room.trimReplayBuffer(entries)).toEqual(entries.slice(1));
+    expect(entries.at(-1)?.seq).toBe(112);
+    expect(Object.keys(first).sort()).toEqual(["msg", "scope", "seq"]);
+
+    const stringify = vi.spyOn(JSON, "stringify");
+    try {
+      room.trimReplayBuffer([first, middle, last]);
+      expect(stringify).not.toHaveBeenCalled();
+    } finally {
+      stringify.mockRestore();
+    }
+  });
+
+  it("remeasures shared voice state and restored entries whose contents may change", async () => {
+    const { room, post } = replayRoom();
+    const member = { stream_preview_url: "" };
+    const session = { outbound_seq: 0 };
+    const voice = room.makeReplayEntry(session, {
+      op: 0,
+      d: { event: "VOICE_CHANNEL_STATE_UPDATE", data: { members: [member] } },
+    });
+    const message = room.makeReplayEntry(
+      session,
+      await post("MESSAGE_CREATE", "x".repeat(100000)),
+    );
+    const restored = structuredClone(message);
+    expect(room.trimReplayBuffer([voice, restored])).toEqual([voice, restored]);
+    member.stream_preview_url = "x".repeat(160000);
+    expect(room.trimReplayBuffer([voice, restored])).toEqual([restored]);
+    expect(room.trimReplayBuffer([restored, message])).toEqual([
+      restored,
+      message,
+    ]);
+    Object.assign(restored, { msg: { data: "x".repeat(160000) } });
+    expect(room.trimReplayBuffer([restored, message])).toEqual([message]);
   });
 });

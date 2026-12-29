@@ -613,6 +613,8 @@ export class MeetingRoom extends DurableObject<Env> {
   private readonly nextVoiceJoinGrantSeq = createVoiceJoinGrantSequence();
   /** Per-participant replay buffer: participantId → bounded replay entries. */
   private replayBuffers: Map<string, ReplayEntry[]> = new Map();
+  private readonly restReplayMessages = new WeakSet<ServerMsg>();
+  private readonly replayBytes = new WeakMap<ReplayEntry, number>();
   /** Limits storage writes while a disconnected session is being replayed. */
   private replayPersistWrites: Map<string, number> = new Map();
   private static readonly MAX_REPLAY_BUFFER = 100;
@@ -1216,6 +1218,11 @@ export class MeetingRoom extends DurableObject<Env> {
           op: Op.Dispatch,
           d: { event: body.event, data: body.data },
         };
+        // These bodies belong solely to this dispatch, fresh from request.json().
+        // Other producers can share mutable state (notably voice members).
+        if (body.event === "MESSAGE_CREATE" || body.event === "TYPING_START") {
+          this.restReplayMessages.add(dispatchMsg);
+        }
         if (
           body.event === "USER_PROFILE_UPDATE" &&
           this.isPlainObject(body.data) &&
@@ -5676,18 +5683,22 @@ export class MeetingRoom extends DurableObject<Env> {
     sendFrame(ws, msg);
   }
 
+  private replayEntryBytes(entry: ReplayEntry): number {
+    return (
+      this.replayBytes.get(entry) ??
+      new TextEncoder().encode(JSON.stringify(entry)).byteLength
+    );
+  }
+
   private trimReplayBuffer(buffer: ReplayEntry[]): ReplayEntry[] {
     const next = buffer.slice(-MeetingRoom.MAX_REPLAY_BUFFER);
     let bytes = next.reduce(
-      (total, entry) =>
-        total + new TextEncoder().encode(JSON.stringify(entry)).byteLength,
+      (total, entry) => total + this.replayEntryBytes(entry),
       0,
     );
     while (next.length > 0 && bytes > MAX_REPLAY_BUFFER_BYTES) {
       const removed = next.shift();
-      if (removed) {
-        bytes -= new TextEncoder().encode(JSON.stringify(removed)).byteLength;
-      }
+      if (removed) bytes -= this.replayEntryBytes(removed);
     }
     return next;
   }
@@ -5704,7 +5715,17 @@ export class MeetingRoom extends DurableObject<Env> {
     const replayScope =
       scope ??
       (channelId ? { kind: "channel", channelId } : { kind: "global" });
-    return { seq, msg: { ...msg, d: { ...data, seq } }, scope: replayScope };
+    const entry: ReplayEntry = {
+      seq,
+      msg: { ...msg, d: { ...data, seq } },
+      scope: replayScope,
+    };
+    // Measure the complete entry once per recipient, including its own
+    // sequence and scope. Nothing extra is serialized or held after eviction.
+    if (this.restReplayMessages.has(msg)) {
+      this.replayBytes.set(entry, this.replayEntryBytes(entry));
+    }
+    return entry;
   }
 
   private appendReplayEntry(session: WsAttachment, entry: ReplayEntry) {
