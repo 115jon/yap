@@ -417,13 +417,28 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
     }
   }
 
+  /** The list on the page: a jump can have replaced the one a test took. */
+  function followList() {
+    if (list.isConnected) return;
+    const next = view.container.querySelector<HTMLElement>(
+      "[data-message-scroller]",
+    );
+    if (!next) return;
+    list = next;
+    heard = 0;
+  }
+
+  function sendScroll() {
+    if (list.scrollTop === heard) return;
+    heard = list.scrollTop;
+    fireEvent.scroll(list);
+  }
+
   /** What a frame does, with no time passing. */
   function frame() {
+    followList();
     moveGlide(list);
-    if (list.scrollTop !== heard) {
-      heard = list.scrollTop;
-      fireEvent.scroll(list);
-    }
+    sendScroll();
     const limit = measuring();
     for (const observer of unmeasured.keys()) observer.deliver(limit);
   }
@@ -566,13 +581,14 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
     }
     /**
      * The 200 ms the list gives virtua to end a scroll before it asks for a
-     * jump's anyway, kept back until the test lets them pass.
+     * jump's anyway, kept back until the test lets them pass. Or another wait
+     * of the list's, by its length.
      */
-    function holdFallback() {
+    function holdFallback(wait = 200) {
       const held: (() => void)[] = [];
       const real = window.setTimeout.bind(window);
       vi.stubGlobal("setTimeout", (run: () => void, ms?: number) => {
-        if (ms !== 200) return real(run, ms);
+        if (ms !== wait) return real(run, ms);
         held.push(run);
         return 0;
       });
@@ -1571,6 +1587,9 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
       guess = 40;
       heightFor = tall;
       quickFrames();
+      // The jump ends by itself 150 ms after its last scroll. A slow run gets
+      // to the wheel later than that, with no jump left to stop.
+      holdFallback(150);
       view = render(
         listOf(rows, {
           initialScrollMessageId: "j200",
@@ -1950,6 +1969,25 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
     const gone = () => wire.get.mockRejectedValueOnce({ status: 404 });
     let chat: ReturnType<typeof useChatArea>;
     let hideList: () => void;
+    // A browser sends a frame's scroll event ahead of its animation callbacks.
+    // These run on the real clock here, so a slow run could have them first:
+    // the list then asked for a newer page by heights it had only guessed.
+    beforeEach(() => {
+      const animate = window.requestAnimationFrame.bind(window);
+      let due = false;
+      vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => {
+        if (!due) {
+          due = true;
+          animate(() => {
+            due = false;
+            if (!list || !view?.container.isConnected) return;
+            followList();
+            if (list.isConnected) sendScroll();
+          });
+        }
+        return animate(run);
+      });
+    });
     async function openHistory(
       count = 150,
       detached = false,
@@ -2571,15 +2609,16 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
               wire.get.mockResolvedValueOnce(page(50, 100));
               await act(async () => chat.handleJumpToMessage("j70"));
               // The jump replaces the scroller. Let paging arm before the
-              // first measurement, then deliver scrolls to the new window.
-              list = view.container.querySelector<HTMLElement>(
-                "[data-message-scroller]",
-              )!;
+              // first measurement, then deliver scrolls to the new window:
+              // the one at the guessed heights, and the one that corrects it.
               await act(async () => {
                 await new Promise<void>((resolve) =>
                   requestAnimationFrame(() => resolve()),
                 );
               });
+              heard = 0;
+              act(frame);
+              act(frame);
             } else
               act(() => useChatStore.setState({ activeChannelId: "other" }));
             await act(async () => reply(page(0, 50, false)));
