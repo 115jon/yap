@@ -117,6 +117,46 @@ describe("the full profile", () => {
     anchor.remove();
   });
 
+  it("shows someone's status only while they are connected", async () => {
+    // The profile answer carries the status they last chose.
+    api.apiGet.mockImplementation((...args: unknown[]) =>
+      String(args[0]).endsWith("/profile")
+        ? Promise.resolve({
+            user: { ...grace, status: "idle", bio: "Loaded." },
+            mutualFriends: { count: 0, items: [] },
+            mutualServers: { count: 0, items: [] },
+          })
+        : new Promise(() => {}),
+    );
+    useChatStore.setState({ profileUser: grace } as never);
+    render(<ProfileModalHost />);
+    const dialog = await screen.findByRole("dialog", {
+      name: "Grace Hopper's profile",
+    });
+    const dot = () => dialog.querySelector("[data-status]");
+    expect(dot()).toHaveAttribute("data-status", "offline");
+    await within(dialog).findByText("Loaded.");
+    expect(dot()).toHaveAttribute("data-status", "offline");
+    expect(within(dialog).getByText("@grace, Offline")).toBeInTheDocument();
+
+    act(() =>
+      useChatStore.setState({ onlineUsers: new Set(["u-grace"]) } as never),
+    );
+    expect(dot()).toHaveAttribute("data-status", "idle");
+    expect(within(dialog).getByText("@grace, Idle")).toBeInTheDocument();
+  });
+
+  it("shows your own status without the list of connected people", async () => {
+    const self = { ...me, status: "dnd" } as User;
+    useChatStore.setState({ user: self, profileUser: self } as never);
+    render(<ProfileModalHost />);
+    const dialog = await screen.findByRole("dialog", { name: "Me's profile" });
+    expect(dialog.querySelector("[data-status]")).toHaveAttribute(
+      "data-status",
+      "dnd",
+    );
+  });
+
   it("opens from a click on the popover's banner", async () => {
     const anchor = makeAnchor();
     renderPopover(anchor);

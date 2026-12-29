@@ -14,8 +14,9 @@ import {
   type MutualServer,
 } from "@/components/chat/ProfileCard";
 import {
+  livePresenceStatus,
+  normalizeUserStatus,
   USER_STATUS_LABELS,
-  type UserStatus,
 } from "@/components/chat/UserStatusDot";
 import { RowError } from "@/components/chat/settings/primitives";
 import { Button } from "@/components/ui/button";
@@ -111,6 +112,7 @@ function DesktopUserProfileModal({
         (member) => member.user.id === user.id,
       ) ?? null,
   );
+  const connected = useChatStore((state) => state.onlineUsers.has(user.id));
   const { loadRelationships } = useChatActions();
 
   const [profileData, setProfileData] = useState<ProfileResponse | null>(null);
@@ -125,8 +127,10 @@ function DesktopUserProfileModal({
   const displayName = getDisplayName(resolvedUser);
   const fallbackName = getDisplayName(user);
   const theme = resolveProfileCardTheme(resolvedUser);
-  const status = (resolvedUser.status ?? "offline") as UserStatus;
-  const statusLabel = USER_STATUS_LABELS[status] ?? USER_STATUS_LABELS.offline;
+  const status = isMe
+    ? normalizeUserStatus(resolvedUser.status)
+    : livePresenceStatus(resolvedUser.status, connected);
+  const statusLabel = USER_STATUS_LABELS[status];
   const roles = inServer
     ? (memberRecord?.roles?.filter((role) => !role.is_default) ?? [])
     : [];

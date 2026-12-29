@@ -100,6 +100,7 @@ describe("CommandMenu", () => {
       ],
       activeServerId: "s-1",
       activeChannelId: "ch-general",
+      onlineUsers: new Set<string>(),
     } as never);
   });
 
@@ -130,6 +131,19 @@ describe("CommandMenu", () => {
       within(dialog).getByRole("option", { name: /general/ }),
     ).toBeInTheDocument();
     expect(within(dialog).getByRole("option", { name: /Lounge/ })).toBeTruthy();
+  });
+
+  it("draws a DM's status only while the person is connected", () => {
+    const dialog = open();
+    const dot = () =>
+      within(dialog)
+        .getByRole("option", { name: /Ada Lovelace/ })
+        .querySelector("[data-status]");
+    expect(dot()).toHaveAttribute("data-status", "offline");
+    act(() =>
+      useChatStore.setState({ onlineUsers: new Set(["u-ada"]) } as never),
+    );
+    expect(dot()).toHaveAttribute("data-status", "online");
   });
 
   it("narrows with a prefix and hands text to message search", () => {
