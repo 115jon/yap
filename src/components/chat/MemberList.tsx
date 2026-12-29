@@ -1744,7 +1744,7 @@ const MemberItem = memo(function MemberItem({
       ? highestRole?.color || undefined
       : undefined;
   const status = isOnline ? (member.user.status ?? "online") : "offline";
-  const showTyping = isTyping && (member.user.status !== "offline" || isMe);
+  const showTyping = isTyping && (isOnline || isMe);
   const shouldExtendNameplateMask =
     hasNameplate && (Boolean(platforms?.length) || isOwner);
   const buttonRef = useRef<HTMLButtonElement | null>(null);

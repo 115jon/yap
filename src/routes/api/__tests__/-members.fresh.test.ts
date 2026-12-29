@@ -65,6 +65,7 @@ describe("GET /api/servers/:id/members", () => {
     expect(mocks.listServerMembers).toHaveBeenCalledWith(
       expect.anything(),
       "server-1",
+      "viewer-1",
       { defaultStatus: "online" },
     );
   });

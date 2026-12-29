@@ -63,6 +63,66 @@ const profilePatchSchema = looseStruct({
   pronouns: Schema.optional(Schema.Unknown),
 });
 
+function readProfile(db: ReturnType<typeof getDB>, userId: string) {
+  return withPronounsColumn(db, () =>
+    db
+      .prepare(
+        `SELECT id, username, display_name, avatar_url, avatar_display, banner_url, banner_content_type, nameplate_url, nameplate_content_type, profile_accent_color, profile_background_color, profile_banner_color, display_name_style, theme_preference, theme_sync_enabled, theme_family, theme_mode, media_content_filter, share_activity, voice_join_notify, dm_permission, updated_at, bio, pronouns FROM users WHERE id = ?`,
+      )
+      .bind(userId)
+      .first<{
+        id: string;
+        username: string;
+        display_name: string | null;
+        avatar_url: string | null;
+        avatar_display: string | null;
+        banner_url: string | null;
+        banner_content_type: string | null;
+        nameplate_url: string | null;
+        nameplate_content_type: string | null;
+        profile_accent_color: string | null;
+        profile_background_color: string | null;
+        profile_banner_color: string | null;
+        display_name_style: string | null;
+        theme_preference: string | null;
+        theme_sync_enabled: number;
+        theme_family: string | null;
+        theme_mode: string | null;
+        media_content_filter: string;
+        share_activity: number | null;
+        voice_join_notify: number | null;
+        dm_permission: string | null;
+        updated_at: string | null;
+        bio: string | null;
+        pronouns: string | null;
+      }>(),
+  );
+}
+
+/** The fields of a users row that the user's servers hear about. */
+function shownProfile(row: Awaited<ReturnType<typeof readProfile>>) {
+  return {
+    username: row?.username,
+    display_name: row?.display_name ?? null,
+    avatar_url: row?.avatar_url ?? null,
+    avatar_display: row?.avatar_display ?? null,
+    banner_url: row?.banner_url ?? null,
+    banner_content_type: row?.banner_content_type ?? null,
+    nameplate_url: row?.nameplate_url ?? null,
+    nameplate_content_type: row?.nameplate_content_type ?? null,
+    ...applyProfileThemeDefaults({
+      profile_accent_color: row?.profile_accent_color,
+      profile_background_color: row?.profile_background_color,
+      profile_banner_color: row?.profile_banner_color,
+    }),
+    display_name_style: normalizeDisplayNameStyle(
+      row?.display_name_style ?? null,
+    ),
+    bio: row?.bio ?? null,
+    pronouns: row?.pronouns ?? null,
+  };
+}
+
 export const PATCH = async ({ request: req }: any) => {
   const authResult = await requireAuth();
   if (authResult instanceof Response) return authResult;
@@ -418,6 +478,7 @@ export const PATCH = async ({ request: req }: any) => {
       binds.push(avatarUrl);
     }
 
+    const previousUser = await readProfile(db, userId);
     if (updates.length > 0) {
       updates.push("updated_at = ?");
       binds.push(new Date().toISOString());
@@ -446,67 +507,21 @@ export const PATCH = async ({ request: req }: any) => {
     }
 
     // Read back the updated profile
-    const updatedUser = await withPronounsColumn(db, () =>
-      db
-        .prepare(
-          `SELECT id, username, display_name, avatar_url, avatar_display, banner_url, banner_content_type, nameplate_url, nameplate_content_type, profile_accent_color, profile_background_color, profile_banner_color, display_name_style, theme_preference, theme_sync_enabled, theme_family, theme_mode, media_content_filter, share_activity, voice_join_notify, dm_permission, updated_at, bio, pronouns FROM users WHERE id = ?`,
-        )
-        .bind(userId)
-        .first<{
-          id: string;
-          username: string;
-          display_name: string | null;
-          avatar_url: string | null;
-          avatar_display: string | null;
-          banner_url: string | null;
-          banner_content_type: string | null;
-          nameplate_url: string | null;
-          nameplate_content_type: string | null;
-          profile_accent_color: string | null;
-          profile_background_color: string | null;
-          profile_banner_color: string | null;
-          display_name_style: string | null;
-          theme_preference: string | null;
-          theme_sync_enabled: number;
-          theme_family: string | null;
-          theme_mode: string | null;
-          media_content_filter: string;
-          share_activity: number | null;
-          voice_join_notify: number | null;
-          dm_permission: string | null;
-          updated_at: string | null;
-          bio: string | null;
-          pronouns: string | null;
-        }>(),
+    const updatedUser = await readProfile(db, userId);
+    const shown = shownProfile(updatedUser);
+    // The user's servers hear a change they can see. After any other save
+    // only the user's own sessions hear it.
+    const changed =
+      JSON.stringify(shown) !== JSON.stringify(shownProfile(previousUser));
+    await (changed ? broadcastToUserServers : broadcastToUser)(
+      userId,
+      "USER_PROFILE_UPDATE",
+      {
+        user_id: userId,
+        ...shown,
+        updated_at: updatedUser?.updated_at ?? null,
+      },
     );
-    const parsedDisplayNameStyle = normalizeDisplayNameStyle(
-      updatedUser?.display_name_style ?? null,
-    );
-    const resolvedTheme = applyProfileThemeDefaults({
-      profile_accent_color: updatedUser?.profile_accent_color,
-      profile_background_color: updatedUser?.profile_background_color,
-      profile_banner_color: updatedUser?.profile_banner_color,
-    });
-
-    // Broadcast profile change only to members of the user's servers
-    await broadcastToUserServers(userId, "USER_PROFILE_UPDATE", {
-      user_id: userId,
-      username: updatedUser?.username,
-      display_name: updatedUser?.display_name ?? null,
-      avatar_url: updatedUser?.avatar_url ?? null,
-      avatar_display: updatedUser?.avatar_display ?? null,
-      banner_url: updatedUser?.banner_url ?? null,
-      banner_content_type: updatedUser?.banner_content_type ?? null,
-      nameplate_url: updatedUser?.nameplate_url ?? null,
-      nameplate_content_type: updatedUser?.nameplate_content_type ?? null,
-      profile_accent_color: resolvedTheme.profile_accent_color,
-      profile_background_color: resolvedTheme.profile_background_color,
-      profile_banner_color: resolvedTheme.profile_banner_color,
-      display_name_style: parsedDisplayNameStyle,
-      bio: updatedUser?.bio ?? null,
-      pronouns: updatedUser?.pronouns ?? null,
-      updated_at: updatedUser?.updated_at ?? null,
-    });
 
     if (normalizedMediaContentFilter !== undefined) {
       await broadcastToUser(userId, "USER_PROFILE_UPDATE", {
@@ -574,10 +589,10 @@ export const PATCH = async ({ request: req }: any) => {
         banner_content_type: updatedUser?.banner_content_type,
         nameplate_url: updatedUser?.nameplate_url,
         nameplate_content_type: updatedUser?.nameplate_content_type,
-        profile_accent_color: resolvedTheme.profile_accent_color,
-        profile_background_color: resolvedTheme.profile_background_color,
-        profile_banner_color: resolvedTheme.profile_banner_color,
-        display_name_style: parsedDisplayNameStyle,
+        profile_accent_color: shown.profile_accent_color,
+        profile_background_color: shown.profile_background_color,
+        profile_banner_color: shown.profile_banner_color,
+        display_name_style: shown.display_name_style,
         theme_preference: updatedUser?.theme_preference,
         theme_sync_enabled: updatedUser?.theme_sync_enabled === 1,
         theme_family: updatedUser?.theme_family ?? null,

@@ -22,7 +22,7 @@ export const GET = async ({ request, params }: any) => {
     return apiError("Not a member", 403);
   }
 
-  return apiSuccess(await fetchServerMembers(db, serverId));
+  return apiSuccess(await fetchServerMembers(db, serverId, userId));
 };
 
 export const Route = createFileRoute("/api/servers/$id/members")({

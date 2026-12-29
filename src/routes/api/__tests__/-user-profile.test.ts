@@ -131,6 +131,17 @@ describe("GET /api/users/:id/profile", () => {
     expect((await profile("target", "target")).user).toEqual(row);
   });
 
+  it("reads a stored offline as online for others, as stored for the user", async () => {
+    mocks.getMe.mockResolvedValue({ ...shown, status: "offline" });
+    expect((await profile("viewer", "target")).user).toMatchObject({
+      status: "online",
+      custom_status: "busy",
+    });
+    expect((await profile("target", "target")).user).toMatchObject({
+      status: "offline",
+    });
+  });
+
   it("shows a lapsed plan to others as free", async () => {
     mocks.getMe.mockResolvedValue({
       id: "target",

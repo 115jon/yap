@@ -83,3 +83,30 @@ describe("member list menu: Kick and Ban", () => {
     expect(onKick).toHaveBeenCalledWith(people.lower.id, "lower");
   });
 });
+
+describe("member list rows", () => {
+  it("shows typing only for connected people and yourself", () => {
+    const members = seedServer(modRoles);
+    const { id, username } = people.lower;
+    const list = (online: string[]) => (
+      <MemberList
+        members={members}
+        onlineUsers={new Set(online)}
+        typingUsers={new Set([id, me.id])}
+        currentUserId={me.id}
+        serverId="s-1"
+      />
+    );
+    const { rerender } = render(list([]));
+    expect(
+      screen.getByRole("button", { name: `${username} (Offline)` }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: `${me.username} (Offline, typing)` }),
+    ).toBeTruthy();
+    rerender(list([id]));
+    expect(
+      screen.getByRole("button", { name: `${username} (Online, typing)` }),
+    ).toBeTruthy();
+  });
+});

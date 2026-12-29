@@ -136,7 +136,7 @@ describe("updatePresence", () => {
     expect(result.broadcasts[0].type).toBe("server");
   });
 
-  it("does not broadcast for an unchanged presence", async () => {
+  it("returns the same broadcasts for an unchanged presence", async () => {
     db.mockQuery(/UPDATE users SET status/, {
       success: true,
       meta: { changes: 0 },
@@ -147,7 +147,9 @@ describe("updatePresence", () => {
       status: "online",
     });
 
-    expect(result.broadcasts).toEqual([]);
+    expect(result.broadcasts).toMatchObject([
+      { target: "server_123", data: { user_id: USER_ID, status: "online" } },
+    ]);
   });
 
   it("rejects a no-op update when the user row is missing", async () => {

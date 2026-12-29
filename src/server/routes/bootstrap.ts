@@ -198,7 +198,7 @@ async function loadActive(
   const { serverId, channelId, channels } = chosen;
 
   const [members, page] = await Promise.all([
-    fetchServerMembers(db, serverId),
+    fetchServerMembers(db, serverId, userId),
     channelId === null
       ? Promise.resolve(null)
       : listMessages(db, channelId, userId, {
@@ -342,7 +342,7 @@ export async function loadInTwoTrips(
     notificationChannels(unread).filter((id) => readable.has(id)),
   );
   const members = chosen
-    ? parseServerMembers(second[2], { defaultStatus: "online" })
+    ? parseServerMembers(second[2], userId, { defaultStatus: "online" })
     : [];
   const page = pagePlan
     ? parseMessagePage(pagePlan, second.slice(3), userId)

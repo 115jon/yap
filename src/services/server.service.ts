@@ -13,6 +13,7 @@ import { CacheKey } from "@/lib/cache";
 import { DEFAULT_EVERYONE_PERMISSIONS, PERMISSIONS } from "@/lib/permissions";
 import { applyProfileThemeDefaults } from "@/lib/profile-customization";
 import { ServiceError } from "@/lib/service-error";
+import { asShownToOthers } from "@/lib/shown-status";
 import type { D1Database } from "@cloudflare/workers-types";
 import { assertCanRemoveMember } from "./member-authority";
 
@@ -404,16 +405,18 @@ export type ServerMembers = Array<{
 }>;
 
 /**
- * `defaultStatus` is what a member with no stored status reads as (default
- * "offline").
+ * The members as `viewerId` sees them. `defaultStatus` is what a member with
+ * no stored status reads as (default "offline").
  */
 export async function listServerMembers(
   db: D1Database,
   serverId: string,
+  viewerId: string,
   options?: { defaultStatus?: string },
 ): Promise<ServerMembers> {
   return parseServerMembers(
     await serverMembersStatement(db, serverId).all(),
+    viewerId,
     options,
   );
 }
@@ -471,11 +474,13 @@ export function serverMembersStatement(
 /** What `serverMembersStatement` found; see `listServerMembers`. */
 export function parseServerMembers(
   result: D1Result<unknown> | undefined,
+  viewerId: string,
   options?: { defaultStatus?: string },
 ): ServerMembers {
   const results = (result?.results ?? []) as Record<string, unknown>[];
 
-  return results.map((row: Record<string, unknown>) => {
+  return results.map((stored: Record<string, unknown>) => {
+    const row = stored.user_id === viewerId ? stored : asShownToOthers(stored);
     const profileTheme = applyProfileThemeDefaults({
       profile_accent_color: row.profile_accent_color as
         | string

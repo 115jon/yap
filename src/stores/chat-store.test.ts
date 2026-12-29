@@ -408,6 +408,30 @@ describe("chatStore logic equivalence", () => {
       expect(useChatStore.getState().members).toHaveLength(1);
     });
 
+    it("ADD_MEMBER keeps the user's own status", () => {
+      const event = (id: string) => ({
+        type: "ADD_MEMBER" as const,
+        serverId: "srv",
+        member: { user: { id, username: id, status: "online" as const } },
+      });
+      useChatStore.setState(
+        stateWith({
+          activeServerId: "srv",
+          user: { id: "u1", username: "u1", status: "offline" },
+          members: [],
+        }),
+      );
+      useChatStore.getState().dispatch(event("u1"));
+      useChatStore.getState().dispatch(event("u2"));
+
+      const next = useChatStore.getState();
+      expect(next.user?.status).toBe("offline");
+      expect(next.members.map((m) => m.user.status)).toEqual([
+        "offline",
+        "online",
+      ]);
+    });
+
     it("REMOVE_MEMBER filters by userId", () => {
       useChatStore.setState(
         stateWith({
