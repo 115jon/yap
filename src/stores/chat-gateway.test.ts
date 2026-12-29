@@ -4,6 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chatReducer, initialState, type ChatState } from "@/lib/chat-reducer";
 import { readAuthState, resetAuthStateForTests } from "@/lib/auth-state";
 import { acceptExplicitSignIn } from "@/lib/desktop-auth";
+import {
+  getThemePreferenceSeed,
+  normalizeThemePreferences,
+  shouldApplySyncedTheme,
+} from "@/lib/theme-preferences";
 import type { ChatRestActions } from "./chat-actions";
 
 const mocks = vi.hoisted(() => ({
@@ -1387,7 +1392,7 @@ describe("chat gateway voice join cards", () => {
   });
 
   async function connect(beforeReady?: () => void) {
-    const { gateway } = createFixture({
+    const { gateway, dispatch, state } = createFixture({
       overrides: {
         activeServerId: "server-a",
         servers: [{ id: "server-b", name: "Ralph HQ" }] as ChatState["servers"],
@@ -1406,8 +1411,44 @@ describe("chat gateway voice join cards", () => {
     let seq = 0;
     const dispatchEvent = (event: string, data: unknown) =>
       socket.message({ op: 19, d: { seq: (seq += 1), event, data } });
-    return { gateway, dispatchEvent };
+    /** The signed-in user once the reducer has taken every dispatch. */
+    const user = () =>
+      dispatch.mock.calls.reduce<ChatState>(
+        (next, [action]) => chatReducer(next, action),
+        state,
+      ).user;
+    return { gateway, dispatchEvent, user };
   }
+
+  it("takes the account's theme from its private profile update", async () => {
+    const { gateway, dispatchEvent, user } = await connect();
+    const update = (data: Record<string, unknown>) =>
+      dispatchEvent("USER_PROFILE_UPDATE", { user_id: "user-1", ...data });
+    update({
+      theme_preference: "miku-dark",
+      theme_sync_enabled: true,
+      theme_family: "miku",
+      theme_mode: "system",
+    });
+    let prefs = normalizeThemePreferences(user());
+    expect(shouldApplySyncedTheme("light", prefs)).toBe(true);
+    expect(prefs.themePreference).toBe("miku-dark");
+    // The public update carries no theme and leaves it as it is.
+    update({ bio: "hi" });
+    expect(normalizeThemePreferences(user())).toEqual(prefs);
+
+    update({
+      theme_preference: null,
+      theme_sync_enabled: false,
+      theme_family: null,
+      theme_mode: null,
+    });
+    prefs = normalizeThemePreferences(user());
+    expect(prefs).toEqual({ themePreference: null, themeSyncEnabled: false });
+    expect(shouldApplySyncedTheme("light", prefs)).toBe(false);
+    expect(getThemePreferenceSeed(prefs, "light")).toBeNull();
+    gateway.disconnectGateway();
+  });
 
   it("applies the account's voice join setting from its own profile update only", async () => {
     const { gateway, dispatchEvent } = await connect();

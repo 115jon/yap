@@ -596,6 +596,10 @@ describe("POST /api/auth/sync profile events", () => {
         "USER_PROFILE_UPDATE",
         expect.objectContaining({ user_id: "user-1", username: "newname" }),
       );
+      // Everyone who shares a server hears this one: no theme in it.
+      const [, , told] = vi.mocked(broadcastToUserServers).mock.calls[0]!;
+      expect(told).not.toHaveProperty("theme_preference");
+      expect(told).not.toHaveProperty("theme_sync_enabled");
     },
   );
 

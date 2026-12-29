@@ -19,6 +19,8 @@ CREATE TABLE IF NOT EXISTS users (
     display_name_style TEXT,
     theme_preference TEXT,
     theme_sync_enabled INTEGER NOT NULL DEFAULT 0,
+    theme_family TEXT, -- with theme_mode, or both NULL (migration 057)
+    theme_mode TEXT,
     media_content_filter TEXT NOT NULL DEFAULT 'high',
     share_activity INTEGER NOT NULL DEFAULT 1, -- 0 hides game activity from others
     voice_join_notify INTEGER NOT NULL DEFAULT 1, -- 0: no card or push when someone joins a voice channel (migration 055)

@@ -48,6 +48,8 @@ type UserProfileRow = {
   display_name_style: DisplayNameStyle | string | null;
   theme_preference: string | null;
   theme_sync_enabled: number;
+  theme_family: string | null;
+  theme_mode: string | null;
   media_content_filter: string;
   share_activity?: boolean;
   voice_join_notify?: boolean;
@@ -401,6 +403,8 @@ async function syncUserFromRalphAuth(
     display_name_style: null,
     theme_preference: null,
     theme_sync_enabled: 0,
+    theme_family: null,
+    theme_mode: null,
     media_content_filter: DEFAULT_MEDIA_CONTENT_FILTER,
     share_activity: true,
     voice_join_notify: true,

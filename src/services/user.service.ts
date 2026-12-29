@@ -54,6 +54,9 @@ export interface UserProfile {
   display_name_style: DisplayNameStyle | null;
   theme_preference: string | null;
   theme_sync_enabled: number;
+  /** Both set, or both null: then `theme_preference` alone counts. */
+  theme_family: string | null;
+  theme_mode: string | null;
   media_content_filter: string;
   /** "Share my activity": others may see the game this user is playing. */
   share_activity: boolean;
@@ -153,7 +156,7 @@ export function meStatements(
   ];
 }
 
-const SELECT_ME = `SELECT id, username, display_name, avatar_url, avatar_display, banner_url, banner_content_type, nameplate_url, nameplate_content_type, profile_accent_color, profile_background_color, profile_banner_color, display_name_style, theme_preference, theme_sync_enabled, media_content_filter, share_activity, voice_join_notify, dm_permission, updated_at, created_at, bio, pronouns, status, custom_status, sound_settings FROM users WHERE id = ?`;
+const SELECT_ME = `SELECT id, username, display_name, avatar_url, avatar_display, banner_url, banner_content_type, nameplate_url, nameplate_content_type, profile_accent_color, profile_background_color, profile_banner_color, display_name_style, theme_preference, theme_sync_enabled, theme_family, theme_mode, media_content_filter, share_activity, voice_join_notify, dm_permission, updated_at, created_at, bio, pronouns, status, custom_status, sound_settings FROM users WHERE id = ?`;
 
 /** What `meStatements` found; not found when there is no such user. */
 export function parseMe(results: ReadonlyArray<D1Result<unknown>>): {
@@ -177,9 +180,7 @@ async function getMeWithSoundSettingsApart(
   const [row, extras, connections] = await Promise.all([
     withPronounsColumn(db, () =>
       db
-        .prepare(
-          `SELECT id, username, display_name, avatar_url, avatar_display, banner_url, banner_content_type, nameplate_url, nameplate_content_type, profile_accent_color, profile_background_color, profile_banner_color, display_name_style, theme_preference, theme_sync_enabled, media_content_filter, share_activity, voice_join_notify, dm_permission, updated_at, created_at, bio, pronouns, status, custom_status, sound_settings FROM users WHERE id = ?`,
-        )
+        .prepare(SELECT_ME)
         .bind(userId)
         .first<UserProfileRow & { sound_settings?: string | null }>(),
     ),

@@ -22,7 +22,12 @@ import {
 import { looseStruct, safeParse } from "@/lib/schema";
 import { readJsonBody } from "@/lib/validate-body";
 import { Schema } from "effect";
-import { isAppTheme } from "@/lib/theme-preferences";
+import {
+  isAppTheme,
+  THEME_FAMILIES,
+  THEME_MODES,
+  themeFamilyAgrees,
+} from "@/lib/theme-preferences";
 import {
   normalizeAvatarDisplay,
   serializeAvatarDisplay,
@@ -41,6 +46,8 @@ const profilePatchSchema = looseStruct({
   username: Schema.optional(Schema.Unknown),
   themePreference: Schema.optional(Schema.Unknown),
   themeSyncEnabled: Schema.optional(Schema.Unknown),
+  themeFamily: Schema.optional(Schema.Unknown),
+  themeMode: Schema.optional(Schema.Unknown),
   mediaContentFilter: Schema.optional(Schema.Unknown),
   shareActivity: Schema.optional(Schema.Unknown),
   voiceJoinNotify: Schema.optional(Schema.Unknown),
@@ -72,6 +79,8 @@ export const PATCH = async ({ request: req }: any) => {
     username,
     themePreference,
     themeSyncEnabled,
+    themeFamily,
+    themeMode,
     mediaContentFilter,
     shareActivity,
     voiceJoinNotify,
@@ -124,12 +133,33 @@ export const PATCH = async ({ request: req }: any) => {
     return apiError("Invalid avatar URL", 400);
   }
 
+  // Sync off keeps no theme on the account, whatever else was sent.
+  const themeSyncOff = themeSyncEnabled !== undefined && !themeSyncEnabled;
   if (
+    !themeSyncOff &&
     themePreference !== undefined &&
     themePreference !== null &&
     !(typeof themePreference === "string" && isAppTheme(themePreference))
   ) {
     return apiError("Invalid theme preference", 400);
+  }
+
+  // A family and a mode come together, beside the preference that names the
+  // same look for clients that only know the old ids.
+  const family = THEME_FAMILIES.find((known) => known === themeFamily) ?? null;
+  const mode = THEME_MODES.find((known) => known === themeMode) ?? null;
+  if (
+    !themeSyncOff &&
+    ((themeFamily ?? null) !== null || (themeMode ?? null) !== null) &&
+    !(
+      family &&
+      mode &&
+      typeof themePreference === "string" &&
+      isAppTheme(themePreference) &&
+      themeFamilyAgrees(themePreference, family, mode)
+    )
+  ) {
+    return apiError("Invalid theme family or mode", 400);
   }
 
   const normalizedMediaContentFilter =
@@ -299,9 +329,20 @@ export const PATCH = async ({ request: req }: any) => {
       binds.push(normalizedUsername);
     }
 
-    if (themePreference !== undefined) {
-      updates.push("theme_preference = ?");
-      binds.push(themePreference);
+    if (themeSyncOff) {
+      updates.push(
+        "theme_preference = NULL",
+        "theme_family = NULL",
+        "theme_mode = NULL",
+      );
+    } else if (themePreference !== undefined) {
+      // A preference alone (a released client) clears the other two.
+      updates.push(
+        "theme_preference = ?",
+        "theme_family = ?",
+        "theme_mode = ?",
+      );
+      binds.push(themePreference, family, mode);
     }
 
     if (themeSyncEnabled !== undefined) {
@@ -408,7 +449,7 @@ export const PATCH = async ({ request: req }: any) => {
     const updatedUser = await withPronounsColumn(db, () =>
       db
         .prepare(
-          `SELECT id, username, display_name, avatar_url, avatar_display, banner_url, banner_content_type, nameplate_url, nameplate_content_type, profile_accent_color, profile_background_color, profile_banner_color, display_name_style, theme_preference, theme_sync_enabled, media_content_filter, share_activity, voice_join_notify, dm_permission, updated_at, bio, pronouns FROM users WHERE id = ?`,
+          `SELECT id, username, display_name, avatar_url, avatar_display, banner_url, banner_content_type, nameplate_url, nameplate_content_type, profile_accent_color, profile_background_color, profile_banner_color, display_name_style, theme_preference, theme_sync_enabled, theme_family, theme_mode, media_content_filter, share_activity, voice_join_notify, dm_permission, updated_at, bio, pronouns FROM users WHERE id = ?`,
         )
         .bind(userId)
         .first<{
@@ -427,6 +468,8 @@ export const PATCH = async ({ request: req }: any) => {
           display_name_style: string | null;
           theme_preference: string | null;
           theme_sync_enabled: number;
+          theme_family: string | null;
+          theme_mode: string | null;
           media_content_filter: string;
           share_activity: number | null;
           voice_join_notify: number | null;
@@ -460,8 +503,6 @@ export const PATCH = async ({ request: req }: any) => {
       profile_background_color: resolvedTheme.profile_background_color,
       profile_banner_color: resolvedTheme.profile_banner_color,
       display_name_style: parsedDisplayNameStyle,
-      theme_preference: updatedUser?.theme_preference ?? null,
-      theme_sync_enabled: updatedUser?.theme_sync_enabled === 1,
       bio: updatedUser?.bio ?? null,
       pronouns: updatedUser?.pronouns ?? null,
       updated_at: updatedUser?.updated_at ?? null,
@@ -472,6 +513,19 @@ export const PATCH = async ({ request: req }: any) => {
         user_id: userId,
         media_content_filter:
           updatedUser?.media_content_filter ?? normalizedMediaContentFilter,
+        updated_at: updatedUser?.updated_at ?? null,
+      });
+    }
+
+    // Private: the user's own sessions hear the whole theme in one event, so
+    // none of them sees a new preference beside an old family.
+    if (themePreference !== undefined || themeSyncEnabled !== undefined) {
+      await broadcastToUser(userId, "USER_PROFILE_UPDATE", {
+        user_id: userId,
+        theme_preference: updatedUser?.theme_preference ?? null,
+        theme_sync_enabled: updatedUser?.theme_sync_enabled === 1,
+        theme_family: updatedUser?.theme_family ?? null,
+        theme_mode: updatedUser?.theme_mode ?? null,
         updated_at: updatedUser?.updated_at ?? null,
       });
     }
@@ -526,6 +580,8 @@ export const PATCH = async ({ request: req }: any) => {
         display_name_style: parsedDisplayNameStyle,
         theme_preference: updatedUser?.theme_preference,
         theme_sync_enabled: updatedUser?.theme_sync_enabled === 1,
+        theme_family: updatedUser?.theme_family ?? null,
+        theme_mode: updatedUser?.theme_mode ?? null,
         media_content_filter: updatedUser?.media_content_filter,
         share_activity: updatedUser ? updatedUser.share_activity !== 0 : true,
         voice_join_notify: updatedUser

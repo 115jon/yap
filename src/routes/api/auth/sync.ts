@@ -99,15 +99,13 @@ async function syncAndBroadcast(
 ): Promise<void> {
   const userRow = (await db
     .prepare(
-      `SELECT username, avatar_url, avatar_display, theme_preference, theme_sync_enabled, updated_at FROM users WHERE id = ?`,
+      `SELECT username, avatar_url, avatar_display, updated_at FROM users WHERE id = ?`,
     )
     .bind(userId)
     .first()) as {
     username: string | null;
     avatar_url: string | null;
     avatar_display: string | null;
-    theme_preference: string | null;
-    theme_sync_enabled: number;
     updated_at: string | null;
   } | null;
 
@@ -118,8 +116,6 @@ async function syncAndBroadcast(
     username: userRow?.username ?? username,
     avatar_url: userRow?.avatar_url ?? null,
     avatar_display: userRow?.avatar_display ?? null,
-    theme_preference: userRow?.theme_preference ?? null,
-    theme_sync_enabled: userRow?.theme_sync_enabled === 1,
     updated_at: userRow?.updated_at ?? null,
   });
 }
