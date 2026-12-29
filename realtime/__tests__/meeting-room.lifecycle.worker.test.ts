@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import {
   issueSocketTicket,
   verifySocketTicket,
@@ -474,6 +474,13 @@ async function createSendSchema() {
 }
 
 describe("MeetingRoom lifecycle", () => {
+  // A status that cannot be read is not announced: without a row it is online.
+  beforeAll(async () => {
+    await env.DB.prepare(
+      "CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, username TEXT, display_name TEXT, avatar_url TEXT, avatar_display TEXT, status TEXT, dm_permission TEXT)",
+    ).run();
+  });
+
   // The DM list and friends list are only right if the client knows who is
   // connected before it opens any channel (ChannelSubscribe also sends one).
   it("sends the presence list on identify, before any channel subscribe", async () => {
@@ -895,8 +902,9 @@ describe("MeetingRoom lifecycle", () => {
           (message) => typeof (message.d as { seq?: unknown }).seq === "number",
         )
         .map((message) => (message.d as { seq: number }).seq),
-      // 5: the capable session resuming first is re-announced in full.
-    ).toEqual([1, 2, 3, 4, 5]);
+      // 5 and 6: the capable session resuming first is re-announced in full,
+      // then its presence.
+    ).toEqual([1, 2, 3, 4, 5, 6]);
     expect(
       legacyMessages.find(
         (message) =>
@@ -905,6 +913,14 @@ describe("MeetingRoom lifecycle", () => {
       )?.d,
     ).toMatchObject({
       participant: { id: capableReady.participant_id, name: "Test User" },
+    });
+    expect(
+      legacyMessages.find(
+        (message) => (message.d as { seq?: number }).seq === 6,
+      )?.d,
+    ).toMatchObject({
+      event: "PRESENCE_UPDATE",
+      data: { user_id: "replay-capable", status: "online" },
     });
 
     sender.close();

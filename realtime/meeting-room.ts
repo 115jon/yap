@@ -439,9 +439,22 @@ interface PendingCall extends StoredPendingCall {
   timeout: ReturnType<typeof setTimeout>;
 }
 
+/** See applyPostedStatus for `frames`. */
+interface ChosenStatus {
+  status: PresenceStatus;
+  at: number;
+  /** Statuses sent by op 26, oldest first; null once their POST arrived. */
+  frames: Array<PresenceStatus | null>;
+  lastFrameAt: number;
+}
+
 // ── Constants ───────────────────────────────────────────────────────────────
 
 const PROFILE_REFRESH_COOLDOWN_MS = 10_000;
+/** How long a POSTed status may trail the op 26 frame sent with it. */
+const POSTED_STATUS_LAG_MS = 10_000;
+/** How long a chosen status counts for a session that is still connecting. */
+const CHOSEN_STATUS_MEMORY_MS = 60_000;
 const PRUNE_ALARM_INTERVAL_MS = 300_000; // 5 min safety-net — client zombie detection fires first
 const CALL_RING_TIMEOUT_MS = 30_000; // auto-cancel after 30s
 /** POST /call-accept and /call-decline answers. */
@@ -543,6 +556,12 @@ export class MeetingRoom extends DurableObject<Env> {
   private sessions: Map<WebSocket, WsAttachment> = new Map();
   private _roomSlug: string = "unknown";
   private profileRefreshCooldowns: Map<string, number> = new Map();
+  /** Users whose stored status is being read again (retryStatusRead). */
+  private statusRetries: Set<string> = new Set();
+  /** Waits before each retry; tests shorten them. */
+  private statusRetryDelaysMs = [1_000, 5_000, 30_000];
+  /** The status each user chose last, for CHOSEN_STATUS_MEMORY_MS. */
+  private chosenStatuses: Map<string, ChosenStatus> = new Map();
   private profileRequestCoordinator = new ProfileRequestCoordinator();
   /**
    * Who is a member of which server and who may see which channel, for
@@ -1156,6 +1175,22 @@ export class MeetingRoom extends DurableObject<Env> {
           if (body.event === "ACCESS_INVALIDATE") {
             return new Response("OK", { status: 200 });
           }
+        }
+        // The one event of a status change that is for the user: the sessions
+        // take the status from it, and it is announced from here.
+        if (
+          body.event === "PRESENCE_UPDATE" &&
+          body.target_user_id &&
+          this.isPlainObject(body.data) &&
+          typeof body.data.status === "string" &&
+          isPresenceStatus(body.data.status)
+        ) {
+          const status = this.applyPostedStatus(
+            body.target_user_id,
+            body.data.status,
+          );
+          this.flushDirtyStorage();
+          return Response.json({ status });
         }
         const dispatchMsg = {
           op: Op.Dispatch,
@@ -1962,6 +1997,16 @@ export class MeetingRoom extends DurableObject<Env> {
         }
       }
 
+      for (const session of this.sessions.values()) {
+        if (!session.user_id || session.standby || session.status) continue;
+        this.ctx.waitUntil(this.retryStatusRead(session.user_id));
+      }
+      for (const [userId, { at }] of this.chosenStatuses) {
+        if (now - at > CHOSEN_STATUS_MEMORY_MS) {
+          this.chosenStatuses.delete(userId);
+        }
+      }
+
       // Activities of sessions that left some other way than handleLeave.
       if (this.gameActivity.size > 0) {
         this.gameActivity.prune(
@@ -2182,7 +2227,10 @@ export class MeetingRoom extends DurableObject<Env> {
     const wasEmpty = this.sessions.size === 0;
     const admission =
       data.admission ?? this.getSessionAdmission(ws) ?? undefined;
-    const nextData = admission ? { ...data, admission } : data;
+    // A caller that awaited may hold the session from before a status change.
+    const { status } = this.sessions.get(ws) ?? data;
+    const nextData = { ...data, status };
+    if (admission) nextData.admission = admission;
     const serializedBytes = new TextEncoder().encode(
       JSON.stringify(nextData),
     ).byteLength;
@@ -2284,18 +2332,192 @@ export class MeetingRoom extends DurableObject<Env> {
     return orderedPlatforms;
   }
 
+  /** Undefined: connected, but the stored status could not be read yet. */
   private getPresenceStatusForUser(
     userId: string,
     options?: { excludeWs?: WebSocket },
-  ): "online" | "idle" | "dnd" | "offline" {
+  ): PresenceStatus | undefined {
+    let connected = false;
     for (const [sessionWs, session] of this.sessions) {
       if (options?.excludeWs && sessionWs === options.excludeWs) continue;
       if (session.user_id !== userId || session.standby) continue;
       if (session.status) {
         return session.status;
       }
+      connected = true;
     }
-    return "offline";
+    return connected ? undefined : "offline";
+  }
+
+  /** Whether others see the user as connected. */
+  private isPresent(userId: string): boolean {
+    return (this.getPresenceStatusForUser(userId) ?? "offline") !== "offline";
+  }
+
+  /**
+   * PRESENCE_UPDATE after a change, to everyone but `skip`. The user's own
+   * sessions get it as it is. Others get it while the user is present, and
+   * one plain "offline" when they stop being present, whatever the reason.
+   * `leaving`: `skip` is closing and no longer counts.
+   */
+  private announcePresence(
+    userId: string,
+    wasPresent: boolean,
+    skip?: WebSocket,
+    leaving = false,
+  ) {
+    const own = this.buildPresenceSnapshotForUser(
+      userId,
+      leaving ? { excludeWs: skip } : undefined,
+    );
+    const send = (data: unknown, to?: (session: WsAttachment) => boolean) =>
+      this.broadcast(
+        { op: Op.Dispatch, d: { event: "PRESENCE_UPDATE", data } },
+        skip,
+        to,
+      );
+    if (!own.status) {
+      this.ctx.waitUntil(this.retryStatusRead(userId));
+    } else if (own.status !== "offline") {
+      send(own);
+      return;
+    } else if (own.platforms.length > 0) {
+      // Without a platform nobody chose this status, they left: a held
+      // session of theirs that resumes must not take it for a choice.
+      send(own, (session) => session.user_id === userId);
+    }
+    if (!wasPresent) return;
+    // Clients drop the activity with it.
+    this.gameActivity.forgetSent(userId);
+    send(
+      { user_id: userId, status: "offline", platforms: [] },
+      (session) => session.user_id !== userId,
+    );
+  }
+
+  /**
+   * Sets the status on every session of the user, live or held for resume,
+   * so they never differ. True when a live one changed.
+   */
+  private setUserStatus(userId: string, status: PresenceStatus): boolean {
+    let changed = false;
+    for (const [ws, session] of this.sessions) {
+      if (session.user_id !== userId || session.status === status) continue;
+      session.status = status;
+      this.persist(ws, session);
+      changed = true;
+    }
+    let heldChanged = false;
+    for (const session of this.resumableSessions.values()) {
+      if (session.user_id !== userId || session.status === status) continue;
+      session.status = status;
+      heldChanged = true;
+    }
+    if (heldChanged) this.persistResumableSessions();
+    return changed;
+  }
+
+  /** The user chose a status: applies and announces it. */
+  private changeUserStatus(
+    userId: string,
+    status: PresenceStatus,
+    byFrame: boolean,
+  ) {
+    const now = Date.now();
+    const last = this.chosenStatuses.get(userId);
+    const frames =
+      last && now - last.lastFrameAt <= POSTED_STATUS_LAG_MS ? last.frames : [];
+    this.chosenStatuses.set(userId, {
+      status,
+      at: now,
+      frames: byFrame ? [...frames.slice(-20), status] : frames,
+      lastFrameAt: byFrame ? now : (last?.lastFrameAt ?? 0),
+    });
+    const wasPresent = this.isPresent(userId);
+    if (!this.setUserStatus(userId, status)) return;
+    this.announcePresence(userId, wasPresent);
+    // Going offline hides the activity; coming back shows it again.
+    this.gameActivity.presenceChanged(userId);
+  }
+
+  /**
+   * A status from POST /api/presence; returns the one that holds. Native
+   * sends each change by op 26 too, and its requests can overtake each
+   * other: one that belongs to an op 26 a newer op 26 replaced is late, and
+   * has overwritten the row.
+   */
+  private applyPostedStatus(
+    userId: string,
+    status: PresenceStatus,
+  ): PresenceStatus {
+    const last = this.chosenStatuses.get(userId);
+    if (last && Date.now() - last.lastFrameAt <= POSTED_STATUS_LAG_MS) {
+      const frame = last.frames.indexOf(status);
+      if (frame >= 0) {
+        last.frames[frame] = null;
+        if (frame < last.frames.length - 1) {
+          this.ctx.waitUntil(this.persistPresence(userId, last.status));
+          return last.status;
+        }
+      }
+    }
+    this.changeUserStatus(userId, status, false);
+    return status;
+  }
+
+  /** The status the user's sessions here hold, live ones first. */
+  private getSessionStatus(userId: string): PresenceStatus | undefined {
+    for (const session of [
+      ...this.sessions.values(),
+      ...this.resumableSessions.values(),
+    ]) {
+      if (session.user_id === userId && session.status) return session.status;
+    }
+    return undefined;
+  }
+
+  /**
+   * Reads a status that could not be read at Identify again, and announces
+   * the user once it is known. A status they send meanwhile wins.
+   */
+  private async retryStatusRead(userId: string) {
+    if (this.statusRetries.has(userId)) return;
+    this.statusRetries.add(userId);
+    const unread = () => this.getPresenceStatusForUser(userId) === undefined;
+    try {
+      for (const delay of this.statusRetryDelaysMs) {
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        if (!unread()) return;
+        const status = await this.readStoredStatus(userId);
+        if (!status) continue;
+        if (!unread()) return;
+        this.setUserStatus(userId, status);
+        this.announcePresence(userId, false);
+        this.gameActivity.presenceChanged(userId);
+        this.flushDirtyStorage();
+        return;
+      }
+    } finally {
+      this.statusRetries.delete(userId);
+    }
+  }
+
+  /** users.status, "online" without a row, undefined when the read failed. */
+  private async readStoredStatus(
+    userId: string,
+  ): Promise<PresenceStatus | undefined> {
+    try {
+      const row = await this.env.DB.prepare(
+        "SELECT status FROM users WHERE id = ?",
+      )
+        .bind(userId)
+        .first<{ status: string | null }>();
+      const status = row?.status || "online";
+      return isPresenceStatus(status) ? status : "offline";
+    } catch (e) {
+      identifyLog.error("D1 status fetch failed:", e);
+      return undefined;
+    }
   }
 
   private buildPresenceSnapshotForUser(
@@ -2310,7 +2532,7 @@ export class MeetingRoom extends DurableObject<Env> {
   }
 
   /**
-   * Everyone connected, standby sockets aside, with each user's game
+   * Everyone present, and the viewer as they are, with each user's game
    * activity as `viewerId` may see it (null when there is none to show).
    * Load the viewer's audience first (gameActivity.prefetchAudience); then
    * use sendPresenceList.
@@ -2321,18 +2543,22 @@ export class MeetingRoom extends DurableObject<Env> {
     // A standby socket is warm, not present: nobody is told of it until it
     // is claimed (PRESENCE_UPDATE on promotion).
     for (const [, session] of this.sessions) {
-      if (session.user_id && !session.standby) {
-        userIds.add(session.user_id);
-      }
+      if (session.user_id && !session.standby) userIds.add(session.user_id);
     }
+    const snapshots = [...userIds]
+      .map((userId) => this.buildPresenceSnapshotForUser(userId))
+      .filter(
+        ({ user_id, status }) =>
+          status && (status !== "offline" || user_id === viewerId),
+      );
 
     const { activities, catchUp } = this.gameActivity.forPresenceList(
       viewerId,
-      userIds,
+      snapshots.map((snapshot) => snapshot.user_id),
     );
-    const users = Array.from(userIds).map((userId) => ({
-      ...this.buildPresenceSnapshotForUser(userId),
-      game_activity: activities.get(userId) ?? null,
+    const users = snapshots.map((snapshot) => ({
+      ...snapshot,
+      game_activity: activities.get(snapshot.user_id) ?? null,
     }));
     return {
       payload: {
@@ -2681,6 +2907,11 @@ export class MeetingRoom extends DurableObject<Env> {
     return session;
   }
 
+  /** Someone in a room is online to everyone in it, status unread or not. */
+  private voiceStatus(status: PresenceStatus | undefined): PresenceStatus {
+    return !status || status === "offline" ? "online" : status;
+  }
+
   private buildVoiceState(data: WsAttachment): VoiceState {
     return {
       id: data.id,
@@ -2700,7 +2931,7 @@ export class MeetingRoom extends DurableObject<Env> {
       spatial_audio_enabled: data.spatial_audio_enabled,
       spatial_audio_high_fidelity: data.spatial_audio_high_fidelity,
       suppress: data.suppress,
-      status: data.status,
+      status: this.voiceStatus(data.status),
       tracks: [...data.tracks],
     };
   }
@@ -2752,7 +2983,7 @@ export class MeetingRoom extends DurableObject<Env> {
       spatial_audio_enabled: data.spatial_audio_enabled,
       spatial_audio_high_fidelity: data.spatial_audio_high_fidelity,
       suppress: data.suppress,
-      status: data.status,
+      status: this.voiceStatus(data.status),
       tracks: [...data.tracks],
     };
   }
@@ -4225,20 +4456,14 @@ export class MeetingRoom extends DurableObject<Env> {
       // Run all async sub-tasks in parallel to reduce time-to-Ready.
       // Previously these ran sequentially, adding the SUM of their latencies.
       // Now total latency = max(single call) instead of sum(all calls).
-      const [media, profile, userRow] = await Promise.all([
+      const [media, profile, storedStatus] = await Promise.all([
         mintsMedia
           ? this.mintVoiceMedia(participantId, admission.subject)
           : null,
         admittedUserId ? this.fetchProfile(admittedUserId) : null,
         admittedUserId
-          ? this.env.DB.prepare("SELECT status FROM users WHERE id = ?")
-              .bind(admittedUserId)
-              .first<{ status: string }>()
-              .catch((e: unknown) => {
-                identifyLog.error("D1 status fetch failed:", e);
-                return null;
-              })
-          : null,
+          ? this.readStoredStatus(admittedUserId)
+          : ("online" as const),
         // Who may see others' game activity in the PRESENCE_LIST below.
         this.roomSlug === VOICE_ROSTER_GATEWAY
           ? this.gameActivity.prefetchAudience(admittedUserId)
@@ -4274,7 +4499,6 @@ export class MeetingRoom extends DurableObject<Env> {
       // An AvatarDisplay object (not only its string form) is stored and
       // broadcast as sent, as before; profiles from the resolver are strings.
       let resolvedAvatarDisplay = (d.avatar_display ?? null) as string | null;
-      let resolvedStatus: "online" | "idle" | "dnd" | "offline" = "online";
       const resolvedPlatform = normalizePresencePlatform(d.platform) ?? "web";
 
       if (profile) {
@@ -4283,9 +4507,6 @@ export class MeetingRoom extends DurableObject<Env> {
         resolvedDisplayName = profile.displayName ?? null;
         resolvedAvatar = profile.avatarUrl ?? null;
         resolvedAvatarDisplay = profile.avatarDisplay ?? null;
-      }
-      if (userRow?.status) {
-        resolvedStatus = userRow.status as any;
       }
 
       meetingLog.info(
@@ -4319,6 +4540,23 @@ export class MeetingRoom extends DurableObject<Env> {
         if (this.abandonStaleIdentify(ws, voiceJoin)) return;
       }
 
+      // On the gateway, their other sessions and a choice made while this one
+      // connects know a change that the row read above may not have. A room
+      // hears of no changes.
+      let status = storedStatus;
+      if (admittedUserId && this.roomSlug === VOICE_ROSTER_GATEWAY) {
+        const chosen = this.chosenStatuses.get(admittedUserId);
+        status =
+          this.getSessionStatus(admittedUserId) ??
+          (chosen && Date.now() - chosen.at <= CHOSEN_STATUS_MEMORY_MS
+            ? chosen.status
+            : storedStatus);
+      }
+      // Their other sessions may still wait for a status that was not read.
+      const othersChanged =
+        !!admittedUserId &&
+        !!status &&
+        this.setUserStatus(admittedUserId, status);
       const attachment: WsAttachment = {
         admission,
         id: participantId,
@@ -4334,7 +4572,7 @@ export class MeetingRoom extends DurableObject<Env> {
         spatial_audio_enabled: false,
         spatial_audio_high_fidelity: false,
         suppress: false,
-        status: resolvedStatus,
+        status,
         tracks: [],
         supports_voice_state_deltas: d.supports_voice_state_deltas === true,
         standby: d.standby === true,
@@ -4402,20 +4640,11 @@ export class MeetingRoom extends DurableObject<Env> {
       }
 
       if (attachment.user_id) {
-        if (!attachment.standby) {
-          const presenceSnapshot = this.buildPresenceSnapshotForUser(
-            attachment.user_id,
-          );
-          this.broadcast(
-            {
-              op: Op.Dispatch,
-              d: {
-                event: "PRESENCE_UPDATE",
-                data: presenceSnapshot,
-              },
-            },
-            ws,
-          );
+        if (!attachment.standby || othersChanged) {
+          this.announcePresence(attachment.user_id, false, ws);
+        }
+        if (othersChanged) {
+          this.gameActivity.presenceChanged(attachment.user_id);
         }
 
         // Resume Pending Ringing upon Identify
@@ -4778,6 +5007,10 @@ export class MeetingRoom extends DurableObject<Env> {
           },
           ws,
         );
+        // Others heard "offline" when the session was lost.
+        if (resumedAttachment.user_id && !liveSocket) {
+          this.announcePresence(resumedAttachment.user_id, false, ws);
+        }
         this.checkMembershipBehindJoin(resumedAttachment);
       }
 
@@ -4986,16 +5219,7 @@ export class MeetingRoom extends DurableObject<Env> {
           ws,
         );
         if (session.user_id) {
-          this.broadcast(
-            {
-              op: Op.Dispatch,
-              d: {
-                event: "PRESENCE_UPDATE",
-                data: this.buildPresenceSnapshotForUser(session.user_id),
-              },
-            },
-            ws,
-          );
+          this.announcePresence(session.user_id, false, ws);
         }
         this.checkMembershipBehindJoin(session);
       }
@@ -5118,34 +5342,8 @@ export class MeetingRoom extends DurableObject<Env> {
     if (!isPresenceStatus(status)) return;
 
     if (session.user_id) {
-      let presenceChanged = false;
-      for (const [sessionWs, otherSession] of this.sessions) {
-        if (otherSession.user_id !== session.user_id) continue;
-        if (otherSession.status !== status) presenceChanged = true;
-        otherSession.status = status;
-        this.persist(sessionWs, otherSession);
-      }
-
-      // 1. Debounced persist to D1 (coalesces rapid toggles into one write)
       this.ctx.waitUntil(this.persistPresence(session.user_id, status));
-
-      if (!presenceChanged) return;
-
-      // 3. Broadcast to all
-      const presenceSnapshot = this.buildPresenceSnapshotForUser(
-        session.user_id,
-      );
-      this.broadcast({
-        op: Op.Dispatch,
-        d: {
-          event: "PRESENCE_UPDATE",
-          data: presenceSnapshot,
-        },
-      });
-      // Invisible hides the activity; coming back shows it again.
-      if (this.gameActivity.hasActivityFor(session.user_id)) {
-        this.gameActivity.schedule(session.user_id);
-      }
+      this.changeUserStatus(session.user_id, status, true);
       return;
     }
 
@@ -5251,34 +5449,11 @@ export class MeetingRoom extends DurableObject<Env> {
 
     // Broadcast updated presence/platform state before cleanup
     if (session.user_id && !session.standby) {
-      let nextSnapshot: {
-        user_id: string;
-        status: "online" | "idle" | "dnd" | "offline";
-        platforms: PresencePlatform[];
-      } | null = null;
-
-      for (const [otherWs, otherSession] of this.sessions) {
-        if (otherWs === ws || otherSession.user_id !== session.user_id)
-          continue;
-        nextSnapshot = this.buildPresenceSnapshotForUser(session.user_id, {
-          excludeWs: ws,
-        });
-        break;
-      }
-
-      this.broadcast(
-        {
-          op: Op.Dispatch,
-          d: {
-            event: "PRESENCE_UPDATE",
-            data: nextSnapshot ?? {
-              user_id: session.user_id,
-              status: "offline",
-              platforms: [],
-            },
-          },
-        },
+      this.announcePresence(
+        session.user_id,
+        this.isPresent(session.user_id),
         ws,
+        true,
       );
     }
 
@@ -5484,7 +5659,11 @@ export class MeetingRoom extends DurableObject<Env> {
     this.persistResumableSessions();
   }
 
-  private broadcast(msg: ServerMsg, excludeWs?: WebSocket) {
+  private broadcast(
+    msg: ServerMsg,
+    excludeWs?: WebSocket,
+    to: (session: WsAttachment) => boolean = () => true,
+  ) {
     // Op 15 and 16 are for voice rooms. No client reads them on the global
     // gateway: it has voice channel events and USER_PROFILE_UPDATE instead.
     if (
@@ -5496,11 +5675,12 @@ export class MeetingRoom extends DurableObject<Env> {
       [...this.sessions.values()].map((session) => session.id),
     );
     for (const [ws, session] of this.sessions) {
-      if (ws === excludeWs) continue;
+      if (ws === excludeWs || !to(session)) continue;
       this.sendReplayable(ws, session, msg);
     }
     for (const [sessionId, session] of this.resumableSessions) {
-      if (!liveSessionIds.has(sessionId)) this.queueResumable(session, msg);
+      if (liveSessionIds.has(sessionId) || !to(session)) continue;
+      this.queueResumable(session, msg);
     }
   }
 
