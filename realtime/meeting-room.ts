@@ -5894,13 +5894,16 @@ export class MeetingRoom extends DurableObject<Env> {
     // batched query rather than one query per subscriber (previously O(n) DB
     // round-trips per broadcast).
     const candidates: Array<{ ws?: WebSocket; session: WsAttachment }> = [];
-    const liveSockets = new Set(subscribers ?? []);
+    // One user can have several devices and each socket can appear in
+    // several subscriptions. Keep the first occurrence in delivery order.
+    const candidateSockets = new Set<WebSocket>();
     for (const [ws, session] of this.sessions) {
-      if (!liveSockets.has(ws) || ws === excludeWs) continue;
+      if (!subscribers?.has(ws) || ws === excludeWs) continue;
       if (!session.user_id) {
-        subscribers?.delete(ws);
+        subscribers.delete(ws);
         continue;
       }
+      candidateSockets.add(ws);
       candidates.push({ ws, session });
     }
 
@@ -5911,19 +5914,16 @@ export class MeetingRoom extends DurableObject<Env> {
         (!session.subscribed_servers.includes(serverId) &&
           (!channelId || !session.subscribed_channels.includes(channelId))) ||
         !session.user_id ||
-        candidates.some((candidate) => candidate.ws === ws)
+        candidateSockets.has(ws)
       )
         continue;
+      candidateSockets.add(ws);
       candidates.push({ ws, session });
     }
 
     if (channelId) {
       for (const ws of this.channelSubscriptions.get(channelId) ?? []) {
-        if (
-          ws === excludeWs ||
-          candidates.some((candidate) => candidate.ws === ws)
-        )
-          continue;
+        if (ws === excludeWs || candidateSockets.has(ws)) continue;
         const session = this.getSession(ws);
         if (session?.user_id) candidates.push({ ws, session });
       }

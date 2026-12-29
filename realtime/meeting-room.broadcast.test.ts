@@ -12,6 +12,11 @@ vi.mock("cloudflare:workers", () => ({
 function gateway(fields: object) {
   return Object.assign(Object.create(MeetingRoom.prototype), fields) as {
     buildPresenceListPayload(viewerId: string): unknown;
+    broadcastToServerMembers(
+      serverId: string,
+      msg: unknown,
+      excludeWs?: unknown,
+    ): Promise<void>;
     fetch(request: Request): Promise<Response>;
     makeReplayEntry(
       session: { outbound_seq: number },
@@ -72,6 +77,81 @@ describe("gateway presence lists", () => {
     expect(forPresenceList).toHaveBeenCalledWith("self", ["a", "b", "self"]);
     expect(scans).toHaveBeenCalledTimes(1);
   });
+});
+
+it("delivers once per socket in order across overlapping server, channel and resume subscriptions", async () => {
+  const session = (id: string, user = id) => ({
+    id,
+    user_id: user,
+    subscribed_servers: ["s"],
+    subscribed_channels: ["c"],
+  });
+  const sessions = new Map([
+    ["phone", session("phone", "a")],
+    ["desktop", session("desktop", "a")],
+    ["resuming", session("resuming")],
+    ["channel", session("channel")],
+    ["excluded", session("excluded")],
+    ["denied", session("denied")],
+    ["left", session("left")],
+    ["anonymous", session("anonymous", "")],
+  ]);
+  const server = new Set([
+    "phone",
+    "desktop",
+    "excluded",
+    "denied",
+    "left",
+    "anonymous",
+  ]);
+  const channel = new Set([
+    "phone",
+    "desktop",
+    "channel",
+    "resuming",
+    "excluded",
+    "denied",
+  ]);
+  const delivered: string[] = [];
+  const members = new Set(["a", "resuming", "channel", "denied", "held"]);
+  const room = gateway({
+    sessions,
+    serverSubscriptions: new Map([["s", server]]),
+    channelSubscriptions: new Map([["c", channel]]),
+    resumingSockets: new Set(["phone", "resuming"]),
+    resumableSessions: new Map([
+      ["phone", session("phone", "a")],
+      ["held", session("held")],
+    ]),
+    resolveServerMembership: async () => members,
+    resolveServerChannelAccess: async () =>
+      new Map(
+        [...members].map((user) => [
+          user,
+          { kind: user === "denied" ? "denied" : "allowed" },
+        ]),
+      ),
+    sendReplayable: (ws: string) => delivered.push(ws),
+    queueResumable: (held: { id: string }) => delivered.push(held.id),
+    persist: vi.fn(),
+  });
+  await room.broadcastToServerMembers(
+    "s",
+    {
+      op: 19,
+      d: { event: "MESSAGE_CREATE", data: { channel_id: "c" } },
+    },
+    "excluded",
+  );
+  expect(delivered).toEqual([
+    "phone",
+    "desktop",
+    "resuming",
+    "channel",
+    "held",
+  ]);
+  expect(server.has("left")).toBe(false);
+  expect(server.has("anonymous")).toBe(false);
 });
 
 describe("gateway replay accounting", () => {
