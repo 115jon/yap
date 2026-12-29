@@ -4,7 +4,7 @@
 //! and sessions, and the channel's quick invite.
 
 use serde_json::Value;
-use yap_protocol::rest::Notification;
+use yap_protocol::rest::{Notification, Reaction};
 
 use super::Effects;
 use crate::api::ApiError;
@@ -366,15 +366,20 @@ impl State {
         if !self.can_manage_messages() {
             return;
         }
-        let Some(channel_id) = self
+        let Some(message) = self
             .messages
             .as_ref()
             .and_then(|log| log.get(&message_id))
             .or_else(|| self.thread_message(&message_id))
-            .map(|m| m.channel_id.clone())
         else {
             return;
         };
+        // Taken off already, by an event or a removal still in flight.
+        let on = |r: &Reaction| r.emoji == emoji && r.users.iter().any(|u| u == user_id);
+        if !message.reactions.iter().any(on) {
+            return;
+        }
+        let channel_id = message.channel_id.clone();
         let request = ApiRequest::Extras(ExtrasRequest::RemoveReaction {
             channel_id: channel_id.clone(),
             message_id: message_id.clone(),
@@ -393,6 +398,7 @@ impl State {
             };
             self.pending.reactions.insert(id, change);
             self.react_row(fx, &message_id, emoji, user_id, false);
+            self.react_thread_copy(&message_id, emoji, user_id, false);
         }
     }
 

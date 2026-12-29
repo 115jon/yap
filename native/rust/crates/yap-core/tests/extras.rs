@@ -289,6 +289,10 @@ fn a_reaction_arriving_should_name_its_person() {
 fn a_moderator_removal_should_name_the_reactor() {
     // The fixture channel grants Manage messages (1024).
     let mut client = Client::online();
+    client.dispatch(
+        "REACTION_ADD",
+        json!({ "message_id": SECOND, "channel_id": TEXT, "user_id": "user_fixture_bob", "emoji": "+1" }),
+    );
     client.command(ExtrasCommand::ShowReactions {
         message_id: SECOND.into(),
         emoji: None,
