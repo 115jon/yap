@@ -1147,6 +1147,44 @@ fn a_refused_unpin_does_not_bring_a_refused_edit_back() {
     assert_eq!(c.seen.pins[0].body, "text of old");
 }
 
+/// Alice's pinned message, which only the pins have, with its unpin in flight.
+fn unpinning() -> Client {
+    let mut c = Client::online(three(), perm::MANAGE_MESSAGES);
+    let mut old = msg(A, "old", ALICE, 0);
+    old["is_pinned"] = json!(true);
+    c.command(Command::Pins(PinsCommand::Open));
+    c.respond(&pins_of(A), json!([old]));
+    c.command(Command::Pins(PinsCommand::SetPinned {
+        message_id: "old".into(),
+        pinned: false,
+    }));
+    assert!(c.seen.pins.is_empty());
+    c
+}
+
+#[test]
+fn a_refused_unpin_comes_back_with_the_newest_text() {
+    let mut c = unpinning();
+    c.dispatch("MESSAGE_UPDATE", confirmed_edit("old", 2, "newest"));
+    // An older update can come late.
+    c.dispatch("MESSAGE_UPDATE", confirmed_edit("old", 1, "older"));
+    c.fail(&set_pin("old", false), 500);
+    assert_eq!(Client::ids(&c.seen.pins), ["old"]);
+    assert_eq!(c.seen.pins[0].body, "newest");
+    assert!(c.seen.pins[0].pinned);
+}
+
+#[test]
+fn a_refused_unpin_does_not_bring_a_deleted_message_back() {
+    // Another message's delete changes nothing.
+    for (deleted, pins) in [("old", &[][..]), ("m3", &["old"][..])] {
+        let mut c = unpinning();
+        c.dispatch("MESSAGE_DELETE", json!({ "id": deleted, "channel_id": A }));
+        c.fail(&set_pin("old", false), 500);
+        assert_eq!(Client::ids(&c.seen.pins), pins, "{deleted}");
+    }
+}
+
 /// Our reply, which only the thread has, as the pins' answer lists it.
 fn pinned_reply(text: &str, revision: i64) -> Value {
     let mut pin = reply(A, "r9", ME, 9, "m1");
