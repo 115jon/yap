@@ -681,6 +681,8 @@ describe("MeetingRoom presence with an unread status", () => {
       await person("dnd"),
     ];
     await failStatusReads(name, new Set([unread]));
+    // No late try: its log line would land in a later test.
+    await setRetryDelays(name);
     for (const user of [offline, unread, busy]) {
       await connect(name, user, "room");
     }
