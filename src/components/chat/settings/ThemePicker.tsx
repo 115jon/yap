@@ -1,5 +1,5 @@
 import { Icon } from "@/components/ui/icon";
-import { useThemeFamily } from "@/components/theme-provider";
+import { LOOK_GAP_MS, useShownLook } from "@/components/theme-provider";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import {
   THEME_FAMILIES,
@@ -7,7 +7,7 @@ import {
   type ThemeFamily,
 } from "@/lib/theme-preferences";
 import { cn } from "@/lib/utils";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createHomePlayer, moveStripSrc } from "../home-moves";
 import { usePrefersReducedMotion } from "../collectibles/hooks";
 import { MoveStrip } from "../MoveStrip";
@@ -32,12 +32,15 @@ function markSrc(family: ThemeFamily, scheme: Scheme) {
  * theme. Settings and the preview sheet share it. Picking a theme keeps the
  * mode, and the other way round. The picked card's Yappy answers with a yap;
  * one player serves all cards, so two of them never move at once.
+ *
+ * A press counts at once: what is checked, focused and saved. All that is
+ * drawn (ring, check, names, status line, the lit mode) changes together with
+ * the page, up to LOOK_GAP_MS later.
  */
 export function ThemePicker() {
-  const { look, scheme, deviceScheme, setAppearanceTheme } =
-    useAppearanceTheme();
+  const { look, scheme, setAppearanceTheme } = useAppearanceTheme();
   const { family, mode } = look;
-  const shownFamily = useThemeFamily();
+  const shown = useShownLook();
   const lineId = useId();
   const still = usePrefersReducedMotion();
   const [picture, setPicture] = useState(0);
@@ -46,26 +49,49 @@ export function ThemePicker() {
   // Arrow keys pick by clicking the next card, which is silent. Any other
   // click, also a screen reader's, gets its yap.
   const silent = useRef(false);
+  const lastArrow = useRef(-Infinity);
 
   // Light or dark, reduced motion and closing the picker end in the still.
   useEffect(() => player.stop, [player, scheme, still]);
   useEffect(() => player.wears(scheme), [player, scheme]);
 
+  // Arrow keys move the focus without scrolling: that comes with the page.
+  const owesScroll = useRef(false);
+  const scroll = () =>
+    document.activeElement?.scrollIntoView({ block: "nearest" });
+  useLayoutEffect(() => {
+    if (owesScroll.current) scroll();
+    owesScroll.current = false;
+  }, [shown.family]);
+
   return (
-    <div className="flex flex-col gap-4">
+    <div
+      className="flex flex-col gap-4"
+      onKeyDownCapture={(event) => {
+        if (!event.key.startsWith("Arrow")) return;
+        const now = performance.now();
+        // A held arrow goes no faster than the page can follow.
+        if (event.repeat && now - lastArrow.current < LOOK_GAP_MS) {
+          event.preventDefault();
+          event.stopPropagation();
+        } else lastArrow.current = now;
+      }}
+    >
       <div className="flex flex-col gap-3 @min-[480px]:flex-row @min-[480px]:items-center">
         <div className="flex min-w-0 flex-1 items-center gap-3">
           <img
             alt=""
-            src={markSrc(shownFamily, scheme)}
+            src={markSrc(shown.family, scheme)}
             className="size-12 shrink-0"
           />
           <div className="min-w-0">
-            <p className="text-control text-ink-1">{THEMES[family].name}</p>
+            <p className="text-control text-ink-1">
+              {THEMES[shown.family].name}
+            </p>
             <p id={lineId} className="text-ui-sm text-ink-2">
-              {mode === "system"
-                ? `Follows this device. It’s ${deviceScheme} now.`
-                : `Always ${mode}.`}
+              {shown.mode === "system"
+                ? `Follows this device. It’s ${scheme} now.`
+                : `Always ${shown.mode}.`}
             </p>
           </div>
         </div>
@@ -74,11 +100,12 @@ export function ThemePicker() {
           aria-describedby={lineId}
           items={MODES}
           value={mode}
+          shownValue={shown.mode}
           onValueChange={(next) =>
             void setAppearanceTheme({ family, mode: next })
           }
-          // No wider: its fill follows every press at once, and may flash.
-          className="w-full max-w-[276px]"
+          // Hover and press dim it like a card: more would flash.
+          className="w-full @min-[480px]:w-[276px] [&>button:active]:after:opacity-[0.045]! pointer-fine:[&>button:hover]:after:opacity-[0.045]!"
         />
       </div>
       <div
@@ -88,7 +115,11 @@ export function ThemePicker() {
           // A held Enter is one press.
           if (event.repeat && event.key === "Enter") event.preventDefault();
           silent.current = true;
-          rovingKeyDown(event, { grid: true, select: true });
+          rovingKeyDown(event, {
+            grid: true,
+            select: true,
+            preventScroll: true,
+          });
           silent.current = false;
         }}
         className="grid grid-cols-[repeat(auto-fill,minmax(96px,1fr))] gap-x-2 gap-y-4 border-t border-line pt-4 @min-[480px]:grid-cols-[repeat(auto-fill,minmax(120px,1fr))] @min-[480px]:gap-x-3"
@@ -99,10 +130,13 @@ export function ThemePicker() {
             family={id}
             scheme={scheme}
             on={id === family}
+            shown={id === shown.family}
             picture={id === yapping ? picture : 0}
             moves={!still}
             onPick={(ready) => {
               void setAppearanceTheme({ family: id, mode });
+              owesScroll.current = silent.current && id !== shown.family;
+              if (silent.current && id === shown.family) scroll();
               if (silent.current) return;
               // A yap on its way stays with its card.
               if (picture === 0) setYapping(id);
@@ -119,6 +153,7 @@ function ThemeCard({
   family,
   scheme,
   on,
+  shown,
   picture,
   moves,
   onPick,
@@ -126,6 +161,8 @@ function ThemeCard({
   family: ThemeFamily;
   scheme: Scheme;
   on: boolean;
+  /** Drawn as the chosen one. */
+  shown: boolean;
   /** The picture of his move, 0 for the still. */
   picture: number;
   /** Loads the pictures. */
@@ -144,16 +181,17 @@ function ThemeCard({
       aria-checked={on}
       aria-label={`${name}, ${description} theme`}
       data-roving
+      data-shown={shown}
       tabIndex={on ? 0 : -1}
       onClick={() => onPick(ready)}
-      className="group flex min-w-0 flex-col gap-1.5 rounded-[2px] text-left"
+      className="group flex min-w-0 scroll-m-1 flex-col gap-1.5 rounded-[2px] text-left"
     >
       <span
         className={cn(
           "relative block h-[100px] w-full rounded-[2px] ring-1 ring-line-strong",
           // An outline: its gap shows whatever surface the picker is on.
-          on &&
-            "outline-2 outline-offset-2 outline-ink-1 group-focus-visible:outline-accent-ink",
+          shown &&
+            "outline-2 outline-offset-2 outline-ink-1 group-focus-visible:outline-accent-ink [:has(>[aria-checked=true][data-shown=false]:focus-visible)>[data-shown=true]>&]:outline-accent-ink",
         )}
       >
         {/* The class and attribute <html> has for this theme, so everything
@@ -197,7 +235,7 @@ function ThemeCard({
             <span className="flex-1 bg-[var(--brand-2)]" />
           </span>
         </span>
-        {on ? (
+        {shown ? (
           <span className="absolute right-1.5 top-1.5 flex size-5 items-center justify-center rounded-[2px] bg-primary-fill text-on-primary">
             <Icon name="check" size="xs" />
           </span>
@@ -206,7 +244,7 @@ function ThemeCard({
       <span
         className={cn(
           "px-0.5 text-ui-sm",
-          on ? "font-semibold text-ink-1" : "text-ink-2",
+          shown ? "font-semibold text-ink-1" : "text-ink-2",
         )}
       >
         {name}

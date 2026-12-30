@@ -21,6 +21,7 @@ export function SegmentedControl<T extends string>({
   label,
   items,
   value,
+  shownValue = value,
   onValueChange,
   size = "md",
   disabled = false,
@@ -31,6 +32,8 @@ export function SegmentedControl<T extends string>({
   label: string;
   items: readonly SegmentedItem<T>[];
   value: T;
+  /** The cell drawn as chosen, where the drawing may follow the choice. */
+  shownValue?: T;
   onValueChange: (value: T) => void;
   size?: "sm" | "md";
   disabled?: boolean;
@@ -86,6 +89,7 @@ export function SegmentedControl<T extends string>({
     >
       {items.map((item, i) => {
         const on = i === index;
+        const lit = shownValue === value ? on : item.value === shownValue;
         return (
           <button
             key={item.value}
@@ -95,17 +99,18 @@ export function SegmentedControl<T extends string>({
             type="button"
             role="radio"
             aria-checked={on}
+            data-shown={lit}
             tabIndex={on ? 0 : -1}
             disabled={disabled || item.disabled}
             onClick={() => onValueChange(item.value)}
             className={cn(
-              "relative inline-flex min-w-0 items-center justify-center whitespace-nowrap select-none [-webkit-tap-highlight-color:transparent] focus-visible:outline-offset-[-4px]!",
+              "relative inline-flex min-w-0 items-center justify-center whitespace-nowrap select-none [-webkit-tap-highlight-color:transparent] outline-offset-[-4px]!",
               "after:pointer-events-none after:absolute after:inset-0 after:bg-current after:opacity-0 after:transition-opacity after:duration-(--dur-1) pointer-fine:hover:enabled:after:opacity-8 enabled:active:after:opacity-14",
               "disabled:cursor-not-allowed",
               size === "md" ? "text-control h-11 px-4" : "silkscreen h-7 px-3",
               i > 0 && "border-l-2",
               disabled ? "border-line-strong" : "border-ink-1",
-              on
+              lit
                 ? "bg-primary-fill text-on-primary forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
                 : "text-ink-2",
             )}
