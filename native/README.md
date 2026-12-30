@@ -623,7 +623,7 @@ has no offscreen platform:
 
 ```powershell
 $env:QT_QPA_PLATFORM = 'offscreen'
-C:/path/to/qt/bin/qmltestrunner.exe -input rust/crates/yap-ui/tests/qml
+C:/path/to/qt/bin/qmltestrunner.exe -input rust/crates/yap-ui/tests/qml -import rust/crates/yap-ui/tests/qml/imports
 ```
 
 ### Dependency audit (cargo-deny)

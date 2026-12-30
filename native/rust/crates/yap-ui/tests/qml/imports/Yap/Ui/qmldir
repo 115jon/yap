@@ -1,0 +1,6 @@
+# Stand-ins for the parts of Yap.Ui a component under test draws with.
+module Yap.Ui
+singleton Theme 1.0 Theme.qml
+Icon 1.0 Icon.qml
+Tooltip 1.0 Tooltip.qml
+LazyPopup 1.0 LazyPopup.qml

@@ -50,6 +50,29 @@ T.Button {
     scale: down ? Theme.scalePressIcon : 1
     Behavior on scale { NumberAnimation { duration: Theme.dur1; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.easeOut } }
 
+    // Space presses a button by itself. Return and Enter press it too, once a
+    // hold, and go no further. They press on release: the click may focus a
+    // text field, where a held key's repeats would send or save. Windows
+    // releases before each repeat, so those releases are not the end.
+    property bool enterHeld: false
+    function enterDown(event) {
+        if (!event.isAutoRepeat)
+            enterHeld = true
+    }
+    function enterUp(event) {
+        if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter)
+            return
+        event.accepted = true
+        if (enterHeld && !event.isAutoRepeat) {
+            enterHeld = false
+            clicked()
+        }
+    }
+    Keys.onReturnPressed: event => enterDown(event)
+    Keys.onEnterPressed: event => enterDown(event)
+    Keys.onReleased: event => enterUp(event)
+    onActiveFocusChanged: if (!activeFocus) enterHeld = false
+
     Accessible.role: Accessible.Button
     Accessible.name: tip
 
