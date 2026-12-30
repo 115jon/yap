@@ -101,11 +101,14 @@ describe.each(["light", "dark"] as const)("on a %s device", (device) => {
     });
   });
 
-  it.each(["miku", "sunhat"])("follows the device within %s", (family) => {
-    expect(
-      paint({ "yap-mode": "system", "yap-family": family }, device).shown,
-    ).toBe(`${family} ${device}`);
-  });
+  it.each(["miku", "sunhat", "charge"])(
+    "follows the device within %s",
+    (family) => {
+      expect(
+        paint({ "yap-mode": "system", "yap-family": family }, device).shown,
+      ).toBe(`${family} ${device}`);
+    },
+  );
 
   it.each(["", "null", "miku-dark", "Dark"])(
     "replaces a broken stored mode %j",

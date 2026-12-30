@@ -7,6 +7,8 @@ import { THEME_SLOTS, type ThemeId } from "../theme-slots";
 const CUSTOM: ThemeId[] = [
   "sunhat-dark",
   "sunhat-light",
+  "charge-dark",
+  "charge-light",
   "miku-dark",
   "miku-light",
   "spiderman-dark",

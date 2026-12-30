@@ -156,14 +156,16 @@ describe("theme family and mode", () => {
   });
 });
 
-it.each(["light", "dark"] as const)(
-  "shows the straw hat's mark in %s",
-  (mode) => {
-    open({ "yap-mode": mode, "yap-family": "sunhat" });
-    expect(shown()).toBe(`sunhat ${mode}`);
-    expect(mark()).toBe(`/icons/home-sunhat-${mode}.svg`);
-  },
-);
+it.each([
+  ["sunhat", "light"],
+  ["sunhat", "dark"],
+  ["charge", "light"],
+  ["charge", "dark"],
+])("shows the mark of %s in %s", (family, mode) => {
+  open({ "yap-mode": mode, "yap-family": family });
+  expect(shown()).toBe(`${family} ${mode}`);
+  expect(mark()).toBe(`/icons/home-${family}-${mode}.svg`);
+});
 
 it.each([
   ["miku-dark", "/icons/home-miku-dark.svg"],
