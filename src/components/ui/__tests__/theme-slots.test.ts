@@ -5,6 +5,8 @@ import { describe, expect, it } from "vitest";
 import { THEME_SLOTS, type ThemeId } from "../theme-slots";
 
 const CUSTOM: ThemeId[] = [
+  "sunhat-dark",
+  "sunhat-light",
   "miku-dark",
   "miku-light",
   "spiderman-dark",
@@ -17,14 +19,7 @@ const publicAsset = (src: string) =>
 describe("THEME_SLOTS", () => {
   it("registers every theme id", () => {
     expect(Object.keys(THEME_SLOTS).sort()).toEqual(
-      [
-        "dark",
-        "light",
-        "miku-dark",
-        "miku-light",
-        "spiderman-dark",
-        "spiderman-light",
-      ].sort(),
+      ["dark", "light", ...CUSTOM].sort(),
     );
   });
 

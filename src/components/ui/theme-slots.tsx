@@ -24,6 +24,8 @@ import { useMounted } from "@/hooks/useMounted";
 export type ThemeId =
   | "dark"
   | "light"
+  | "sunhat-dark"
+  | "sunhat-light"
   | "miku-dark"
   | "miku-light"
   | "spiderman-dark"
@@ -42,6 +44,14 @@ const SPIDERMAN_BANNER = { glyph: "/themes/spiderman/spiderman-mask.svg" };
 export const THEME_SLOTS: Record<ThemeId, ThemeSlotAssets> = {
   dark: {},
   light: {},
+  "sunhat-dark": {
+    mark: { src: "/icons/home-sunhat-dark.svg" },
+    banner: { glyph: "/themes/sunhat/hat-dark.svg" },
+  },
+  "sunhat-light": {
+    mark: { src: "/icons/home-sunhat-light.svg" },
+    banner: { glyph: "/themes/sunhat/hat-light.svg" },
+  },
   "miku-dark": {
     mark: { src: "/icons/home-miku-dark.svg" },
     banner: MIKU_BANNER,

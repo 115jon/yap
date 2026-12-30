@@ -5,6 +5,8 @@ import {
   isDarkAppTheme,
   lookOf,
   normalizeThemePreferences,
+  THEME_MODES,
+  themeFamilyAgrees,
   themeIdOf,
 } from "@/lib/theme-preferences";
 import { describe, expect, it } from "vitest";
@@ -73,8 +75,22 @@ describe("theme preference helpers", () => {
     expect(themeIdOf(system, "dark")).toBe("miku-dark");
   });
 
+  it.each(THEME_MODES)(
+    "stores a theme without old ids as its plain mode, %s",
+    (mode) => {
+      for (const scheme of ["light", "dark"] as const)
+        expect(themeIdOf({ family: "sunhat", mode }, scheme)).toBe(mode);
+      expect(themeFamilyAgrees(mode, "sunhat", mode)).toBe(true);
+      for (const id of APP_THEMES.filter((other) => other !== mode))
+        expect(themeFamilyAgrees(id, "sunhat", mode)).toBe(false);
+    },
+  );
+
   it.each([
     // preference, family, mode, look
+    ["system", "sunhat", "system", { family: "sunhat", mode: "system" }],
+    ["dark", "sunhat", "light", { family: "default", mode: "dark" }],
+    ["dark", null, null, { family: "default", mode: "dark" }],
     ["miku-dark", "miku", "system", { family: "miku", mode: "system" }],
     ["system", "default", "system", { family: "default", mode: "system" }],
     ["miku-dark", null, null, { family: "miku", mode: "dark" }],

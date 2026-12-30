@@ -14,7 +14,8 @@ import { MoveStrip } from "../MoveStrip";
 import { useAppearanceTheme } from "../useAppearanceTheme";
 import { rovingKeyDown } from "./primitives";
 
-type Scheme = "light" | "dark";
+const SCHEMES = ["light", "dark"] as const;
+type Scheme = (typeof SCHEMES)[number];
 
 const MODES = [
   { value: "light", label: "Light" },
@@ -211,14 +212,19 @@ function ThemeCard({
             <span className="size-1.5 bg-[var(--primary-fill)]" />
           </span>
           <span className="relative size-[72px]">
-            <img
-              alt=""
-              src={markSrc(family, scheme)}
-              className={cn(
-                "size-full",
-                moving && "not-forced-colors:invisible",
-              )}
-            />
+            {/* Both, so that no change of mode waits for a file. */}
+            {SCHEMES.map((each) => (
+              <img
+                key={each}
+                alt=""
+                src={markSrc(family, each)}
+                className={cn(
+                  "size-full",
+                  each !== scheme && "hidden",
+                  moving && "not-forced-colors:invisible",
+                )}
+              />
+            ))}
             {moves && (
               <MoveStrip
                 src={src}

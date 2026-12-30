@@ -101,10 +101,10 @@ describe.each(["light", "dark"] as const)("on a %s device", (device) => {
     });
   });
 
-  it("follows the device within a family", () => {
+  it.each(["miku", "sunhat"])("follows the device within %s", (family) => {
     expect(
-      paint({ "yap-mode": "system", "yap-family": "miku" }, device).shown,
-    ).toBe(`miku ${device}`);
+      paint({ "yap-mode": "system", "yap-family": family }, device).shown,
+    ).toBe(`${family} ${device}`);
   });
 
   it.each(["", "null", "miku-dark", "Dark"])(

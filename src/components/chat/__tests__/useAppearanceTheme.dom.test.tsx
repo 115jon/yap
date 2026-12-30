@@ -139,6 +139,27 @@ it.each([
   },
 );
 
+it.each([
+  ["light", "sunhat light", "sunhat"],
+  ["dark", "sunhat light", "sunhat"],
+  // What a web version without this theme does with it.
+  ["light", "default light", "someday"],
+  ["dark", "default light", "someday"],
+] as const)(
+  "on a %s device then a light one, an account in System shows %s for %s and is not written",
+  (device, look, family) => {
+    const account = {
+      theme_preference: "system",
+      theme_family: family,
+      theme_mode: "system",
+    };
+    const stored = { "yap-mode": "system", "yap-family": family };
+    open(stored, account, device);
+    expect(shown()).toBe(look.replace("light", device));
+    expect(apiPatch).not.toHaveBeenCalled();
+  },
+);
+
 it("keeps this device's look, and the account's, for an id it does not know", () => {
   open({ theme: "miku-dark" }, { theme_preference: "someday" });
   expect(shown()).toBe("miku dark");

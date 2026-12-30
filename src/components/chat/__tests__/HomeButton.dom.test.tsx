@@ -2,11 +2,12 @@
 
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { ThemeFamily } from "@/lib/theme-preferences";
 import * as homeMoves from "../home-moves";
 import ServerList from "../ServerList";
 
 const look = vi.hoisted(() => ({
-  family: "default" as "default" | "miku" | "spiderman",
+  family: "default" as ThemeFamily,
   scheme: "dark" as "light" | "dark",
 }));
 vi.mock("@/components/theme-provider", () => ({
@@ -55,6 +56,8 @@ it("opens Home before anything of the player runs, on every press", () => {
   vi.spyOn(homeMoves, "createHomePlayer").mockReturnValue({
     stop: () => {},
     wears: () => {},
+    hover: () => {},
+    leave: () => {},
     press: () => order.push("player"),
   });
   onSelect.mockImplementation((id) => order.push(id));
@@ -73,6 +76,8 @@ it("opens Home on every press when the player fails", () => {
   vi.spyOn(homeMoves, "createHomePlayer").mockReturnValue({
     stop: () => {},
     wears: () => {},
+    hover: () => {},
+    leave: () => {},
     press,
   });
   render(rail("s-1"));
@@ -248,6 +253,77 @@ it("leaves no timer and no listener when it unmounts during a move", () => {
   unmount();
   expect(vi.getTimerCount()).toBe(0);
   expect(remove).toHaveBeenCalledWith("visibilitychange", added[1]);
+});
+
+const mouse = (pointerType = "mouse") => {
+  fireEvent.pointerEnter(home(), { pointerType });
+  fireEvent.pointerMove(home(), { pointerType });
+};
+
+it("tips for a real mouse only, and only in a theme that has it", () => {
+  look.family = "sunhat";
+  const { rerender } = render(rail("@me"));
+  reachAndLoad();
+  // The page scrolled under a resting mouse: it enters and never moves.
+  expect(picture()).toBe(0);
+  fireEvent.pointerLeave(home());
+  mouse("touch");
+  fireEvent.pointerLeave(home());
+  mouse("pen");
+  fireEvent.pointerLeave(home());
+  expect(picture()).toBe(0);
+  mouse();
+  expect(picture()).toBe(9);
+  expect(onSelect).not.toHaveBeenCalled();
+  look.family = "miku";
+  rerender(rail("@me"));
+  fireEvent.load(image()!);
+  expect(picture()).toBe(0);
+  wait(2000);
+  fireEvent.pointerLeave(home());
+  mouse();
+  expect(picture()).toBe(0);
+});
+
+it("waits for the next visit when the pictures come under the mouse", () => {
+  look.family = "sunhat";
+  render(rail("@me"));
+  mouse();
+  fireEvent.load(image()!);
+  fireEvent.pointerMove(home(), { pointerType: "mouse" });
+  expect(picture()).toBe(0);
+  fireEvent.pointerLeave(home());
+  mouse();
+  expect(picture()).toBe(9);
+  fireEvent.pointerLeave(home());
+  expect(picture()).toBe(0);
+});
+
+it("opens Home at once from the tip, and tips again only after a new visit", () => {
+  look.family = "sunhat";
+  render(rail("@me"));
+  reachAndLoad();
+  mouse();
+  fireEvent.pointerDown(home());
+  fireEvent.click(home());
+  expect(onSelect).toHaveBeenCalledExactlyOnceWith("@me");
+  expect(picture()).toBe(7);
+  wait(5000);
+  fireEvent.pointerMove(home(), { pointerType: "mouse" });
+  expect(picture()).toBe(0);
+  fireEvent.pointerLeave(home());
+  mouse();
+  expect(picture()).toBe(9);
+});
+
+it("leaves the tip to a press that comes before the mouse moves", () => {
+  look.family = "sunhat";
+  render(rail("@me"));
+  reachAndLoad();
+  fireEvent.pointerDown(home());
+  wait(1);
+  fireEvent.pointerMove(home(), { pointerType: "mouse" });
+  expect(picture()).toBe(0);
 });
 
 it("stays still after two changes of colour within a second, not after one", () => {

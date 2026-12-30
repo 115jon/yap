@@ -262,6 +262,9 @@ describe("saving a family and a mode", () => {
     ["light", "default", "light"],
     ["dark", "default", "dark"],
     ["system", "default", "system"],
+    ["light", "sunhat", "light"],
+    ["dark", "sunhat", "dark"],
+    ["system", "sunhat", "system"],
     ["miku-light", "miku", "light"],
     ["miku-dark", "miku", "dark"],
     ["miku-light", "miku", "system"],
@@ -288,6 +291,10 @@ describe("saving a family and a mode", () => {
 
   it.each([
     ["a mode of another look", { ...MIKU, themeMode: "light" }],
+    [
+      "an old id under a theme that has none",
+      { ...MIKU, themeFamily: "sunhat" },
+    ],
     ["another family", { ...MIKU, themeFamily: "spiderman" }],
     ["system as the preference", { ...MIKU, themePreference: "system" }],
     ["an unknown family", { ...MIKU, themeFamily: "matcha" }],
@@ -306,6 +313,12 @@ describe("saving a family and a mode", () => {
   it("clears both when a released client saves its preference alone", async () => {
     const user = await mikuUser();
     await save(user, { themePreference: "dark", themeSyncEnabled: true });
+    expect(await stored(user)).toEqual(["dark", 1, null, null]);
+    // Also where the preference reads the same with and without the theme.
+    const sunhat = { ...MIKU, themePreference: "dark", themeMode: "dark" };
+    await save(user, { ...sunhat, themeFamily: "sunhat" });
+    expect(await stored(user)).toEqual(["dark", 1, "sunhat", "dark"]);
+    await save(user, { themePreference: "dark" });
     expect(await stored(user)).toEqual(["dark", 1, null, null]);
   });
 
