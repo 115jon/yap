@@ -43,15 +43,15 @@ export const LOOK_GAP_MS = 250;
 const OTHER_TAB_MS = 50;
 
 /** What <html> wears. The choice (family, and next-themes' mode) can be newer. */
-type ShownLook = { family: ThemeFamily; scheme: "light" | "dark" };
+type ShownLook = ThemeLook & { scheme: "light" | "dark" };
 
 const FamilyContext = createContext<{
   family: ThemeFamily;
-  shownFamily: ThemeFamily;
+  shown: ThemeLook;
   setFamily: (family: ThemeFamily) => void;
 }>({
   family: "default",
-  shownFamily: "default",
+  shown: { family: "default", mode: "system" },
   setFamily: () => undefined,
 });
 
@@ -82,8 +82,9 @@ function ThemeFamilyProvider({
   children: ReactNode;
 }) {
   const [family, setChosen] = useState(pageFamily);
-  const { resolvedTheme } = useTheme();
+  const { resolvedTheme, theme } = useTheme();
   const scheme = resolvedTheme === "light" ? "light" : "dark";
+  const mode = THEME_MODES.find((known) => known === theme) ?? "system";
   const last = useRef({ shown, at: -Infinity });
 
   // A layout effect: the render it asks for is part of the same paint.
@@ -93,13 +94,18 @@ function ThemeFamilyProvider({
       const at = last.current.shown ? performance.now() : -Infinity;
       last.current = { shown, at };
     }
-    if (shown?.family === family && shown.scheme === scheme) return;
-    const show = () => setShown({ family, scheme });
+    if (
+      shown?.family === family &&
+      shown.scheme === scheme &&
+      shown.mode === mode
+    )
+      return;
+    const show = () => setShown({ family, mode, scheme });
     const wait = last.current.at + LOOK_GAP_MS - performance.now();
     if (!shown || wait <= 0) return show();
     const timer = setTimeout(() => flushSync(show), wait);
     return () => clearTimeout(timer);
-  }, [family, scheme, shown, setShown]);
+  }, [family, mode, scheme, shown, setShown]);
 
   const setFamily = useCallback((next: ThemeFamily) => {
     setChosen(next);
@@ -144,8 +150,8 @@ function ThemeFamilyProvider({
   }, [shown, shownFamily]);
 
   const value = useMemo(
-    () => ({ family, shownFamily, setFamily }),
-    [family, shownFamily, setFamily],
+    () => ({ family, shown: shown ?? { family, mode }, setFamily }),
+    [family, mode, shown, setFamily],
   );
   return <FamilyContext value={value}>{children}</FamilyContext>;
 }
@@ -176,7 +182,12 @@ export function ThemeProvider({
  * console has its own).
  */
 export function useThemeFamily(): ThemeFamily {
-  return useContext(FamilyContext).shownFamily;
+  return useContext(FamilyContext).shown.family;
+}
+
+/** The choice the page shows by now, for what is drawn about the choice. */
+export function useShownLook(): ThemeLook {
+  return useContext(FamilyContext).shown;
 }
 
 /**

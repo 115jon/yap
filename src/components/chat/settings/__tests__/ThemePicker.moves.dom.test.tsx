@@ -25,7 +25,6 @@ vi.mock("../../useAppearanceTheme", () => ({
     return {
       look,
       scheme,
-      deviceScheme: scheme,
       setAppearanceTheme: async (next: ThemeLook) => {
         pick(next);
         setLook(next);
@@ -60,6 +59,7 @@ const loadAll = () =>
 beforeEach(() => {
   vi.useFakeTimers();
   pick.mockReset();
+  Element.prototype.scrollIntoView = vi.fn();
   scheme = "dark";
   reduced = false;
   vi.stubGlobal("matchMedia", (query: string) => ({

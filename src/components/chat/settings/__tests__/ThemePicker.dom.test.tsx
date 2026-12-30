@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -8,7 +15,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import CommandMenu from "@/components/CommandMenu";
 import ThemePreferenceBootstrap from "@/components/ThemePreferenceBootstrap";
-import { ThemeProvider } from "@/components/theme-provider";
+import { LOOK_GAP_MS, ThemeProvider } from "@/components/theme-provider";
 import { themeBootScript } from "@/lib/theme-boot";
 import {
   APP_THEMES,
@@ -118,6 +125,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   clean();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   resetThemeWriteQueueForTests();
   useChatStore.setState({ user: null, actions: initialActions });
@@ -184,14 +192,209 @@ it.each(APP_THEMES)(
   },
 );
 
-it("names the device's scheme at once while the page still waits", async () => {
-  const user = open({ family: "default", mode: "dark" }, "dark");
-  const now = performance.now();
-  vi.spyOn(performance, "now").mockReturnValue(now);
-  await user.click(mode("Light"));
-  await user.click(mode("System"));
-  expect(shown()).toBe("default light");
-  expect(screen.getByText("Follows this device. It’s dark now.")).toBeTruthy();
+/** A clock that stands still; pass() moves it, and the wait with it. */
+function holdClock() {
+  vi.useFakeTimers();
+  return (ms: number) => act(() => void vi.advanceTimersByTime(ms));
+}
+const press = (key: string, repeat = false) =>
+  fireEvent.keyDown(document.activeElement!, { key, repeat });
+const lit = (group: string) =>
+  within(screen.getByRole("radiogroup", { name: group }))
+    .getAllByRole("radio")
+    .filter((radio) =>
+      group === "Theme"
+        ? radio.querySelector(".outline-ink-1")
+        : radio.classList.contains("bg-primary-fill"),
+    )
+    .map((radio) => radio.getAttribute("aria-label") ?? radio.textContent);
+/** Everything the picker draws about the choice, and the page. */
+const drawn = () => {
+  const [name, line] = document.querySelectorAll("p");
+  const cards = screen.getByRole("radiogroup", { name: "Theme" });
+  const checks = [...cards.querySelectorAll(".bg-primary-fill")];
+  return [
+    shown(),
+    name!.textContent,
+    line!.textContent,
+    lit("Light or dark").join(),
+    lit("Theme").join(),
+    checks.map((check) => check.closest("button")!.ariaLabel).join(),
+    [...cards.querySelectorAll(".font-semibold")]
+      .map((label) => label.textContent)
+      .join(),
+  ].join(" | ");
+};
+const picture = (family: keyof typeof THEMES, is: Scheme, line: string) => {
+  const { name, description } = THEMES[family];
+  const label = `${name}, ${description} theme`;
+  const on = line.startsWith("Follows")
+    ? "System"
+    : is === "dark"
+      ? "Dark"
+      : "Light";
+  return [`${family} ${is}`, name, line, on, label, label, name].join(" | ");
+};
+
+it("takes two quick arrows on Light / Dark / System two steps, drawn with the page", () => {
+  open({ family: "default", mode: "light" }, "dark");
+  const pass = holdClock();
+  mode("Light").focus();
+  press("ArrowRight");
+  expect(drawn()).toBe(picture("default", "dark", "Always dark."));
+  pass(100);
+  press("ArrowRight");
+  expect(mode("System")).toBeChecked();
+  expect(mode("System")).toHaveFocus();
+  expect(mode("System").tabIndex).toBe(0);
+  expect(mode("Dark").tabIndex).toBe(-1);
+  expect(localStorage.getItem("yap-mode")).toBe("system");
+  expect(sent().map((write) => write.themeMode)).toEqual(["dark", "system"]);
+  expect(drawn()).toBe(picture("default", "dark", "Always dark."));
+  pass(100);
+  press("ArrowRight");
+  expect(mode("Light")).toHaveFocus();
+  pass(LOOK_GAP_MS - 201);
+  expect(drawn()).toBe(picture("default", "dark", "Always dark."));
+  pass(1);
+  expect(drawn()).toBe(picture("default", "light", "Always light."));
+});
+
+it("takes two quick arrows on the cards two steps, and scrolls with the page", () => {
+  open({ family: "default", mode: "dark" }, "dark");
+  const pass = holdClock();
+  const focus = vi.spyOn(HTMLElement.prototype, "focus");
+  const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
+  const scrolled = () => scroll.mock.contexts.splice(0);
+  card("default").focus();
+  focus.mockClear();
+  press("ArrowRight");
+  expect(drawn()).toBe(picture("miku", "dark", "Always dark."));
+  expect(scrolled()).toEqual([card("miku")]);
+  pass(100);
+  press("ArrowRight");
+  expect(card("spiderman")).toBeChecked();
+  expect(card("spiderman")).toHaveFocus();
+  expect(card("spiderman").tabIndex).toBe(0);
+  expect(card("miku").tabIndex).toBe(-1);
+  expect(localStorage.getItem("yap-family")).toBe("spiderman");
+  expect(sent().map((write) => write.themeFamily)).toEqual([
+    "miku",
+    "spiderman",
+  ]);
+  expect(focus.mock.calls).toEqual([
+    [expect.objectContaining({ preventScroll: true })],
+    [expect.objectContaining({ preventScroll: true })],
+  ]);
+  pass(LOOK_GAP_MS - 101);
+  expect(drawn()).toBe(picture("miku", "dark", "Always dark."));
+  expect(scrolled()).toEqual([]);
+  pass(1);
+  expect(drawn()).toBe(picture("spiderman", "dark", "Always dark."));
+  expect(scrolled()).toEqual([card("spiderman")]);
+});
+
+it.each(["cards", "modes"])(
+  "a held arrow moves one step per 250ms on the %s and stops when released",
+  (where) => {
+    open({ family: "default", mode: "light" }, "dark");
+    const pass = holdClock();
+    const start = where === "cards" ? card("default") : mode("Light");
+    const radios = within(start.parentElement!).getAllByRole("radio");
+    const at = () => radios.findIndex((radio) => radio.ariaChecked === "true");
+    start.focus();
+    const steps: number[] = [];
+    expect(press("ArrowRight")).toBe(false);
+    for (let ms = 0; ms < 1000; ms += 50) {
+      steps.push(at());
+      pass(50);
+      // Prevented too, or the settings page would scroll.
+      expect(press("ArrowRight", true)).toBe(false);
+    }
+    const five = (index: number) => Array<number>(5).fill(index);
+    expect(steps).toEqual([five(1), five(2), five(0), five(1)].flat());
+    const last = at();
+    pass(1000);
+    expect(at()).toBe(last);
+    // Separate presses all count, right after a held one too.
+    press("ArrowRight");
+    press("ArrowRight");
+    expect(at()).toBe((last + 2) % 3);
+    // Only arrows are limited: a held Tab goes on.
+    expect(press("Tab", true)).toBe(true);
+  },
+);
+
+it("scrolls for an arrow key only", () => {
+  open({ family: "default", mode: "dark" }, "dark");
+  const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
+  const otherTab = (newValue: string) =>
+    act(
+      () =>
+        void window.dispatchEvent(
+          new StorageEvent("storage", { key: "yap-family", newValue }),
+        ),
+    );
+  card("miku").focus();
+  fireEvent.click(card("miku"));
+  expect(drawn()).toBe(picture("miku", "dark", "Always dark."));
+  otherTab("spiderman");
+  expect(scroll).not.toHaveBeenCalled();
+  // Onto the card another tab picked: nothing else changes.
+  expect(card("miku")).toHaveFocus();
+  press("ArrowRight");
+  expect(card("spiderman")).toHaveFocus();
+  expect(scroll.mock.contexts).toEqual([card("spiderman")]);
+  otherTab("miku");
+  expect(scroll).toHaveBeenCalledOnce();
+  // An arrow's scroll is spent once its look is shown.
+  press("ArrowRight");
+  expect(card("default")).toHaveFocus();
+  expect(scroll).toHaveBeenCalledTimes(2);
+  otherTab("miku");
+  expect(card("miku")).toBeChecked();
+  expect(scroll).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the focus ring on the card and the mode still drawn as chosen", () => {
+  const css = readFileSync(
+    resolve(__dirname, "../../../../styles.css"),
+    "utf8",
+  );
+  const [, hide, show] = css.match(
+    /(\[aria-checked[^{]*):focus-visible \{\s*outline: none;\s*\}\s*([^{]*) \{\s*outline: 2px solid var\(--focus\);/,
+  )!;
+  open({ family: "default", mode: "light" }, "dark");
+  holdClock();
+  for (const [start, name] of [
+    [mode("Light"), "Dark System"],
+    [card("default"), "miku spiderman"],
+  ] as const) {
+    const [drawnOn, chosen] = name.split(" ");
+    const of = (id: string) =>
+      start === card("default") ? card(id as "miku") : mode(id);
+    start.focus();
+    if (start !== mode("Light")) act(() => void vi.advanceTimersByTime(500));
+    press("ArrowRight");
+    expect(document.querySelector(hide!)).toBeNull();
+    press("ArrowRight");
+    expect(document.querySelectorAll(hide!)).toHaveLength(1);
+    expect(document.querySelector(hide!)).toBe(of(chosen!));
+    const ring = show!.replace(":focus-visible", ":focus");
+    expect(document.querySelector(ring)).toBe(of(drawnOn!));
+    const frame = [...of(drawnOn!).children].find((child) =>
+      child.classList.contains("outline-ink-1"),
+    );
+    if (start === card("default"))
+      expect(frame!.className).toContain(
+        `[${ring
+          .replaceAll('"', "")
+          .replace(/\s*([>])\s*/g, "$1")
+          .replace(":focus)", ":focus-visible)")}>&]`,
+      );
+    act(() => void vi.advanceTimersByTime(500));
+    expect(document.querySelector(hide!)).toBeNull();
+  }
 });
 
 it("follows the device in System and writes nothing, nor with sync off", async () => {

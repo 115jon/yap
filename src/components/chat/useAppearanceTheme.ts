@@ -148,7 +148,6 @@ export function useAppearanceTheme(options?: AppearanceThemeHookOptions) {
   return {
     look: look ?? DEFAULT_LOOK,
     scheme,
-    deviceScheme,
     preferences,
     setAppearanceTheme,
     setThemeSyncEnabled,

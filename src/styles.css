@@ -598,6 +598,17 @@
   outline: none;
 }
 
+/* A radio can be chosen up to 250ms before it is drawn so (the theme picker).
+   Until then the ring stays on the one still drawn as chosen. */
+[aria-checked="true"][data-shown="false"]:focus-visible {
+  outline: none;
+}
+:has(> [aria-checked="true"][data-shown="false"]:focus-visible)
+  > [data-shown="true"] {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
 .rm-composer textarea:focus-visible,
 .rm-search-input:focus-visible {
   outline: none;

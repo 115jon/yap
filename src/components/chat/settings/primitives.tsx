@@ -950,12 +950,13 @@ export function ConfirmStrip({
 export function focusRovingItem(
   container: HTMLElement,
   target: HTMLElement | null | undefined,
+  options?: FocusOptions,
 ) {
   if (!target) return;
   for (const item of container.querySelectorAll<HTMLElement>("[data-roving]")) {
     item.tabIndex = item === target ? 0 : -1;
   }
-  target.focus();
+  target.focus(options);
 }
 
 /**
@@ -966,7 +967,7 @@ export function focusRovingItem(
  */
 export function rovingKeyDown(
   event: React.KeyboardEvent<HTMLElement>,
-  options: { grid?: boolean; select?: boolean } = {},
+  options: { grid?: boolean; select?: boolean } & FocusOptions = {},
 ) {
   const back = options.grid ? ["ArrowUp", "ArrowLeft"] : ["ArrowUp"];
   const forward = options.grid ? ["ArrowDown", "ArrowRight"] : ["ArrowDown"];
@@ -984,6 +985,6 @@ export function rovingKeyDown(
   if (key === "End") next = items.length - 1;
   event.preventDefault();
   const target = items[next];
-  focusRovingItem(event.currentTarget, target);
+  focusRovingItem(event.currentTarget, target, options);
   if (options.select) target?.click();
 }
