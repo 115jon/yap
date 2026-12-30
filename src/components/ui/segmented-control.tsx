@@ -111,11 +111,20 @@ export function SegmentedControl<T extends string>({
               i > 0 && "border-l-2",
               disabled ? "border-line-strong" : "border-ink-1",
               lit
-                ? "bg-primary-fill text-on-primary forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
+                ? "bg-primary-fill text-on-primary forced-colors:bg-[Highlight] forced-colors:text-[HighlightText] forced-colors:outline-[color:HighlightText]!"
                 : "text-ink-2",
             )}
           >
-            <span className="truncate">{item.label}</span>
+            {/* Forced colours paint a plate in the page's colour behind text,
+                which hides HighlightText, and the focus ring in Highlight. */}
+            <span
+              className={cn(
+                "truncate",
+                lit && "forced-colors:[forced-color-adjust:none]",
+              )}
+            >
+              {item.label}
+            </span>
           </button>
         );
       })}
