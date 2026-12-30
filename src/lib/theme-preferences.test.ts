@@ -76,7 +76,7 @@ describe("theme preference helpers", () => {
   });
 
   it.each(
-    (["sunhat", "charge", "ribbon"] as const).flatMap((family) =>
+    (["sunhat", "charge", "ribbon", "wizard"] as const).flatMap((family) =>
       THEME_MODES.map((mode) => [family, mode] as const),
     ),
   )(
@@ -95,6 +95,7 @@ describe("theme preference helpers", () => {
     ["system", "sunhat", "system", { family: "sunhat", mode: "system" }],
     ["system", "charge", "system", { family: "charge", mode: "system" }],
     ["system", "ribbon", "system", { family: "ribbon", mode: "system" }],
+    ["system", "wizard", "system", { family: "wizard", mode: "system" }],
     ["dark", "sunhat", "light", { family: "default", mode: "dark" }],
     ["dark", null, null, { family: "default", mode: "dark" }],
     ["miku-dark", "miku", "system", { family: "miku", mode: "system" }],

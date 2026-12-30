@@ -163,6 +163,8 @@ it.each([
   ["charge", "dark"],
   ["ribbon", "light"],
   ["ribbon", "dark"],
+  ["wizard", "light"],
+  ["wizard", "dark"],
 ])("shows the mark of %s in %s", (family, mode) => {
   open({ "yap-mode": mode, "yap-family": family });
   expect(shown()).toBe(`${family} ${mode}`);
