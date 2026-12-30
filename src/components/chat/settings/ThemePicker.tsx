@@ -1,6 +1,7 @@
 import { Icon } from "@/components/ui/icon";
 import { LOOK_GAP_MS, useShownLook } from "@/components/theme-provider";
 import { SegmentedControl } from "@/components/ui/segmented-control";
+import { ThemePicture } from "@/components/ui/theme-slots";
 import {
   THEME_FAMILIES,
   THEMES,
@@ -80,9 +81,9 @@ export function ThemePicker() {
     >
       <div className="flex flex-col gap-3 @min-[480px]:flex-row @min-[480px]:items-center">
         <div className="flex min-w-0 flex-1 items-center gap-3">
-          <img
-            alt=""
+          <ThemePicture
             src={markSrc(shown.family, scheme)}
+            standIn={markSrc("default", scheme)}
             className="size-12 shrink-0"
           />
           <div className="min-w-0">
@@ -214,10 +215,10 @@ function ThemeCard({
           <span className="relative size-[72px]">
             {/* Both, so that no change of mode waits for a file. */}
             {SCHEMES.map((each) => (
-              <img
+              <ThemePicture
                 key={each}
-                alt=""
                 src={markSrc(family, each)}
+                standIn={markSrc("default", each)}
                 className={cn(
                   "size-full",
                   each !== scheme && "hidden",
@@ -231,7 +232,7 @@ function ThemeCard({
                 family={family}
                 picture={picture}
                 moving={moving}
-                onLoad={() => setLoaded(src)}
+                onLoaded={setLoaded}
                 className="-inset-6"
               />
             )}

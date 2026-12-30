@@ -1,5 +1,6 @@
 import { cn } from "@/lib/utils";
 import type { ThemeFamily } from "@/lib/theme-preferences";
+import { useLayoutEffect } from "react";
 import { HOME_MOVES } from "./home-moves";
 
 /**
@@ -11,17 +12,20 @@ export function MoveStrip({
   family,
   picture,
   moving,
-  onLoad,
+  onLoaded,
   className,
 }: {
   src: string;
   family: ThemeFamily;
   picture: number;
   moving: boolean;
-  onLoad: () => void;
+  /** The strip that is there to move with, null once its element goes. */
+  onLoaded: (src: string | null) => void;
   className?: string;
 }) {
   const { size } = HOME_MOVES[family];
+  // Before the next element can load.
+  useLayoutEffect(() => () => onLoaded(null), [src, onLoaded]);
   return (
     <span
       aria-hidden
@@ -38,7 +42,7 @@ export function MoveStrip({
         alt=""
         decoding="sync"
         draggable={false}
-        onLoad={onLoad}
+        onLoad={() => onLoaded(src)}
         className="h-full max-w-none [image-rendering:pixelated]"
         style={{
           width: `${size * 100}%`,

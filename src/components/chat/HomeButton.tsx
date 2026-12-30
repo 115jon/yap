@@ -89,7 +89,7 @@ export function HomeButton({
           family={family}
           picture={picture}
           moving={moving}
-          onLoad={() => setLoaded(src)}
+          onLoaded={setLoaded}
           className="inset-0 rounded-[inherit]"
         />
       )}
