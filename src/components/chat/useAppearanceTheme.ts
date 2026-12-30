@@ -37,7 +37,7 @@ export function useAppearanceTheme(options?: AppearanceThemeHookOptions) {
   const user = useChatStore((s) => s.user);
   const userId = user?.id;
   const { look, scheme, deviceScheme, setLook } = useThemeLook();
-  const theme = look ? themeIdOf(look, scheme) : undefined;
+  const theme = look ? themeIdOf(look, deviceScheme) : undefined;
   const seededSyncRef = useRef<AbortSignal | null>(null);
   const appliedRef = useRef<string | null>(null);
   const enableBootstrap = options?.enableBootstrap ?? false;
@@ -148,6 +148,7 @@ export function useAppearanceTheme(options?: AppearanceThemeHookOptions) {
   return {
     look: look ?? DEFAULT_LOOK,
     scheme,
+    deviceScheme,
     preferences,
     setAppearanceTheme,
     setThemeSyncEnabled,

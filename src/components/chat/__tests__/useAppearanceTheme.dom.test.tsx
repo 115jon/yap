@@ -3,7 +3,7 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { ThemeProvider } from "@/components/theme-provider";
+import { LOOK_GAP_MS, ThemeProvider } from "@/components/theme-provider";
 import { themeBootScript } from "@/lib/theme-boot";
 import { lookOf, type AppTheme } from "@/lib/theme-preferences";
 import { useChatStore } from "@/stores/chat-store";
@@ -93,9 +93,14 @@ function clean() {
 beforeEach(() => {
   clean();
   apiPatch.mockReset().mockResolvedValue({ user: {} });
+  // Every change comes long after the last one: the wait has its own tests.
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => (now += 1000));
 });
 afterEach(() => {
   clean();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   resetThemeWriteQueueForTests();
   useChatStore.setState({ user: null, actions: initialActions });
   vi.unstubAllGlobals();
@@ -340,6 +345,107 @@ it("a pick in a tab of an earlier version arrives through the account, once", ()
   });
   expect(shown()).toBe("spiderman light");
   expect(oldKeyWrites()).toBe(1);
+  expect(apiPatch).not.toHaveBeenCalled();
+  write.mockRestore();
+});
+
+/** The hook with a clock that stands still until a test moves it. */
+function openHeld(...args: Parameters<typeof open>) {
+  vi.mocked(performance.now).mockRestore();
+  vi.useFakeTimers();
+  return open(...args);
+}
+const pass = (ms: number) => act(async () => void vi.advanceTimersByTime(ms));
+
+/** Shows Miku light, with Miku and System chosen on a dark device. */
+function heldSystem() {
+  const result = openHeld(
+    { "yap-mode": "dark", "yap-family": "default" },
+    { theme_preference: null, theme_sync_enabled: false },
+    "dark",
+  );
+  act(() => void result.current.setAppearanceTheme(lookOf("miku-light")));
+  act(
+    () =>
+      void result.current.setAppearanceTheme({
+        family: "miku",
+        mode: "system",
+      }),
+  );
+  expect(shown()).toBe("miku light");
+  return result;
+}
+
+it.each([
+  [
+    "turning sync on",
+    (result: ReturnType<typeof open>) =>
+      void result.current.setThemeSyncEnabled(true),
+  ],
+  [
+    "an account without a theme",
+    () => event({ theme_preference: null, theme_sync_enabled: true }),
+  ],
+])(
+  "%s inside the wait saves the device's scheme for System, not the page's",
+  async (_name, save) => {
+    const result = heldSystem();
+    await act(async () => save(result));
+    expect(apiPatch.mock.calls.map((call) => call[1])).toEqual([
+      {
+        themePreference: "miku-dark",
+        themeSyncEnabled: true,
+        themeFamily: "miku",
+        themeMode: "system",
+      },
+    ]);
+    await pass(LOOK_GAP_MS);
+    expect(shown()).toBe("miku dark");
+  },
+);
+
+it("sends each pick once and at once, whatever arrives inside the wait", async () => {
+  const result = openHeld({ theme: "light" }, { theme_preference: "light" });
+  apiPatch
+    .mockResolvedValueOnce({ user: dark("miku", 100) })
+    .mockResolvedValueOnce({ user: dark("spiderman", 200) });
+  for (const id of ["miku-dark", "spiderman-dark"] as const)
+    await act(async () => result.current.setAppearanceTheme(lookOf(id)));
+  expect(apiPatch).toHaveBeenCalledTimes(2);
+  expect(shown()).toBe("miku dark");
+  // Its own two events, still inside the wait.
+  event(dark("miku", 100));
+  event(dark("spiderman", 200));
+  expect(result.current.look).toEqual(lookOf("spiderman-dark"));
+  await pass(LOOK_GAP_MS);
+  expect(shown()).toBe("spiderman dark");
+  await pass(5000);
+  expect(apiPatch).toHaveBeenCalledTimes(2);
+});
+
+it("a second tab takes picks and account updates inside the wait and writes nothing", async () => {
+  const result = openHeld({ theme: "light" }, { theme_preference: "light" });
+  const write = vi.spyOn(Storage.prototype, "setItem");
+  // The other tab's two quick picks, each followed by the account's update.
+  for (const [family, ms] of [
+    ["miku", 100],
+    ["spiderman", 200],
+  ] as const) {
+    storage("yap-family", family);
+    storage("yap-mode", "dark");
+    event(dark(family, ms));
+  }
+  expect(result.current.look).toEqual(lookOf("spiderman-dark"));
+  await pass(LOOK_GAP_MS);
+  expect(shown()).toBe("spiderman dark");
+  await pass(5000);
+  // All of them the other tab's own: nothing goes back to it.
+  expect(write.mock.calls.filter(([key]) => key.startsWith("yap-"))).toEqual([
+    ["yap-family", "miku"],
+    ["yap-mode", "dark"],
+    ["yap-family", "spiderman"],
+    ["yap-mode", "dark"],
+  ]);
   expect(apiPatch).not.toHaveBeenCalled();
   write.mockRestore();
 });

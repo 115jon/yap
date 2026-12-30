@@ -1,4 +1,5 @@
 import { Icon } from "@/components/ui/icon";
+import { useThemeFamily } from "@/components/theme-provider";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import {
   THEME_FAMILIES,
@@ -33,8 +34,10 @@ function markSrc(family: ThemeFamily, scheme: Scheme) {
  * one player serves all cards, so two of them never move at once.
  */
 export function ThemePicker() {
-  const { look, scheme, setAppearanceTheme } = useAppearanceTheme();
+  const { look, scheme, deviceScheme, setAppearanceTheme } =
+    useAppearanceTheme();
   const { family, mode } = look;
+  const shownFamily = useThemeFamily();
   const lineId = useId();
   const still = usePrefersReducedMotion();
   const [picture, setPicture] = useState(0);
@@ -46,20 +49,22 @@ export function ThemePicker() {
 
   // Light or dark, reduced motion and closing the picker end in the still.
   useEffect(() => player.stop, [player, scheme, still]);
+  useEffect(() => player.wears(scheme), [player, scheme]);
+
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-3 @min-[480px]:flex-row @min-[480px]:items-center">
         <div className="flex min-w-0 flex-1 items-center gap-3">
           <img
             alt=""
-            src={markSrc(family, scheme)}
+            src={markSrc(shownFamily, scheme)}
             className="size-12 shrink-0"
           />
           <div className="min-w-0">
             <p className="text-control text-ink-1">{THEMES[family].name}</p>
             <p id={lineId} className="text-ui-sm text-ink-2">
               {mode === "system"
-                ? `Follows this device. It’s ${scheme} now.`
+                ? `Follows this device. It’s ${deviceScheme} now.`
                 : `Always ${mode}.`}
             </p>
           </div>
@@ -72,7 +77,8 @@ export function ThemePicker() {
           onValueChange={(next) =>
             void setAppearanceTheme({ family, mode: next })
           }
-          className="w-full @min-[480px]:w-[276px]"
+          // No wider: its fill follows every press at once, and may flash.
+          className="w-full max-w-[276px]"
         />
       </div>
       <div

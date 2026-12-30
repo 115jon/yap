@@ -54,6 +54,7 @@ it("opens Home before anything of the player runs, on every press", () => {
   const order: string[] = [];
   vi.spyOn(homeMoves, "createHomePlayer").mockReturnValue({
     stop: () => {},
+    wears: () => {},
     press: () => order.push("player"),
   });
   onSelect.mockImplementation((id) => order.push(id));
@@ -71,6 +72,7 @@ it("opens Home on every press when the player fails", () => {
   });
   vi.spyOn(homeMoves, "createHomePlayer").mockReturnValue({
     stop: () => {},
+    wears: () => {},
     press,
   });
   render(rail("s-1"));
@@ -246,4 +248,28 @@ it("leaves no timer and no listener when it unmounts during a move", () => {
   unmount();
   expect(vi.getTimerCount()).toBe(0);
   expect(remove).toHaveBeenCalledWith("visibilitychange", added[1]);
+});
+
+it("stays still after two changes of colour within a second, not after one", () => {
+  const { rerender } = render(rail("@me"));
+  reachAndLoad();
+  const change = (scheme: "light" | "dark", family = look.family) => {
+    look.scheme = scheme;
+    look.family = family;
+    // A new element: the list keeps what it drew for the same props.
+    rerender(rail(null));
+    rerender(rail("@me"));
+    fireEvent.load(image()!);
+  };
+  change("light");
+  fireEvent.click(home());
+  expect(picture()).toBe(1);
+  wait(700);
+  change("light", "miku");
+  fireEvent.click(home());
+  expect(picture()).toBe(0);
+  expect(onSelect).toHaveBeenCalledTimes(2);
+  wait(300);
+  fireEvent.click(home());
+  expect(picture()).toBe(1);
 });

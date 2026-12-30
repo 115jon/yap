@@ -99,6 +99,9 @@ function clean() {
 beforeEach(() => {
   clean();
   apiPatch.mockReset().mockResolvedValue({ user: {} });
+  // Every change comes long after the last one: the wait has its own tests.
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => (now += 1000));
   listeners = new Set();
   const listen = (_: unknown, listener: never) => void listeners.add(listener);
   vi.stubGlobal("matchMedia", (query: string) => ({
@@ -115,6 +118,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   clean();
+  vi.restoreAllMocks();
   resetThemeWriteQueueForTests();
   useChatStore.setState({ user: null, actions: initialActions });
   vi.unstubAllGlobals();
@@ -179,6 +183,16 @@ it.each(APP_THEMES)(
     );
   },
 );
+
+it("names the device's scheme at once while the page still waits", async () => {
+  const user = open({ family: "default", mode: "dark" }, "dark");
+  const now = performance.now();
+  vi.spyOn(performance, "now").mockReturnValue(now);
+  await user.click(mode("Light"));
+  await user.click(mode("System"));
+  expect(shown()).toBe("default light");
+  expect(screen.getByText("Follows this device. It’s dark now.")).toBeTruthy();
+});
 
 it("follows the device in System and writes nothing, nor with sync off", async () => {
   const ui = (

@@ -25,6 +25,7 @@ vi.mock("../../useAppearanceTheme", () => ({
     return {
       look,
       scheme,
+      deviceScheme: scheme,
       setAppearanceTheme: async (next: ThemeLook) => {
         pick(next);
         setLook(next);
@@ -79,6 +80,7 @@ it("changes the theme before anything of the player, and when it fails", () => {
   pick.mockImplementation(({ family }) => order.push(family));
   vi.spyOn(homeMoves, "createHomePlayer").mockReturnValue({
     stop: () => {},
+    wears: () => {},
     press: () => {
       order.push("player");
       throw new Error("player");
@@ -248,4 +250,29 @@ it("leaves no timer and no listener when it closes during a move", () => {
   unmount();
   expect(vi.getTimerCount()).toBe(0);
   expect(remove).toHaveBeenCalledWith("visibilitychange", expect.any(Function));
+});
+
+it("stays still after two changes of light and dark within a second", () => {
+  const { rerender } = open();
+  for (const next of ["light", "dark"] as const) {
+    scheme = next;
+    rerender(<ThemePicker />);
+    loadAll();
+    wait(300);
+  }
+  fireEvent.click(card("miku"));
+  expect(last()).toBe("miku");
+  expect(moving()).toEqual([]);
+  wait(400);
+  fireEvent.click(card("miku"));
+  expect(moving()).toEqual(["miku"]);
+});
+
+it("draws the large Yappy in the page's theme, not in a held choice", () => {
+  // No provider here: the page stays in the default theme.
+  const { container } = open();
+  const large = container.querySelector("img")!;
+  fireEvent.click(card("miku"));
+  expect(card("miku")).toBeChecked();
+  expect(large).toHaveAttribute("src", "/icons/home-dark.svg");
 });

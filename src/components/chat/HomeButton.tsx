@@ -39,6 +39,7 @@ export function HomeButton({
     if (!active) player.stop();
   }, [player, active]);
   useEffect(() => player.stop, [player, family]);
+  useEffect(() => player.wears(src), [player, src]);
 
   const reach = () => setReached(true);
 
