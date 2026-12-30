@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
+import schema from "../../../d1_schema.sql?raw";
 import { createMockD1 } from "../../lib/__tests__/mock-d1";
+import { openSqliteD1 } from "../../test/sqlite-d1";
 import { listMessages, readHistoryPage } from "../message.service";
 
 // History reads the page's rows and everything that hangs off them (the
@@ -32,6 +34,70 @@ function row(id: string, replyTo: string | null = null) {
 
 // Only the statement that reads the rows has the reply count.
 const LATEST = "(SELECT COUNT(*) FROM messages r";
+
+describe("history cursor seeks", () => {
+  it.each(["before", "after"] as const)(
+    "seeks by time and ID in every %s page query",
+    async (direction) => {
+      const { sqlite } = openSqliteD1(schema);
+      const db = createMockD1();
+      await listMessages(db as never, CHANNEL_ID, USER_ID, {
+        [direction]: `${NOW}|m3`,
+      });
+      expect(db.calls).toHaveLength(5);
+      for (const { sql, bindings } of db.calls) {
+        const plan = sqlite
+          .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+          .all(...bindings);
+        expect(plan).toContainEqual(
+          expect.objectContaining({
+            detail: expect.stringMatching(
+              /idx_messages_history_cursor .*created_at,id/,
+            ),
+          }),
+        );
+      }
+    },
+  );
+
+  it("keeps ties ordered across pages and includes the anchor exactly once", async () => {
+    const { db, sqlite } = openSqliteD1(schema);
+    sqlite.exec(`
+      INSERT INTO users (id, username) VALUES ('u', 'alice');
+      INSERT INTO channels (id, name) VALUES ('c', 'chat'), ('other', 'other');
+      INSERT INTO messages (id, channel_id, author_id, content, created_at) VALUES
+        ('z', 'c', 'u', 'older', '2026-02-27'),
+        ('m1', 'c', 'u', 'one', '${NOW}'),
+        ('m2', 'c', 'u', 'two', '${NOW}'),
+        ('m3', 'c', 'u', 'three', '${NOW}'),
+        ('a', 'c', 'u', 'newer', '2026-03-01'),
+        ('m4', 'other', 'u', 'elsewhere', '${NOW}');
+      INSERT INTO message_reactions (message_id, user_id, emoji) VALUES ('m1', 'u', '👍');
+    `);
+    const cursor = `${NOW}|m2`;
+    const older = await listMessages(db, "c", "u", {
+      before: cursor,
+      limit: 1,
+    });
+    const newer = await listMessages(db, "c", "u", { after: cursor, limit: 1 });
+    expect(older.messages.map((m) => m.id)).toEqual(["m1"]);
+    expect(older.messages[0]?.reactions).toMatchObject([{ emoji: "👍" }]);
+    expect(older.hasMoreBefore).toBe(true);
+    expect(newer.messages.map((m) => m.id)).toEqual(["m3"]);
+    expect(newer.hasMoreAfter).toBe(true);
+    const around = await listMessages(db, "c", "u", { around: "m2" });
+    expect(around.messages.map((m) => m.id)).toEqual([
+      "z",
+      "m1",
+      "m2",
+      "m3",
+      "a",
+    ]);
+    await expect(
+      listMessages(db, "c", "u", { around: "m4" }),
+    ).rejects.toMatchObject({ status: 404 });
+  });
+});
 
 describe("listMessages round trips", () => {
   it("reads the rows, reactions, attachments and reply previews in one batch", async () => {
@@ -129,7 +195,6 @@ describe("listMessages round trips", () => {
     expect(before.calls[0]?.bindings).toEqual([
       CHANNEL_ID,
       "2026-02-27T00:00:00.000Z",
-      "2026-02-27T00:00:00.000Z",
       "m9",
       2,
     ]);
@@ -166,10 +231,12 @@ describe("listMessages round trips", () => {
 
   it("reads both sides of an anchor in one batch", async () => {
     const db = createMockD1();
-    db.mockQuery("m.id <= (SELECT id FROM anchor)", {
+    db.mockQuery("m.id) <= (SELECT created_at, id FROM messages", {
       results: [row("m2"), row("m1")],
     });
-    db.mockQuery("m.id > (SELECT id FROM anchor)", { results: [row("m3")] });
+    db.mockQuery("m.id) > (SELECT created_at, id FROM messages", {
+      results: [row("m3")],
+    });
 
     const result = await listMessages(db as never, CHANNEL_ID, USER_ID, {
       around: "m2",

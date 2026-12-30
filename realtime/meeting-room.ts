@@ -613,6 +613,8 @@ export class MeetingRoom extends DurableObject<Env> {
   private readonly nextVoiceJoinGrantSeq = createVoiceJoinGrantSequence();
   /** Per-participant replay buffer: participantId → bounded replay entries. */
   private replayBuffers: Map<string, ReplayEntry[]> = new Map();
+  private readonly restReplayMessages = new WeakSet<ServerMsg>();
+  private readonly replayBytes = new WeakMap<ReplayEntry, number>();
   /** Limits storage writes while a disconnected session is being replayed. */
   private replayPersistWrites: Map<string, number> = new Map();
   private static readonly MAX_REPLAY_BUFFER = 100;
@@ -1216,6 +1218,11 @@ export class MeetingRoom extends DurableObject<Env> {
           op: Op.Dispatch,
           d: { event: body.event, data: body.data },
         };
+        // These bodies belong solely to this dispatch, fresh from request.json().
+        // Other producers can share mutable state (notably voice members).
+        if (body.event === "MESSAGE_CREATE" || body.event === "TYPING_START") {
+          this.restReplayMessages.add(dispatchMsg);
+        }
         if (
           body.event === "USER_PROFILE_UPDATE" &&
           this.isPlainObject(body.data) &&
@@ -2566,19 +2573,34 @@ export class MeetingRoom extends DurableObject<Env> {
    * use sendPresenceList.
    */
   private buildPresenceListPayload(viewerId?: string) {
-    const userIds = new Set<string>();
-
-    // A standby socket is warm, not present: nobody is told of it until it
-    // is claimed (PRESENCE_UPDATE on promotion).
+    // Match the single-user snapshot's first known status and platform
+    // order without scanning every socket again for each user.
+    const byUser = new Map<
+      string,
+      {
+        user_id: string;
+        status: PresenceStatus | undefined;
+        platforms: PresencePlatform[];
+      }
+    >();
     for (const [, session] of this.sessions) {
-      if (session.user_id && !session.standby) userIds.add(session.user_id);
+      const userId = session.user_id;
+      if (!userId || session.standby) continue;
+      let snapshot = byUser.get(userId);
+      if (!snapshot) {
+        snapshot = { user_id: userId, status: undefined, platforms: [] };
+        byUser.set(userId, snapshot);
+      }
+      snapshot.status ||= session.status;
+      const platform = normalizePresencePlatform(session.platform);
+      if (platform && !snapshot.platforms.includes(platform)) {
+        snapshot.platforms.push(platform);
+      }
     }
-    const snapshots = [...userIds]
-      .map((userId) => this.buildPresenceSnapshotForUser(userId))
-      .filter(
-        ({ user_id, status }) =>
-          status && (status !== "offline" || user_id === viewerId),
-      );
+    const snapshots = [...byUser.values()].filter(
+      ({ user_id, status }) =>
+        status && (status !== "offline" || user_id === viewerId),
+    );
 
     const { activities, catchUp } = this.gameActivity.forPresenceList(
       viewerId,
@@ -5661,18 +5683,22 @@ export class MeetingRoom extends DurableObject<Env> {
     sendFrame(ws, msg);
   }
 
+  private replayEntryBytes(entry: ReplayEntry): number {
+    return (
+      this.replayBytes.get(entry) ??
+      new TextEncoder().encode(JSON.stringify(entry)).byteLength
+    );
+  }
+
   private trimReplayBuffer(buffer: ReplayEntry[]): ReplayEntry[] {
     const next = buffer.slice(-MeetingRoom.MAX_REPLAY_BUFFER);
     let bytes = next.reduce(
-      (total, entry) =>
-        total + new TextEncoder().encode(JSON.stringify(entry)).byteLength,
+      (total, entry) => total + this.replayEntryBytes(entry),
       0,
     );
     while (next.length > 0 && bytes > MAX_REPLAY_BUFFER_BYTES) {
       const removed = next.shift();
-      if (removed) {
-        bytes -= new TextEncoder().encode(JSON.stringify(removed)).byteLength;
-      }
+      if (removed) bytes -= this.replayEntryBytes(removed);
     }
     return next;
   }
@@ -5689,7 +5715,17 @@ export class MeetingRoom extends DurableObject<Env> {
     const replayScope =
       scope ??
       (channelId ? { kind: "channel", channelId } : { kind: "global" });
-    return { seq, msg: { ...msg, d: { ...data, seq } }, scope: replayScope };
+    const entry: ReplayEntry = {
+      seq,
+      msg: { ...msg, d: { ...data, seq } },
+      scope: replayScope,
+    };
+    // Measure the complete entry once per recipient, including its own
+    // sequence and scope. Nothing extra is serialized or held after eviction.
+    if (this.restReplayMessages.has(msg)) {
+      this.replayBytes.set(entry, this.replayEntryBytes(entry));
+    }
+    return entry;
   }
 
   private appendReplayEntry(session: WsAttachment, entry: ReplayEntry) {
@@ -5858,13 +5894,16 @@ export class MeetingRoom extends DurableObject<Env> {
     // batched query rather than one query per subscriber (previously O(n) DB
     // round-trips per broadcast).
     const candidates: Array<{ ws?: WebSocket; session: WsAttachment }> = [];
-    const liveSockets = new Set(subscribers ?? []);
+    // One user can have several devices and each socket can appear in
+    // several subscriptions. Keep the first occurrence in delivery order.
+    const candidateSockets = new Set<WebSocket>();
     for (const [ws, session] of this.sessions) {
-      if (!liveSockets.has(ws) || ws === excludeWs) continue;
+      if (!subscribers?.has(ws) || ws === excludeWs) continue;
       if (!session.user_id) {
-        subscribers?.delete(ws);
+        subscribers.delete(ws);
         continue;
       }
+      candidateSockets.add(ws);
       candidates.push({ ws, session });
     }
 
@@ -5875,19 +5914,16 @@ export class MeetingRoom extends DurableObject<Env> {
         (!session.subscribed_servers.includes(serverId) &&
           (!channelId || !session.subscribed_channels.includes(channelId))) ||
         !session.user_id ||
-        candidates.some((candidate) => candidate.ws === ws)
+        candidateSockets.has(ws)
       )
         continue;
+      candidateSockets.add(ws);
       candidates.push({ ws, session });
     }
 
     if (channelId) {
       for (const ws of this.channelSubscriptions.get(channelId) ?? []) {
-        if (
-          ws === excludeWs ||
-          candidates.some((candidate) => candidate.ws === ws)
-        )
-          continue;
+        if (ws === excludeWs || candidateSockets.has(ws)) continue;
         const session = this.getSession(ws);
         if (session?.user_id) candidates.push({ ws, session });
       }

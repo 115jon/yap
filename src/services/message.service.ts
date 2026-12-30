@@ -673,11 +673,9 @@ export interface MessagePagePlan {
   window: PageWindow;
 }
 
-function pageWindow(
-  channelId: string,
-  opts: ListMessagesOpts,
-): PageWindow | null {
-  if (opts.around) return null;
+function pageWindow(channelId: string, opts: ListMessagesOpts): PageWindow {
+  // Compare the pair so SQLite can seek into idx_messages_history_cursor
+  // at the cursor instead of walking from the end of the channel.
   const limit = normalizeMessageLimit(opts.limit);
 
   if (opts.before) {
@@ -688,9 +686,8 @@ function pageWindow(
       order: "m.created_at DESC, m.id DESC",
       ...(cursor?.id
         ? {
-            where:
-              "m.channel_id = ? AND (m.created_at < ? OR (m.created_at = ? AND m.id < ?))",
-            binds: [channelId, cursor.createdAt, cursor.createdAt, cursor.id],
+            where: "m.channel_id = ? AND (m.created_at, m.id) < (?, ?)",
+            binds: [channelId, cursor.createdAt, cursor.id],
           }
         : {
             where: "m.channel_id = ? AND m.created_at < ?",
@@ -707,9 +704,8 @@ function pageWindow(
       order: "m.created_at ASC, m.id ASC",
       ...(cursor?.id
         ? {
-            where:
-              "m.channel_id = ? AND (m.created_at > ? OR (m.created_at = ? AND m.id > ?))",
-            binds: [channelId, cursor.createdAt, cursor.createdAt, cursor.id],
+            where: "m.channel_id = ? AND (m.created_at, m.id) > (?, ?)",
+            binds: [channelId, cursor.createdAt, cursor.id],
           }
         : {
             where: "m.channel_id = ? AND m.created_at > ?",
@@ -738,8 +734,8 @@ export function messagePageStatements(
   channelId: string,
   opts: ListMessagesOpts = {},
 ): MessagePagePlan | null {
+  if (opts.around) return null;
   const window = pageWindow(channelId, opts);
-  if (window === null) return null;
   const binds = [...window.binds, window.limit + 1];
   const pageIds = `SELECT m.id AS id, m.reply_to_id AS reply_to_id FROM messages m WHERE ${window.where} ORDER BY ${window.order} LIMIT ?`;
   const ids = `(SELECT id FROM (${pageIds}))`;
@@ -829,7 +825,6 @@ export async function fetchMessageRows(
   channelId: string,
   opts: ListMessagesOpts = {},
 ): Promise<ListMessagesResult> {
-  const limit = normalizeMessageLimit(opts.limit);
   let rows: Record<string, unknown>[];
   let hasMoreBefore = false;
   let hasMoreAfter = false;
@@ -838,22 +833,21 @@ export async function fetchMessageRows(
     const halfBefore = 25;
     const halfAfter = 24;
 
-    // One batch (one D1 round trip) for both sides of the anchor: the anchor
-    // is a CTE the statements read, not a JS value fed from a previous query.
+    // Both sides seek to the anchor in one D1 batch.
     // The "before" side includes the anchor, so it is empty only when the
     // anchor does not exist in this channel.
-    const ANCHOR = `WITH anchor AS (SELECT id, created_at FROM messages WHERE id = ? AND channel_id = ?)`;
+    const ANCHOR = `(SELECT created_at, id FROM messages WHERE id = ? AND channel_id = ?)`;
     const [beforeResult, afterResult] = await db.batch([
       db
         .prepare(
-          `${ANCHOR} ${MESSAGE_SELECT} WHERE m.channel_id = ? AND (m.created_at < (SELECT created_at FROM anchor) OR (m.created_at = (SELECT created_at FROM anchor) AND m.id <= (SELECT id FROM anchor))) ORDER BY m.created_at DESC, m.id DESC LIMIT ?`,
+          `${MESSAGE_SELECT} WHERE m.channel_id = ? AND (m.created_at, m.id) <= ${ANCHOR} ORDER BY m.created_at DESC, m.id DESC LIMIT ?`,
         )
-        .bind(opts.around, channelId, channelId, halfBefore + 1),
+        .bind(channelId, opts.around, channelId, halfBefore + 1),
       db
         .prepare(
-          `${ANCHOR} ${MESSAGE_SELECT} WHERE m.channel_id = ? AND (m.created_at > (SELECT created_at FROM anchor) OR (m.created_at = (SELECT created_at FROM anchor) AND m.id > (SELECT id FROM anchor))) ORDER BY m.created_at ASC, m.id ASC LIMIT ?`,
+          `${MESSAGE_SELECT} WHERE m.channel_id = ? AND (m.created_at, m.id) > ${ANCHOR} ORDER BY m.created_at ASC, m.id ASC LIMIT ?`,
         )
-        .bind(opts.around, channelId, channelId, halfAfter + 1),
+        .bind(channelId, opts.around, channelId, halfAfter + 1),
     ]);
     const beforeRows = beforeResult?.results as
       | Record<string, unknown>[]
@@ -876,68 +870,20 @@ export async function fetchMessageRows(
     return { rows, hasMoreBefore, hasMoreAfter, mode: "around" };
   }
 
-  if (opts.before) {
-    const cursor = parseMessageCursor(opts.before);
-    const { results } = cursor?.id
-      ? await db
-          .prepare(
-            `${MESSAGE_SELECT} WHERE m.channel_id = ? AND (m.created_at < ? OR (m.created_at = ? AND m.id < ?)) ORDER BY m.created_at DESC, m.id DESC LIMIT ?`,
-          )
-          .bind(
-            channelId,
-            cursor.createdAt,
-            cursor.createdAt,
-            cursor.id,
-            limit + 1,
-          )
-          .all()
-      : await db
-          .prepare(
-            `${MESSAGE_SELECT} WHERE m.channel_id = ? AND m.created_at < ? ORDER BY m.created_at DESC, m.id DESC LIMIT ?`,
-          )
-          .bind(channelId, cursor?.createdAt ?? opts.before, limit + 1)
-          .all();
-    hasMoreBefore = (results?.length ?? 0) > limit;
-    rows = (results ?? []).slice(0, limit).reverse();
-    return { rows, hasMoreBefore, hasMoreAfter: false, mode: "before" };
-  }
-
-  if (opts.after) {
-    const cursor = parseMessageCursor(opts.after);
-    const { results } = cursor?.id
-      ? await db
-          .prepare(
-            `${MESSAGE_SELECT} WHERE m.channel_id = ? AND (m.created_at > ? OR (m.created_at = ? AND m.id > ?)) ORDER BY m.created_at ASC, m.id ASC LIMIT ?`,
-          )
-          .bind(
-            channelId,
-            cursor.createdAt,
-            cursor.createdAt,
-            cursor.id,
-            limit + 1,
-          )
-          .all()
-      : await db
-          .prepare(
-            `${MESSAGE_SELECT} WHERE m.channel_id = ? AND m.created_at > ? ORDER BY m.created_at ASC, m.id ASC LIMIT ?`,
-          )
-          .bind(channelId, cursor?.createdAt ?? opts.after, limit + 1)
-          .all();
-    hasMoreAfter = (results?.length ?? 0) > limit;
-    rows = (results ?? []).slice(0, limit);
-    return { rows, hasMoreBefore: false, hasMoreAfter, mode: "after" };
-  }
-
-  // Default: latest N messages
+  const { mode, where, order, binds, limit } = pageWindow(channelId, opts);
   const { results } = await db
-    .prepare(
-      `${MESSAGE_SELECT} WHERE m.channel_id = ? ORDER BY m.created_at DESC, m.id DESC LIMIT ?`,
-    )
-    .bind(channelId, limit + 1)
+    .prepare(`${MESSAGE_SELECT} WHERE ${where} ORDER BY ${order} LIMIT ?`)
+    .bind(...binds, limit + 1)
     .all();
-  hasMoreBefore = (results?.length ?? 0) > limit;
-  rows = (results ?? []).slice(0, limit).reverse();
-  return { rows, hasMoreBefore, hasMoreAfter: false, mode: "latest" };
+  const hasMore = (results?.length ?? 0) > limit;
+  rows = (results ?? []).slice(0, limit);
+  if (mode !== "after") rows.reverse();
+  return {
+    rows,
+    hasMoreBefore: mode !== "after" && hasMore,
+    hasMoreAfter: mode === "after" && hasMore,
+    mode,
+  };
 }
 
 // ─── listMessages (full pipeline: fetch + format) ────────────────────────────
@@ -2190,13 +2136,19 @@ export async function generateMessageNotifications(
   } | null;
 
   const serverId = channelInfo?.server_id ?? null;
+  const isDm = channelInfo?.channel_type === "dm";
+  // Only DMs, replies and mentions can create inbox entries. All-message
+  // pushes check their own audience separately in generateAllMessagePushes.
+  if (!isDm && !opts.replyToId && !opts.content.includes("@")) {
+    return broadcasts;
+  }
+
   // Nobody on either side of a block with the author hears from them: no
   // mention, reply or DM notification, so no inbox entry and no push either.
   const blocked = await usersBlockedEitherWay(db, opts.authorId);
   for (const blockedId of blocked) notifiedUserIds.add(blockedId);
   // Each recipient's level and mute for this channel (or DM) decide whether
   // the message notifies them at all (src/lib/notification-levels.ts).
-  const isDm = channelInfo?.channel_type === "dm";
   const channelRef = { id: opts.channelId, serverId, isDm };
   const notifiable = async (
     userIds: readonly string[],

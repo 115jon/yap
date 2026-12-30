@@ -27,6 +27,78 @@ const message = (id: string, created_at: string): Message =>
   }) as Message;
 
 describe("chatReducer message snapshots", () => {
+  it("updates a shared page once and keeps matching presence snapshots stable", () => {
+    const messages = [message("m", "2026-07-16T00:00:00.000Z")];
+    const state = {
+      ...initialState,
+      activeChannelId: "channel-1",
+      messages,
+      messagesByChannelId: { "channel-1": messages },
+    };
+    const first = chatReducer(state, {
+      type: "SET_PRESENCE_USERS",
+      users: [
+        { userId: "user-1", status: "idle", platforms: ["mobile", "web"] },
+      ],
+    });
+    expect(first.messages).toBe(first.messagesByChannelId["channel-1"]);
+    expect(first.messages[0]?.author?.status).toBe("idle");
+    expect(messages[0]?.author?.status).toBeUndefined();
+    const same = chatReducer(first, {
+      type: "SET_PRESENCE_USERS",
+      users: [
+        { userId: "user-1", status: "idle", platforms: ["mobile", "web"] },
+      ],
+    });
+    expect(same.messages).toBe(first.messages);
+    expect(same.messagesByChannelId).toBe(first.messagesByChannelId);
+    const changed = chatReducer(same, {
+      type: "SET_PRESENCE_USERS",
+      users: [
+        { userId: "user-1", status: "idle", platforms: ["web", "mobile"] },
+      ],
+    });
+    expect(changed.messages[0]?.author?.presence_platforms).toEqual([
+      "web",
+      "mobile",
+    ]);
+  });
+
+  it("preserves separate cached edits and distinguishes omitted and cleared status", () => {
+    const original = message("m", "2026-07-16T00:00:00.000Z");
+    const author = {
+      id: "user-1",
+      username: "one",
+      status: "online" as const,
+      custom_status: "busy",
+    };
+    const visible = { ...original, author };
+    const cached = { ...visible, content: "edit" };
+    const state = {
+      ...initialState,
+      activeChannelId: "channel-1",
+      messages: [visible],
+      messagesByChannelId: { "channel-1": [cached] },
+    };
+    const next = chatReducer(state, {
+      type: "SET_PRESENCE_USERS",
+      users: [{ userId: "user-1", status: "online" }],
+    });
+    expect(next.messages[0]?.author).toMatchObject({
+      custom_status: "busy",
+      presence_platforms: [],
+    });
+    expect(next.messagesByChannelId["channel-1"]?.[0]?.content).toBe("edit");
+    const cleared = chatReducer(next, {
+      type: "SET_PRESENCE_USERS",
+      users: [{ userId: "user-1", status: "online", customStatus: null }],
+    });
+    expect(cleared.messages[0]?.author?.custom_status).toBeNull();
+    expect(
+      cleared.messagesByChannelId["channel-1"]?.[0]?.author?.custom_status,
+    ).toBeNull();
+  });
+
   it("preserves live messages received during a REST history request", () => {
     const live = message("live", "2026-07-16T00:00:02.000Z");
     const state = chatReducer(

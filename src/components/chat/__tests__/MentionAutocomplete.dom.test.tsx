@@ -72,6 +72,36 @@ describe("MentionAutocomplete in the composer", () => {
     expect(textarea).toHaveAttribute("aria-activedescendant", options[0]!.id);
   });
 
+  it("stops at five matches in member order and still finds a late match", async () => {
+    const names = ["val", "bob", "alice", "sally", "hal", "alfred"];
+    const last = vi.fn(() => member("last", "opal").user);
+    useChatStore.setState({
+      members: [
+        ...names.map((name) => member(name, name)),
+        {
+          get user() {
+            return last();
+          },
+        },
+      ],
+    });
+    const { textarea } = renderComposer();
+    type(textarea, "@");
+    expect(await screen.findAllByRole("option")).toHaveLength(5);
+    type(textarea, "@AL");
+    const options = screen.getAllByRole("option");
+    expect(options).toHaveLength(5);
+    ["val", "alice", "sally", "hal", "alfred"].forEach((name, index) => {
+      expect(options[index]).toHaveTextContent(`@${name}`);
+    });
+    expect(last).not.toHaveBeenCalled();
+
+    type(textarea, "@pal");
+    expect(screen.getByRole("option")).toHaveTextContent("@opal");
+    type(textarea, "@nobody");
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+  });
+
   it("ArrowDown moves the active option and Enter inserts it", async () => {
     const { textarea, onSend } = renderComposer();
     type(textarea, "@al");

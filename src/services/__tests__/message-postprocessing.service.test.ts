@@ -51,6 +51,40 @@ describe("message postprocessing", () => {
     }));
   });
 
+  it("skips recipient lookups for a plain server post but still checks all-message subscriptions", async () => {
+    const db = createMockD1();
+    embedMock.mockResolvedValue([]);
+    db.mockQuery("SELECT m.id", {
+      id: "message-1",
+      channel_id: "channel-1",
+      content: "hello everyone",
+      content_revision: 1,
+      embeds: "[]",
+      author_id: "author-1",
+      reply_to_id: null,
+      server_id: "server-1",
+    });
+    db.mockQuery("SELECT c.name", {
+      server_id: "server-1",
+      channel_type: "text",
+    });
+    const broadcast = vi.fn();
+    await processMessagePostprocessingTask(
+      db as never,
+      {
+        messageId: "message-1",
+        channelId: "channel-1",
+        revision: 1,
+        notify: true,
+      },
+      broadcast,
+    );
+    expect(broadcast).not.toHaveBeenCalled();
+    expect(db.getCalls("FROM relationships")).toHaveLength(0);
+    expect(db.getCalls("SELECT DISTINCT ns.user_id")).toHaveLength(1);
+    expect(db.calls).toHaveLength(4);
+  });
+
   it("does nothing for a deleted or stale message", async () => {
     const deletedDb = createMockD1();
     const broadcast = vi.fn(async () => undefined);
