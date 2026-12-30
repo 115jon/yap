@@ -269,29 +269,26 @@ it("takes two quick arrows on the cards two steps, and scrolls with the page", (
   card("default").focus();
   focus.mockClear();
   press("ArrowRight");
-  expect(drawn()).toBe(picture("miku", "dark", "Always dark."));
-  expect(scrolled()).toEqual([card("miku")]);
+  expect(drawn()).toBe(picture("sunhat", "dark", "Always dark."));
+  expect(scrolled()).toEqual([card("sunhat")]);
   pass(100);
   press("ArrowRight");
-  expect(card("spiderman")).toBeChecked();
-  expect(card("spiderman")).toHaveFocus();
-  expect(card("spiderman").tabIndex).toBe(0);
-  expect(card("miku").tabIndex).toBe(-1);
-  expect(localStorage.getItem("yap-family")).toBe("spiderman");
-  expect(sent().map((write) => write.themeFamily)).toEqual([
-    "miku",
-    "spiderman",
-  ]);
+  expect(card("miku")).toBeChecked();
+  expect(card("miku")).toHaveFocus();
+  expect(card("miku").tabIndex).toBe(0);
+  expect(card("sunhat").tabIndex).toBe(-1);
+  expect(localStorage.getItem("yap-family")).toBe("miku");
+  expect(sent().map((write) => write.themeFamily)).toEqual(["sunhat", "miku"]);
   expect(focus.mock.calls).toEqual([
     [expect.objectContaining({ preventScroll: true })],
     [expect.objectContaining({ preventScroll: true })],
   ]);
   pass(LOOK_GAP_MS - 101);
-  expect(drawn()).toBe(picture("miku", "dark", "Always dark."));
+  expect(drawn()).toBe(picture("sunhat", "dark", "Always dark."));
   expect(scrolled()).toEqual([]);
   pass(1);
-  expect(drawn()).toBe(picture("spiderman", "dark", "Always dark."));
-  expect(scrolled()).toEqual([card("spiderman")]);
+  expect(drawn()).toBe(picture("miku", "dark", "Always dark."));
+  expect(scrolled()).toEqual([card("miku")]);
 });
 
 it.each(["cards", "modes"])(
@@ -312,14 +309,17 @@ it.each(["cards", "modes"])(
       expect(press("ArrowRight", true)).toBe(false);
     }
     const five = (index: number) => Array<number>(5).fill(index);
-    expect(steps).toEqual([five(1), five(2), five(0), five(1)].flat());
+    const count = radios.length;
+    expect(steps).toEqual(
+      [five(1), five(2), five(3 % count), five(4 % count)].flat(),
+    );
     const last = at();
     pass(1000);
     expect(at()).toBe(last);
     // Separate presses all count, right after a held one too.
     press("ArrowRight");
     press("ArrowRight");
-    expect(at()).toBe((last + 2) % 3);
+    expect(at()).toBe((last + 2) % count);
     // Only arrows are limited: a held Tab goes on.
     expect(press("Tab", true)).toBe(true);
   },
@@ -368,7 +368,7 @@ it("keeps the focus ring on the card and the mode still drawn as chosen", () => 
   holdClock();
   for (const [start, name] of [
     [mode("Light"), "Dark System"],
-    [card("default"), "miku spiderman"],
+    [card("default"), "sunhat miku"],
   ] as const) {
     const [drawnOn, chosen] = name.split(" ");
     const of = (id: string) =>
@@ -421,6 +421,56 @@ it("follows the device in System and writes nothing, nor with sync off", async (
   expect(apiPatch).not.toHaveBeenCalled();
 });
 
+it("loads every card's mark for light and dark at once", () => {
+  open({ family: "default", mode: "dark" }, "dark");
+  const marks = (family: keyof typeof THEMES) => [
+    ...card(family).querySelectorAll<HTMLImageElement>('img[src$=".svg"]'),
+  ];
+  for (const family of THEME_FAMILIES) {
+    const name = family === "default" ? "" : `${family}-`;
+    expect(
+      marks(family).map((mark) => [
+        mark.getAttribute("src"),
+        mark.classList.contains("hidden"),
+      ]),
+    ).toEqual([
+      [`/icons/home-${name}light.svg`, true],
+      [`/icons/home-${name}dark.svg`, false],
+    ]);
+  }
+  const before = THEME_FAMILIES.map(marks);
+  fireEvent.click(mode("Light"));
+  // The same elements, so nothing is fetched or waited for.
+  THEME_FAMILIES.forEach((family, i) =>
+    marks(family).forEach((mark, j) => expect(mark).toBe(before[i]![j])),
+  );
+  expect(
+    marks("sunhat").map((mark) => mark.className.includes("hidden")),
+  ).toEqual([false, true]);
+});
+
+it("changes between a theme with old ids and one without, on a device in System", async () => {
+  const user = open({ family: "sunhat", mode: "system" }, "dark");
+  const write = (themeFamily: string, themePreference: string) => ({
+    themePreference,
+    themeSyncEnabled: true,
+    themeFamily,
+    themeMode: "system",
+  });
+  expect(shown()).toBe("sunhat dark");
+  setDevice("light");
+  expect(shown()).toBe("sunhat light");
+  expect(sent()).toEqual([]);
+  await user.click(card("miku"));
+  expect(shown()).toBe("miku light");
+  await user.click(card("sunhat"));
+  expect(shown()).toBe("sunhat light");
+  expect(sent()).toEqual([
+    write("miku", "miku-light"),
+    write("sunhat", "system"),
+  ]);
+});
+
 it("is two groups with one tab stop each; an arrow picks once", async () => {
   const user = open({ family: "default", mode: "dark" }, "dark");
   const modes = screen.getByRole("radiogroup", { name: "Light or dark" });
@@ -432,6 +482,7 @@ it("is two groups with one tab stop each; an arrow picks once", async () => {
       .map((radio) => radio.getAttribute("aria-label")),
   ).toEqual([
     "Yappy, plain dog theme",
+    "Straw Hat Yap, sun hat theme",
     "Yappy 39, singer theme",
     "Web Yapper, web mask theme",
   ]);
@@ -441,8 +492,8 @@ it("is two groups with one tab stop each; an arrow picks once", async () => {
   await user.tab();
   expect(card("default")).toHaveFocus();
   await user.keyboard("{ArrowRight}");
-  expect(card("miku")).toHaveFocus();
-  expect(card("miku")).toBeChecked();
+  expect(card("sunhat")).toHaveFocus();
+  expect(card("sunhat")).toBeChecked();
   expect(card("default")).not.toBeChecked();
   expect(apiPatch).toHaveBeenCalledTimes(1);
   await user.tab();
@@ -470,7 +521,9 @@ it("gives every card its own theme's colours on any page", () => {
     own.set(`${look.family} ${look.mode}`, colours(root));
     clean();
   }
-  expect(new Set([...own.values()].map(String)).size).toBe(6);
+  expect(new Set([...own.values()].map(String)).size).toBe(
+    2 * THEME_FAMILIES.length,
+  );
   for (const look of pages) {
     open(look, "light", { sync: false });
     const cards = document.querySelectorAll("[data-slot=theme-card]");
@@ -536,7 +589,7 @@ it.each([
 );
 
 it.each(
-  "dark,light,midnight,miku,spider,spider-man,spiderman,system,colors,yappy,yappy 39,web yapper,plain dog,singer,web mask".split(
+  "dark,light,midnight,miku,spider,spider-man,spiderman,system,colors,yappy,yappy 39,web yapper,plain dog,singer,web mask,straw hat,sunhat,sun hat".split(
     ",",
   ),
 )("settings search finds the theme by %s", (words) => {

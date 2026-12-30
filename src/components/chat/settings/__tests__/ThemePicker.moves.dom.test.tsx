@@ -33,7 +33,12 @@ vi.mock("../../useAppearanceTheme", () => ({
   },
 }));
 
-const NAMES = { default: "Yappy, ", miku: "Yappy 39", spiderman: "Web Yapper" };
+const NAMES = {
+  default: "Yappy, ",
+  sunhat: "Straw Hat Yap",
+  miku: "Yappy 39",
+  spiderman: "Web Yapper",
+};
 const card = (family: ThemeFamily) =>
   screen.getByRole("radio", { name: new RegExp(`^${NAMES[family]}`) });
 const strip = (family: ThemeFamily) =>
@@ -81,6 +86,8 @@ it("changes the theme before anything of the player, and when it fails", () => {
   vi.spyOn(homeMoves, "createHomePlayer").mockReturnValue({
     stop: () => {},
     wears: () => {},
+    hover: () => {},
+    leave: () => {},
     press: () => {
       order.push("player");
       throw new Error("player");
@@ -154,8 +161,8 @@ it("picks silently with the arrow keys, Home and End", () => {
   open();
   card("default").focus();
   for (const [key, family] of [
-    ["ArrowRight", "miku"],
-    ["ArrowDown", "spiderman"],
+    ["ArrowRight", "sunhat"],
+    ["ArrowDown", "miku"],
     ["Home", "default"],
     ["End", "spiderman"],
     ["ArrowLeft", "miku"],

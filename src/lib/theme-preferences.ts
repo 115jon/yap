@@ -32,7 +32,12 @@ export function isAppTheme(
   return typeof value === "string" && APP_THEMES.includes(value as AppTheme);
 }
 
-export const THEME_FAMILIES = ["default", "miku", "spiderman"] as const;
+export const THEME_FAMILIES = [
+  "default",
+  "sunhat",
+  "miku",
+  "spiderman",
+] as const;
 export const THEME_MODES = ["light", "dark", "system"] as const;
 
 export type ThemeFamily = (typeof THEME_FAMILIES)[number];
@@ -46,6 +51,7 @@ export const THEMES: Record<
   { name: string; description: string; words: string[] }
 > = {
   default: { name: "Yappy", description: "plain dog", words: ["midnight"] },
+  sunhat: { name: "Straw Hat Yap", description: "sun hat", words: ["sunhat"] },
   miku: { name: "Yappy 39", description: "singer", words: ["miku"] },
   spiderman: {
     name: "Web Yapper",
@@ -65,6 +71,10 @@ export function lookOf(theme: AppTheme): ThemeLook {
   };
 }
 
+/** The two families with old ids of their own. Any other is stored as its mode. */
+const hasOldIds = (family: ThemeFamily) =>
+  family === "miku" || family === "spiderman";
+
 /**
  * The old theme id for a look. Miku and Spider-Man have none for "system", so
  * there it names the scheme it is given: the device's own.
@@ -73,7 +83,7 @@ export function themeIdOf(
   { family, mode }: ThemeLook,
   scheme: "light" | "dark",
 ): AppTheme {
-  if (family === "default") return mode;
+  if (!hasOldIds(family)) return mode;
   return `${family}-${mode === "system" ? scheme : mode}`;
 }
 
@@ -87,7 +97,7 @@ export function themeFamilyAgrees(
   family: ThemeFamily,
   mode: ThemeMode,
 ): boolean {
-  if (family === "default") return preference === mode;
+  if (!hasOldIds(family)) return preference === mode;
   return mode === "system"
     ? preference === `${family}-light` || preference === `${family}-dark`
     : preference === `${family}-${mode}`;

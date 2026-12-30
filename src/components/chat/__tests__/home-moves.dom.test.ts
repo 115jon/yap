@@ -43,13 +43,14 @@ function presses(
 /** The moves seen, in order. */
 function moves(family: ThemeFamily = "default") {
   const special = HOME_MOVES[family].special.pictures.join();
+  const press = HOME_MOVES[family].press?.pictures.join() ?? "1,2,1,3";
   return pictures()
     .join()
     .split(",0")
     .map((move) => move.replace(/^,/, ""))
     .filter(Boolean)
     .map((move) =>
-      move === "1,2,1,3"
+      move === press
         ? "yap"
         : move === special
           ? "special"
@@ -100,12 +101,17 @@ describe("the home button's player", () => {
   it.each(THEME_FAMILIES)(
     "%s: every picture is in its strip and has a time",
     (family) => {
-      const { size, special, specialStill } = HOME_MOVES[family];
+      const { size, special, press, hover, ...still } = HOME_MOVES[family];
       expect(special.ms).toHaveLength(special.pictures.length);
-      expect(Math.max(...special.pictures, specialStill)).toBeLessThanOrEqual(
-        size,
+      expect(press?.ms.length).toBe(press?.pictures.length);
+      const used = new Set([1, 2, 3, 4, 5, 6, ...special.pictures]);
+      press?.pictures.forEach((picture) => used.add(picture));
+      if (hover) used.add(hover);
+      expect([...used].sort((a, b) => a - b)).toEqual(
+        Array.from({ length: size }, (_, i) => i + 1),
       );
-      expect(new Set([1, 2, 3, 4, 5, 6, ...special.pictures]).size).toBe(size);
+      expect(used).toContain(still.specialStill);
+      if (press) expect(press.pictures).toContain(still.pressStill);
     },
   );
 
@@ -142,11 +148,12 @@ describe("the home button's player", () => {
     (family) => {
       presses(10, 60, family);
       expect(moves(family)).toEqual(["yap", "special", "bone"]);
-      const special = HOME_MOVES[family].special;
+      const { special, press } = HOME_MOVES[family];
+      const first = (press?.ms ?? [410]).reduce((a, b) => a + b, 0) + 250;
       const from = shown.findIndex(([, p]) => p === 0) + 1;
-      expect(shown[from]![0]).toBe(410 + 250);
+      expect(shown[from]![0]).toBe(first);
       const length = special.ms.reduce((a, b) => a + b, 0);
-      expect(shown.at(-1)).toEqual([660 + length + 250 + 180, 6]);
+      expect(shown.at(-1)).toEqual([first + length + 250 + 180, 6]);
       expectRest();
     },
   );
@@ -215,10 +222,157 @@ describe("the home button's player", () => {
     for (const family of THEME_FAMILIES) {
       shown = [];
       presses(10, 60, family);
-      const still = HOME_MOVES[family].specialStill;
-      expect(pictures()).toEqual([3, 0, still, 0, 6]);
+      const { pressStill = 3, specialStill } = HOME_MOVES[family];
+      expect(pictures()).toEqual([pressStill, 0, specialStill, 0, 6]);
       expectRest();
     }
+  });
+});
+
+it("yaps on a theme card, whatever the theme does on Home", () => {
+  presses(12, 700, "sunhat", createHomePlayer(show, true));
+  expect(new Set(moves())).toEqual(new Set(["yap"]));
+});
+
+describe("a mouse on Home", () => {
+  const over = (family: ThemeFamily = "sunhat") => {
+    const player = createHomePlayer(show);
+    player.hover(family, true);
+    return player;
+  };
+
+  it("tips him until it leaves, with no timer", () => {
+    const player = over();
+    expect(shown).toEqual([[0, 9]]);
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(60_000);
+    player.leave();
+    expect(shown).toEqual([
+      [0, 9],
+      [60_000, 0],
+    ]);
+    expectRest();
+  });
+
+  it.each(THEME_FAMILIES.filter((family) => family !== "sunhat"))(
+    "does nothing in %s",
+    (family) => {
+      over(family).leave();
+      expect(shown).toEqual([]);
+      expectRest();
+    },
+  );
+
+  it("waits for a second of the still, also after a move", () => {
+    const player = over();
+    player.leave();
+    vi.advanceTimersByTime(999);
+    player.hover("sunhat", true);
+    expect(pictures()).toEqual([9, 0]);
+    vi.advanceTimersByTime(1);
+    player.hover("sunhat", true);
+    expect(pictures()).toEqual([9, 0, 9]);
+    player.press("sunhat", true);
+    vi.runAllTimers();
+    // Back in the still, and the mouse never left.
+    expect(pictures()).toEqual([9, 0, 9, 7, 8, 0]);
+    player.leave();
+    vi.advanceTimersByTime(999);
+    player.hover("sunhat", true);
+    expect(pictures()).toHaveLength(6);
+    vi.advanceTimersByTime(1);
+    player.hover("sunhat", true);
+    expect(pictures().at(-1)).toBe(9);
+    player.stop();
+  });
+
+  it("neither delays nor swallows a press", () => {
+    const player = over();
+    player.press("sunhat", true);
+    expect(pictures()).toEqual([9, 7]);
+    // Leaving does not cut the move short.
+    player.leave();
+    vi.runAllTimers();
+    expect(shown).toEqual([
+      [0, 9],
+      [0, 7],
+      [80, 8],
+      [340, 0],
+    ]);
+    expectRest();
+  });
+
+  it("keeps the special's second beat over a second away from a tip", () => {
+    const player = over();
+    vi.advanceTimersByTime(95);
+    player.leave();
+    vi.advanceTimersByTime(198);
+    for (const gap of [153, 126, 147, 132, 0]) {
+      player.press("sunhat", true);
+      vi.advanceTimersByTime(gap);
+    }
+    vi.advanceTimersByTime(600);
+    // Tip, click and special: the sixth change of light is the 11.
+    expect(shown.slice(0, 7)).toEqual([
+      [0, 9],
+      [95, 0],
+      [293, 7],
+      [373, 8],
+      [633, 0],
+      [883, 10],
+      [1100, 11],
+    ]);
+    player.stop();
+  });
+
+  it("does not interrupt a move, the bone or a pause for quick colours", () => {
+    const player = createHomePlayer(show);
+    player.press("sunhat", true);
+    player.hover("sunhat", true);
+    expect(pictures()).toEqual([7]);
+    vi.advanceTimersByTime(2000);
+    presses(10, 250, "sunhat", player);
+    vi.advanceTimersByTime(2000);
+    player.hover("sunhat", true);
+    expect(pictures().at(-1)).toBe(6);
+    player.stop();
+    vi.advanceTimersByTime(500);
+    for (const colours of ["dark", "light", "dark"]) player.wears(colours);
+    vi.advanceTimersByTime(600);
+    player.hover("sunhat", true);
+    expect(pictures().at(-1)).toBe(0);
+  });
+
+  it.each([
+    [
+      "the page is hidden",
+      () => document.dispatchEvent(new Event("visibilitychange")),
+    ],
+    [
+      "his colours change",
+      (player: ReturnType<typeof over>) => player.wears("light"),
+    ],
+    ["it is stopped", (player: ReturnType<typeof over>) => player.stop()],
+  ])("ends when %s", (_name, end) => {
+    const player = createHomePlayer(show);
+    player.wears("dark");
+    player.hover("sunhat", true);
+    end(player);
+    expect(pictures()).toEqual([9, 0]);
+    expectRest();
+  });
+
+  it("does not make up for pictures that were not there", () => {
+    createHomePlayer(show).hover("sunhat", false);
+    vi.advanceTimersByTime(5000);
+    expect(shown).toEqual([]);
+    expectRest();
+  });
+
+  it("shows the same one picture under reduced motion", () => {
+    reduceMotion();
+    over().leave();
+    expect(pictures()).toEqual([9, 0]);
   });
 });
 

@@ -12,10 +12,10 @@
       unmigrated components render coherently. Delete an alias when nothing
       references it.
 
-   Miku and Spider-Man are a family on <html> (`data-theme-family`) beside
+   Every other theme is a family on <html> (`data-theme-family`) beside
    its `.light` or `.dark`; `:where` keeps their blocks as strong as the
-   plain ones, so they must stay below them. The admin console still uses
-   the single classes (`.miku-dark`).
+   plain ones, so they must stay below them. Miku and Spider-Man also have
+   single classes (`.miku-dark`), for the admin console.
 
    Themes are colourways of the same panel: they change neutral tint,
    primary fill, accent, brand and shadow colour, never structure. LED hues
@@ -273,6 +273,92 @@
   --t-talk: #1a9a52;
   /* black: white on this green is 3.6:1, black is 5.8:1 (also on idle
      and live fills, which share the ink) */
+  --t-on-talk: #000000;
+  --t-success-ink: #14803f;
+  --t-live: #0a7ec2;
+  --t-live-ink: #0a6aa6;
+  --t-live-tint-mix: 12%;
+  --t-danger-fill: #c8282e;
+  --t-on-danger: #ffffff;
+  --t-danger-ink: #b02024;
+  --t-danger-tint-mix: 10%;
+  --t-idle: #a86b0c;
+  --t-warning-ink: #946006;
+  --t-badge: #c8282e;
+  --t-on-badge: #ffffff;
+  color-scheme: light;
+}
+
+/* Straw Hat Yap: warm sand neutrals, straw and band blue identity, the plain
+   themes' pink accent. */
+:where([data-theme-family="sunhat"]).dark {
+  --t-scheme: dark;
+  --t-ply-0: #070503;
+  --t-ply-1: #100d09;
+  --t-ply-2: #19150f;
+  --t-ply-3: #211c15;
+  --t-ply-4: #2b251c;
+  --t-ink-1: #f6f1e7;
+  --t-ink-2: #c2b9a9;
+  --t-ink-3: #9a917f;
+  --t-ink-off: #615949;
+  --t-primary-fill: #f0d488;
+  --t-on-primary: #1a1204;
+  --t-accent-ink: #ff8ad8;
+  --t-accent-tint-mix: 16%;
+  --t-brand: #f2c94c;
+  --t-brand-2: #3d9be9;
+  --t-shadow-rgb: 0 0 0;
+  --t-shadow-alpha: 1;
+  --t-line-mix: 8%;
+  --t-line-strong-mix: 14%;
+  --t-line-field-mix: 40%;
+  --t-guide-mix: 12%;
+  --t-scrim: 0.56;
+  --t-key-plate: 0.58;
+  --t-talk: #3ddc84;
+  --t-on-talk: #000000;
+  --t-success-ink: #3ddc84;
+  --t-live: #4cc2ff;
+  --t-live-ink: #4cc2ff;
+  --t-live-tint-mix: 16%;
+  --t-danger-fill: #d4343a;
+  --t-on-danger: #ffffff;
+  --t-danger-ink: #ff6b6b;
+  --t-danger-tint-mix: 14%;
+  --t-idle: #f5b83d;
+  --t-warning-ink: #f5b83d;
+  --t-badge: #d42f33;
+  --t-on-badge: #ffffff;
+  color-scheme: dark;
+}
+
+:where([data-theme-family="sunhat"]).light {
+  --t-scheme: light;
+  --t-ply-0: #f8f5ee;
+  --t-ply-1: #fcfaf5;
+  --t-ply-2: #ffffff;
+  --t-ply-3: #ffffff;
+  --t-ply-4: #f1ece1;
+  --t-ink-1: #1a1408;
+  --t-ink-2: #51493a;
+  --t-ink-3: #6b6251;
+  --t-ink-off: #a89f8d;
+  --t-primary-fill: #80560a;
+  --t-on-primary: #ffffff;
+  --t-accent-ink: #c0127a;
+  --t-accent-tint-mix: 12%;
+  --t-brand: #c98f12;
+  --t-brand-2: #1c6fbd;
+  --t-shadow-rgb: 26 20 8;
+  --t-shadow-alpha: 0.34;
+  --t-line-mix: 9%;
+  --t-line-strong-mix: 16%;
+  --t-line-field-mix: 48%;
+  --t-guide-mix: 18%;
+  --t-scrim: 0.28;
+  --t-key-plate: 0.78;
+  --t-talk: #1a9a52;
   --t-on-talk: #000000;
   --t-success-ink: #14803f;
   --t-live: #0a7ec2;

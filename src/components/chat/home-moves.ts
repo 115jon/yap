@@ -19,6 +19,11 @@ const BONE_HELD = 6;
 interface HomeMoves {
   /** How many pictures the strip has. */
   size: number;
+  /** What a press of Home plays, if not the yap, and its one still picture. */
+  press?: Beats;
+  pressStill?: number;
+  /** Held while a mouse rests on Home. */
+  hover?: number;
   special: Beats;
   /** The one picture that stands for the special under reduced motion. */
   specialStill: number;
@@ -34,6 +39,18 @@ export const HOME_MOVES: Record<ThemeFamily, HomeMoves> = {
       ms: [70, 60, 60, 60, 140, 60, 60, 60, 220],
     },
     specialStill: 3,
+  },
+  // The neck stretches; the hat flies once around his head.
+  sunhat: {
+    size: 18,
+    press: { pictures: [7, 8], ms: [80, 260] },
+    pressStill: 8,
+    hover: 9,
+    special: {
+      pictures: [10, 11, 12, 13, 14, 15, 16, 17, 10, 18, 3],
+      ms: [90, 140, 140, 140, 140, 140, 140, 140, 90, 90, 220],
+    },
+    specialStill: 10,
   },
   // Three notes, held long enough that a late frame cannot squeeze the
   // three jaw beats into one second.
@@ -63,6 +80,11 @@ export const moveStripSrc = (family: ThemeFamily, scheme: "light" | "dark") =>
 const SETTLE_MS = 250;
 /** Presses at most this far apart belong to one run. */
 const QUICK_MS = 700;
+/**
+ * From a tip to the special's second picture. Tip, click and special would
+ * make a third flash in one second; 100 ms are to spare for a late frame.
+ */
+const AFTER_TIP_MS = 1100;
 const SPECIAL_AT = 5;
 const BONE_AT = 10;
 const REDUCED = "(prefers-reduced-motion: reduce)";
@@ -81,6 +103,9 @@ export function createHomePlayer(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let busy = false;
   let holdsBone = false;
+  let tipped = false;
+  let tippedAt = -Infinity;
+  let stillSince = -Infinity;
   let waiting: Move[] = [];
   let presses = 0;
   let lastPress = -Infinity;
@@ -93,6 +118,8 @@ export function createHomePlayer(
 
   function rest() {
     busy = false;
+    tipped = false;
+    stillSince = performance.now();
     document.removeEventListener("visibilitychange", stop);
   }
 
@@ -128,16 +155,25 @@ export function createHomePlayer(
     }, SETTLE_MS);
   }
 
+  function special(): Beats {
+    const { pictures, ms } = moves.special;
+    const wait = tippedAt + AFTER_TIP_MS - performance.now();
+    return { pictures, ms: [Math.max(ms[0]!, wait), ...ms.slice(1)] };
+  }
+
   function play(move: Move) {
     busy = true;
+    tipped = false;
     document.addEventListener("visibilitychange", stop);
     const reduced = window.matchMedia?.(REDUCED).matches;
     if (move === "bone") return reduced ? hold() : run(BONE_IN, hold);
-    const special = move === "special";
-    const still = special
-      ? { pictures: [moves.specialStill], ms: [900] }
-      : { pictures: [3], ms: [400] };
-    run(reduced ? still : special ? moves.special : YAP, settle);
+    const own = !yapsOnly && moves.press;
+    const still =
+      move === "special"
+        ? { pictures: [moves.specialStill], ms: [900] }
+        : { pictures: [(own && moves.pressStill) || 3], ms: [400] };
+    if (reduced) return run(still, settle);
+    run(move === "special" ? special() : own || YAP, settle);
   }
 
   return {
@@ -151,7 +187,23 @@ export function createHomePlayer(
       if (colours !== undefined && next !== colours)
         recolours = [...recolours.slice(-1), performance.now()];
       colours = next;
-      if (busy && restless()) stop();
+      if (tipped || (busy && restless())) stop();
+    },
+    /**
+     * A mouse came in. He tips until it leaves, a press, new colours or a
+     * hidden page, and not within a second after he last came to rest.
+     */
+    hover(family: ThemeFamily, ready: boolean) {
+      const tip = HOME_MOVES[family].hover;
+      if (!tip || !ready || busy || tipped || holdsBone || restless()) return;
+      if (performance.now() - stillSince < 1000) return;
+      tipped = true;
+      tippedAt = performance.now();
+      document.addEventListener("visibilitychange", stop);
+      show(tip);
+    },
+    leave() {
+      if (tipped) stop();
     },
     /** Without its pictures (`ready`) a press only counts. */
     press(family: ThemeFamily, ready: boolean) {

@@ -31,6 +31,7 @@ export function HomeButton({
   const [picture, setPicture] = useState(0);
   const [player] = useState(() => createHomePlayer(setPicture));
   const keyRepeats = useRef(false);
+  const cameIn = useRef(false);
   const ready = loaded === src;
   const moving = ready && picture > 0;
 
@@ -47,10 +48,22 @@ export function HomeButton({
     <button
       type="button"
       className={className}
-      onPointerEnter={reach}
+      onPointerEnter={() => {
+        reach();
+        cameIn.current = true;
+      }}
+      // Not on enter: that also fires when the page moves under a resting
+      // mouse. One chance per visit.
+      onPointerMove={(event) => {
+        if (cameIn.current && event.pointerType === "mouse")
+          player.hover(family, ready);
+        cameIn.current = false;
+      }}
+      onPointerLeave={player.leave}
       onPointerDown={() => {
         reach();
         keyRepeats.current = false;
+        cameIn.current = false;
       }}
       onFocus={reach}
       onKeyDown={(event) => {
