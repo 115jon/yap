@@ -64,7 +64,7 @@ async function rangeNotSatisfiable(
   rangeHeader: string | null,
   cause?: unknown,
 ): Promise<Response> {
-  const metadata = await bucket.head(key);
+  const metadata = await readWithSecondTry(() => bucket.head(key));
   if (!metadata) return apiError("File not found", 404);
   if (cause !== undefined) {
     // R2 refused a range that looked fine: only a 416 if it truly misses.
@@ -73,6 +73,24 @@ async function rangeNotSatisfiable(
     }
   }
   return unsatisfiableRange(metadata.size);
+}
+
+/**
+ * One R2 read, tried a second time when the storage itself failed for a
+ * moment: R2 ends the message with 10001 (internal error) or 10043
+ * (unavailable). Nothing has been sent yet, so the reader sees one answer.
+ * Nothing else is tried again: a bad range or a missing permission fails the
+ * same way, and a rate limit should not get a second hit at once.
+ */
+async function readWithSecondTry<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (!/\((10001|10043)\)$/.test(message)) throw error;
+    log.warn("Storage read failed, reading again", { message });
+    return read();
+  }
 }
 
 function getEdgeCache(): Cache | null {
@@ -175,12 +193,14 @@ export const GET = async ({ request, params }: any) => {
   const previewRequested = width !== null;
   let object: R2ObjectBody | R2Object | null;
   try {
-    object = previewRequested
-      ? await bucket.get(key)
-      : await bucket.get(key, {
-          ...toR2GetOptions(parsedRange.range),
-          onlyIf: request.headers,
-        });
+    object = await readWithSecondTry<R2ObjectBody | R2Object | null>(() =>
+      previewRequested
+        ? bucket.get(key)
+        : bucket.get(key, {
+            ...toR2GetOptions(parsedRange.range),
+            onlyIf: request.headers,
+          }),
+    );
   } catch (error) {
     // A range past the end of the object throws; answer it as a 416.
     if (parsedRange.requested) {
@@ -292,7 +312,7 @@ export const GET = async ({ request, params }: any) => {
             message: error instanceof Error ? error.message : String(error),
           });
           originalFallback = "transient";
-          const again = await bucket.get(key);
+          const again = await readWithSecondTry(() => bucket.get(key));
           if (!again?.body) return apiError("File not found", 404);
           body = again.body;
           object = again;

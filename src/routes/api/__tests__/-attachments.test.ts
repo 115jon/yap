@@ -298,6 +298,150 @@ describe("attachment GET", () => {
     });
   });
 
+  describe("a storage read that fails once", () => {
+    const internal = () =>
+      new Error(
+        "get: We encountered an internal error. Please try again. (10001)",
+      );
+    const failing = (...errors: Error[]) => {
+      const get = vi.fn();
+      for (const error of errors) get.mockRejectedValueOnce(error);
+      const bucket = { get, head: vi.fn().mockResolvedValue({ size: 12 }) };
+      mocks.getBucket.mockReturnValue(bucket);
+      return bucket;
+    };
+
+    it.each([
+      ["an internal error", internal()],
+      [
+        "an unavailable service",
+        new Error("get: Service is temporarily unavailable. (10043)"),
+      ],
+    ])("reads a whole file again after %s", async (_name, error) => {
+      const bucket = failing(error);
+      bucket.get.mockResolvedValueOnce(r2Object("text/plain"));
+
+      const response = await call("file.txt");
+
+      expect(response.status).toBe(200);
+      expect(new Uint8Array(await response.arrayBuffer())).toEqual(
+        new Uint8Array([1, 2, 3]),
+      );
+      expect(bucket.get).toHaveBeenCalledTimes(2);
+    });
+
+    it("reads the same range again, with the same conditions", async () => {
+      const bucket = failing(internal());
+      bucket.get.mockResolvedValueOnce(
+        r2Object("video/mp4", { range: { offset: 2, length: 3 } }),
+      );
+
+      const response = await call("file.txt", {
+        headers: { Range: "bytes=2-4", "If-None-Match": '"etag-1"' },
+      });
+
+      expect(response.status).toBe(206);
+      expect(response.headers.get("Content-Range")).toBe("bytes 2-4/12");
+      expect(bucket.get).toHaveBeenCalledTimes(2);
+      expect(bucket.get.mock.calls[1]).toEqual(bucket.get.mock.calls[0]);
+      expect(bucket.head).not.toHaveBeenCalled();
+    });
+
+    it("reads the original of a preview again", async () => {
+      dbReturning(PNG_KEY, "pic.png");
+      const bucket = failing(internal());
+      bucket.get.mockResolvedValueOnce(r2Object("image/png"));
+
+      const response = await call("pic.png", undefined, "?w=640");
+
+      expect(response.status).toBe(200);
+      expect(bucket.get).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([undefined, { headers: { Range: "bytes=2-4" } }])(
+      "gives up after the second failure (%o)",
+      async (init) => {
+        const bucket = failing(internal(), internal());
+
+        await expect(call("file.txt", init)).rejects.toThrow("(10001)");
+        expect(bucket.get).toHaveBeenCalledTimes(2);
+      },
+    );
+
+    it("does not read again when the range is the problem", async () => {
+      const bucket = failing(
+        new Error("get: The requested range is not satisfiable (10039)"),
+      );
+
+      const response = await call("file.txt", {
+        headers: { Range: "bytes=50-60" },
+      });
+
+      expect(response.status).toBe(416);
+      expect(bucket.get).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      "get: Access Denied (10003)",
+      "get: Too many requests (10058)",
+      "10001 is not a code here",
+    ])("does not read again after another error: %s", async (message) => {
+      const bucket = failing(new Error(message));
+
+      await expect(call("file.txt")).rejects.toThrow(message);
+      expect(bucket.get).toHaveBeenCalledTimes(1);
+    });
+
+    it("reads the original again when it stands in for a failed preview", async () => {
+      dbReturning(PNG_KEY, "pic.png");
+      const output = vi.fn().mockRejectedValue(new Error("cannot scale"));
+      mocks.getEnv.mockReturnValue({
+        IMAGES: { input: () => ({ transform: () => ({ output }) }) },
+      });
+      const bucket = failing();
+      bucket.get
+        .mockImplementationOnce(async () =>
+          r2Object("image/png", {
+            body: pngStream([...PNG_SIGNATURE, ...IHDR, ...IDAT, ...IEND]),
+          }),
+        )
+        .mockRejectedValueOnce(internal())
+        .mockResolvedValueOnce(r2Object("image/png"));
+
+      const response = await call("pic.png", undefined, "?w=640");
+
+      expect(response.status).toBe(200);
+      expect(output).toHaveBeenCalledTimes(1);
+      expect(bucket.get).toHaveBeenCalledTimes(3);
+    });
+
+    it("asks for the size again when a bad range needs it", async () => {
+      const bucket = failing(
+        new Error("get: The requested range is not satisfiable (10039)"),
+      );
+      bucket.head.mockRejectedValueOnce(
+        new Error("head: We encountered an internal error. (10001)"),
+      );
+
+      const response = await call("file.txt", {
+        headers: { Range: "bytes=50-60" },
+      });
+
+      expect(response.status).toBe(416);
+      expect(response.headers.get("Content-Range")).toBe("bytes */12");
+      expect(bucket.get).toHaveBeenCalledTimes(1);
+      expect(bucket.head).toHaveBeenCalledTimes(2);
+    });
+
+    it("does not read a missing file again", async () => {
+      const bucket = failing();
+      bucket.get.mockResolvedValue(null);
+
+      expect((await call("file.txt")).status).toBe(404);
+      expect(bucket.get).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe("one R2 read", () => {
     it("passes the range and the request's conditional headers to a single get", async () => {
       const bucket = {

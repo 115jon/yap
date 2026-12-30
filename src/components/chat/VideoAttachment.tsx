@@ -21,6 +21,10 @@ import { formatDuration } from "./video-duration";
 
 const log = clog("VideoAttachment");
 
+/** `MediaError.MEDIA_ERR_DECODE`, the only code that rules out the network. */
+const MEDIA_ERR_DECODE = 3;
+type MediaFailure = "load" | "decode";
+
 interface VideoAttachmentProps {
   src: string;
   filename: string;
@@ -78,7 +82,7 @@ interface VideoAttachmentSurfaceProps {
   showPlayableSurface: boolean;
   showPosterFallback: boolean;
   showPosterOverlay: boolean;
-  mediaError: boolean;
+  mediaError: MediaFailure | null;
   isAnimated: boolean;
   isViewer: boolean;
   isFullscreen: boolean;
@@ -94,7 +98,7 @@ interface VideoAttachmentSurfaceProps {
   onSurfaceClick: (event: React.MouseEvent<HTMLButtonElement>) => void;
   /** Intrinsic size from the poster or the video metadata. */
   onMediaDimensions?: (width: number, height: number) => void;
-  onVideoError: () => void;
+  onVideoError: React.ReactEventHandler<HTMLVideoElement>;
   onVideoCanPlay: () => void;
   onPlay?: React.ReactEventHandler<HTMLVideoElement>;
   onPause?: () => void;
@@ -293,10 +297,14 @@ const VideoAttachmentSurface = memo(function VideoAttachmentSurface({
           <Icon name="alert" size="2xl" className="text-ink-3" />
           <div className="flex flex-col gap-1">
             <p className="text-ui-sm font-semibold text-ink-1">
-              This video cannot be played here
+              {mediaError === "decode"
+                ? "This video cannot be played here"
+                : "Couldn't load this video"}
             </p>
             <p className="max-w-80 text-ui-xs text-pretty text-ink-2">
-              The desktop video engine may not support this file&apos;s codec.
+              {mediaError === "decode"
+                ? "The file may be damaged, or your browser may not support it."
+                : "Reload the page to try again. If that fails, your browser may not support it."}
             </p>
           </div>
           {showDownload && (
@@ -344,7 +352,7 @@ const VideoAttachment = memo(function VideoAttachment({
 }: VideoAttachmentProps) {
   const isViewer = variant === "viewer";
   const isAnimated = playbackMode === "animated";
-  const [mediaError, setMediaError] = useState(false);
+  const [mediaError, setMediaError] = useState<MediaFailure | null>(null);
   // Embeds stored without sizes (direct links whose header could not be read,
   // older X/TikTok rows) used to leave the play overlay in the browser's
   // default 300x150 video box under a full-size poster. Measure instead.
@@ -443,7 +451,8 @@ const VideoAttachment = memo(function VideoAttachment({
     ? Math.min(maxWidth, maxHeight * resolvedAspectRatio)
     : maxWidth;
   const hasExplicitBox = !isViewer && !isFullscreen && !!resolvedAspectRatio;
-  const showPosterFallback = mediaError && fallbackToPosterOnError && !!poster;
+  const showPosterFallback =
+    !!mediaError && fallbackToPosterOnError && !!poster;
   const showPosterOverlay =
     !showPosterFallback &&
     !isAnimated &&
@@ -498,15 +507,22 @@ const VideoAttachment = memo(function VideoAttachment({
     },
     [togglePlay],
   );
-  const handleVideoError = useCallback(() => {
-    log.error(
-      `media error src=${src} filename=${filename} poster=${poster ?? ""}`,
-    );
-    setMediaError(true);
-    onVideoError?.();
-  }, [filename, onVideoError, poster, src]);
+  const handleVideoError = useCallback(
+    (event: React.SyntheticEvent<HTMLVideoElement>) => {
+      log.error(
+        `media error src=${src} filename=${filename} poster=${poster ?? ""}`,
+      );
+      setMediaError(
+        event.currentTarget.error?.code === MEDIA_ERR_DECODE
+          ? "decode"
+          : "load",
+      );
+      onVideoError?.();
+    },
+    [filename, onVideoError, poster, src],
+  );
   const handleVideoCanPlay = useCallback(() => {
-    setMediaError(false);
+    setMediaError(null);
   }, []);
 
   return (
