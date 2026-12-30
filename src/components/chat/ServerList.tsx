@@ -22,7 +22,7 @@ import { notificationsMenuItem } from "./NotificationSettingsMenu";
 import { AvatarImage } from "./AvatarImage";
 import { avatarShape } from "@/components/ui/avatar-shape";
 import CreateServerModal from "./CreateServerModal";
-import { HomeIcon } from "./HomeIcon";
+import { HomeButton } from "./HomeButton";
 import InlineEmojiText from "./InlineEmojiText";
 
 const EMPTY_CHANNELS: Channel[] = [];
@@ -228,8 +228,9 @@ export default function ServerList({
         }}
       >
         <RailSlot pill={activeServerId === "@me" ? "selected" : "none"}>
-          <button
-            type="button"
+          <HomeButton
+            active={activeServerId === "@me"}
+            onOpen={() => onSelect("@me")}
             className={cn(
               RAIL_TILE,
               // The home mark is a two-tone image that swaps on dark/light,
@@ -237,12 +238,12 @@ export default function ServerList({
               // would vanish on primary-fill).
               "bg-tint-2 text-ink-1",
               activeServerId === "@me" && "bg-tint-3",
+              // Yappy answers the press; shrinking his pixels as well flickers,
+              // and so does the full dimming in light looks (measured: 4.5% is
+              // the most that keeps a pixel outside the badge under a 10% change).
+              "[--motion-press-icon:1] [--press-o:0.045] pointer-fine:active:[--hover-o:0.125]",
             )}
-            onClick={() => onSelect("@me")}
-            aria-label="Direct messages"
-            aria-current={activeServerId === "@me" ? "page" : undefined}
           >
-            <HomeIcon className="size-6" />
             {homeBadgeCount > 0 && (
               <CountBadge
                 count={homeBadgeCount}
@@ -250,7 +251,7 @@ export default function ServerList({
                 className={RAIL_BADGE}
               />
             )}
-          </button>
+          </HomeButton>
         </RailSlot>
 
         {hasDmSection && (
