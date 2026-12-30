@@ -1,6 +1,37 @@
 import fs from "node:fs";
 import path from "path";
 import { defineConfig, type Plugin } from "vitest/config";
+import { BaseSequencer, type TestSpecification } from "vitest/node";
+
+// The seek tests use a real clock. Sharding by file alone leaves one worker
+// running for eight minutes. Keep each group in its own isolated environment
+// and send new, untagged cases to the last shard. The nested Ready cases
+// take about half the paging time, so they run with the untagged tests.
+const seekGroups = [
+  "seek-jump",
+  "!seek-jump && seek-window && !seek-ready",
+  "!seek-jump && (!seek-window || seek-ready)",
+];
+
+class UnitSequencer extends BaseSequencer {
+  override async shard(files: TestSpecification[]) {
+    const shard = this.ctx.config.shard;
+    const seek = files.find((file) =>
+      file.moduleId.endsWith("/VirtualMessageList.seek.test.tsx"),
+    );
+    if (
+      !seek ||
+      shard?.count !== seekGroups.length ||
+      this.ctx.config.tagsFilter
+    ) {
+      return super.shard(files);
+    }
+
+    seek.testTagsFilter = [seekGroups[shard.index - 1]];
+    const rest = await super.shard(files.filter((file) => file !== seek));
+    return [seek, ...rest];
+  }
+}
 
 /**
  * `.wasm?module` as the Cloudflare Vite plugin gives it to the Worker: a
@@ -33,6 +64,12 @@ export default defineConfig({
   plugins: [wasmModuleImports()],
   test: {
     globals: true,
+    sequence: { sequencer: UnitSequencer },
+    tags: [
+      { name: "seek-jump" },
+      { name: "seek-window" },
+      { name: "seek-ready" },
+    ],
     environment: "node",
     setupFiles: ["./src/test/setup-dom.ts", "./src/test/setup-core-wasm.ts"],
     include: [

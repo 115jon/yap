@@ -181,10 +181,13 @@ jobs:
         run: pnpm run typecheck
 
   unit:
-    name: unit
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - name: Checkout
         # actions/checkout v4.4.0
@@ -199,7 +202,7 @@ jobs:
       - name: Run unit tests
         # *.live.test.ts probes reach real third-party hosts; vitest.config.ts
         # leaves them out unless `pnpm test:live` asks, so CI stays repeatable.
-        run: pnpm exec vitest run
+        run: pnpm exec vitest run --shard=${{ matrix.shard }}/${{ strategy.job-total }}
 
   worker-runtime:
     name: worker-runtime
