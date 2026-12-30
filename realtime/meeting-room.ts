@@ -2885,13 +2885,23 @@ export class MeetingRoom extends DurableObject<Env> {
     const session = this.getSession(ws);
     if (!session?.user_id) return;
 
-    const data = this.buildVoiceChannelStatesPayload();
+    const checkedChannelIds = new Set<string>();
     const visibleChannelIds = new Set<string>();
-
-    for (const channelId of Object.keys(data.voice_states)) {
-      if (await this.canUserAccessVoiceChannel(channelId, session.user_id)) {
-        visibleChannelIds.add(channelId);
+    let data = this.buildVoiceChannelStatesPayload();
+    // Updates go out live during the checks: read the members again after
+    // them, or this would put older ones back.
+    for (;;) {
+      const unchecked = Object.keys(data.voice_states).filter(
+        (channelId) => !checkedChannelIds.has(channelId),
+      );
+      if (unchecked.length === 0) break;
+      for (const channelId of unchecked) {
+        checkedChannelIds.add(channelId);
+        if (await this.canUserAccessVoiceChannel(channelId, session.user_id)) {
+          visibleChannelIds.add(channelId);
+        }
       }
+      data = this.buildVoiceChannelStatesPayload();
     }
 
     const filtered = filterVoiceChannelStatesPayload(data, visibleChannelIds);
@@ -5039,15 +5049,10 @@ export class MeetingRoom extends DurableObject<Env> {
         },
       });
 
-      // Game activity updates are not replayed: a resumed chat session gets
-      // the presence (and activity) snapshot instead.
-      if (this.roomSlug === VOICE_ROSTER_GATEWAY && resumedAttachment.user_id) {
-        this.saveKeptStatus(resumedAttachment.user_id);
-        await this.gameActivity.prefetchAudience(resumedAttachment.user_id);
-        if (!this.isSocketClosed(ws)) {
-          this.sendPresenceList(ws, resumedAttachment.user_id);
-        }
-      }
+      // From here events go out live again. Nothing waits between the end of
+      // the queue above and this, so none is left behind in it.
+      this.resumingSockets.delete(ws);
+      this.pendingResumeMessages.delete(ws);
 
       // Re-announce the resumed participant in full. Its abrupt close sent no
       // leave, but a client that took a roster in the meantime (its own
@@ -5071,11 +5076,29 @@ export class MeetingRoom extends DurableObject<Env> {
         this.checkMembershipBehindJoin(resumedAttachment);
       }
 
+      // The socket can close, or another Resume can take the session, during
+      // the waits below. So only snapshots for this socket come after them.
+
+      // Game activity updates are not replayed: a resumed chat session gets
+      // the presence (and activity) snapshot instead.
+      if (this.roomSlug === VOICE_ROSTER_GATEWAY && resumedAttachment.user_id) {
+        this.saveKeptStatus(resumedAttachment.user_id);
+        await this.gameActivity.prefetchAudience(resumedAttachment.user_id);
+        if (!this.isSocketClosed(ws)) {
+          this.sendPresenceList(ws, resumedAttachment.user_id);
+        }
+      }
+
       // Send current voice channel states so the client can reconcile their
       // sidebar. During the disconnect window, the client may have missed
       // VOICE_CHANNEL_STATE_UPDATE events — this full sync corrects that.
       await this.sendVoiceChannelStates(ws, true);
     } catch (error) {
+      if (this.getSession(ws)?.id !== d.session_id) {
+        // Closed (held for resume again) or taken over: no longer ours to end.
+        meetingLog.info("Resume failed after its session had left", error);
+        return;
+      }
       meetingLog.error("Resume failed; continuity is invalid:", error);
       try {
         await this.handleLeave(ws, true, false);
@@ -6288,7 +6311,12 @@ export class MeetingRoom extends DurableObject<Env> {
     }
     session.subscribed_channels = validChannels;
     session.subscribed_servers = validServers;
-    this.persist(ws, session);
+    // Events during the checks counted up the stored session, not this copy:
+    // going back would give a later event the number of an earlier one.
+    this.persist(ws, {
+      ...session,
+      outbound_seq: this.getSession(ws)?.outbound_seq ?? session.outbound_seq,
+    });
   }
 
   // ── Op 33 / 34: VoiceChannelJoin / VoiceChannelLeave (legacy hints) ───

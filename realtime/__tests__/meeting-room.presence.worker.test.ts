@@ -123,9 +123,13 @@ async function resume(
   userId: string,
   client: Client,
   place: Place = "global",
+  seqAck = 0,
 ): Promise<Client> {
   const back = await open(name, userId, place);
-  send(back, GatewayOp.Resume, { session_id: client.sessionId, seq_ack: 0 });
+  send(back, GatewayOp.Resume, {
+    session_id: client.sessionId,
+    seq_ack: seqAck,
+  });
   await waitForFrame(back, (frame) => frame.op === GatewayOp.Resumed);
   back.sessionId = client.sessionId;
   return back;
@@ -1307,4 +1311,284 @@ describe("MeetingRoom custom status events", () => {
     await mark(name, watcher);
     expect(naming(watcher, user)).toEqual([]);
   });
+});
+
+describe("MeetingRoom events while a resume finishes", () => {
+  const CHANNEL = "voice-while-resuming";
+  type Wait = "activity lookup" | "voice channel check";
+  interface Internals {
+    gameActivity: { prefetchAudience: (id?: string) => Promise<void> };
+    canUserAccessVoiceChannel: (
+      channelId: string,
+      userId: string,
+    ) => Promise<boolean>;
+    handleResume: (...args: unknown[]) => Promise<void>;
+    voiceChannelMembers: Map<string, Map<string, unknown>>;
+    sessions: Map<WebSocket, { id: string }>;
+  }
+
+  async function inVoice(name: string, channelId: string, ...ids: string[]) {
+    await runInDurableObject(roomOf(name), (instance) => {
+      (instance as unknown as Internals).voiceChannelMembers.set(
+        channelId,
+        new Map(ids.map((id) => [id, { user_id: id, name: id }])),
+      );
+    });
+  }
+
+  /** The next `wait` stands still until `release`; the ones after it do not. */
+  async function holdNext(name: string, wait: Wait) {
+    let reached = false;
+    let finished = false;
+    let outcome: "ok" | "error" | undefined;
+    const held = async () => {
+      reached = true;
+      while (!outcome) await sleep(5);
+      if (outcome === "error") throw new Error("lookup failed");
+    };
+    await runInDurableObject(roomOf(name), (instance) => {
+      const room = instance as unknown as Internals;
+      const resumeSession = room.handleResume;
+      room.handleResume = async (...args) => {
+        room.handleResume = resumeSession;
+        await resumeSession.apply(room, args);
+        finished = true;
+      };
+      const allow = async () => true;
+      room.canUserAccessVoiceChannel = allow;
+      if (wait === "voice channel check") {
+        room.canUserAccessVoiceChannel = async () => {
+          room.canUserAccessVoiceChannel = allow;
+          await held();
+          return true;
+        };
+        return;
+      }
+      const activity = room.gameActivity;
+      const original = activity.prefetchAudience;
+      activity.prefetchAudience = async (id) => {
+        activity.prefetchAudience = original;
+        await held();
+        return original.call(activity, id);
+      };
+    });
+    return {
+      reached: () => vi.waitFor(() => expect(reached).toBe(true), SETTLE),
+      /** Resolves once the resume that waited has run to its end. */
+      release: (how: "ok" | "error" = "ok") => {
+        outcome = how;
+        return vi.waitFor(() => expect(finished).toBe(true), SETTLE);
+      },
+    };
+  }
+
+  const say = (name: string, id: string) =>
+    roomOf(name).fetch("https://internal/broadcast", {
+      method: "POST",
+      body: JSON.stringify({
+        broadcast_all: true,
+        event: "MESSAGE_CREATE",
+        data: { id },
+      }),
+    });
+
+  const isMessage = (id: string) => (frame: Frame) =>
+    frame.d?.event === "MESSAGE_CREATE" && frame.d.data.id === id;
+  const isVoiceSnapshot = (frame: Frame) =>
+    frame.d?.event === "VOICE_CHANNEL_STATES";
+  const messages = (client: Client) =>
+    client.frames
+      .filter(({ d }) => d?.event === "MESSAGE_CREATE")
+      .map(({ d }) => d.data.id);
+
+  /** Someone whose resume has said Resumed and now stands in `wait`. */
+  async function resuming(wait: Wait) {
+    const { name, watcher, watcherId } = await roomWithWatcher();
+    const user = await person("idle");
+    await inVoice(name, CHANNEL, watcherId);
+    const client = await connect(name, user);
+    client.socket.close(1000, "lost");
+    await waitUntilHeld(name, client);
+    await mark(name, watcher);
+    const from = watcher.frames.length;
+    const hold = await holdNext(name, wait);
+    const back = await resume(name, user, client);
+    await hold.reached();
+    return { name, watcher, watcherId, user, from, hold, back };
+  }
+
+  const holders = (name: string, client: Client) =>
+    runInDurableObject(
+      roomOf(name),
+      (instance) =>
+        [...(instance as unknown as Internals).sessions.values()].filter(
+          ({ id }) => id === client.sessionId,
+        ).length,
+    );
+
+  const waits: Wait[] = ["activity lookup", "voice channel check"];
+
+  it.each(waits)(
+    "delivers what happens during the %s once, in order",
+    async (wait) => {
+      const { name, hold, back } = await resuming(wait);
+      await say(name, "one");
+      const other = await person("online");
+      await connect(name, other);
+      await say(name, "two");
+      await hold.release();
+      await waitForFrame(back, isVoiceSnapshot);
+      await say(name, "after");
+      await waitForFrame(back, isMessage("after"));
+
+      const resumed = back.frames.findIndex(
+        (frame) => frame.op === GatewayOp.Resumed,
+      );
+      const heard = back.frames
+        .slice(resumed)
+        .filter(({ d }) => typeof d?.seq === "number")
+        .filter(
+          (frame) =>
+            frame.d.event === "MESSAGE_CREATE" ||
+            isUpdate(other, "online")(frame),
+        );
+      expect(heard.map(({ d }) => d.data.id ?? d.data.user_id)).toEqual([
+        "one",
+        other,
+        "two",
+        "after",
+      ]);
+      const seqs = heard.map(({ d }) => d.seq);
+      expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
+      expect(messages(back)).toEqual(["one", "two", "after"]);
+    },
+  );
+
+  it("never uses a number twice when events come during the checks", async () => {
+    const { name, watcher } = await roomWithWatcher();
+    const user = await person("idle");
+    const client = await connect(name, user);
+    client.socket.close(1000, "lost");
+    await waitUntilHeld(name, client);
+    await mark(name, watcher);
+    const back = await whileRoomAwaits(
+      name,
+      "restoreSessionSubscriptions",
+      () => resume(name, user, client),
+      () => say(name, "early"),
+    );
+    await say(name, "late");
+    await waitForFrame(back, isMessage("late"));
+    const seqs = back.frames
+      .filter(({ d }) => typeof d?.seq === "number")
+      .map(({ d }) => d.seq);
+    expect(new Set(seqs).size).toBe(seqs.length);
+
+    // Lost on the way: the client only has the early one, and asks for more.
+    const early = back.frames.find(isMessage("early"));
+    back.socket.close(1000, "lost again");
+    back.sessionId = client.sessionId;
+    await waitUntilHeld(name, back);
+    const again = await resume(name, user, back, "global", early?.d.seq);
+    expect(messages(again)).toEqual(["late"]);
+  });
+
+  it.each(waits)(
+    "ends the session when the %s fails and nobody took it over",
+    async (wait) => {
+      const { name, hold, back } = await resuming(wait);
+      await hold.release("error");
+      await waitForFrame(back, (frame) => frame.op === GatewayOp.Error);
+      expect(await holders(name, back)).toBe(0);
+    },
+  );
+
+  it("ends on the newest activity when one changes during the lookup", async () => {
+    const { name, watcher, watcherId, user, hold, back } =
+      await resuming("activity lookup");
+    await setActivityInterval(name, 0);
+    await shareServer(user, watcherId);
+    play(watcher, "Hades");
+    await waitForFrame(watcher, isPlaying(watcherId, "Hades"));
+    play(watcher, "Celeste");
+    await waitForFrame(watcher, isPlaying(watcherId, "Celeste"));
+    await hold.release();
+    await waitForFrame(back, isVoiceSnapshot);
+    expect(listed(back, watcherId)).toMatchObject([
+      { game_activity: { name: "Celeste" } },
+    ]);
+    const list = back.frames.findLastIndex(
+      ({ d }) => d?.event === "PRESENCE_LIST",
+    );
+    expect(updates(back, watcherId, list)).toEqual([]);
+  });
+
+  it("sends the voice members as they are after the check", async () => {
+    const { name, watcherId, user, hold, back } = await resuming(
+      "voice channel check",
+    );
+    await inVoice(name, CHANNEL, watcherId, user);
+    await inVoice(name, "voice-opened-meanwhile", user);
+    await hold.release();
+    const { d } = await waitForFrame(back, isVoiceSnapshot);
+    expect(
+      Object.fromEntries(
+        Object.entries<{ user_id: string }[]>(d.data.voice_states).map(
+          ([id, members]) => [id, members.map((member) => member.user_id)],
+        ),
+      ),
+    ).toEqual({
+      [CHANNEL]: [watcherId, user],
+      "voice-opened-meanwhile": [user],
+    });
+  });
+
+  it.each(
+    waits.flatMap((wait) => [[wait, "ok"] as const, [wait, "error"] as const]),
+  )("keeps a close during the %s a close (%s)", async (wait, outcome) => {
+    const { name, watcher, user, from, hold, back } = await resuming(wait);
+    back.socket.close(1000, "lost again");
+    await waitUntilHeld(name, back);
+    await say(name, "while away");
+    await hold.release(outcome);
+    await mark(name, watcher);
+    expect(updates(watcher, user, from)).toEqual([
+      { user_id: user, status: "idle", platforms: ["web"] },
+      gone(user),
+    ]);
+    expect(await holders(name, back)).toBe(0);
+
+    const again = await resume(name, user, back);
+    expect(messages(again)).toEqual(["while away"]);
+    await mark(name, watcher);
+    expect(updates(watcher, user, from).at(-1)).toMatchObject({
+      status: "idle",
+    });
+  });
+
+  it.each(
+    waits.flatMap((wait) => [[wait, "ok"] as const, [wait, "error"] as const]),
+  )(
+    "leaves a session taken over during the %s alone (%s)",
+    async (wait, outcome) => {
+      const { name, watcher, user, from, hold, back } = await resuming(wait);
+      const next = await resume(name, user, back);
+      await waitForFrame(next, isVoiceSnapshot);
+      await say(name, "taken over");
+      await hold.release(outcome);
+      await mark(name, watcher);
+      expect(await holders(name, next)).toBe(1);
+      expect(messages(next)).toEqual(["taken over"]);
+      // Online once, by the first resume; the second changes nothing.
+      expect(updates(watcher, user, from)).toEqual([
+        { user_id: user, status: "idle", platforms: ["web"] },
+      ]);
+
+      // Its replay buffer is still there as well.
+      next.socket.close(1000, "lost again");
+      await waitUntilHeld(name, next);
+      const last = await resume(name, user, next);
+      expect(messages(last)).toEqual(["taken over"]);
+    },
+  );
 });
