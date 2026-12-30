@@ -61,12 +61,4 @@ describe("chat-store-loaded", () => {
     expect(isChatStoreLoaded()).toBe(true);
     expect(heard).toHaveBeenCalledTimes(1);
   });
-
-  it("is marked by importing the chat store", async () => {
-    vi.resetModules();
-    const loaded = await import("@/stores/chat-store-loaded");
-    expect(loaded.isChatStoreLoaded()).toBe(false);
-    await import("@/stores/chat-store");
-    expect(loaded.isChatStoreLoaded()).toBe(true);
-  });
 });

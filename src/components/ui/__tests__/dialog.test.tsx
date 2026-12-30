@@ -1,8 +1,14 @@
 // @vitest-environment jsdom
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { useState } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   Dialog,
@@ -141,6 +147,29 @@ function SurfaceHarness() {
 }
 
 describe("shadcn Dialog composition", () => {
+  // A closed dialog takes its history entry back 10 ms later, and a back event
+  // made up before that has arrived is taken for it: wait for the real one.
+  let popping = 0;
+  const popped = (event: Event) => {
+    if (event.isTrusted) popping -= 1;
+  };
+  beforeEach(() => {
+    const go = history.go.bind(history);
+    vi.spyOn(history, "go").mockImplementation((by) => {
+      popping += 1;
+      go(by);
+    });
+    window.addEventListener("popstate", popped);
+  });
+  afterEach(async () => {
+    cleanup();
+    // Set after the dialog's own timer of the same length, so it fires after.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await waitFor(() => expect(popping).toBe(0));
+    window.removeEventListener("popstate", popped);
+    vi.restoreAllMocks();
+  });
+
   it("opens a nested dialog from its trigger and restores focus on close", async () => {
     render(<DialogHarness />);
     const trigger = screen.getByRole("button", { name: "Edit profile" });
