@@ -29,7 +29,7 @@ interface HomeMoves {
   specialStill: number;
 }
 
-/** No cell of the button may flash more than twice in any second. */
+/** On its own no move may flash a cell more than twice in any second. */
 export const HOME_MOVES: Record<ThemeFamily, HomeMoves> = {
   // Out to the right, back in from the left.
   default: {
@@ -51,6 +51,21 @@ export const HOME_MOVES: Record<ThemeFamily, HomeMoves> = {
       ms: [90, 140, 140, 140, 140, 140, 140, 140, 90, 90, 220],
     },
     specialStill: 10,
+  },
+  // His hair stands up; gold with an aura; a brighter form that fades.
+  charge: {
+    size: 15,
+    press: {
+      pictures: [7, 8, 9, 8, 10, 11],
+      ms: [80, 260, 260, 260, 120, 100],
+    },
+    pressStill: 10,
+    hover: 11,
+    special: {
+      pictures: [7, 8, 12, 13, 12, 13, 12, 13, 14, 15, 10, 11],
+      ms: [80, 200, 340, 340, 340, 340, 340, 340, 240, 240, 240, 120],
+    },
+    specialStill: 12,
   },
   // Three notes, held long enough that a late frame cannot squeeze the
   // three jaw beats into one second.

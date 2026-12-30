@@ -255,6 +255,21 @@ it("leaves no timer and no listener when it unmounts during a move", () => {
   expect(remove).toHaveBeenCalledWith("visibilitychange", added[1]);
 });
 
+it("ends the long special at once when another place opens", () => {
+  look.family = "charge";
+  const { rerender } = render(rail("@me"));
+  reachAndLoad();
+  for (let i = 0; i < 5; i++) fireEvent.click(home());
+  // The click and its pause are 1330, the special runs for 3160 more.
+  wait(3000);
+  expect([12, 13]).toContain(picture());
+  rerender(rail(null));
+  expect(picture()).toBe(0);
+  expect(vi.getTimerCount()).toBe(0);
+  wait(5000);
+  expect(picture()).toBe(0);
+});
+
 const mouse = (pointerType = "mouse") => {
   fireEvent.pointerEnter(home(), { pointerType });
   fireEvent.pointerMove(home(), { pointerType });

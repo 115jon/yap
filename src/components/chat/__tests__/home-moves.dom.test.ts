@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { THEME_FAMILIES, type ThemeFamily } from "@/lib/theme-preferences";
-import { createHomePlayer, HOME_MOVES } from "../home-moves";
+import { createHomePlayer, HOME_MOVES, moveStripSrc } from "../home-moves";
 
 type Shown = [at: number, picture: number];
 let start = 0;
@@ -112,6 +113,14 @@ describe("the home button's player", () => {
       );
       expect(used).toContain(still.specialStill);
       if (press) expect(press.pictures).toContain(still.pressStill);
+      for (const scheme of ["light", "dark"] as const) {
+        const png = readFileSync(`public${moveStripSrc(family, scheme)}`);
+        // A PNG has its width and height at bytes 16 and 20.
+        expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([
+          size * 40,
+          40,
+        ]);
+      }
     },
   );
 
@@ -229,9 +238,85 @@ describe("the home button's player", () => {
   });
 });
 
-it("yaps on a theme card, whatever the theme does on Home", () => {
-  presses(12, 700, "sunhat", createHomePlayer(show, true));
-  expect(new Set(moves())).toEqual(new Set(["yap"]));
+it.each(["sunhat", "charge"] as const)(
+  "yaps on the theme card of %s, whatever it does on Home",
+  (family) => {
+    presses(12, 700, family, createHomePlayer(show, true));
+    expect(new Set(moves())).toEqual(new Set(["yap"]));
+  },
+);
+
+describe("the spiky hair", () => {
+  // The special starts at 1330: a click of 1080, then 250 of the still.
+  const special = [
+    [1330, 7],
+    [1410, 8],
+    [1610, 12],
+    [1950, 13],
+    [2290, 12],
+    [2630, 13],
+    [2970, 12],
+    [3310, 13],
+    [3650, 14],
+    [3890, 15],
+    [4130, 10],
+    [4370, 11],
+    [4490, 0],
+  ];
+  /** Presses 300 ms apart: the 5th at 1200, the 10th at 2700. */
+  const press = (count: number) => {
+    const player = createHomePlayer(show);
+    for (let i = 0; i < count; i++) {
+      if (i) vi.advanceTimersByTime(300);
+      player.press("charge", true);
+    }
+    return player;
+  };
+
+  it("stands up, turns gold and settles on a click", () => {
+    press(1);
+    vi.runAllTimers();
+    expect(shown).toEqual([
+      [0, 7],
+      [80, 8],
+      [340, 9],
+      [600, 8],
+      [860, 10],
+      [980, 11],
+      [1080, 0],
+    ]);
+    expectRest();
+  });
+
+  it("only counts a click during the special", () => {
+    // The 6th to the 9th come while it runs.
+    press(9);
+    vi.runAllTimers();
+    expect(shown.slice(7)).toEqual(special);
+    expectRest();
+  });
+
+  it("plays the special to its end when the 10th click comes during it", () => {
+    press(10);
+    expect(pictures().at(-1)).toBe(13);
+    vi.runAllTimers();
+    expect(shown.slice(7)).toEqual([
+      ...special,
+      [4740, 4],
+      [4830, 5],
+      [4920, 6],
+    ]);
+    expectRest();
+  });
+
+  it("ends the special at once when Home is left", () => {
+    const player = press(10);
+    player.stop();
+    expect(shown.at(-1)).toEqual([2700, 0]);
+    expectRest();
+    vi.advanceTimersByTime(10_000);
+    expect(shown.at(-1)).toEqual([2700, 0]);
+  });
 });
 
 describe("a mouse on Home", () => {
@@ -241,20 +326,25 @@ describe("a mouse on Home", () => {
     return player;
   };
 
-  it("tips him until it leaves, with no timer", () => {
-    const player = over();
-    expect(shown).toEqual([[0, 9]]);
-    expect(vi.getTimerCount()).toBe(0);
-    vi.advanceTimersByTime(60_000);
-    player.leave();
-    expect(shown).toEqual([
-      [0, 9],
-      [60_000, 0],
-    ]);
-    expectRest();
-  });
+  const hovers = { sunhat: 9, charge: 11 };
 
-  it.each(THEME_FAMILIES.filter((family) => family !== "sunhat"))(
+  it.each(Object.entries(hovers) as [ThemeFamily, number][])(
+    "changes him in %s until it leaves, with no timer",
+    (family, picture) => {
+      const player = over(family);
+      expect(shown).toEqual([[0, picture]]);
+      expect(vi.getTimerCount()).toBe(0);
+      vi.advanceTimersByTime(60_000);
+      player.leave();
+      expect(shown).toEqual([
+        [0, picture],
+        [60_000, 0],
+      ]);
+      expectRest();
+    },
+  );
+
+  it.each(THEME_FAMILIES.filter((family) => !(family in hovers)))(
     "does nothing in %s",
     (family) => {
       over(family).leave();

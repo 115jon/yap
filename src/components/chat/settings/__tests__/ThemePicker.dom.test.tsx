@@ -273,12 +273,15 @@ it("takes two quick arrows on the cards two steps, and scrolls with the page", (
   expect(scrolled()).toEqual([card("sunhat")]);
   pass(100);
   press("ArrowRight");
-  expect(card("miku")).toBeChecked();
-  expect(card("miku")).toHaveFocus();
-  expect(card("miku").tabIndex).toBe(0);
+  expect(card("charge")).toBeChecked();
+  expect(card("charge")).toHaveFocus();
+  expect(card("charge").tabIndex).toBe(0);
   expect(card("sunhat").tabIndex).toBe(-1);
-  expect(localStorage.getItem("yap-family")).toBe("miku");
-  expect(sent().map((write) => write.themeFamily)).toEqual(["sunhat", "miku"]);
+  expect(localStorage.getItem("yap-family")).toBe("charge");
+  expect(sent().map((write) => write.themeFamily)).toEqual([
+    "sunhat",
+    "charge",
+  ]);
   expect(focus.mock.calls).toEqual([
     [expect.objectContaining({ preventScroll: true })],
     [expect.objectContaining({ preventScroll: true })],
@@ -287,8 +290,8 @@ it("takes two quick arrows on the cards two steps, and scrolls with the page", (
   expect(drawn()).toBe(picture("sunhat", "dark", "Always dark."));
   expect(scrolled()).toEqual([]);
   pass(1);
-  expect(drawn()).toBe(picture("miku", "dark", "Always dark."));
-  expect(scrolled()).toEqual([card("miku")]);
+  expect(drawn()).toBe(picture("charge", "dark", "Always dark."));
+  expect(scrolled()).toEqual([card("charge")]);
 });
 
 it.each(["cards", "modes"])(
@@ -368,11 +371,11 @@ it("keeps the focus ring on the card and the mode still drawn as chosen", () => 
   holdClock();
   for (const [start, name] of [
     [mode("Light"), "Dark System"],
-    [card("default"), "sunhat miku"],
+    [card("default"), "sunhat charge"],
   ] as const) {
     const [drawnOn, chosen] = name.split(" ");
     const of = (id: string) =>
-      start === card("default") ? card(id as "miku") : mode(id);
+      start === card("default") ? card(id as "charge") : mode(id);
     start.focus();
     if (start !== mode("Light")) act(() => void vi.advanceTimersByTime(500));
     press("ArrowRight");
@@ -483,6 +486,7 @@ it("is two groups with one tab stop each; an arrow picks once", async () => {
   ).toEqual([
     "Yappy, plain dog theme",
     "Straw Hat Yap, sun hat theme",
+    "Over 9000, spiky hair theme",
     "Yappy 39, singer theme",
     "Web Yapper, web mask theme",
   ]);
@@ -589,7 +593,7 @@ it.each([
 );
 
 it.each(
-  "dark,light,midnight,miku,spider,spider-man,spiderman,system,colors,yappy,yappy 39,web yapper,plain dog,singer,web mask,straw hat,sunhat,sun hat".split(
+  "dark,light,midnight,miku,spider,spider-man,spiderman,system,colors,yappy,yappy 39,web yapper,plain dog,singer,web mask,straw hat,sunhat,sun hat,over 9000,spiky hair,charge".split(
     ",",
   ),
 )("settings search finds the theme by %s", (words) => {

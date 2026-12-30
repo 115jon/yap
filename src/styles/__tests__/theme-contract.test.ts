@@ -1,6 +1,6 @@
 /**
  * Contrast contract (talk-tree-spec §1g). Parses the layer-1 theme inputs in
- * src/styles/tokens.css and checks every required pair for all eight looks,
+ * src/styles/tokens.css and checks every required pair for every look,
  * so a colourway can never ship an unreadable ink or a muted mic that looks
  * like a live camera. Tints are composited over ply-2, the surface they sit
  * on in practice.
@@ -14,6 +14,8 @@ const THEMES = [
   "light",
   "sunhat-dark",
   "sunhat-light",
+  "charge-dark",
+  "charge-light",
   "miku-dark",
   "miku-light",
   "spiderman-dark",
@@ -162,7 +164,7 @@ describe("theme tokens parse", () => {
     expect(Object.keys(own ?? {}).sort()).toEqual(inputs);
     // The admin console has single classes for the older themes only.
     const console = blocks.get(`.${theme}`);
-    if (theme.startsWith("sunhat")) expect(console).toBeUndefined();
+    if (/^(sunhat|charge)-/.test(theme)) expect(console).toBeUndefined();
     else expect(own).toEqual(console);
   });
 

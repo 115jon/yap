@@ -36,6 +36,7 @@ vi.mock("../../useAppearanceTheme", () => ({
 const NAMES = {
   default: "Yappy, ",
   sunhat: "Straw Hat Yap",
+  charge: "Over 9000",
   miku: "Yappy 39",
   spiderman: "Web Yapper",
 };
@@ -162,7 +163,7 @@ it("picks silently with the arrow keys, Home and End", () => {
   card("default").focus();
   for (const [key, family] of [
     ["ArrowRight", "sunhat"],
-    ["ArrowDown", "miku"],
+    ["ArrowDown", "charge"],
     ["Home", "default"],
     ["End", "spiderman"],
     ["ArrowLeft", "miku"],

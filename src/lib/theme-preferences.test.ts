@@ -75,20 +75,25 @@ describe("theme preference helpers", () => {
     expect(themeIdOf(system, "dark")).toBe("miku-dark");
   });
 
-  it.each(THEME_MODES)(
-    "stores a theme without old ids as its plain mode, %s",
-    (mode) => {
+  it.each(
+    (["sunhat", "charge"] as const).flatMap((family) =>
+      THEME_MODES.map((mode) => [family, mode] as const),
+    ),
+  )(
+    "stores %s, which has no old ids, as its plain mode, %s",
+    (family, mode) => {
       for (const scheme of ["light", "dark"] as const)
-        expect(themeIdOf({ family: "sunhat", mode }, scheme)).toBe(mode);
-      expect(themeFamilyAgrees(mode, "sunhat", mode)).toBe(true);
+        expect(themeIdOf({ family, mode }, scheme)).toBe(mode);
+      expect(themeFamilyAgrees(mode, family, mode)).toBe(true);
       for (const id of APP_THEMES.filter((other) => other !== mode))
-        expect(themeFamilyAgrees(id, "sunhat", mode)).toBe(false);
+        expect(themeFamilyAgrees(id, family, mode)).toBe(false);
     },
   );
 
   it.each([
     // preference, family, mode, look
     ["system", "sunhat", "system", { family: "sunhat", mode: "system" }],
+    ["system", "charge", "system", { family: "charge", mode: "system" }],
     ["dark", "sunhat", "light", { family: "default", mode: "dark" }],
     ["dark", null, null, { family: "default", mode: "dark" }],
     ["miku-dark", "miku", "system", { family: "miku", mode: "system" }],
