@@ -99,4 +99,36 @@ describe("VideoAttachment media lifecycle", () => {
     fireEvent.pause(video!);
     expect(nextStop).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    [
+      2,
+      "the network",
+      /Couldn't load this video/,
+      /cannot be played|codec|damaged/,
+    ],
+    [
+      4,
+      "a failed answer",
+      /Couldn't load this video/,
+      /cannot be played|codec|damaged/,
+    ],
+    [3, "decoding", /cannot be played here/, /Couldn't load/],
+  ])(
+    "names the cause it knows for error %i (%s)",
+    (code, _cause, shown, notShown) => {
+      const { container } = render(
+        <VideoAttachment
+          src="https://cdn.example.com/video.mp4"
+          filename="video.mp4"
+        />,
+      );
+      const video = container.querySelector("video")!;
+      Object.defineProperty(video, "error", { value: { code } });
+      fireEvent.error(video);
+
+      expect(container.textContent).toMatch(shown);
+      expect(container.textContent).not.toMatch(notShown);
+    },
+  );
 });
