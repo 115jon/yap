@@ -36,6 +36,7 @@ export const THEME_FAMILIES = [
   "default",
   "sunhat",
   "charge",
+  "ribbon",
   "miku",
   "spiderman",
 ] as const;
@@ -54,6 +55,7 @@ export const THEMES: Record<
   default: { name: "Yappy", description: "plain dog", words: ["midnight"] },
   sunhat: { name: "Straw Hat Yap", description: "sun hat", words: ["sunhat"] },
   charge: { name: "Over 9000", description: "spiky hair", words: ["charge"] },
+  ribbon: { name: "Bow Wow", description: "bow tie", words: ["ribbon"] },
   miku: { name: "Yappy 39", description: "singer", words: ["miku"] },
   spiderman: {
     name: "Web Yapper",

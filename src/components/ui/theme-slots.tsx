@@ -28,6 +28,8 @@ export type ThemeId =
   | "sunhat-light"
   | "charge-dark"
   | "charge-light"
+  | "ribbon-dark"
+  | "ribbon-light"
   | "miku-dark"
   | "miku-light"
   | "spiderman-dark"
@@ -61,6 +63,14 @@ export const THEME_SLOTS: Record<ThemeId, ThemeSlotAssets> = {
   "charge-light": {
     mark: { src: "/icons/home-charge-light.svg" },
     banner: { glyph: "/themes/charge/hair-light.svg" },
+  },
+  "ribbon-dark": {
+    mark: { src: "/icons/home-ribbon-dark.svg" },
+    banner: { glyph: "/themes/ribbon/bow-dark.svg" },
+  },
+  "ribbon-light": {
+    mark: { src: "/icons/home-ribbon-light.svg" },
+    banner: { glyph: "/themes/ribbon/bow-light.svg" },
   },
   "miku-dark": {
     mark: { src: "/icons/home-miku-dark.svg" },

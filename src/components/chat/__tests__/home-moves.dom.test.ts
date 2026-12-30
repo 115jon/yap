@@ -238,13 +238,45 @@ describe("the home button's player", () => {
   });
 });
 
-it.each(["sunhat", "charge"] as const)(
+it.each(["sunhat", "charge", "ribbon"] as const)(
   "yaps on the theme card of %s, whatever it does on Home",
   (family) => {
     presses(12, 700, family, createHomePlayer(show, true));
     expect(new Set(moves())).toEqual(new Set(["yap"]));
   },
 );
+
+it("sends hearts up on a click; the 5th unties the bow, the 10th is the bone", () => {
+  presses(10, 300, "ribbon");
+  expect(shown).toEqual([
+    [0, 7],
+    [70, 8],
+    [140, 9],
+    [210, 10],
+    [340, 11],
+    [460, 12],
+    [580, 13],
+    [700, 0],
+    [1200, 14],
+    [1310, 15],
+    [1610, 16],
+    [1910, 15],
+    [2210, 17],
+    [2340, 18],
+    [2450, 19],
+    [2670, 0],
+    [2920, 4],
+    [3010, 5],
+    [3100, 6],
+  ]);
+  expectRest();
+});
+
+it("holds the hearts, then the loose bow, under reduced motion", () => {
+  reduceMotion();
+  presses(10, 60, "ribbon");
+  expect(pictures()).toEqual([11, 0, 15, 0, 6]);
+});
 
 describe("the spiky hair", () => {
   // The special starts at 1330: a click of 1080, then 250 of the still.
@@ -326,7 +358,7 @@ describe("a mouse on Home", () => {
     return player;
   };
 
-  const hovers = { sunhat: 9, charge: 11 };
+  const hovers = { sunhat: 9, charge: 11, ribbon: 20 };
 
   it.each(Object.entries(hovers) as [ThemeFamily, number][])(
     "changes him in %s until it leaves, with no timer",

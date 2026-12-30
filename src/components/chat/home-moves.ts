@@ -67,6 +67,21 @@ export const HOME_MOVES: Record<ThemeFamily, HomeMoves> = {
     },
     specialStill: 12,
   },
+  // Hearts rise; the bow comes undone, flutters and ties itself again.
+  ribbon: {
+    size: 20,
+    press: {
+      pictures: [7, 8, 9, 10, 11, 12, 13],
+      ms: [70, 70, 70, 130, 120, 120, 120],
+    },
+    pressStill: 11,
+    hover: 20,
+    special: {
+      pictures: [14, 15, 16, 15, 17, 18, 19],
+      ms: [110, 300, 300, 300, 130, 110, 220],
+    },
+    specialStill: 15,
+  },
   // Three notes, held long enough that a late frame cannot squeeze the
   // three jaw beats into one second.
   miku: {
