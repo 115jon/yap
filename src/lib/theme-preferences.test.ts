@@ -1,9 +1,11 @@
 import {
+  accountLook,
+  APP_THEMES,
   getThemePreferenceSeed,
   isDarkAppTheme,
+  lookOf,
   normalizeThemePreferences,
-  shouldApplySyncedTheme,
-  type AppTheme,
+  themeIdOf,
 } from "@/lib/theme-preferences";
 import { describe, expect, it } from "vitest";
 
@@ -62,29 +64,36 @@ describe("theme preference helpers", () => {
     ).toBeNull();
   });
 
-  it("only applies the synced theme when sync is enabled and the saved theme differs", () => {
-    const savedTheme: AppTheme = "miku-light";
+  it("turns every old id into family and mode, and back", () => {
+    for (const id of APP_THEMES) expect(themeIdOf(lookOf(id), "dark")).toBe(id);
+    expect(lookOf("miku-dark")).toEqual({ family: "miku", mode: "dark" });
+    expect(lookOf("system")).toEqual({ family: "default", mode: "system" });
+    const system = { family: "miku", mode: "system" } as const;
+    expect(themeIdOf(system, "light")).toBe("miku-light");
+    expect(themeIdOf(system, "dark")).toBe("miku-dark");
+  });
 
-    expect(
-      shouldApplySyncedTheme("dark", {
-        themePreference: savedTheme,
-        themeSyncEnabled: true,
-      }),
-    ).toBe(true);
-
-    expect(
-      shouldApplySyncedTheme(savedTheme, {
-        themePreference: savedTheme,
-        themeSyncEnabled: true,
-      }),
-    ).toBe(false);
-
-    expect(
-      shouldApplySyncedTheme("dark", {
-        themePreference: savedTheme,
-        themeSyncEnabled: false,
-      }),
-    ).toBe(false);
+  it.each([
+    // preference, family, mode, look
+    ["miku-dark", "miku", "system", { family: "miku", mode: "system" }],
+    ["system", "default", "system", { family: "default", mode: "system" }],
+    ["miku-dark", null, null, { family: "miku", mode: "dark" }],
+    ["light", undefined, undefined, { family: "default", mode: "light" }],
+    // An older client changed the preference alone, or half a pair arrived.
+    ["dark", "miku", "system", { family: "default", mode: "dark" }],
+    ["miku-light", "miku", null, { family: "miku", mode: "light" }],
+    // A family from a newer version shows its base.
+    ["system", "someday", "system", { family: "default", mode: "system" }],
+    ["someday-dark", "someday", "dark", null],
+    [null, null, null, null],
+  ])("reads the account's %s, %s, %s", (preference, family, mode, look) => {
+    const raw = {
+      theme_preference: preference,
+      theme_family: family,
+      theme_mode: mode,
+    };
+    expect(accountLook({ ...raw, theme_sync_enabled: 1 })).toEqual(look);
+    expect(accountLook({ ...raw, theme_sync_enabled: 0 })).toBeNull();
   });
 
   it("treats built-in and custom dark themes as dark", () => {

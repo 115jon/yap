@@ -5,9 +5,9 @@ import { chatReducer, initialState, type ChatState } from "@/lib/chat-reducer";
 import { readAuthState, resetAuthStateForTests } from "@/lib/auth-state";
 import { acceptExplicitSignIn } from "@/lib/desktop-auth";
 import {
+  accountLook,
   getThemePreferenceSeed,
   normalizeThemePreferences,
-  shouldApplySyncedTheme,
 } from "@/lib/theme-preferences";
 import type { ChatRestActions } from "./chat-actions";
 
@@ -1420,6 +1420,58 @@ describe("chat gateway voice join cards", () => {
     return { gateway, dispatchEvent, user };
   }
 
+  it("drops only the theme of an update older than the one it has", async () => {
+    const { gateway, dispatchEvent, user } = await connect();
+    const theme = (family: string, at?: string, rest = {}) =>
+      dispatchEvent("USER_PROFILE_UPDATE", {
+        user_id: "user-1",
+        theme_preference: `${family}-dark`,
+        theme_sync_enabled: true,
+        theme_family: family,
+        theme_mode: "dark",
+        updated_at: at,
+        ...rest,
+      });
+    theme("miku", "2026-12-30T01:00:00.200Z");
+    theme("spiderman", "2026-12-30T01:00:00.100Z", { username: "renamed" });
+    expect(user()).toMatchObject({
+      theme_preference: "miku-dark",
+      theme_family: "miku",
+      username: "renamed",
+    });
+    // Equal, newer and undated ones apply.
+    for (const at of [
+      "2026-12-30T01:00:00.200Z",
+      "2026-12-30T01:00:00.300Z",
+      undefined,
+    ]) {
+      theme("spiderman", at);
+      expect(user()?.theme_family).toBe("spiderman");
+      theme("miku", at);
+      expect(user()?.theme_family).toBe("miku");
+    }
+    gateway.disconnectGateway();
+  });
+
+  it("takes a theme that a newer update of something else overtook", async () => {
+    const { gateway, dispatchEvent, user } = await connect();
+    dispatchEvent("USER_PROFILE_UPDATE", {
+      user_id: "user-1",
+      bio: "hi",
+      updated_at: "2026-12-30T01:00:00.200Z",
+    });
+    dispatchEvent("USER_PROFILE_UPDATE", {
+      user_id: "user-1",
+      theme_preference: "miku-dark",
+      theme_sync_enabled: true,
+      theme_family: "miku",
+      theme_mode: "dark",
+      updated_at: "2026-12-30T01:00:00.100Z",
+    });
+    expect(user()).toMatchObject({ bio: "hi", theme_family: "miku" });
+    gateway.disconnectGateway();
+  });
+
   it("takes the account's theme from its private profile update", async () => {
     const { gateway, dispatchEvent, user } = await connect();
     const update = (data: Record<string, unknown>) =>
@@ -1431,7 +1483,7 @@ describe("chat gateway voice join cards", () => {
       theme_mode: "system",
     });
     let prefs = normalizeThemePreferences(user());
-    expect(shouldApplySyncedTheme("light", prefs)).toBe(true);
+    expect(accountLook(user())).toEqual({ family: "miku", mode: "system" });
     expect(prefs.themePreference).toBe("miku-dark");
     // The public update carries no theme and leaves it as it is.
     update({ bio: "hi" });
@@ -1445,7 +1497,7 @@ describe("chat gateway voice join cards", () => {
     });
     prefs = normalizeThemePreferences(user());
     expect(prefs).toEqual({ themePreference: null, themeSyncEnabled: false });
-    expect(shouldApplySyncedTheme("light", prefs)).toBe(false);
+    expect(accountLook(user())).toBeNull();
     expect(getThemePreferenceSeed(prefs, "light")).toBeNull();
     gateway.disconnectGateway();
   });

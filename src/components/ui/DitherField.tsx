@@ -30,6 +30,7 @@ import {
   type ArtInks,
   type ThemeColors,
 } from "@/lib/auth-art";
+import { THEME_ATTRIBUTES } from "@/lib/theme-preferences";
 import { cn } from "@/lib/utils";
 import { createDither, type DitherHandle } from "ditherwave";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
@@ -206,7 +207,7 @@ export function DitherField({
     const observer = new MutationObserver(update);
     observer.observe(root, {
       attributes: true,
-      attributeFilter: ["class", "style", "data-theme"],
+      attributeFilter: THEME_ATTRIBUTES,
     });
     return () => observer.disconnect();
   }, []);

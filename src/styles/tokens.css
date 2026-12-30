@@ -12,6 +12,11 @@
       unmigrated components render coherently. Delete an alias when nothing
       references it.
 
+   Miku and Spider-Man are a family on <html> (`data-theme-family`) beside
+   its `.light` or `.dark`; `:where` keeps their blocks as strong as the
+   plain ones, so they must stay below them. The admin console still uses
+   the single classes (`.miku-dark`).
+
    Themes are colourways of the same panel: they change neutral tint,
    primary fill, accent, brand and shadow colour, never structure. LED hues
    (talk, live, danger, idle) are fixed; only lightness moves for contrast.
@@ -107,7 +112,8 @@
 }
 
 /* Miku: indigo-night neutrals, teal interaction, teal + pink identity. */
-.miku-dark {
+.miku-dark,
+:where([data-theme-family="miku"]).dark {
   --t-scheme: dark;
   --t-ply-0: #06060b;
   --t-ply-1: #0d0c15;
@@ -149,7 +155,8 @@
   color-scheme: dark;
 }
 
-.miku-light {
+.miku-light,
+:where([data-theme-family="miku"]).light {
   --t-scheme: light;
   --t-ply-0: #f1f3f7;
   --t-ply-1: #f8f9fc;
@@ -194,7 +201,8 @@
 }
 
 /* Spider-Man: navy neutrals, BLUE is interaction, RED is identity only. */
-.spiderman-dark {
+.spiderman-dark,
+:where([data-theme-family="spiderman"]).dark {
   --t-scheme: dark;
   --t-ply-0: #02030a;
   --t-ply-1: #0a0c16;
@@ -236,7 +244,8 @@
   color-scheme: dark;
 }
 
-.spiderman-light {
+.spiderman-light,
+:where([data-theme-family="spiderman"]).light {
   --t-scheme: light;
   --t-ply-0: #f2f4f8;
   --t-ply-1: #f9fafc;

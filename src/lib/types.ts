@@ -132,6 +132,11 @@ export interface User {
   display_name_style?: DisplayNameStyle | string | null;
   theme_preference?: string | null;
   theme_sync_enabled?: boolean;
+  /** Own account only, both or neither: they refine `theme_preference`. */
+  theme_family?: string | null;
+  theme_mode?: string | null;
+  /** Own account only: the `updated_at` the theme fields came with. */
+  theme_updated_at?: string;
   media_content_filter?: MediaContentFilter | null;
   /** Own account only: "Share my activity" (default on). */
   share_activity?: boolean;

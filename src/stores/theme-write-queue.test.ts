@@ -61,6 +61,7 @@ const write = (themePreference: "dark" | "light") => ({
   userId: "user-1",
   themePreference,
   themeSyncEnabled: true,
+  look: { family: "default" as const, mode: themePreference },
 });
 
 async function settle(outcome: Outcome, index: number) {
