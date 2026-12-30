@@ -1422,8 +1422,8 @@ export default function ChannelSidebar({
         onContextMenu={handleSidebarContextMenu}
       >
         {/* Server header: 48px, Bricolage 17/800 with the chevron on the
-            far edge. The theme banner slot decorates it without changing
-            its structure. */}
+            far edge. The theme banner slot decorates it: a rule along the
+            bottom, and a glyph left of the chevron. */}
         <button
           type="button"
           className="relative flex shrink-0 cursor-pointer items-center justify-between gap-2 border-b border-line px-4 text-left font-display-tuned text-[17px] leading-6 font-extrabold tracking-[-0.01em] text-ink-1 outline-none transition-colors duration-(--dur-1) ease-out pointer-fine:hover:bg-tint-1 active:bg-tint-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus"
@@ -1435,12 +1435,12 @@ export default function ChannelSidebar({
           onClick={handleServerHeaderClick}
         >
           <InlineEmojiText text={serverName} className="min-w-0 truncate" />
+          <ThemeBanner />
           <Icon
             name="chevronDown"
             size="sm"
             className="relative z-10 shrink-0 text-ink-2"
           />
-          <ThemeBanner />
         </button>
 
         {/* The Talk Tree */}

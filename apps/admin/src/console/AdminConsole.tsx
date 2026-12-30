@@ -317,7 +317,8 @@ function AdminNav({
     >
       <div className="relative flex h-12 shrink-0 items-center gap-2.5 border-b border-line px-4">
         <HomeIcon className="size-6 shrink-0" />
-        <ThemeBanner />
+        {/* Laid over the row: "Admin" leaves room for the glyph. */}
+        <ThemeBanner className="absolute inset-0 flex items-center pr-3" />
         <span className="font-display text-[17px] leading-6 font-extrabold tracking-[-0.02em] text-ink-1">
           Yap
         </span>

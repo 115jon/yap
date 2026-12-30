@@ -11,14 +11,14 @@ import { useMounted } from "@/hooks/useMounted";
  * Theme personality lives in explicit slots, never in CSS that sniffs class
  * names (talk-tree-spec §1g). Each theme registers its assets here; a slot
  * renders nothing where its theme has none. Structure is identical across
- * themes: a slot decorates inside space the layout already owns.
+ * themes: only the header glyph takes a place of its own.
  *
  *   ThemeMark    the theme's own Yappy (Miku's twin-tails, Spider-Man's
  *                web mask), drawn on the same 24-cell grid and laid over
  *                the home mark, which steps aside (THEME_MARK_BASE)
- *   ThemeBanner  a decorative inset for the standard 48px server header:
- *                a 2px brand rule (brand, then brand-2 as a hard stop, not a
- *                gradient) plus an optional 16px glyph at the end
+ *   ThemeBanner  decorates the standard 48px server header: a 2px brand rule
+ *                (brand, then brand-2 as a hard stop, not a gradient) plus an
+ *                optional 16px glyph in the header's own row
  */
 
 export type ThemeId =
@@ -163,8 +163,9 @@ export function ThemeMark({ className }: { className?: string }) {
 }
 
 /**
- * Decorative inset for a 48px header: a 2px brand rule along the bottom edge
- * and the theme glyph at the inline end. Place inside a `relative` header.
+ * Decorates a 48px header: a 2px brand rule along the bottom edge, and the
+ * theme glyph as an item of the header's row, pushed to its end. Place inside
+ * a `relative` flex header, before whatever sits at its far edge.
  */
 export function ThemeBanner({ className }: { className?: string }) {
   const { banner } = useThemeSlots();
@@ -173,14 +174,14 @@ export function ThemeBanner({ className }: { className?: string }) {
     <span
       aria-hidden="true"
       data-slot="theme-banner"
-      className={cn("pointer-events-none absolute inset-0", className)}
+      className={cn("pointer-events-none contents", className)}
     >
       <span className="absolute inset-x-0 bottom-0 h-0.5 bg-[linear-gradient(90deg,var(--brand)_70%,var(--brand-2)_70%)]" />
       {banner.glyph ? (
         <ThemePicture
           src={banner.glyph}
           draggable={false}
-          className="absolute top-1/2 right-3 size-4 -translate-y-1/2 object-contain opacity-80 select-none"
+          className="ml-auto size-4 shrink-0 object-contain opacity-80 select-none"
         />
       ) : null}
     </span>
