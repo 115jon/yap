@@ -51,6 +51,7 @@ const NAMES = {
   default: "Yappy, ",
   sunhat: "Straw Hat Yap",
   charge: "Over 9000",
+  ribbon: "Bow Wow",
   miku: "Yappy 39",
   spiderman: "Web Yapper",
 };

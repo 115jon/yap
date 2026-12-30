@@ -459,6 +459,90 @@
   color-scheme: light;
 }
 
+:where([data-theme-family="ribbon"]).dark {
+  --t-scheme: dark;
+  --t-ply-0: #080406;
+  --t-ply-1: #110a0e;
+  --t-ply-2: #1a1116;
+  --t-ply-3: #22171d;
+  --t-ply-4: #2c2027;
+  --t-ink-1: #f9eef3;
+  --t-ink-2: #c9b7c0;
+  --t-ink-3: #a18d98;
+  --t-ink-off: #66545d;
+  --t-primary-fill: #ffa3cb;
+  --t-on-primary: #26061a;
+  --t-accent-ink: #ff9fdc;
+  --t-accent-tint-mix: 16%;
+  --t-brand: #ffa3cb;
+  --t-brand-2: #b99cff;
+  --t-shadow-rgb: 0 0 0;
+  --t-shadow-alpha: 1;
+  --t-line-mix: 8%;
+  --t-line-strong-mix: 14%;
+  --t-line-field-mix: 40%;
+  --t-guide-mix: 12%;
+  --t-scrim: 0.56;
+  --t-key-plate: 0.58;
+  --t-talk: #3ddc84;
+  --t-on-talk: #000000;
+  --t-success-ink: #3ddc84;
+  --t-live: #4cc2ff;
+  --t-live-ink: #4cc2ff;
+  --t-live-tint-mix: 16%;
+  --t-danger-fill: #d4343a;
+  --t-on-danger: #ffffff;
+  --t-danger-ink: #ff6b6b;
+  --t-danger-tint-mix: 14%;
+  --t-idle: #f5b83d;
+  --t-warning-ink: #f5b83d;
+  --t-badge: #d42f33;
+  --t-on-badge: #ffffff;
+  color-scheme: dark;
+}
+
+:where([data-theme-family="ribbon"]).light {
+  --t-scheme: light;
+  --t-ply-0: #faf1f5;
+  --t-ply-1: #fdf8fa;
+  --t-ply-2: #ffffff;
+  --t-ply-3: #ffffff;
+  --t-ply-4: #f5e8ee;
+  --t-ink-1: #260d19;
+  --t-ink-2: #5a4550;
+  --t-ink-3: #735e69;
+  --t-ink-off: #b3a1aa;
+  --t-primary-fill: #c22d73;
+  --t-on-primary: #ffffff;
+  --t-accent-ink: #b5177a;
+  --t-accent-tint-mix: 12%;
+  --t-brand: #e0669f;
+  --t-brand-2: #8a63e6;
+  --t-shadow-rgb: 38 13 25;
+  --t-shadow-alpha: 0.34;
+  --t-line-mix: 9%;
+  --t-line-strong-mix: 16%;
+  --t-line-field-mix: 48%;
+  --t-guide-mix: 18%;
+  --t-scrim: 0.28;
+  --t-key-plate: 0.78;
+  --t-talk: #1a9a52;
+  --t-on-talk: #000000;
+  --t-success-ink: #14803f;
+  --t-live: #0a7ec2;
+  --t-live-ink: #0a6aa6;
+  --t-live-tint-mix: 12%;
+  --t-danger-fill: #c8282e;
+  --t-on-danger: #ffffff;
+  --t-danger-ink: #b02024;
+  --t-danger-tint-mix: 10%;
+  --t-idle: #a86b0c;
+  --t-warning-ink: #946006;
+  --t-badge: #c8282e;
+  --t-on-badge: #ffffff;
+  color-scheme: light;
+}
+
 /* ---------- Layer 2: roles ----------
    Declared on every theme class as well as :root so the colour-mix tints
    resolve against the theme of the element that carries the class (a

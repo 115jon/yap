@@ -101,7 +101,7 @@ describe.each(["light", "dark"] as const)("on a %s device", (device) => {
     });
   });
 
-  it.each(["miku", "sunhat", "charge"])(
+  it.each(["miku", "sunhat", "charge", "ribbon"])(
     "follows the device within %s",
     (family) => {
       expect(

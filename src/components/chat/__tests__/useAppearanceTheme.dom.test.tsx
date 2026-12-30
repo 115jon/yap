@@ -144,6 +144,8 @@ it.each([
   ["dark", "sunhat light", "sunhat"],
   ["light", "charge light", "charge"],
   ["dark", "charge light", "charge"],
+  ["light", "ribbon light", "ribbon"],
+  ["dark", "ribbon light", "ribbon"],
   // What a web version without this theme does with it.
   ["light", "default light", "someday"],
   ["dark", "default light", "someday"],

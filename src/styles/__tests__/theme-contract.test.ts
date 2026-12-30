@@ -16,6 +16,8 @@ const THEMES = [
   "sunhat-light",
   "charge-dark",
   "charge-light",
+  "ribbon-dark",
+  "ribbon-light",
   "miku-dark",
   "miku-light",
   "spiderman-dark",
@@ -164,7 +166,7 @@ describe("theme tokens parse", () => {
     expect(Object.keys(own ?? {}).sort()).toEqual(inputs);
     // The admin console has single classes for the older themes only.
     const console = blocks.get(`.${theme}`);
-    if (/^(sunhat|charge)-/.test(theme)) expect(console).toBeUndefined();
+    if (/^(sunhat|charge|ribbon)-/.test(theme)) expect(console).toBeUndefined();
     else expect(own).toEqual(console);
   });
 
