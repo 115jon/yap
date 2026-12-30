@@ -32,7 +32,7 @@ function parseBlocks(source: string): Map<string, Record<string, string>> {
     const selectors = match[1].split(",").map((s) => s.trim());
     const decls: Record<string, string> = {};
     for (const decl of match[2].split(";")) {
-      const m = decl.match(/^\s*(--t-[\w-]+)\s*:\s*([^;]+?)\s*$/);
+      const m = decl.match(/^\s*(--t-[\w-]+|color-scheme)\s*:\s*([^;]+?)\s*$/);
       if (m) decls[m[1]] = m[2];
     }
     if (Object.keys(decls).length === 0) continue;
@@ -45,10 +45,18 @@ function parseBlocks(source: string): Map<string, Record<string, string>> {
 
 const blocks = parseBlocks(css);
 
+/** The page's selector of a family theme, beside the admin console's class. */
+function pageSelector(theme: Theme): string {
+  const [family, scheme] = theme.split("-");
+  return scheme
+    ? `:where([data-theme-family="${family}"]).${scheme}`
+    : `.${theme}`;
+}
+
 function themeInputs(theme: Theme): Record<string, string> {
   const base = blocks.get(":root") ?? {};
-  const own = theme === "dark" ? blocks.get(".dark") : blocks.get(`.${theme}`);
-  if (!own) throw new Error(`tokens.css has no .${theme} block`);
+  const own = blocks.get(pageSelector(theme));
+  if (!own) throw new Error(`tokens.css has no ${pageSelector(theme)} block`);
   return { ...base, ...own };
 }
 
@@ -143,6 +151,24 @@ function deltaE(c1: RGB, c2: RGB): number {
 }
 
 describe("theme tokens parse", () => {
+  // A look shows through nothing: the page's plain .dark or .light matches
+  // beside its family, and an input the family left out would come from there.
+  it.each(THEMES)("%s sets every input itself", (theme) => {
+    const inputs = Object.keys(blocks.get(".dark")!).sort();
+    expect(inputs).toHaveLength(39);
+    const own = blocks.get(pageSelector(theme));
+    expect(Object.keys(own ?? {}).sort()).toEqual(inputs);
+    expect(own).toEqual(blocks.get(`.${theme}`));
+  });
+
+  // Equally strong selectors: only the order lets a family win.
+  it("puts every family block after the plain ones", () => {
+    const plain = Math.max(css.indexOf("\n.dark {"), css.indexOf("\n.light {"));
+    expect(plain).toBeGreaterThan(-1);
+    for (const theme of THEMES.filter((id) => id.includes("-")))
+      expect(css.indexOf(pageSelector(theme))).toBeGreaterThan(plain);
+  });
+
   it.each(THEMES)("%s declares every contract input", (theme) => {
     const t = themeInputs(theme);
     for (const key of [

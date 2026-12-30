@@ -375,6 +375,9 @@ export type ChatAction =
         | null;
       theme_preference?: string | null;
       theme_sync_enabled?: boolean;
+      /** The signed-in user's own record only, like theme_mode. */
+      theme_family?: string | null;
+      theme_mode?: string | null;
       media_content_filter?:
         | import("@/lib/media-content-filter").MediaContentFilter
         | null;
@@ -1507,10 +1510,24 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           newUser.profile_banner_color = action.profile_banner_color;
         if (action.display_name_style !== undefined)
           newUser.display_name_style = action.display_name_style;
-        if (action.theme_preference !== undefined)
-          newUser.theme_preference = action.theme_preference;
-        if (action.theme_sync_enabled !== undefined)
-          newUser.theme_sync_enabled = action.theme_sync_enabled;
+        // Two saves can arrive in the wrong order: an older theme is dropped.
+        if (
+          !action.updated_at ||
+          !newUser.theme_updated_at ||
+          action.updated_at >= newUser.theme_updated_at
+        ) {
+          if (action.theme_preference !== undefined)
+            newUser.theme_preference = action.theme_preference;
+          if (action.theme_family !== undefined)
+            newUser.theme_family = action.theme_family;
+          if (action.theme_mode !== undefined)
+            newUser.theme_mode = action.theme_mode;
+          if (action.theme_sync_enabled !== undefined) {
+            newUser.theme_sync_enabled = action.theme_sync_enabled;
+            newUser.theme_updated_at =
+              action.updated_at ?? newUser.theme_updated_at;
+          }
+        }
         if (action.media_content_filter !== undefined)
           newUser.media_content_filter = action.media_content_filter;
         if (action.share_activity !== undefined)
@@ -1964,14 +1981,26 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         presence: (typeof action.users)[number] | undefined,
       ): User => {
         if (!presence) return input;
+        const platforms = presence.platforms ?? [];
+        const customStatus =
+          presence.customStatus === undefined
+            ? input.custom_status
+            : presence.customStatus;
+        if (
+          input.status === presence.status &&
+          Object.hasOwn(input, "custom_status") &&
+          input.custom_status === customStatus &&
+          input.presence_platforms?.length === platforms.length &&
+          input.presence_platforms.every(
+            (platform, i) => platform === platforms[i],
+          )
+        )
+          return input;
         return {
           ...input,
           status: presence.status,
-          custom_status:
-            presence.customStatus === undefined
-              ? input.custom_status
-              : presence.customStatus,
-          presence_platforms: presence.platforms ?? [],
+          custom_status: customStatus,
+          presence_platforms: platforms,
         };
       };
 
@@ -2013,30 +2042,29 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           user: applyPresenceToUser(relationship.user, presence),
         };
       });
-      const updatedMessages = state.messages.map((message) => {
-        if (!message.author) return message;
-        const presence = presenceByUserId.get(message.author.id);
-        if (!presence) return message;
-        return {
-          ...message,
-          author: applyPresenceToUser(message.author, presence),
-        };
-      });
-      const updatedMessagesByChannelId = Object.fromEntries(
-        Object.entries(state.messagesByChannelId).map(
-          ([channelId, messages]) => [
-            channelId,
-            messages.map((message) => {
-              if (!message.author) return message;
-              const presence = presenceByUserId.get(message.author.id);
-              if (!presence) return message;
-              return {
-                ...message,
-                author: applyPresenceToUser(message.author, presence),
-              };
-            }),
-          ],
-        ),
+      const updateAuthors = (messages: Message[]) => {
+        let updated = messages;
+        for (const [index, message] of messages.entries()) {
+          if (!message.author) continue;
+          const author = applyPresenceToUser(
+            message.author,
+            presenceByUserId.get(message.author.id),
+          );
+          if (author === message.author) continue;
+          if (updated === messages) updated = messages.slice();
+          updated[index] = { ...message, author };
+        }
+        return updated;
+      };
+      // The open page usually shares the cache's array. A separate page
+      // can contain newer edits, so reuse only an exact match.
+      const updatedMessages = updateAuthors(state.messages);
+      const updatedMessagesByChannelId = mapMessageCaches(
+        state.messagesByChannelId,
+        (messages) =>
+          messages === state.messages
+            ? updatedMessages
+            : updateAuthors(messages),
       );
 
       return {

@@ -164,7 +164,8 @@ import { useChatStore } from "@/stores/chat-store";
 import { type MobileTab, useMobileTabStore } from "@/stores/useMobileTabStore";
 import { useSearch } from "@tanstack/react-router";
 import { Icon } from "@/components/ui/icon";
-import { useTheme } from "next-themes";
+import { useThemeLook } from "@/components/theme-provider";
+import { isAppTheme, lookOf } from "@/lib/theme-preferences";
 import {
   Fragment,
   useEffect,
@@ -3160,7 +3161,7 @@ function ImageViewerFixture() {
 
 export default function UiFixtures() {
   const { surface, theme } = useSearch({ from: "/ui-fixtures" });
-  const { setTheme } = useTheme();
+  const { setLook } = useThemeLook();
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
@@ -3178,10 +3179,10 @@ export default function UiFixtures() {
       fixtureParam("wave") === "1",
     );
     seedStore(surface);
-    setTheme(theme);
+    setLook(lookOf(isAppTheme(theme) ? theme : "dark"));
     const id = window.setTimeout(() => setReady(true), 0);
     return () => window.clearTimeout(id);
-  }, [surface, theme, setTheme]);
+  }, [surface, theme, setLook]);
 
   if (!ready) return <div className="h-full w-full bg-rm-bg-primary" />;
 

@@ -3,14 +3,17 @@ import {
   getAppSessionState,
   subscribeAppSessionState,
 } from "@/lib/app-session-recovery";
-import type { AppTheme } from "@/lib/theme-preferences";
+import type { AppTheme, ThemeLook } from "@/lib/theme-preferences";
 import type { VerifiedBootstrapSession } from "@/stores/chat-actions";
 import { useChatStore } from "@/stores/chat-store";
+import type { User } from "@/lib/types";
 
 export interface ThemeWrite {
   userId: string;
   themePreference: AppTheme | null;
   themeSyncEnabled: boolean;
+  /** The look the preference stands for; null with it (sync off). */
+  look: ThemeLook | null;
 }
 
 /** First retry after a failed reverify; doubles up to the cap. */
@@ -31,6 +34,59 @@ let stopWaiting: (() => void) | null = null;
  */
 let waitGeneration = 0;
 
+/** The part of the profile route's answer a theme write reads. */
+export type ThemeAnswer = {
+  user?: Pick<
+    User,
+    | "theme_preference"
+    | "theme_sync_enabled"
+    | "theme_family"
+    | "theme_mode"
+    | "updated_at"
+  >;
+};
+
+/** The four theme fields always travel together: they describe one choice. */
+export function themeWriteBody(write: ThemeWrite) {
+  return {
+    themePreference: write.themePreference,
+    themeSyncEnabled: write.themeSyncEnabled,
+    themeFamily: write.look?.family ?? null,
+    themeMode: write.look?.mode ?? null,
+  };
+}
+
+/** Shows a choice on the own record ahead of the server's answer. */
+export function showThemeWrite(write: ThemeWrite): void {
+  useChatStore.getState().dispatch({
+    type: "UPDATE_MEMBER_PROFILE",
+    userId: write.userId,
+    theme_preference: write.themePreference,
+    theme_sync_enabled: write.themeSyncEnabled,
+    theme_family: write.look?.family ?? null,
+    theme_mode: write.look?.mode ?? null,
+  });
+}
+
+/**
+ * Puts the account's theme, as a save's answer reads it, on the own record.
+ * That can already be another device's newer one, and answers can come in any
+ * order: the date decides.
+ */
+export function showThemeAnswer(userId: string, answer?: ThemeAnswer): void {
+  const saved = answer?.user;
+  if (!saved) return;
+  useChatStore.getState().dispatch({
+    type: "UPDATE_MEMBER_PROFILE",
+    userId,
+    theme_preference: saved.theme_preference,
+    theme_sync_enabled: saved.theme_sync_enabled,
+    theme_family: saved.theme_family,
+    theme_mode: saved.theme_mode,
+    updated_at: saved.updated_at,
+  });
+}
+
 function actions() {
   return useChatStore.getState().actions;
 }
@@ -46,13 +102,11 @@ export async function sendThemeWrite(
 ): Promise<void> {
   const inFlight = {};
   writing.add(inFlight);
+  let answer: ThemeAnswer | undefined;
   try {
-    await apiPatch(
+    answer = await apiPatch<ThemeAnswer | undefined>(
       "/api/update-profile",
-      {
-        themePreference: write.themePreference,
-        themeSyncEnabled: write.themeSyncEnabled,
-      },
+      themeWriteBody(write),
       { signal: verified.signal, boundSession: verified },
     );
   } catch {
@@ -61,6 +115,9 @@ export async function sendThemeWrite(
   } finally {
     writing.delete(inFlight);
   }
+  // After the write is over, so a choice that arrived meanwhile shows too.
+  if (actions().getVerifiedBootstrapSession(write.userId) === verified)
+    showThemeAnswer(write.userId, answer);
 }
 
 /** Drops a waiting choice: its session is gone, or a newer write took over. */
@@ -79,12 +136,7 @@ function flush(): void {
   dropThemeWrite();
   // Verification just reloaded the profile under the choice; put it back
   // before anything renders, then send it.
-  useChatStore.getState().dispatch({
-    type: "UPDATE_MEMBER_PROFILE",
-    userId: write.userId,
-    theme_preference: write.themePreference,
-    theme_sync_enabled: write.themeSyncEnabled,
-  });
+  showThemeWrite(write);
   void sendThemeWrite(write, verified);
 }
 

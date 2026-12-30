@@ -1,7 +1,12 @@
-import "@testing-library/jest-dom/vitest";
-import { cleanup } from "@testing-library/react";
 import { afterAll, afterEach } from "vitest";
-import { resetUpstreamState } from "@/lib/upstream-guard";
+import { resetUpstreamState } from "@/lib/upstream-state";
+
+// Vitest runs this setup in every isolated file, including plain Node tests.
+let cleanup: (() => void) | undefined;
+if (typeof document !== "undefined") {
+  await import("@testing-library/jest-dom/vitest");
+  cleanup = (await import("@testing-library/react")).cleanup;
+}
 
 // jsdom has no ResizeObserver. A no-op default keeps components that observe
 // their size (sliders, floating surfaces) mounting; tests that need to drive
@@ -21,9 +26,7 @@ if (
 afterEach(() => {
   // Breakers and memos are isolate state; one test's 429 must not block the next.
   resetUpstreamState();
-  if (typeof document !== "undefined") {
-    cleanup();
-  }
+  cleanup?.();
 });
 
 // The real timer, whatever a test file puts in its place.

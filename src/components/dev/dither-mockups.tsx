@@ -44,6 +44,7 @@ import {
   type ChartSample,
   type ConnectionMetricKey,
 } from "@/components/voice/dither-chart-model";
+import { THEME_ATTRIBUTES } from "@/lib/theme-preferences";
 import {
   useEffect,
   useMemo,
@@ -84,7 +85,7 @@ function useGround(): Ground | null {
     const observer = new MutationObserver(read);
     observer.observe(root, {
       attributes: true,
-      attributeFilter: ["class", "style", "data-theme"],
+      attributeFilter: THEME_ATTRIBUTES,
     });
     return () => observer.disconnect();
   }, []);

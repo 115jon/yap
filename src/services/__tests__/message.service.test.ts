@@ -340,16 +340,15 @@ describe("fetchMessageRows pagination", () => {
   });
 
   it("uses the message ID to disambiguate equal timestamp cursors", async () => {
-    db.mockQuery("m.created_at = ? AND m.id < ?", { results: [] });
+    db.mockQuery("(m.created_at, m.id) < (?, ?)", { results: [] });
 
     await fetchMessageRows(db as any, CHANNEL_ID, {
       limit: 50,
       before: `${NOW}|msg_2`,
     });
 
-    expect(db.getCalls("m.created_at = ? AND m.id < ?")[0]?.bindings).toEqual([
+    expect(db.getCalls("(m.created_at, m.id) < (?, ?)")[0]?.bindings).toEqual([
       CHANNEL_ID,
-      NOW,
       NOW,
       "msg_2",
       51,

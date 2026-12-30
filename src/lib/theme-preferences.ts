@@ -22,6 +22,8 @@ export type ThemePreferences = {
 type RawThemePreferences = {
   theme_preference?: string | null;
   theme_sync_enabled?: boolean | number | null;
+  theme_family?: string | null;
+  theme_mode?: string | null;
 };
 
 export function isAppTheme(
@@ -35,6 +37,32 @@ export const THEME_MODES = ["light", "dark", "system"] as const;
 
 export type ThemeFamily = (typeof THEME_FAMILIES)[number];
 export type ThemeMode = (typeof THEME_MODES)[number];
+/** What a user chooses: a family of colours, and light, dark or system. */
+export type ThemeLook = { family: ThemeFamily; mode: ThemeMode };
+
+/** Where a device keeps the two parts (the mode's key belongs to next-themes). */
+export const MODE_STORAGE_KEY = "yap-mode";
+export const FAMILY_STORAGE_KEY = "yap-family";
+
+/** The family and mode an old theme id stands for. */
+export function lookOf(theme: AppTheme): ThemeLook {
+  return {
+    family: THEME_FAMILIES.find((id) => theme.startsWith(id)) ?? "default",
+    mode: THEME_MODES.find((mode) => theme.endsWith(mode)) ?? "system",
+  };
+}
+
+/**
+ * The old theme id for a look. Miku and Spider-Man have none for "system", so
+ * there it names the scheme on screen.
+ */
+export function themeIdOf(
+  { family, mode }: ThemeLook,
+  scheme: "light" | "dark",
+): AppTheme {
+  if (family === "default") return mode;
+  return `${family}-${mode === "system" ? scheme : mode}`;
+}
 
 /**
  * Whether `theme_preference` names the same look as a family and a mode. The
@@ -77,13 +105,22 @@ export function getThemePreferenceSeed(
   return isAppTheme(currentTheme) ? currentTheme : null;
 }
 
-export function shouldApplySyncedTheme(
-  currentTheme: string | undefined,
-  prefs: ThemePreferences,
-): prefs is ThemePreferences & { themePreference: AppTheme } {
-  return (
-    !!prefs.themeSyncEnabled &&
-    !!prefs.themePreference &&
-    prefs.themePreference !== currentTheme
-  );
+/**
+ * The look the account asks for, or null when it asks for none. Family and
+ * mode count while they agree with `theme_preference`; an older client writes
+ * only that one, and a family this build does not know shows its base.
+ */
+export function accountLook(
+  raw: RawThemePreferences | null | undefined,
+): ThemeLook | null {
+  const { themePreference, themeSyncEnabled } = normalizeThemePreferences(raw);
+  if (!themeSyncEnabled || !themePreference) return null;
+  const family = THEME_FAMILIES.find((id) => id === raw?.theme_family);
+  const mode = THEME_MODES.find((id) => id === raw?.theme_mode);
+  return family && mode && themeFamilyAgrees(themePreference, family, mode)
+    ? { family, mode }
+    : lookOf(themePreference);
 }
+
+/** What changes on <html> with the look, for whatever watches it. */
+export const THEME_ATTRIBUTES = ["class", "style", "data-theme-family"];

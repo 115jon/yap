@@ -477,6 +477,9 @@ type MeProfile = {
     | null;
   theme_preference: string | null;
   theme_sync_enabled: number;
+  /** Both set, or neither; absent from servers that predate them. */
+  theme_family?: string | null;
+  theme_mode?: string | null;
   media_content_filter: string;
   /** "Who can DM you"; absent from servers that predate it. */
   dm_permission?: string;
@@ -1277,6 +1280,8 @@ export function createChatActions(
           display_name_style: profile.display_name_style ?? undefined,
           theme_preference: profile.theme_preference ?? undefined,
           theme_sync_enabled: profile.theme_sync_enabled === 1,
+          theme_family: profile.theme_family,
+          theme_mode: profile.theme_mode,
           media_content_filter: parseMediaContentFilter(
             profile.media_content_filter,
           ),
@@ -1319,6 +1324,8 @@ export function createChatActions(
         display_name_style: profile.display_name_style,
         theme_preference: profile.theme_preference,
         theme_sync_enabled: profile.theme_sync_enabled === 1,
+        theme_family: profile.theme_family,
+        theme_mode: profile.theme_mode,
         media_content_filter: parseMediaContentFilter(
           profile.media_content_filter,
         ),

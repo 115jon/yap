@@ -23,13 +23,13 @@ function renderShell(): string {
 }
 
 describe("root document boot watchdog", () => {
-  it("renders the inline script once, before the head tags and the entry", () => {
+  it("renders the inline script once and first, then the theme, before the head tags and the entry", () => {
     const html = renderShell();
     const scripts = [...html.matchAll(/<script>(.*?)<\/script>/gs)];
-    expect(scripts).toHaveLength(1);
-    const body = scripts[0][1];
-    expect(body).toContain("yap:asset-recovery");
-    expect(html.indexOf("<script>")).toBeLessThan(
+    expect(scripts).toHaveLength(2);
+    expect(scripts[0][1]).toContain("yap:asset-recovery");
+    expect(scripts[1][1]).toContain("data-theme-family");
+    expect(html.lastIndexOf("<script>")).toBeLessThan(
       html.indexOf('data-at="head-content"'),
     );
     expect(html.indexOf("<script>")).toBeLessThan(

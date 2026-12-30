@@ -17,16 +17,11 @@
 
 import { safeFetch, type SafeFetchOptions } from "@/lib/safe-fetch";
 import { clog } from "@/lib/console-logger";
+import { registerUpstreamState } from "@/lib/upstream-state";
+
+export { resetUpstreamState } from "@/lib/upstream-state";
 
 const log = clog("upstream-guard");
-
-/** Every guard and memo in the isolate, so tests can start clean. */
-const resettables = new Set<{ reset(): void }>();
-
-/** Test hook: forget every breaker state and memoized result. */
-export function resetUpstreamState(): void {
-  for (const item of resettables) item.reset();
-}
 
 /** First open window when an upstream answers 429 without Retry-After. */
 const BASE_OPEN_MS = 30_000;
@@ -221,7 +216,7 @@ export function createUpstreamGuard(
       states.clear();
     },
   };
-  resettables.add(guard);
+  registerUpstreamState(guard);
   return guard;
 }
 
@@ -238,7 +233,7 @@ export class TtlMemo<T> {
     private readonly maxEntries = 500,
     private readonly now: () => number = () => Date.now(),
   ) {
-    resettables.add(this);
+    registerUpstreamState(this);
   }
 
   get(key: string): T | undefined {
