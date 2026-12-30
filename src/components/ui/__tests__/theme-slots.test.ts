@@ -11,6 +11,8 @@ const CUSTOM: ThemeId[] = [
   "charge-light",
   "ribbon-dark",
   "ribbon-light",
+  "wizard-dark",
+  "wizard-light",
   "miku-dark",
   "miku-light",
   "spiderman-dark",

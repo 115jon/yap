@@ -488,6 +488,7 @@ it("is two groups with one tab stop each; an arrow picks once", async () => {
     "Straw Hat Yap, sun hat theme",
     "Over 9000, spiky hair theme",
     "Bow Wow, bow tie theme",
+    "Yapracadabra, wizard theme",
     "Yappy 39, singer theme",
     "Web Yapper, web mask theme",
   ]);
@@ -594,7 +595,7 @@ it.each([
 );
 
 it.each(
-  "dark,light,midnight,miku,spider,spider-man,spiderman,system,colors,yappy,yappy 39,web yapper,plain dog,singer,web mask,straw hat,sunhat,sun hat,over 9000,spiky hair,charge,bow wow,bow tie,ribbon".split(
+  "dark,light,midnight,miku,spider,spider-man,spiderman,system,colors,yappy,yappy 39,web yapper,plain dog,singer,web mask,straw hat,sunhat,sun hat,over 9000,spiky hair,charge,bow wow,bow tie,ribbon,yapracadabra,wizard".split(
     ",",
   ),
 )("settings search finds the theme by %s", (words) => {

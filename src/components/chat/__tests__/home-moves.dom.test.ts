@@ -238,7 +238,7 @@ describe("the home button's player", () => {
   });
 });
 
-it.each(["sunhat", "charge", "ribbon"] as const)(
+it.each(["sunhat", "charge", "ribbon", "wizard"] as const)(
   "yaps on the theme card of %s, whatever it does on Home",
   (family) => {
     presses(12, 700, family, createHomePlayer(show, true));
@@ -276,6 +276,46 @@ it("holds the hearts, then the loose bow, under reduced motion", () => {
   reduceMotion();
   presses(10, 60, "ribbon");
   expect(pictures()).toEqual([11, 0, 15, 0, 6]);
+});
+
+it("sends stars up on a click; the 5th is the spell, the 10th is the bone", () => {
+  // The 4th click, at 900, finds him in the still again.
+  presses(10, 300, "wizard");
+  expect(shown).toEqual([
+    [0, 7],
+    [130, 8],
+    [230, 9],
+    [340, 10],
+    [470, 11],
+    [580, 0],
+    [900, 7],
+    [1030, 8],
+    [1130, 9],
+    [1240, 10],
+    [1370, 11],
+    [1480, 0],
+    [1730, 12],
+    [1870, 13],
+    [1990, 14],
+    [2110, 15],
+    [2310, 16],
+    [2570, 17],
+    [2830, 15],
+    [3130, 14],
+    [3250, 13],
+    [3370, 3],
+    [3590, 0],
+    [3840, 4],
+    [3930, 5],
+    [4020, 6],
+  ]);
+  expectRest();
+});
+
+it("holds the nod, then the spell, under reduced motion", () => {
+  reduceMotion();
+  presses(10, 60, "wizard");
+  expect(pictures()).toEqual([7, 0, 15, 0, 6]);
 });
 
 describe("the spiky hair", () => {
@@ -358,7 +398,7 @@ describe("a mouse on Home", () => {
     return player;
   };
 
-  const hovers = { sunhat: 9, charge: 11, ribbon: 20 };
+  const hovers = { sunhat: 9, charge: 11, ribbon: 20, wizard: 18 };
 
   it.each(Object.entries(hovers) as [ThemeFamily, number][])(
     "changes him in %s until it leaves, with no timer",

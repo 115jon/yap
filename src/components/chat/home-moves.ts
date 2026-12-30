@@ -82,6 +82,18 @@ export const HOME_MOVES: Record<ThemeFamily, HomeMoves> = {
     },
     specialStill: 15,
   },
+  // Stars leave the hat; a spell turns him teal and wears off.
+  wizard: {
+    size: 18,
+    press: { pictures: [7, 8, 9, 10, 11], ms: [130, 100, 110, 130, 110] },
+    pressStill: 7,
+    hover: 18,
+    special: {
+      pictures: [12, 13, 14, 15, 16, 17, 15, 14, 13, 3],
+      ms: [140, 120, 120, 200, 260, 260, 300, 120, 120, 220],
+    },
+    specialStill: 15,
+  },
   // Three notes, held long enough that a late frame cannot squeeze the
   // three jaw beats into one second.
   miku: {

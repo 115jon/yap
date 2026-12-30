@@ -52,6 +52,7 @@ const NAMES = {
   sunhat: "Straw Hat Yap",
   charge: "Over 9000",
   ribbon: "Bow Wow",
+  wizard: "Yapracadabra",
   miku: "Yappy 39",
   spiderman: "Web Yapper",
 };
