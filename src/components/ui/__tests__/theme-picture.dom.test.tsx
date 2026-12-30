@@ -3,6 +3,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PublicFrame } from "@/components/auth/PublicFrame";
+import ChannelSidebar from "@/components/chat/ChannelSidebar";
 import { HomeButton } from "@/components/chat/HomeButton";
 import type { ThemeFamily } from "@/lib/theme-preferences";
 import { THEME_MARK_BASE, ThemeBanner, ThemeMark } from "../theme-slots";
@@ -97,6 +98,29 @@ it("leaves the header glyph out and keeps the rule", () => {
   look.family = "spiderman";
   rerender(<ThemeBanner />);
   expect(glyph()).not.toBeNull();
+});
+
+it("gives the header glyph its own place, left of the chevron", () => {
+  render(
+    <ChannelSidebar
+      channels={[]}
+      categories={[]}
+      activeChannelId={null}
+      serverId="srv-1"
+      serverName="Ralph HQ"
+      onSelect={() => {}}
+      voiceChannelStates={{}}
+    />,
+  );
+  const header = screen.getByRole("button", { name: "Open server menu" });
+  const banner = header.querySelector("[data-slot=theme-banner]")!;
+  expect(banner.previousElementSibling).toHaveTextContent("Ralph HQ");
+  expect(banner.nextElementSibling).toBe(header.lastElementChild);
+  expect(header.lastElementChild!.tagName).toBe("svg");
+  // An item of the row: nothing can lie on it, and the name ends before it.
+  expect(banner).toHaveClass("contents");
+  expect(glyph()).not.toHaveClass("absolute");
+  expect(glyph()).toHaveClass("ml-auto", "shrink-0");
 });
 
 it("moves on Home without the mark, and rests in the plain one", () => {
