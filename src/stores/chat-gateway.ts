@@ -666,6 +666,8 @@ export function createChatGateway(
             | null;
           theme_preference?: string | null;
           theme_sync_enabled?: boolean;
+          theme_family?: string | null;
+          theme_mode?: string | null;
           media_content_filter?:
             | import("@/lib/media-content-filter").MediaContentFilter
             | null;
@@ -699,6 +701,8 @@ export function createChatGateway(
           display_name_style: p.display_name_style,
           theme_preference: p.theme_preference,
           theme_sync_enabled: p.theme_sync_enabled,
+          theme_family: p.theme_family,
+          theme_mode: p.theme_mode,
           media_content_filter: p.media_content_filter,
           bio: p.bio ?? undefined,
           pronouns: p.pronouns ?? undefined,

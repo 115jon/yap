@@ -45,6 +45,16 @@ const oldUser = { id: "old-user", username: "old", theme_sync_enabled: true };
 let serverTheme: string | null = null;
 let profileFailures = 0;
 
+/** A write always carries the whole choice. */
+function themeBody(mode: "light" | "dark") {
+  return {
+    themePreference: mode,
+    themeSyncEnabled: true,
+    themeFamily: "default",
+    themeMode: mode,
+  };
+}
+
 function bootstrapBody(userId: string) {
   return {
     me: {
@@ -216,7 +226,7 @@ it("keeps the local theme until chat bootstrap verifies the current profile", as
   expect(patchRequests()).toEqual([
     {
       bearer: "Bearer old-token",
-      body: { themePreference: "dark", themeSyncEnabled: true },
+      body: themeBody("dark"),
     },
   ]);
   expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
@@ -255,7 +265,7 @@ it("never sends the previous profile's theme PATCH after another tab changes acc
     expect(patchRequests()).toEqual([
       {
         bearer: "Bearer new-token",
-        body: { themePreference: "dark", themeSyncEnabled: true },
+        body: themeBody("dark"),
       },
     ]);
   } finally {
@@ -292,7 +302,7 @@ it("sends a theme picked during the reverify window once it verifies, without re
   expect(patchRequests()).toEqual([
     {
       bearer: "Bearer new-token",
-      body: { themePreference: "light", themeSyncEnabled: true },
+      body: themeBody("light"),
     },
   ]);
   expect(setTheme.mock.calls).toEqual([["light"]]);
@@ -314,10 +324,7 @@ it("sends only the latest theme picked while waiting", async () => {
     useChatStore.getState().actions.reverifyThemeSession(oldUser.id),
   );
   await waitFor(() => expect(patchRequests()).toHaveLength(1));
-  expect(patchRequests()[0]?.body).toEqual({
-    themePreference: "dark",
-    themeSyncEnabled: true,
-  });
+  expect(patchRequests()[0]?.body).toEqual(themeBody("dark"));
 });
 
 it("retries a failed reverify with backoff, then sends the theme", async () => {
@@ -338,7 +345,7 @@ it("retries a failed reverify with backoff, then sends the theme", async () => {
   expect(patchRequests()).toHaveLength(1);
   expect(patchRequests()[0]).toEqual({
     bearer: "Bearer new-token",
-    body: { themePreference: "light", themeSyncEnabled: true },
+    body: themeBody("light"),
   });
 });
 

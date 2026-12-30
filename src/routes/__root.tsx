@@ -14,6 +14,7 @@ import {
 } from "@/lib/boot-watchdog";
 import { installMediaCapRepair } from "@/lib/media-repair";
 import { getPublicWebUrl } from "@/lib/platform";
+import { themeBootScript } from "@/lib/theme-boot";
 import {
   HeadContent,
   Outlet,
@@ -31,6 +32,7 @@ const faviconHref = import.meta.env.DEV ? "/favicon-dev.ico" : "/favicon.ico";
 // Deploy recovery (lib/boot-watchdog). Server and client inline the same
 // constant, so the script renders the same text on both.
 const BOOT_WATCHDOG = bootWatchdogScript();
+const THEME_BOOT = themeBootScript();
 const SITE_TITLE = "Yap: voice, chat and video rooms";
 const SITE_DESCRIPTION =
   "Voice, chat, video and screen share for the people you talk to every day. Start a room, send the link, they're in.";
@@ -107,6 +109,7 @@ function RootDocument({ children }: { children: React.ReactNode }) {
         {/* First in the head: it must be running before the entry's preloads
             and script can fail. */}
         <script dangerouslySetInnerHTML={{ __html: BOOT_WATCHDOG }} />
+        <script dangerouslySetInnerHTML={{ __html: THEME_BOOT }} />
         <HeadContent />
       </head>
       <body

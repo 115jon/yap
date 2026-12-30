@@ -25,6 +25,7 @@ import {
   resolveCssColor,
 } from "@/lib/auth-art";
 import { useBoxSize } from "@/components/ui/use-dither-geometry";
+import { THEME_ATTRIBUTES } from "@/lib/theme-preferences";
 import { cn } from "@/lib/utils";
 
 /* ------------------------------------------------------------------ */
@@ -340,7 +341,7 @@ function subscribeRoles(listener: () => void) {
     });
     observer.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["class", "style", "data-theme"],
+      attributeFilter: THEME_ATTRIBUTES,
     });
   }
   return () => {

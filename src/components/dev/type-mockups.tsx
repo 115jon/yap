@@ -38,6 +38,7 @@ import {
 } from "@/lib/auth-art";
 import { horizonPainter, rulePainter } from "@/lib/dither-painters";
 import { cn } from "@/lib/utils";
+import { THEME_ATTRIBUTES } from "@/lib/theme-preferences";
 import {
   useEffect,
   useMemo,
@@ -229,7 +230,7 @@ function useGround(): Ground | null {
     const observer = new MutationObserver(read);
     observer.observe(root, {
       attributes: true,
-      attributeFilter: ["class", "style", "data-theme"],
+      attributeFilter: THEME_ATTRIBUTES,
     });
     return () => observer.disconnect();
   }, []);

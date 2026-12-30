@@ -3,6 +3,7 @@
 import * as React from "react";
 import { useTheme } from "next-themes";
 
+import { useThemeFamily } from "@/components/theme-provider";
 import { cn } from "@/lib/utils";
 import { useMounted } from "@/hooks/useMounted";
 
@@ -70,9 +71,13 @@ export const THEME_MARK_BASE =
 /** The active theme's slot assets (empty before mount, so SSR matches). */
 function useThemeSlots(): ThemeSlotAssets {
   const { resolvedTheme } = useTheme();
+  const family = useThemeFamily();
   const mounted = useMounted();
   if (!mounted || !resolvedTheme) return {};
-  return THEME_SLOTS[resolvedTheme as ThemeId] ?? {};
+  // The admin console has no family: its next-themes holds the whole id.
+  const id =
+    family === "default" ? resolvedTheme : `${family}-${resolvedTheme}`;
+  return THEME_SLOTS[id as ThemeId] ?? {};
 }
 
 /**

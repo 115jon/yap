@@ -375,6 +375,9 @@ export type ChatAction =
         | null;
       theme_preference?: string | null;
       theme_sync_enabled?: boolean;
+      /** The signed-in user's own record only, like theme_mode. */
+      theme_family?: string | null;
+      theme_mode?: string | null;
       media_content_filter?:
         | import("@/lib/media-content-filter").MediaContentFilter
         | null;
@@ -1507,10 +1510,24 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           newUser.profile_banner_color = action.profile_banner_color;
         if (action.display_name_style !== undefined)
           newUser.display_name_style = action.display_name_style;
-        if (action.theme_preference !== undefined)
-          newUser.theme_preference = action.theme_preference;
-        if (action.theme_sync_enabled !== undefined)
-          newUser.theme_sync_enabled = action.theme_sync_enabled;
+        // Two saves can arrive in the wrong order: an older theme is dropped.
+        if (
+          !action.updated_at ||
+          !newUser.theme_updated_at ||
+          action.updated_at >= newUser.theme_updated_at
+        ) {
+          if (action.theme_preference !== undefined)
+            newUser.theme_preference = action.theme_preference;
+          if (action.theme_family !== undefined)
+            newUser.theme_family = action.theme_family;
+          if (action.theme_mode !== undefined)
+            newUser.theme_mode = action.theme_mode;
+          if (action.theme_sync_enabled !== undefined) {
+            newUser.theme_sync_enabled = action.theme_sync_enabled;
+            newUser.theme_updated_at =
+              action.updated_at ?? newUser.theme_updated_at;
+          }
+        }
         if (action.media_content_filter !== undefined)
           newUser.media_content_filter = action.media_content_filter;
         if (action.share_activity !== undefined)
