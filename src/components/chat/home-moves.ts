@@ -56,6 +56,9 @@ export const HOME_MOVES: Record<ThemeFamily, HomeMoves> = {
   },
 };
 
+export const moveStripSrc = (family: ThemeFamily, scheme: "light" | "dark") =>
+  `/icons/home-moves-${family}-${scheme}.png`;
+
 /** The still between two moves. */
 const SETTLE_MS = 250;
 /** Presses at most this far apart belong to one run. */
@@ -68,9 +71,13 @@ type Move = "yap" | "special" | "bone";
 
 /**
  * Plays one move at a time and holds one timer while it does. It knows
- * nothing about navigation: the button opens Home first, then tells it.
+ * nothing about navigation or themes: the button acts first, then tells it.
+ * With `yapsOnly` presses do not count, so there is no special and no bone.
  */
-export function createHomePlayer(show: (picture: number) => void) {
+export function createHomePlayer(
+  show: (picture: number) => void,
+  yapsOnly = false,
+) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let busy = false;
   let holdsBone = false;
@@ -133,7 +140,7 @@ export function createHomePlayer(show: (picture: number) => void) {
     /** Without its pictures (`ready`) a press only counts. */
     press(family: ThemeFamily, ready: boolean) {
       const now = performance.now();
-      presses = now - lastPress <= QUICK_MS ? presses + 1 : 1;
+      presses = !yapsOnly && now - lastPress <= QUICK_MS ? presses + 1 : 1;
       lastPress = now;
       if (!ready || holdsBone) return;
       moves = HOME_MOVES[family];
