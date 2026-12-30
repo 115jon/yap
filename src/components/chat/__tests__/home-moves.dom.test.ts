@@ -229,3 +229,50 @@ it("spreads the song's three jaw beats over more than a second", () => {
   // 100 ms to spare for a first picture that is painted late.
   expect(beats).toBeGreaterThanOrEqual(1100);
 });
+
+describe("when his colours change", () => {
+  it("stays still after two changes in a second, until it is over", () => {
+    const player = createHomePlayer(show);
+    player.wears("dark");
+    player.wears("light");
+    vi.advanceTimersByTime(300);
+    player.wears("dark");
+    player.press("default", true);
+    expect(shown).toEqual([]);
+    vi.advanceTimersByTime(699);
+    player.press("default", true);
+    expect(shown).toEqual([]);
+    vi.advanceTimersByTime(1);
+    player.press("default", true);
+    expect(shown).not.toEqual([]);
+  });
+
+  it("ends a running move on the second change, not on the first", () => {
+    const player = createHomePlayer(show);
+    player.wears("dark");
+    player.press("default", true);
+    player.wears("light");
+    expect(open()).toBe(true);
+    player.wears("light");
+    expect(open()).toBe(true);
+    player.wears("dark");
+    expect(pictures().at(-1)).toBe(0);
+    expectRest();
+  });
+
+  it("moves as always when the changes are a second apart", () => {
+    const player = createHomePlayer(show);
+    for (const colours of ["dark", "light", "dark"]) {
+      player.wears(colours);
+      vi.advanceTimersByTime(1000);
+    }
+    presses(1, 0, "default", player);
+    expect(moves()).toEqual(["yap"]);
+  });
+
+  it("keeps his bone", () => {
+    const player = presses(10, 60);
+    for (const colours of ["dark", "light", "dark"]) player.wears(colours);
+    expect(pictures().at(-1)).toBe(6);
+  });
+});

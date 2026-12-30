@@ -62,9 +62,13 @@ beforeEach(() => {
     addListener: () => undefined,
     removeListener: () => undefined,
   }));
+  // Every change comes long after the last one: the wait has its own tests.
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => (now += 1000));
 });
 afterEach(() => {
   clean();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 

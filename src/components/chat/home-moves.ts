@@ -85,6 +85,11 @@ export function createHomePlayer(
   let presses = 0;
   let lastPress = -Infinity;
   let moves = HOME_MOVES.default;
+  let colours: string | undefined;
+  let recolours: number[] = [];
+
+  const restless = () =>
+    recolours.length === 2 && performance.now() - recolours[0]! < 1000;
 
   function rest() {
     busy = false;
@@ -137,12 +142,24 @@ export function createHomePlayer(
 
   return {
     stop,
+    /**
+     * The colours he wears. Two changes within a second end his move, and he
+     * stays still until the second is over: a move on top of quick changes
+     * would make a third flash.
+     */
+    wears(next: string) {
+      if (colours !== undefined && next !== colours)
+        recolours = [...recolours.slice(-1), performance.now()];
+      colours = next;
+      if (busy && restless()) stop();
+    },
     /** Without its pictures (`ready`) a press only counts. */
     press(family: ThemeFamily, ready: boolean) {
       const now = performance.now();
       presses = !yapsOnly && now - lastPress <= QUICK_MS ? presses + 1 : 1;
       lastPress = now;
       if (!ready || holdsBone) return;
+      if (restless()) return;
       moves = HOME_MOVES[family];
       if (presses === SPECIAL_AT) waiting.push("special");
       if (presses === BONE_AT) waiting.push("bone");

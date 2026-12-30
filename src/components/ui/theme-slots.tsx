@@ -70,13 +70,14 @@ export const THEME_MARK_BASE =
 
 /** The active theme's slot assets (empty before mount, so SSR matches). */
 function useThemeSlots(): ThemeSlotAssets {
-  const { resolvedTheme } = useTheme();
+  // What is on the page: this app forces it, the choice can be newer.
+  const { forcedTheme, resolvedTheme } = useTheme();
+  const scheme = forcedTheme ?? resolvedTheme;
   const family = useThemeFamily();
   const mounted = useMounted();
-  if (!mounted || !resolvedTheme) return {};
+  if (!mounted || !scheme) return {};
   // The admin console has no family: its next-themes holds the whole id.
-  const id =
-    family === "default" ? resolvedTheme : `${family}-${resolvedTheme}`;
+  const id = family === "default" ? scheme : `${family}-${scheme}`;
   return THEME_SLOTS[id as ThemeId] ?? {};
 }
 
