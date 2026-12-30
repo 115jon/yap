@@ -1,8 +1,9 @@
 import { useThemeFamily, useThemeLook } from "@/components/theme-provider";
 import { cn } from "@/lib/utils";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { createHomePlayer, HOME_MOVES } from "./home-moves";
+import { createHomePlayer, moveStripSrc } from "./home-moves";
 import { HomeIcon } from "./HomeIcon";
+import { MoveStrip } from "./MoveStrip";
 
 /**
  * Home in the server rail. A press opens Home, then Yappy answers it with a
@@ -23,8 +24,7 @@ export function HomeButton({
 }) {
   const family = useThemeFamily();
   const { scheme } = useThemeLook();
-  const { size } = HOME_MOVES[family];
-  const src = `/icons/home-moves-${family}-${scheme}.png`;
+  const src = moveStripSrc(family, scheme);
 
   const [reached, setReached] = useState(false);
   const [loaded, setLoaded] = useState<string | null>(null);
@@ -70,28 +70,14 @@ export function HomeButton({
         className={cn("size-6", moving && "not-forced-colors:invisible")}
       />
       {reached && (
-        <span
-          aria-hidden
-          data-slot="home-moves"
-          className={cn(
-            "pointer-events-none absolute inset-0 overflow-hidden rounded-[inherit] forced-colors:hidden",
-            !moving && "invisible",
-          )}
-        >
-          <img
-            key={src}
-            src={src}
-            alt=""
-            decoding="sync"
-            draggable={false}
-            onLoad={() => setLoaded(src)}
-            className="h-full max-w-none [image-rendering:pixelated]"
-            style={{
-              width: `${size * 100}%`,
-              translate: `${(-100 * Math.max(0, picture - 1)) / size}%`,
-            }}
-          />
-        </span>
+        <MoveStrip
+          src={src}
+          family={family}
+          picture={picture}
+          moving={moving}
+          onLoad={() => setLoaded(src)}
+          className="inset-0 rounded-[inherit]"
+        />
       )}
       {children}
     </button>
