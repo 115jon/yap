@@ -33,6 +33,20 @@ vi.mock("../../useAppearanceTheme", () => ({
   },
 }));
 
+const shownFamily = vi.hoisted(() => ({ current: null as string | null }));
+vi.mock("@/components/theme-provider", async (original) => {
+  const real = await original<typeof import("@/components/theme-provider")>();
+  return {
+    ...real,
+    useShownLook: () => {
+      const shown = real.useShownLook();
+      return shownFamily.current
+        ? { ...shown, family: shownFamily.current as ThemeFamily }
+        : shown;
+    },
+  };
+});
+
 const NAMES = {
   default: "Yappy, ",
   sunhat: "Straw Hat Yap",
@@ -68,6 +82,7 @@ beforeEach(() => {
   Element.prototype.scrollIntoView = vi.fn();
   scheme = "dark";
   reduced = false;
+  shownFamily.current = null;
   vi.stubGlobal("matchMedia", (query: string) => ({
     matches: reduced && query === "(prefers-reduced-motion: reduce)",
     addEventListener() {},
@@ -283,4 +298,38 @@ it("draws the large Yappy in the page's theme, not in a held choice", () => {
   fireEvent.click(card("miku"));
   expect(card("miku")).toBeChecked();
   expect(large).toHaveAttribute("src", "/icons/home-dark.svg");
+});
+
+it("puts the plain Yappy in for a picture that fails", () => {
+  const { container, rerender } = open();
+  const marks = (family: ThemeFamily) =>
+    [
+      ...card(family).querySelectorAll<HTMLImageElement>(
+        "img[src^='/icons/home-']:not([data-slot=home-moves] img)",
+      ),
+    ].map((img) => img.getAttribute("src"));
+  const mikuMark = card("miku").querySelector("img[src$='miku-dark.svg']")!;
+  fireEvent.error(mikuMark);
+  expect(marks("miku")).toEqual([
+    "/icons/home-miku-light.svg",
+    "/icons/home-dark.svg",
+  ]);
+  expect(marks("spiderman")).toEqual([
+    "/icons/home-spiderman-light.svg",
+    "/icons/home-spiderman-dark.svg",
+  ]);
+  // The plain one can fail as well: then nothing, without a broken sign.
+  fireEvent.error(card("miku").querySelector("img[src$='home-dark.svg']")!);
+  expect(marks("miku")).toEqual(["/icons/home-miku-light.svg"]);
+
+  const large = () => container.querySelector("img.size-12");
+  shownFamily.current = "miku";
+  rerender(<ThemePicker />);
+  expect(large()).toHaveAttribute("src", "/icons/home-miku-dark.svg");
+  fireEvent.error(large()!);
+  expect(large()).toHaveAttribute("src", "/icons/home-dark.svg");
+  shownFamily.current = "default";
+  rerender(<ThemePicker />);
+  fireEvent.error(large()!);
+  expect(large()).toBeNull();
 });

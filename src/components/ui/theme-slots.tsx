@@ -102,6 +102,36 @@ function useThemeSlots(): ThemeSlotAssets {
 }
 
 /**
+ * A picture that belongs to a theme. If its file does not come, the stand-in
+ * takes its place, or nothing: never the browser's broken sign. Another `src`
+ * starts over in the same element, so the old picture stays until it is there.
+ */
+export function ThemePicture({
+  src,
+  standIn,
+  ...props
+}: Omit<React.ComponentProps<"img">, "onError"> & {
+  src: string;
+  standIn?: string;
+}) {
+  const [now, setNow] = React.useState<{ src: string; shown?: string }>({
+    src,
+    shown: src,
+  });
+  if (now.src !== src) setNow({ src, shown: src });
+  if (!now.shown) return null;
+  const next = now.shown === standIn ? undefined : standIn;
+  return (
+    <img
+      alt=""
+      {...props}
+      src={now.shown}
+      onError={() => setNow({ src, shown: next })}
+    />
+  );
+}
+
+/**
  * The theme's home mark, covering the plain one. Place it after the plain
  * mark (which takes THEME_MARK_BASE) inside a relative box of the same size.
  */
@@ -109,9 +139,8 @@ export function ThemeMark({ className }: { className?: string }) {
   const { mark } = useThemeSlots();
   if (!mark) return null;
   return (
-    <img
+    <ThemePicture
       src={mark.src}
-      alt=""
       aria-hidden="true"
       data-slot="theme-mark"
       draggable={false}
@@ -138,9 +167,8 @@ export function ThemeBanner({ className }: { className?: string }) {
     >
       <span className="absolute inset-x-0 bottom-0 h-0.5 bg-[linear-gradient(90deg,var(--brand)_70%,var(--brand-2)_70%)]" />
       {banner.glyph ? (
-        <img
+        <ThemePicture
           src={banner.glyph}
-          alt=""
           draggable={false}
           className="absolute top-1/2 right-3 size-4 -translate-y-1/2 object-contain opacity-80 select-none"
         />
