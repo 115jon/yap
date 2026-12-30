@@ -112,7 +112,7 @@ export default function CommandMenu() {
   const activeServerId = useChatStore((s) => s.activeServerId);
   const activeChannelId = useChatStore((s) => s.activeChannelId);
   const { dispatch } = useChatActions();
-  const { theme, setAppearanceTheme } = useAppearanceTheme();
+  const { look, scheme, setAppearanceTheme } = useAppearanceTheme();
 
   const setIsMuted = useVoiceSettingsStore((s) => s.setIsMuted);
   const setIsDeafened = useVoiceSettingsStore((s) => s.setIsDeafened);
@@ -391,8 +391,10 @@ export default function CommandMenu() {
                 setIsMuted={setIsMuted}
                 isDeafened={isDeafened}
                 setIsDeafened={setIsDeafened}
-                theme={theme}
-                setTheme={setAppearanceTheme}
+                scheme={scheme}
+                setScheme={(mode) =>
+                  void setAppearanceTheme({ family: look.family, mode })
+                }
                 setOpen={setOpen}
               />
               {canSearchMessages && (

@@ -8,6 +8,7 @@
  * freely, never the id.
  */
 
+import { THEMES } from "@/lib/theme-preferences";
 import type { IconName } from "@/components/ui/icon";
 import {
   CONNECTION_PROVIDER_INFO,
@@ -687,17 +688,17 @@ const SETTINGS_PANELS: SettingsPanelDef[] = [
             keywords: [
               "dark",
               "light",
-              "midnight",
-              "miku",
-              "spider-man",
               "system",
               "colors",
+              ...Object.values(THEMES).flatMap(
+                ({ name, description, words }) => [name, description, ...words],
+              ),
             ],
           },
           {
             id: "theme-sync",
             label: "Use this theme on all my devices",
-            desc: "Saves your theme to your account and applies it wherever you sign in.",
+            desc: "Light, Dark or System goes with it.",
             keywords: ["sync", "theme", "account"],
           },
           {

@@ -3,7 +3,6 @@ import { apiPatch } from "@/lib/api-client";
 import {
   accountLook,
   getThemePreferenceSeed,
-  lookOf,
   normalizeThemePreferences,
   themeIdOf,
   type AppTheme,
@@ -23,10 +22,8 @@ import {
 } from "@/stores/theme-write-queue";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 
-type UpdateOptions = {
-  syncEnabled?: boolean;
-  persist?: boolean;
-};
+/** Until next-themes knows the mode, as on the server. */
+const DEFAULT_LOOK: ThemeLook = { family: "default", mode: "system" };
 
 type AppearanceThemeHookOptions = {
   enableBootstrap?: boolean;
@@ -39,7 +36,7 @@ function verifiedSession(userId: string) {
 export function useAppearanceTheme(options?: AppearanceThemeHookOptions) {
   const user = useChatStore((s) => s.user);
   const userId = user?.id;
-  const { look, scheme, setLook } = useThemeLook();
+  const { look, scheme, deviceScheme, setLook } = useThemeLook();
   const theme = look ? themeIdOf(look, scheme) : undefined;
   const seededSyncRef = useRef<AbortSignal | null>(null);
   const appliedRef = useRef<string | null>(null);
@@ -127,18 +124,14 @@ export function useAppearanceTheme(options?: AppearanceThemeHookOptions) {
   );
 
   const setAppearanceTheme = useCallback(
-    async (nextTheme: AppTheme, options?: UpdateOptions) => {
-      const nextLook = lookOf(nextTheme);
-      setLook(nextLook);
-      const syncEnabled = options?.syncEnabled ?? preferences.themeSyncEnabled;
-
-      if (options?.persist === false) return;
-
-      if (!syncEnabled) return;
-
-      await persistAppearance(nextTheme, nextLook);
+    async (next: ThemeLook) => {
+      setLook(next);
+      if (!preferences.themeSyncEnabled) return;
+      // For "system" the old id names what this device shows then, which is
+      // not always what is on screen now.
+      await persistAppearance(themeIdOf(next, deviceScheme), next);
     },
-    [persistAppearance, preferences.themeSyncEnabled, setLook],
+    [deviceScheme, persistAppearance, preferences.themeSyncEnabled, setLook],
   );
 
   const setThemeSyncEnabled = useCallback(
@@ -153,7 +146,8 @@ export function useAppearanceTheme(options?: AppearanceThemeHookOptions) {
   );
 
   return {
-    theme,
+    look: look ?? DEFAULT_LOOK,
+    scheme,
     preferences,
     setAppearanceTheme,
     setThemeSyncEnabled,

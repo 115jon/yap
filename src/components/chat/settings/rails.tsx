@@ -11,13 +11,14 @@ import {
   resolveProfileCardTheme,
 } from "@/components/chat/ProfileCard";
 import { normalizeUserStatus } from "@/components/chat/UserStatusDot";
+import { useThemeFamily } from "@/components/theme-provider";
 import { Icon } from "@/components/ui/icon";
 import { LegendPlate } from "@/components/ui/plate";
 import { getDisplayName } from "@/lib/display-name";
+import { THEMES } from "@/lib/theme-preferences";
 import { useChatStore } from "@/stores/chat-store";
 import type { CSSProperties, ReactNode } from "react";
 import { MicTestWidget } from "../MicTestWidget";
-import { THEME_CHOICES, useVisibleTheme } from "./AppearancePanel";
 import { describeCameraQuality } from "./CameraCard";
 import { useSoundSettingsForSettings } from "./NotificationsPanel";
 import { useSettings } from "./primitives";
@@ -188,10 +189,7 @@ const SAMPLE_CHAT = [
 ];
 
 function AppearanceRail() {
-  const visibleTheme = useVisibleTheme();
-  const name =
-    THEME_CHOICES.find((choice) => choice.id === visibleTheme)?.label ??
-    "Midnight";
+  const { name } = THEMES[useThemeFamily()];
   return (
     <RailFrame title="Preview" note={`${name}. Changes apply as you pick.`}>
       <div

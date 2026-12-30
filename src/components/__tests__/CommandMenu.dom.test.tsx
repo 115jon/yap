@@ -17,7 +17,11 @@ import {
 } from "../command-menu-filter";
 
 vi.mock("../chat/useAppearanceTheme", () => ({
-  useAppearanceTheme: () => ({ theme: "dark", setAppearanceTheme: vi.fn() }),
+  useAppearanceTheme: () => ({
+    look: { family: "default", mode: "dark" },
+    scheme: "dark",
+    setAppearanceTheme: vi.fn(),
+  }),
 }));
 
 import CommandMenu from "../CommandMenu";

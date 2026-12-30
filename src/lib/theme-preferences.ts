@@ -40,6 +40,19 @@ export type ThemeMode = (typeof THEME_MODES)[number];
 /** What a user chooses: a family of colours, and light, dark or system. */
 export type ThemeLook = { family: ThemeFamily; mode: ThemeMode };
 
+/** Shown name, what it is in plain words, and words only a search knows. */
+export const THEMES: Record<
+  ThemeFamily,
+  { name: string; description: string; words: string[] }
+> = {
+  default: { name: "Yappy", description: "plain dog", words: ["midnight"] },
+  miku: { name: "Yappy 39", description: "singer", words: ["miku"] },
+  spiderman: {
+    name: "Web Yapper",
+    description: "web mask",
+    words: ["spider-man", "spiderman"],
+  },
+};
 /** Where a device keeps the two parts (the mode's key belongs to next-themes). */
 export const MODE_STORAGE_KEY = "yap-mode";
 export const FAMILY_STORAGE_KEY = "yap-family";
@@ -54,7 +67,7 @@ export function lookOf(theme: AppTheme): ThemeLook {
 
 /**
  * The old theme id for a look. Miku and Spider-Man have none for "system", so
- * there it names the scheme on screen.
+ * there it names the scheme it is given: the device's own.
  */
 export function themeIdOf(
   { family, mode }: ThemeLook,
