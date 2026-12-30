@@ -485,6 +485,15 @@ Martian, tabular readouts. `NumClock` ticks in its own leaf with one aligned tim
 
 Theme personality lives in `ThemeMark` (the theme's own Yappy, laid over the home mark) and `ThemeBanner` (a 2px brand rule in the 48px header, brand then brand-2 as a hard stop, plus a 16px glyph at the end), registered by theme id in `THEME_SLOTS`. Components never branch on the active theme or sniff theme classes. Each themed colourway registers its own `mark`, `public/icons/home-<theme>.svg`, drawn on the rail mark's 24-cell grid so the dog's silhouette and bark pose stay intact: Miku Yappy is a brand-2 pink dog with teal twin-tails (the near tail hangs from a crimson tie behind the ear to the bottom edge, the far one peeks out under the jaw) and a jagged teal fringe; Spider-Man Yappy is a brand-red head with 1-cell black web lines radiating from a white lens eye with a black border, and a blue neck. The plain mark before it takes `THEME_MARK_BASE` and steps aside while the themed one is present; under forced colours the themed mark is hidden and the plain one shows. The banners keep the wig and mask glyphs.
 
+### Theme picker
+
+`ThemePicker` (`chat/settings/ThemePicker.tsx`) is the one place a theme is chosen; Settings > Appearance and the preview sheet both render it. On top: the theme's Yappy at 48px, its name (Control), one line of status and a `SegmentedControl` for Light, Dark and System. Below: a card per theme, not per scheme, in as many columns as fit (at least 120px, 96px in a narrow container).
+
+- A card is 100px high and wears its own theme in the scheme on screen: ply-2, a 12px ply-0 strip with a primary-fill square, the mark at 72px and a 4px foot, 70% brand and 30% brand-2. It carries the theme's class and `data-theme-family`, so the colours are the tokens; never copy values into it.
+- Chosen is three signs: a 2px ink-1 outline 2px off the card (accent-ink on keyboard focus, with the usual focus ring around card and name), a check badge and a semibold name.
+- Picking a theme keeps the mode, and the other way round.
+- Names, plain descriptions and search words are `THEMES` in `lib/theme-preferences.ts`. The description is part of the card's accessible name ("Yappy 39, singer theme").
+
 ### Motion
 
 Instrument motion: only transform, opacity, translate, scale and rotate animate. Durations are 100 (hover, press), 150 (tooltip, toggle), 200 (menu, popover, list insert), 250 (dialog, panel, drawer) with exits at about 0.7x; LED and ring 60 on and 220 off. Curves: `ease-out` (default, enter and exit), `ease-in-out` (on-screen movement), `ease-drawer`, and a critically damped `ease-spring` for panels. No `ease-in`, no bounce, nothing over 300ms except loaders. Presence grows from the anchor at 0.97; side panels slide 16px on the spring. Reactions land in 220ms with no overshoot and leave in 150ms. Under `prefers-reduced-motion`, one global rule zeroes travel and scale and caps fades at 100ms; LEDs and the speaking ring keep working with instant transitions.

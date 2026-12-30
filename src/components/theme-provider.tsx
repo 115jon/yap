@@ -105,10 +105,13 @@ export function useThemeFamily(): ThemeFamily {
   return useContext(FamilyContext).family;
 }
 
-/** The chosen family and mode, and the scheme that mode shows right now. */
+/**
+ * The chosen family and mode, the scheme that mode shows right now, and the
+ * device's own scheme, whatever is shown.
+ */
 export function useThemeLook() {
   const { family, setFamily } = useContext(FamilyContext);
-  const { theme, resolvedTheme, setTheme } = useTheme();
+  const { theme, resolvedTheme, systemTheme, setTheme } = useTheme();
   const mode = THEME_MODES.find((known) => known === theme);
   const look = useMemo<ThemeLook | null>(
     () => (mode ? { family, mode } : null),
@@ -122,5 +125,5 @@ export function useThemeLook() {
     [setFamily, setTheme],
   );
   const scheme: "light" | "dark" = resolvedTheme === "light" ? "light" : "dark";
-  return { look, scheme, setLook };
+  return { look, scheme, deviceScheme: systemTheme ?? scheme, setLook };
 }

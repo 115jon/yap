@@ -170,6 +170,7 @@ import {
   Fragment,
   useEffect,
   useMemo,
+  useEffectEvent,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -3179,10 +3180,16 @@ export default function UiFixtures() {
       fixtureParam("wave") === "1",
     );
     seedStore(surface);
-    setLook(lookOf(isAppTheme(theme) ? theme : "dark"));
     const id = window.setTimeout(() => setReady(true), 0);
     return () => window.clearTimeout(id);
-  }, [surface, theme, setLook]);
+  }, [surface, theme]);
+
+  // An event: setLook is new after every change of mode, and a pick on the
+  // page must stay.
+  const showTheme = useEffectEvent(() =>
+    setLook(lookOf(isAppTheme(theme) ? theme : "dark")),
+  );
+  useEffect(() => showTheme(), [theme]);
 
   if (!ready) return <div className="h-full w-full bg-rm-bg-primary" />;
 

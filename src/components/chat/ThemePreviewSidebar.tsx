@@ -1,9 +1,6 @@
-import { cn } from "@/lib/utils";
-import { type AppTheme } from "@/lib/theme-preferences";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { IconButton } from "@/components/ui/IconButton";
-import { PRESS } from "@/components/ui/interaction";
 import {
   Drawer,
   DrawerContent,
@@ -19,49 +16,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { useIsMobile } from "@/hooks/useMediaQuery";
-import { useAppearanceTheme } from "./useAppearanceTheme";
-
-const THEME_OPTIONS: Array<{
-  id: AppTheme;
-  label: string;
-  previewClass: string;
-}> = [
-  {
-    id: "light",
-    label: "Light",
-    previewClass: "bg-gradient-to-br from-[#ffffff] via-[#f4f4f5] to-[#c0127a]",
-  },
-  {
-    id: "dark",
-    label: "Midnight",
-    previewClass: "bg-gradient-to-br from-[#141417] via-[#0b0b0d] to-[#ff8ad8]",
-  },
-  {
-    id: "system",
-    label: "System",
-    previewClass: "bg-gradient-to-br from-[#0b0b0d] to-[#f4f4f5]",
-  },
-  {
-    id: "miku-light",
-    label: "Miku Light",
-    previewClass: "bg-gradient-to-br from-[#ffffff] via-[#e8f4fd] to-[#f872a5]",
-  },
-  {
-    id: "miku-dark",
-    label: "Miku Dark",
-    previewClass: "bg-gradient-to-br from-[#13111f] via-[#0f0d19] to-[#f872a5]",
-  },
-  {
-    id: "spiderman-light",
-    label: "Spider-Man Light",
-    previewClass: "bg-gradient-to-br from-[#ffffff] via-[#eef0f6] to-[#E50914]",
-  },
-  {
-    id: "spiderman-dark",
-    label: "Spider-Man Dark",
-    previewClass: "bg-gradient-to-br from-[#06050a] via-[#0b0a10] to-[#E50914]",
-  },
-];
+import { ThemePicker } from "./settings/ThemePicker";
 
 const TITLE = "Preview theme";
 const DESCRIPTION = "Switch themes and see the current screen update live.";
@@ -124,7 +79,7 @@ export default function ThemePreviewSidebar({
             {DESCRIPTION}
           </DrawerDescription>
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 custom-scrollbar">
-            <ThemeGrid compact />
+            <ThemePicker />
           </div>
           <div className="shrink-0 px-4 pt-2">{backButton}</div>
         </DrawerContent>
@@ -141,53 +96,10 @@ export default function ThemePreviewSidebar({
         </SheetHeader>
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 custom-scrollbar">
           <SheetDescription className="mb-4">{DESCRIPTION}</SheetDescription>
-          <ThemeGrid />
+          <ThemePicker />
         </div>
         <SheetFooter className="border-t border-line">{backButton}</SheetFooter>
       </SheetContent>
     </Sheet>
-  );
-}
-
-function ThemeGrid({ compact = false }: { compact?: boolean }) {
-  const { theme, setAppearanceTheme } = useAppearanceTheme();
-
-  return (
-    <div className={cn("grid gap-3", compact ? "grid-cols-3" : "grid-cols-2")}>
-      {THEME_OPTIONS.map((option) => {
-        const active = theme === option.id;
-        return (
-          <button
-            key={option.id}
-            type="button"
-            aria-pressed={active}
-            onClick={() => void setAppearanceTheme(option.id)}
-            className={cn(
-              "rounded-lg border p-2 text-left",
-              PRESS,
-              active
-                ? "border-accent-ink bg-accent-tint ring-1 ring-accent-ink"
-                : "border-line bg-tint-1",
-            )}
-          >
-            <div
-              className={cn(
-                "mb-2 rounded-md",
-                compact ? "h-12" : "h-20",
-                option.previewClass,
-              )}
-            />
-            <span
-              className={cn(
-                "block truncate text-ui-xs font-semibold",
-                active ? "text-accent-ink" : "text-ink-1",
-              )}
-            >
-              {option.label}
-            </span>
-          </button>
-        );
-      })}
-    </div>
   );
 }

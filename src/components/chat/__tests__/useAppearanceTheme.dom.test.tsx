@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { ThemeProvider } from "@/components/theme-provider";
 import { themeBootScript } from "@/lib/theme-boot";
+import { lookOf, type AppTheme } from "@/lib/theme-preferences";
 import { useChatStore } from "@/stores/chat-store";
 import { resetThemeWriteQueueForTests } from "@/stores/theme-write-queue";
 import { useAppearanceTheme } from "../useAppearanceTheme";
@@ -110,7 +111,7 @@ it("shows Miku light and writes nothing when the account says Miku, system and t
     },
   );
   expect(shown()).toBe("miku light");
-  expect(result.current.theme).toBe("miku-light");
+  expect(result.current.scheme).toBe("light");
   expect(localStorage.getItem("yap-mode")).toBe("system");
   expect(apiPatch).not.toHaveBeenCalled();
 });
@@ -128,7 +129,7 @@ it.each([
   (id, look) => {
     const result = open({ theme: id }, { theme_preference: id });
     expect(shown()).toBe(look);
-    expect(result.current.theme).toBe(id);
+    expect(result.current.look).toEqual(lookOf(id as AppTheme));
     expect(apiPatch).not.toHaveBeenCalled();
   },
 );
@@ -177,10 +178,12 @@ it("a newer choice after the answer to its own first save wins", async () => {
 
 it("a pick sends the whole choice, and sync off clears all of it", async () => {
   const result = open({}, { theme_preference: "dark" });
-  await act(async () => result.current.setAppearanceTheme("spiderman-light"));
+  await act(async () =>
+    result.current.setAppearanceTheme(lookOf("spiderman-light")),
+  );
   expect(shown()).toBe("spiderman light");
   await act(async () => result.current.setThemeSyncEnabled(false));
-  await act(async () => result.current.setAppearanceTheme("miku-dark"));
+  await act(async () => result.current.setAppearanceTheme(lookOf("miku-dark")));
   expect(shown()).toBe("miku dark");
   await act(async () => result.current.setThemeSyncEnabled(true));
   const sent = (
@@ -209,7 +212,7 @@ it.each([
     const answer = Promise.withResolvers<unknown>();
     const result = open({ theme: "light" }, { theme_preference: "light" });
     apiPatch.mockReturnValueOnce(answer.promise);
-    act(() => void result.current.setAppearanceTheme("miku-dark"));
+    act(() => void result.current.setAppearanceTheme(lookOf("miku-dark")));
     event(dark("spiderman", 200));
     expect(shown()).toBe("miku dark");
 
@@ -234,7 +237,7 @@ it("shows another device's newer pick that the answer already carries", async ()
   const answer = Promise.withResolvers<unknown>();
   const result = open({ theme: "light" }, { theme_preference: "light" });
   apiPatch.mockReturnValueOnce(answer.promise);
-  act(() => void result.current.setAppearanceTheme("miku-dark"));
+  act(() => void result.current.setAppearanceTheme(lookOf("miku-dark")));
   event(dark("spiderman", 200));
   await act(async () => answer.resolve({ user: dark("spiderman", 200) }));
   expect(shown()).toBe("spiderman dark");
@@ -251,8 +254,8 @@ async function quickPicks(
   ];
   const result = open({ theme: "light" }, { theme_preference: "light" });
   for (const { promise } of answers) apiPatch.mockReturnValueOnce(promise);
-  act(() => void result.current.setAppearanceTheme("miku-dark"));
-  act(() => void result.current.setAppearanceTheme("spiderman-dark"));
+  act(() => void result.current.setAppearanceTheme(lookOf("miku-dark")));
+  act(() => void result.current.setAppearanceTheme(lookOf("spiderman-dark")));
   const looks: string[] = [];
   for (const step of steps(answers)) {
     await act(async () => step());
@@ -285,7 +288,9 @@ it("ends on what the account kept when two quick picks were saved the other way 
 it("goes back to the account's look when a pick is refused", async () => {
   const result = open({ theme: "dark" }, { theme_preference: "dark" });
   apiPatch.mockRejectedValueOnce(new Error("refused"));
-  await act(async () => result.current.setAppearanceTheme("miku-light"));
+  await act(async () =>
+    result.current.setAppearanceTheme(lookOf("miku-light")),
+  );
   expect(useChatStore.getState().actions.loadCurrentUser).toHaveBeenCalled();
   event({ theme_preference: "dark", theme_family: null, theme_mode: null });
   expect(shown()).toBe("default dark");

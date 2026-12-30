@@ -46,16 +46,6 @@
       "reason": "Spinner loop, not UI motion."
     },
     {
-      "file": "src/components/chat/settings/AppearancePanel.tsx",
-      "rule": "raw-color",
-      "reason": "Theme swatches render the theme's own palette, not the active theme (7.1)."
-    },
-    {
-      "file": "src/components/chat/ThemePreviewSidebar.tsx",
-      "rule": "raw-color",
-      "reason": "Theme preview renders the previewed theme's own palette, not the active theme (7.1)."
-    },
-    {
       "file": "src/components/chat/ConnectionOverlay.tsx",
       "rule": "slow-motion",
       "match": "rm-loading-exit",
@@ -76,18 +66,6 @@
       "rule": "arbitrary-radius",
       "match": "rounded-\\[\\d+(?:\\.\\d+)?cqw\\]",
       "reason": "Scaled collectible mockups size every part in container units (cqw) so the preview keeps its proportions at any tile size; a fixed radius token would not scale with it."
-    },
-    {
-      "file": "src/components/chat/settings/AppearancePanel.tsx",
-      "rule": "arbitrary-radius",
-      "match": "rounded-\\[3px\\]",
-      "reason": "Theme swatch miniature: the 3px radius and hairline heights are the shrunken app chrome inside a ~120px swatch, not UI at real size (same reason as its raw-color entry)."
-    },
-    {
-      "file": "src/components/chat/settings/AppearancePanel.tsx",
-      "rule": "off-grid-spacing",
-      "match": "min-h-\\[(3|6)px\\]",
-      "reason": "Theme swatch miniature: minimum heights for the shrunken message lines and composer so they stay visible at small swatch sizes."
     },
     {
       "file": "src/components/chat/ProfileAssetLayer.tsx",

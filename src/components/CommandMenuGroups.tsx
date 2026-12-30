@@ -10,7 +10,6 @@ import { Kbd } from "@/components/ui/kbd";
 import { MENU_ITEM } from "@/components/ui/menu";
 import { getChannelIcon } from "@/lib/channel-icon";
 import { getAuthAssetUrl } from "@/lib/platform";
-import type { AppTheme } from "@/lib/theme-preferences";
 import type { Channel, Server, User } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useChatStore } from "@/stores/chat-store";
@@ -387,16 +386,17 @@ export function CommandMenuActionsGroup({
   setIsMuted,
   isDeafened,
   setIsDeafened,
-  theme,
-  setTheme,
+  scheme,
+  setScheme,
   setOpen,
 }: {
   isMuted: boolean;
   setIsMuted: (val: boolean) => void;
   isDeafened: boolean;
   setIsDeafened: (val: boolean) => void;
-  theme: string | undefined;
-  setTheme: (theme: AppTheme) => void | Promise<void>;
+  /** What is on screen, also while the theme follows the device. */
+  scheme: "light" | "dark";
+  setScheme: (scheme: "light" | "dark") => void;
   setOpen: (open: boolean) => void;
 }) {
   return (
@@ -442,13 +442,13 @@ export function CommandMenuActionsGroup({
       <Command.Item
         value={commandValue("action", "toggle theme dark light mode")}
         onSelect={() => {
-          void setTheme(theme === "dark" ? "light" : "dark");
+          setScheme(scheme === "dark" ? "light" : "dark");
           setOpen(false);
         }}
         className={ROW}
       >
-        <GlyphSlot icon={theme === "dark" ? "sun" : "moon"} />
-        <span>Switch to {theme === "dark" ? "light" : "dark"} mode</span>
+        <GlyphSlot icon={scheme === "dark" ? "sun" : "moon"} />
+        <span>Switch to {scheme === "dark" ? "light" : "dark"} mode</span>
         <EnterHint />
       </Command.Item>
     </Command.Group>

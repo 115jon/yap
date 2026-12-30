@@ -14,6 +14,7 @@ import {
   resetAuthStateForTests,
 } from "@/lib/auth-state";
 import { acceptExplicitSignIn } from "@/lib/desktop-auth";
+import { lookOf } from "@/lib/theme-preferences";
 import { useChatStore } from "@/stores/chat-store";
 import { resetThemeWriteQueueForTests } from "@/stores/theme-write-queue";
 import { useAppearanceTheme } from "../useAppearanceTheme";
@@ -214,7 +215,7 @@ it("keeps the local theme until chat bootstrap verifies the current profile", as
   );
   try {
     await act(async () => {});
-    expect(result.current.theme).toBe("dark");
+    expect(result.current.look.mode).toBe("dark");
     expect(setTheme).not.toHaveBeenCalled();
     expect(patchRequests()).toEqual([]);
   } finally {
@@ -250,7 +251,7 @@ it("never sends the previous profile's theme PATCH after another tab changes acc
     deliverStorageEvents = signInFromOtherTab();
   });
   try {
-    await act(async () => result.current.setAppearanceTheme("light"));
+    await act(async () => result.current.setAppearanceTheme(lookOf("light")));
     expect(deliverStorageEvents).toBeDefined();
     expect(useChatStore.getState().user?.id).toBe(oldUser.id);
     expect(patchRequests()).toEqual([]);
@@ -261,7 +262,7 @@ it("never sends the previous profile's theme PATCH after another tab changes acc
       Response.json(bootstrapBody("new-user")),
     );
     await act(async () => bootstrap("new-user"));
-    await act(async () => result.current.setAppearanceTheme("dark"));
+    await act(async () => result.current.setAppearanceTheme(lookOf("dark")));
     expect(patchRequests()).toEqual([
       {
         bearer: "Bearer new-token",
@@ -293,7 +294,7 @@ it("sends a theme picked during the reverify window once it verifies, without re
   const { result } = renderHook(() =>
     useAppearanceTheme({ enableBootstrap: true }),
   );
-  await act(async () => result.current.setAppearanceTheme("light"));
+  await act(async () => result.current.setAppearanceTheme(lookOf("light")));
   expect(patchRequests()).toEqual([]);
   expect(themeState.value).toBe("light");
 
@@ -318,8 +319,8 @@ it("sends only the latest theme picked while waiting", async () => {
   await bootstrap();
   await renewBearer();
   const { result } = renderHook(() => useAppearanceTheme());
-  await act(async () => result.current.setAppearanceTheme("light"));
-  await act(async () => result.current.setAppearanceTheme("dark"));
+  await act(async () => result.current.setAppearanceTheme(lookOf("light")));
+  await act(async () => result.current.setAppearanceTheme(lookOf("dark")));
   await act(async () =>
     useChatStore.getState().actions.reverifyThemeSession(oldUser.id),
   );
@@ -333,7 +334,7 @@ it("retries a failed reverify with backoff, then sends the theme", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   profileFailures = 1;
   const { result } = renderHook(() => useAppearanceTheme());
-  await act(async () => result.current.setAppearanceTheme("light"));
+  await act(async () => result.current.setAppearanceTheme(lookOf("light")));
 
   await act(async () => vi.advanceTimersByTimeAsync(1_500));
   expect(profileRequests()).toBe(1);
@@ -355,7 +356,7 @@ it("retries the reverify when the window regains focus", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   profileFailures = 1;
   const { result } = renderHook(() => useAppearanceTheme());
-  await act(async () => result.current.setAppearanceTheme("light"));
+  await act(async () => result.current.setAppearanceTheme(lookOf("light")));
   await act(async () => vi.advanceTimersByTimeAsync(1_500));
   expect(patchRequests()).toEqual([]);
 
@@ -371,7 +372,7 @@ it("drops a waiting theme when the account changes", async () => {
   await renewBearer();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const { result } = renderHook(() => useAppearanceTheme());
-  await act(async () => result.current.setAppearanceTheme("light"));
+  await act(async () => result.current.setAppearanceTheme(lookOf("light")));
 
   act(() => useChatStore.setState({ user: { ...oldUser, id: "other-user" } }));
   await act(async () => vi.advanceTimersByTimeAsync(60_000));
@@ -387,7 +388,7 @@ it("does not retry a rejected theme PATCH under a replacement token", async () =
   const { result } = renderHook(() => useAppearanceTheme());
   let pending: Promise<void> | undefined;
   act(() => {
-    pending = result.current.setAppearanceTheme("light");
+    pending = result.current.setAppearanceTheme(lookOf("light"));
   });
   await waitFor(() => expect(patchRequests()).toHaveLength(1));
 
@@ -415,7 +416,7 @@ it("drops the theme PATCH if the stored token changes during the bearer exchange
   const { result } = renderHook(() => useAppearanceTheme());
   let pending: Promise<void> | undefined;
   act(() => {
-    pending = result.current.setAppearanceTheme("light");
+    pending = result.current.setAppearanceTheme(lookOf("light"));
   });
   await waitFor(() =>
     expect(
@@ -460,7 +461,7 @@ it.each([
     const response = Promise.withResolvers<Response>();
     jwtResponse = response.promise;
     const { result } = renderHook(() => useAppearanceTheme());
-    const pending = result.current.setAppearanceTheme("light");
+    const pending = result.current.setAppearanceTheme(lookOf("light"));
     await waitFor(() =>
       expect(
         fetchMock.mock.calls.some(
