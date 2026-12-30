@@ -589,6 +589,9 @@ export function createChatActions(
     readStateOwnerId = userId;
     readStateGeneration++;
     clearVerifiedBootstrap();
+    if (get().dmChannelsUserId !== null) {
+      dispatch({ type: "FORGET_DM_CHANNELS_USER" });
+    }
   };
 
   const notificationSettingsActions = createNotificationSettingsActions(
@@ -1807,14 +1810,27 @@ export function createChatActions(
     }).catch(() => undefined);
   };
 
+  const dmChannelIds = () => new Set(get().dmChannels.map((dm) => dm.id));
+
   const loadDmChannelsFrom = async (
     read: () => Promise<DmChannelsBody>,
     generation = readStateGeneration,
+    idsAtStart = dmChannelIds(),
+    userId?: string,
   ) => {
     try {
       const data = await read();
       if (generation === readStateGeneration && Array.isArray(data)) {
-        dispatch({ type: "SET_DM_CHANNELS", dmChannels: data });
+        // One opened since the request went out is not in its answer.
+        const ids = new Set(data.map((dm) => dm.id));
+        const added = get().dmChannels.filter(
+          (dm) => !idsAtStart.has(dm.id) && !ids.has(dm.id),
+        );
+        dispatch({
+          type: "SET_DM_CHANNELS",
+          dmChannels: [...added, ...data],
+          userId: userId ?? readStateOwnerId,
+        });
       }
     } catch {
       /* ignore */
@@ -1923,6 +1939,7 @@ export function createChatActions(
       startup.channelId === null
         ? []
         : (get().messagesByChannelId[startup.channelId] ?? []);
+    const dmIdsAtRequestStart = dmChannelIds();
 
     const owner = accountSignal();
     const bearer = getStoredKovaAuthSessionToken();
@@ -1972,7 +1989,12 @@ export function createChatActions(
         }),
         generation,
       ),
-      loadDmChannelsFrom(from(payload.dms), generation),
+      loadDmChannelsFrom(
+        from(payload.dms),
+        generation,
+        dmIdsAtRequestStart,
+        payload.me.id,
+      ),
       loadRelationshipsFrom(from(payload.friends), generation),
     ];
     const loadSeed = (withNonCritical: boolean) =>

@@ -91,6 +91,13 @@ describe("useChatPageLogic bootstrap", () => {
     });
   });
 
+  it("settles after a startup load that failed", async () => {
+    mocks.actions.bootstrapChat.mockRejectedValueOnce(new Error("offline"));
+    const { result } = renderHook(() => useChatPageLogic());
+    expect(result.current.bootstrapSettled).toBe(false);
+    await waitFor(() => expect(result.current.bootstrapSettled).toBe(true));
+  });
+
   it("re-verifies the same profile only when the stored token rotates", async () => {
     const auth = await import("@/lib/desktop-auth");
     const listeners: Array<(token: string | null) => void> = [];

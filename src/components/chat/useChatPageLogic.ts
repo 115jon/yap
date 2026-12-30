@@ -1,3 +1,4 @@
+import { clog } from "@/lib/console-logger";
 import { startMediaPass } from "@/lib/media-pass";
 import { readMap, readStoredJson, readString } from "@/lib/persisted-guard";
 import type { VoiceSessionStreamState } from "@/components/chat/VoiceChannelView";
@@ -21,6 +22,8 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useShallow } from "zustand/shallow";
+
+const log = clog("ChatPage");
 
 const MEMBER_PANEL_DEFAULT_QUERY = "(min-width: 1280px)";
 
@@ -166,6 +169,7 @@ export function useChatPageLogic() {
     activeChannelId,
     channels: stateChannels,
     dmChannels,
+    dmChannelsUserId,
   } = useChatStore(
     useShallow((s) => ({
       chatUser: s.user,
@@ -174,8 +178,13 @@ export function useChatPageLogic() {
       activeChannelId: s.activeChannelId,
       channels: s.channels,
       dmChannels: s.dmChannels,
+      dmChannelsUserId: s.dmChannelsUserId,
     })),
   );
+  // Until this account's list was read, a conversation missing from it may
+  // well exist.
+  const dmChannelsLoaded =
+    dmChannelsUserId !== null && dmChannelsUserId === chatUser?.id;
   const navigate = useNavigate();
   const {
     bootstrapChat,
@@ -228,7 +237,7 @@ export function useChatPageLogic() {
     [],
   );
   const initializedRef = useRef(false);
-  const [dmChannelsLoaded, setDmChannelsLoaded] = useState(false);
+  const [bootstrapSettled, setBootstrapSettled] = useState(false);
 
   // Disable context menu
   useEffect(() => {
@@ -276,7 +285,8 @@ export function useChatPageLogic() {
     (serverId: string, candidateId: string | null) => {
       if (!candidateId) return null;
       if (serverId === "@me") {
-        return dmChannels.some((channel) => channel.id === candidateId)
+        return !dmChannelsLoaded ||
+          dmChannels.some((channel) => channel.id === candidateId)
           ? candidateId
           : null;
       }
@@ -285,7 +295,7 @@ export function useChatPageLogic() {
       );
       return candidate?.channel_type === "text" ? candidateId : null;
     },
-    [dmChannels, stateChannels],
+    [dmChannels, dmChannelsLoaded, stateChannels],
   );
 
   // Signed in: hold the media pass third-party images load through.
@@ -296,13 +306,20 @@ export function useChatPageLogic() {
 
   useEffect(() => {
     if (!authReady) return;
-    bootstrapChat({
+    let current = true;
+    void bootstrapChat({
       expectedUserId: user?.id,
       deferNonCritical: slug[0] !== "@me",
       startup: startupPlace(slug, user?.id),
-    }).then(() => {
-      setDmChannelsLoaded(true);
-    });
+    })
+      .catch((error) => log.error("Startup load failed", error))
+      .then(() => {
+        // A load the next one replaced did not settle anything.
+        if (current) setBootstrapSettled(true);
+      });
+    return () => {
+      current = false;
+    };
   }, [authReady, bootstrapChat, slug, user?.id]);
 
   useEffect(() => {
@@ -550,9 +567,24 @@ export function useChatPageLogic() {
     if (activeServerId !== "@me" || !activeChannelId) return;
     if (!dmChannelsLoaded) return;
     if (!dmChannels.some((d) => d.id === activeChannelId)) {
+      // Not the one to come back to either.
+      if (chatUser?.id && lastActiveChannels.current["@me"]) {
+        delete lastActiveChannels.current["@me"];
+        localStorage.setItem(
+          lastActiveChannelsKey(chatUser.id),
+          JSON.stringify(lastActiveChannels.current),
+        );
+      }
       dispatch({ type: "SET_ACTIVE_CHANNEL", channelId: null });
     }
-  }, [dmChannels, dmChannelsLoaded, activeServerId, activeChannelId, dispatch]);
+  }, [
+    dmChannels,
+    dmChannelsLoaded,
+    activeServerId,
+    activeChannelId,
+    chatUser?.id,
+    dispatch,
+  ]);
 
   useEffect(() => {
     if (!activeServerId) return;
@@ -754,7 +786,7 @@ export function useChatPageLogic() {
     onVoiceLeave,
     isDmMode,
     shouldSyncTheme,
-    bootstrapSettled: dmChannelsLoaded,
+    bootstrapSettled,
     setProfileUser,
   };
 }

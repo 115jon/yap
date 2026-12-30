@@ -100,6 +100,11 @@ export interface ChatState {
   lastConfirmedSend: { channelId: string; at: string } | null;
   /** DM channels */
   dmChannels: Array<{ id: string; name: string; recipient: User }>;
+  /**
+   * Whose list `dmChannels` is, once one was read for them. Null until then
+   * and after an account change: an empty list says nothing before that.
+   */
+  dmChannelsUserId: string | null;
   /** Voice channel presence: channelId → array of connected members */
   voiceChannelStates: Record<string, VoiceChannelMember[]>;
   /** Voice channel start timestamps: channelId → epoch ms when first member joined */
@@ -212,6 +217,7 @@ export const initialState: ChatState = {
   lastMessageAt: {},
   lastConfirmedSend: null,
   dmChannels: [],
+  dmChannelsUserId: null,
   voiceChannelStates: {},
   voiceChannelStartedAt: {},
   voiceChannelSpatialAudioStates: {},
@@ -440,7 +446,9 @@ export type ChatAction =
   | {
       type: "SET_DM_CHANNELS";
       dmChannels: Array<{ id: string; name: string; recipient: User }>;
+      userId: string | null;
     }
+  | { type: "FORGET_DM_CHANNELS_USER" }
   | {
       type: "ADD_DM_CHANNEL";
       dmChannel: { id: string; name: string; recipient: User };
@@ -2391,11 +2399,14 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return {
         ...state,
         dmChannels: action.dmChannels,
+        dmChannelsUserId: action.userId,
         voiceChannelStates: enrichVoiceChannelStates(state.voiceChannelStates, {
           ...state,
           dmChannels: action.dmChannels,
         }),
       };
+    case "FORGET_DM_CHANNELS_USER":
+      return { ...state, dmChannelsUserId: null };
     case "ADD_DM_CHANNEL":
       // Add if not already present
       if (state.dmChannels.some((d) => d.id === action.dmChannel.id))
