@@ -542,6 +542,8 @@ describe("lazy surfaces", () => {
     "src/services/",
     "src/routes/api/",
     "src/lib/ytdlp/",
+    // Test setup, never shipped.
+    "src/test/",
   ];
   const SERVER_FILES = new Set([
     // Request auth for the API routes.

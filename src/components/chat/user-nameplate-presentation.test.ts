@@ -47,17 +47,7 @@ describe("shouldUseNameplateIdentityFade", () => {
     ).toBe(true);
   });
 
-  it("does not add a synthetic fade for collectible nameplates on light surfaces", () => {
-    const theme = buildNameplateTheme("red", "collectible-nameplate");
-
-    expect(
-      shouldUseNameplateIdentityFade(theme, {
-        needsContrastAssist: false,
-      }),
-    ).toBe(false);
-  });
-
-  it("does not add a synthetic fade for collectible nameplates on dark surfaces when assist is not needed", () => {
+  it("does not add a synthetic fade when a collectible needs no contrast assist", () => {
     const theme = buildNameplateTheme("red", "collectible-nameplate");
 
     expect(

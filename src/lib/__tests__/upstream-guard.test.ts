@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createUpstreamGuard,
   parseRetryAfter,
+  resetUpstreamState,
   TtlMemo,
   UpstreamBlockedError,
 } from "../upstream-guard";
@@ -127,6 +128,19 @@ describe("upstream circuit breaker", () => {
     expect(() => guard.assertClosed("tikwm")).toThrow(UpstreamBlockedError);
     expect(() => guard.assertClosed("tiktok-page")).not.toThrow();
   });
+});
+
+it("resets both circuit breakers and cached results between tests", () => {
+  const guard = createUpstreamGuard();
+  const memo = new TtlMemo<string>();
+  guard.trip("page", 60);
+  memo.set("page", "unavailable", 60_000);
+  expect(guard.remainingMs("page")).toBeGreaterThan(0);
+  expect(memo.get("page")).toBe("unavailable");
+
+  resetUpstreamState();
+  expect(guard.remainingMs("page")).toBe(0);
+  expect(memo.get("page")).toBeUndefined();
 });
 
 describe("TtlMemo", () => {

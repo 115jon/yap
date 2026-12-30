@@ -525,7 +525,8 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
     return { id, y, rows, leftThePage: left };
   }
 
-  describe("a delete before a jump's scroll is asked for", () => {
+  const jumps = { tags: "seek-jump" };
+  describe("a delete before a jump's scroll is asked for", jumps, () => {
     const tall = (n: number) => 60 + (n % 5) * 30;
     const without = (rows: Message[], id: string) =>
       rows.filter((m) => m.id !== id);
@@ -1950,7 +1951,7 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
     unmeasured.clear();
   });
 
-  describe("paging in the open channel", () => {
+  describe("paging in the open channel", { tags: "seek-window" }, () => {
     const id = "channel-j";
     const before = useChatStore.getState();
     const ready = () =>
@@ -2401,7 +2402,7 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
       expect(messagesNow()).toBe(old);
       expect(yOf("j18")).toBe(-20);
     });
-    describe("Ready at the measured end", () => {
+    describe("Ready at the measured end", { tags: "seek-ready" }, () => {
       const cursor = encodeURIComponent(rows[39].created_at + "|j39");
       const live = (index: number) =>
         act(async () => {
@@ -3202,7 +3203,7 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
       expect(paths()).toEqual(["around=j18", "limit=50"]);
     });
   });
-  describe("the end of the list", () => {
+  describe("the end of the list", { tags: "seek-window" }, () => {
     const tall = (n: number) => 60 + (n % 5) * 30;
     const all = channel("j", 151);
     const loaded = all.slice(0, 101);
