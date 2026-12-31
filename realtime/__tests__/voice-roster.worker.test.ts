@@ -1163,13 +1163,29 @@ describe("voice roster: released clients' op 33 / 34 / 15", () => {
   });
 });
 
-function step<T>(label: string, promise: Promise<T>, ms = 1_500): Promise<T> {
-  return Promise.race([
-    promise,
-    new Promise<T>((_, reject) =>
-      setTimeout(() => reject(new Error(`stuck at ${label}`)), ms),
-    ),
-  ]);
+/**
+ * Names the step a test is stuck at, just inside the test's own 5 s. A single
+ * step has no limit of its own: on a busy machine the runner can deliver any
+ * event more than a second late.
+ */
+function stepsOfTest() {
+  const end = Date.now() + 4_500;
+  const left = () => Math.max(end - Date.now(), 1);
+  return {
+    step: <T>(label: string, promise: Promise<T>): Promise<T> =>
+      Promise.race([
+        promise,
+        new Promise<T>((_, reject) =>
+          setTimeout(() => reject(new Error(`stuck at ${label}`)), left()),
+        ),
+      ]),
+    until: (label: string, check: () => void | Promise<void>) =>
+      vi
+        .waitFor(check, { timeout: left(), interval: 5 })
+        .catch((cause: unknown) => {
+          throw new Error(`stuck at ${label}: ${String(cause)}`, { cause });
+        }),
+  };
 }
 
 describe("room races", () => {
@@ -1230,6 +1246,7 @@ describe("room races", () => {
   });
 
   it("does not re-add a socket that closes while its Resume checks subscriptions", async () => {
+    const { step, until } = stepsOfTest();
     const gatewayName = `resume-race-${crypto.randomUUID()}`;
     const userId = `resume-race-${crypto.randomUUID()}`;
     const gateway = meetingRoom(gatewayName);
@@ -1245,17 +1262,14 @@ describe("room races", () => {
       }
     });
     first.close();
-    await step(
-      "held",
-      vi.waitFor(async () => {
-        const held = await runInDurableObject(gateway, (instance) =>
-          (
-            instance as unknown as { resumableSessions: Map<string, unknown> }
-          ).resumableSessions.has(ready.participant_id),
-        );
-        expect(held).toBe(true);
-      }),
-    );
+    await until("held", async () => {
+      const held = await runInDurableObject(gateway, (instance) =>
+        (
+          instance as unknown as { resumableSessions: Map<string, unknown> }
+        ).resumableSessions.has(ready.participant_id),
+      );
+      expect(held).toBe(true);
+    });
 
     // Hold the D1 check (plain flags, as above).
     const gate = { calls: 0, released: false };
@@ -1313,16 +1327,13 @@ describe("room races", () => {
         d: { session_id: ready.participant_id, seq_ack: 0 },
       }),
     );
-    await step(
-      "gate",
-      vi.waitFor(() => expect(gate.calls).toBeGreaterThan(0)),
-    );
+    await until("gate", () => expect(gate.calls).toBeGreaterThan(0));
     const closed = closeOf(resuming);
     resuming.close(1000, "network drop");
     await step("closed", closed);
     gate.released = true;
 
-    await vi.waitFor(async () => {
+    await until("end state", async () => {
       const state = await runInDurableObject(gateway, (instance) => {
         const live = instance as unknown as {
           sessions: Map<unknown, { id: string }>;
