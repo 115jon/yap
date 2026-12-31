@@ -8,12 +8,16 @@ import {
 
 interface Asked {
   channelId: string;
+  path: string;
   /** Whose media is to end; null for the request that ends the sessions. */
   media: string | null;
   /** Milliseconds since the removal. */
   at: number;
 }
-type Answer = (asked: Asked, nth: number) => Response | "silent" | "fails";
+type Answer = (
+  asked: Asked,
+  nth: number,
+) => Response | { after: number; response: Response } | "silent" | "fails";
 
 const ended = (...people: string[]) =>
   Response.json({
@@ -36,6 +40,7 @@ function rooms(answer: Answer) {
       ) => {
         const request: Asked = {
           channelId: name.replace("voice-server-", ""),
+          path: new URL(url).pathname,
           media: url.endsWith("/disconnect-participant")
             ? (JSON.parse(init.body) as { participant_id: string })
                 .participant_id
@@ -47,15 +52,21 @@ function rooms(answer: Answer) {
         open.most = Math.max(open.most, open.now);
         try {
           const same = asked.filter(
-            ({ channelId, media }) =>
-              channelId === request.channelId && media === request.media,
+            ({ channelId, path, media }) =>
+              channelId === request.channelId &&
+              path === request.path &&
+              media === request.media,
           );
-          const response = answer(request, same.length);
+          const given = answer(request, same.length);
+          const { after, response } =
+            typeof given === "object" && "after" in given
+              ? given
+              : { after: 10, response: given };
           await new Promise<void>((resolve, reject) => {
             init.signal.addEventListener("abort", () =>
               reject(init.signal.reason),
             );
-            if (response !== "silent") setTimeout(resolve, 10);
+            if (response !== "silent") setTimeout(resolve, after);
           });
           if (response === "silent" || response === "fails") {
             throw new Error("room restarted");
@@ -339,63 +350,277 @@ describe("ending a server's calls behind the response", () => {
   });
 });
 
-describe("ending one person's calls elsewhere", () => {
-  const twoSessions: Answer = ({ channelId, media }) => {
-    if (channelId === "global-gateway") {
-      return Response.json({
-        closed: 1,
-        voice_channels: [
-          { channel_id: "c1", members: [{ user_id: "user" }] },
-          { channel_id: "c2", members: [{ user_id: "user" }] },
-        ],
-      });
-    }
-    if (media === "p1") return "silent";
-    if (media !== null) return ended();
-    return channelId === "c1" ? ended("p1", "p2") : ended("p3");
-  };
+/** What the caller got and when, and when the work was done. */
+async function behindResponse<T>(
+  work: (waitUntil: (promise: Promise<unknown>) => void) => Promise<T>,
+) {
+  const started = Date.now();
+  const seen: { answer?: T; answeredAt?: number; doneAt?: number } = {};
+  void work((promise) => {
+    void promise.then(() => {
+      seen.doneAt = Date.now() - started;
+    });
+  }).then((answer) => {
+    seen.answer = answer;
+    seen.answeredAt = Date.now() - started;
+  });
+  await vi.advanceTimersByTimeAsync(60_000);
+  return seen;
+}
 
-  it("asks for all their media when one is late", async () => {
-    const { env, times } = rooms(twoSessions);
+describe("disconnecting a user everywhere", () => {
+  const INTROSPECT = "/admin/introspect";
+
+  /** A gateway that has the user in `ids` and closes one socket of theirs. */
+  const gateway = (ids: string[], path: string) =>
+    path === INTROSPECT
+      ? Response.json({
+          voice_channels: ids.map((id) => ({
+            channel_id: id,
+            members: [{ user_id: "user" }],
+          })),
+        })
+      : Response.json({ closed: 1 });
+
+  const disconnect = (
+    env: ReturnType<typeof rooms>["env"],
+    channel: () => Promise<unknown> = async () => ({ server_id: "server" }),
+  ) => {
     const db = {
-      prepare: () => ({
-        bind: () => ({ first: async () => ({ server_id: "server" }) }),
-      }),
+      prepare: () => ({ bind: () => ({ first: channel }) }),
     } as unknown as D1Database;
-
-    const closed = disconnectUserEverywhere(
-      { db, meetingRooms: env.MEETING_ROOM, voiceRooms: env.VOICE_ROOM },
-      "user",
-      "Suspended",
+    return behindResponse((waitUntil) =>
+      disconnectUserEverywhere(
+        { db, meetingRooms: env.MEETING_ROOM, voiceRooms: env.VOICE_ROOM },
+        "user",
+        "Suspended",
+        waitUntil,
+      ),
     );
-    await vi.advanceTimersByTimeAsync(10_000);
+  };
+  const incomplete = (failed: number) => [
+    ["user_disconnect_incomplete", { failed }],
+  ];
 
-    expect(times("c1", "p1")).toHaveLength(1);
-    expect(times("c1", "p2")).toHaveLength(1);
-    expect(times("c2", "p3")).toHaveLength(1);
-    // The gateway's own and the room's that was asked completely.
-    expect(await closed).toBe(2);
+  it("counts what the gateway and the rooms closed", async () => {
+    const { env } = rooms(({ channelId, path, media }) => {
+      if (channelId === "global-gateway") return gateway(["c1", "c2"], path);
+      return media === null ? ended(`${channelId}-p`) : ended();
+    });
+
+    const seen = await disconnect(env);
+
+    expect(seen.answer).toEqual({ closed: 3, complete: true });
+    expect(seen.answeredAt).toBeLessThan(100);
+    expect(logger.error).not.toHaveBeenCalled();
   });
 
-  it("asks for both people's media when a call is blocked", async () => {
-    const { env, asked } = rooms(({ media }) => {
+  it("answers after 3 s and asks a late room again behind it", async () => {
+    const { env, times } = rooms(({ channelId, path, media }, nth) => {
+      if (channelId === "global-gateway") return gateway(["c1"], path);
+      if (media !== null) return ended();
+      return nth === 1 ? "silent" : ended("p1");
+    });
+
+    const seen = await disconnect(env);
+
+    expect(seen.answer).toEqual({ closed: 1, complete: false });
+    expect(seen.answeredAt).toBe(3_000);
+    expect(times("c1")).toHaveLength(2);
+    expect(times("c1", "p1")).toHaveLength(1);
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it("asks for all their media when one is late", async () => {
+    const { env, times } = rooms(({ channelId, path, media }) => {
+      if (channelId === "global-gateway") return gateway(["c1", "c2"], path);
+      if (media === "p1") return "silent";
+      if (media !== null) return ended();
+      return channelId === "c1" ? ended("p1", "p2") : ended("p3");
+    });
+
+    await disconnect(env);
+
+    expect(times("c1", "p1")).toHaveLength(2);
+    expect(times("c1", "p2")).toHaveLength(1);
+    expect(times("c2", "p3")).toHaveLength(1);
+    expect(vi.mocked(logger.error).mock.calls).toEqual(incomplete(1));
+  });
+
+  it("does not wait for a late list of calls, but still uses it", async () => {
+    const { env, asked, times } = rooms(({ channelId, path }) => {
+      if (channelId !== "global-gateway") return ended();
+      const response = gateway(["c1"], path);
+      return path === INTROSPECT ? { after: 5_000, response } : response;
+    });
+
+    const seen = await disconnect(env);
+
+    expect(asked.map(({ path, at }) => [path, at])).toEqual([
+      [INTROSPECT, 0],
+      ["/admin/disconnect-user", 3_000],
+      ["/admin/disconnect-user", 5_000],
+    ]);
+    expect(times("c1")).toEqual([5_000]);
+    expect(seen.answer).toEqual({ closed: 0, complete: false });
+    expect(seen.answeredAt).toBe(3_000);
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it("ends their calls while the gateway's disconnect hangs", async () => {
+    const { env, times } = rooms(({ channelId, path }) => {
+      if (channelId !== "global-gateway") return ended("p1");
+      return path === INTROSPECT ? gateway(["c1"], path) : "silent";
+    });
+
+    const seen = await disconnect(env);
+
+    expect(times("c1")).toEqual([10]);
+    expect(times("c1", "p1")).toEqual([20]);
+    expect(seen.answer).toEqual({ closed: 1, complete: false });
+    expect(vi.mocked(logger.error).mock.calls).toEqual(incomplete(1));
+  });
+
+  it.each(["global-gateway", "c1"])(
+    "does not call the count complete when an answer of %s was lost",
+    async (lost) => {
+      const { env } = rooms(({ channelId, path, media }, nth) => {
+        if (
+          path === "/admin/disconnect-user" &&
+          channelId === lost &&
+          nth === 1
+        ) {
+          return "fails";
+        }
+        if (channelId === "global-gateway") return gateway(["c1"], path);
+        return media === null ? ended("p1") : ended();
+      });
+
+      const seen = await disconnect(env);
+
+      expect(seen.answer).toEqual({ closed: 2, complete: false });
+      expect(logger.error).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    [
+      "the gateway refuses",
+      () => Response.json({ error: "invalid" }, { status: 400 }),
+      undefined,
+      { closed: 0, complete: false },
+      2,
+    ],
+    [
+      "a call's room cannot be looked up",
+      ({ path }: Asked) => gateway(["c1"], path),
+      async () => {
+        throw new Error("no answer");
+      },
+      { closed: 1, complete: false },
+      1,
+    ],
+  ])("reports it when %s", async (_name, answer, channel, outcome, failed) => {
+    const { env } = rooms(answer);
+
+    expect((await disconnect(env, channel)).answer).toEqual(outcome);
+
+    expect(vi.mocked(logger.error).mock.calls).toEqual(incomplete(failed));
+  });
+
+  it("gives up within 20 s when nothing answers", async () => {
+    const { env } = rooms(() => "silent");
+
+    const seen = await disconnect(env);
+
+    expect(seen.answer).toEqual({ closed: 0, complete: false });
+    expect(seen.answeredAt).toBe(3_000);
+    expect(seen.doneAt).toBeLessThan(20_010);
+    expect(vi.mocked(logger.error).mock.calls).toEqual(incomplete(2));
+  });
+
+  it("never has more than six requests open", async () => {
+    const ids = channels(20);
+    const { env, open, times } = rooms(({ channelId, path, media }) => {
+      if (channelId === "global-gateway") return gateway(ids, path);
+      return media === null
+        ? ended("p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8")
+        : ended();
+    });
+
+    await disconnect(env);
+
+    expect(open).toEqual({ now: 0, most: 6 });
+    for (const id of ids) expect(times(id, "p8")).toHaveLength(1);
+  });
+});
+
+describe("ending calls between two people", () => {
+  const block = (env: ReturnType<typeof rooms>["env"]) =>
+    behindResponse((waitUntil) =>
+      endCallsBetween(
+        { meetingRooms: env.MEETING_ROOM, voiceRooms: env.VOICE_ROOM },
+        "a",
+        "b",
+        waitUntil,
+      ),
+    );
+  const incomplete = (failed: number) => [
+    ["block_calls_end_incomplete", { failed }],
+  ];
+
+  it("asks for both people's media", async () => {
+    const { env, times } = rooms(({ media }) => {
       if (media === "p1") return "silent";
       return media === null ? ended("p1", "p2") : ended();
     });
 
-    const work = endCallsBetween(
-      { meetingRooms: env.MEETING_ROOM, voiceRooms: env.VOICE_ROOM },
-      "a",
-      "b",
-    );
-    await vi.advanceTimersByTimeAsync(10_000);
-    await work;
+    await block(env);
 
-    expect(
-      asked
-        .map(({ media }) => media)
-        .filter(Boolean)
-        .sort(),
-    ).toEqual(["p1", "p1", "p2", "p2"]);
+    // Each of the two is asked for, and what is late once more.
+    expect(times("dm-call-a-b", "p1")).toHaveLength(4);
+    expect(times("dm-call-a-b", "p2")).toHaveLength(2);
+    expect(vi.mocked(logger.error).mock.calls).toEqual(incomplete(2));
+  });
+
+  it("answers at once when everything does", async () => {
+    const { env } = rooms(() => ended());
+
+    expect((await block(env)).answeredAt).toBeLessThan(100);
+
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it("answers after 3 s and asks a late call again behind it", async () => {
+    const { env, times } = rooms(({ channelId }, nth) =>
+      channelId === "dm-call-a-b" && nth <= 2 ? "silent" : ended(),
+    );
+
+    expect((await block(env)).answeredAt).toBe(3_000);
+
+    expect(times("dm-call-a-b")).toHaveLength(4);
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it("ends the ring when the gateway failed once or is late", async () => {
+    const { env, times } = rooms(({ channelId }, nth) => {
+      if (channelId !== "global-gateway") return ended();
+      return nth === 1 ? "fails" : { after: 5_000, response: ended() };
+    });
+
+    expect((await block(env)).answeredAt).toBe(3_000);
+
+    expect(times("global-gateway")).toEqual([0, 1_010]);
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it("gives up within 20 s when nothing answers", async () => {
+    const { env } = rooms(() => "silent");
+
+    const seen = await block(env);
+
+    expect(seen.answeredAt).toBe(3_000);
+    expect(seen.doneAt).toBeLessThan(20_010);
+    expect(vi.mocked(logger.error).mock.calls).toEqual(incomplete(3));
   });
 });

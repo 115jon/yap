@@ -10,8 +10,8 @@
  * A block ends the pair's ring and DM call the same way (endCallsBetween),
  * and losing a server ends calls in its voice rooms (endServerCalls).
  * Every call goes through a Durable Object stub; none of these paths is
- * reachable from a public URL. Each answers within GATEWAY_TIMEOUT_MS or
- * counts as "could not ask"; endServerCalls asks such rooms once more.
+ * reachable from a public URL. Callers are answered within GATEWAY_TIMEOUT_MS;
+ * what is late goes on behind the response, until ASK_UNTIL_MS.
  */
 
 import { logger } from "@/lib/logger";
@@ -21,12 +21,12 @@ const DISCONNECT_URL = "https://internal/admin/disconnect-user";
 const DISCONNECT_PARTICIPANT_URL = "https://internal/disconnect-participant";
 const GATEWAY_TIMEOUT_MS = 3000;
 /**
- * A server's voice rooms asked at once; asking wakes an idle one. Also the most
- * requests open at any time while they are asked, media side included.
+ * Call rooms asked at once; asking wakes an idle one. Also the most requests
+ * open at any time while they are asked, media side included.
  */
-const SERVER_ROOMS_AT_ONCE = 6;
+const ROOMS_AT_ONCE = 6;
 /**
- * When asking a server's rooms ends, counted from the start. Work behind a
+ * When asking ends, counted from the start. Work behind a
  * response is cut off after 30 s, without an error line.
  */
 const ASK_UNTIL_MS = 20_000;
@@ -181,9 +181,42 @@ function atMost(most: number): RunRequest {
   };
 }
 
+/** What all requests of one piece of work share. */
+interface Limits {
+  run: RunRequest;
+  /** Ends every request still open. */
+  stop: AbortSignal;
+  timeLeft: () => number;
+}
+
+function startLimits(): Limits {
+  const started = Date.now();
+  return {
+    run: atMost(ROOMS_AT_ONCE),
+    stop: AbortSignal.timeout(ASK_UNTIL_MS),
+    timeLeft: () => started + ASK_UNTIL_MS - Date.now(),
+  };
+}
+
+type WaitUntil = (promise: Promise<unknown>) => void;
+
+/** Keeps `work` going behind the response. */
+function finishLater(
+  work: Promise<unknown>,
+  waitUntil: WaitUntil | undefined,
+): void {
+  try {
+    waitUntil?.(work);
+  } catch {
+    // Outside a request (tests): the promise still runs.
+  }
+}
+
 /** One call room while someone's sessions in it are ended. */
 interface LeavingRoom {
   slug: string;
+  /** Null for everyone in the room. */
+  userId: string | null;
   /** Sockets the room closed. */
   closed: number;
   /**
@@ -195,29 +228,33 @@ interface LeavingRoom {
   late: boolean;
   /** Set when a request was refused: it would be again. */
   refused: boolean;
+  /** Set when an answer was lost: `closed` may be too low. */
+  unsure: boolean;
 }
 
-const leavingRoom = (slug: string): LeavingRoom => ({
+const leavingRoom = (slug: string, userId: string | null): LeavingRoom => ({
   slug,
+  userId,
   closed: 0,
   ended: null,
   late: false,
   refused: false,
+  unsure: false,
 });
 
 /**
- * Ends the user's sessions in one call room (everyone's when `userId` is
- * null). Called again on a late room, it goes on where it stopped: the room
- * names the sessions it ended only once. `deadline` is called for each request.
+ * Ends the sessions in one call room. Called again on a late room, it goes on
+ * where it stopped: the room names the sessions it ended only once. `deadline`
+ * is called for each request.
  */
 async function leaveCallRoom(
   bindings: Pick<UserSocketBindings, "meetingRooms" | "voiceRooms">,
   room: LeavingRoom,
-  userId: string | null,
   reason: string,
-  run: RunRequest = (request) => request(),
-  deadline = () => AbortSignal.timeout(GATEWAY_TIMEOUT_MS),
+  run: RunRequest,
+  deadline: () => AbortSignal,
 ): Promise<void> {
+  const { userId } = room;
   room.late = false;
   try {
     if (!room.ended) {
@@ -253,6 +290,7 @@ async function leaveCallRoom(
     }
   } catch {
     room.late = true;
+    room.unsure = true;
     return;
   }
   // The media side: the VoiceRoom keeps its own socket per session.
@@ -285,6 +323,64 @@ async function leaveCallRoom(
 }
 
 /**
+ * Ends the sessions in each room, a few rooms at a time. Rooms that were late
+ * are asked again once all have been asked, unless the reason is gone:
+ * `isBack` says whether it is, null for unknown. Returns how many rooms could
+ * not be asked.
+ */
+async function leaveCallRooms(
+  bindings: Pick<UserSocketBindings, "meetingRooms" | "voiceRooms">,
+  rooms: LeavingRoom[],
+  reason: string,
+  { run, stop, timeLeft }: Limits,
+  isBack: () => Promise<boolean | null> = async () => false,
+): Promise<number> {
+  const firstDeadline = () =>
+    AbortSignal.any([AbortSignal.timeout(GATEWAY_TIMEOUT_MS), stop]);
+  for (let start = 0; start < rooms.length; start += ROOMS_AT_ONCE) {
+    if (stop.aborted) {
+      for (const room of rooms.slice(start)) room.late = true;
+      break;
+    }
+    // With the lookup failed, the removal is what is known.
+    if (await isBack()) break;
+    await Promise.all(
+      rooms
+        .slice(start, start + ROOMS_AT_ONCE)
+        .map((room) =>
+          leaveCallRoom(bindings, room, reason, run, firstDeadline),
+        ),
+    );
+  }
+
+  const late = rooms.filter((room) => room.late);
+  if (late.length > 0) {
+    await pause(Math.min(ASK_AGAIN_AFTER_MS, timeLeft()));
+  }
+  for (let start = 0; start < late.length; start += ROOMS_AT_ONCE) {
+    const back = await isBack();
+    const left = timeLeft();
+    if (left <= 0) break;
+    // The groups still to come get an equal share of the time.
+    const groups = Math.ceil((late.length - start) / ROOMS_AT_ONCE);
+    const signal = AbortSignal.timeout(Math.floor(left / groups));
+    await Promise.all(
+      late.slice(start, start + ROOMS_AT_ONCE).map(async (room) => {
+        // Media of sessions that did end goes in any case.
+        if (room.ended || back === false) {
+          await leaveCallRoom(bindings, room, reason, run, () => signal);
+        }
+      }),
+    );
+  }
+  const failed = rooms.filter((room) => room.late || room.refused);
+  // Nothing was missed in a room that someone back in the server may be in.
+  return failed.length > 0 && (await isBack())
+    ? failed.filter((room) => room.ended).length
+    : failed.length;
+}
+
+/**
  * Whether a removed user is in the server again, or null when the lookup
  * failed.
  */
@@ -312,8 +408,7 @@ async function isBackInServer(
  * everyone's when `userId` is null (the server was deleted, so its
  * `channelIds` must be read before). Every voice room is asked: the gateway's
  * roster leaves out warm standby sessions. DM calls, other servers and the
- * chat socket stay. Rooms that were late are asked again once all have been
- * asked. Returns how many rooms could not be asked.
+ * chat socket stay. Returns how many rooms could not be asked.
  */
 export async function endServerCalls(
   bindings: UserSocketBindings,
@@ -321,9 +416,7 @@ export async function endServerCalls(
   userId: string | null,
   channelIds?: readonly string[],
 ): Promise<number> {
-  const started = Date.now();
-  const timeLeft = () => started + ASK_UNTIL_MS - Date.now();
-  const stop = AbortSignal.timeout(ASK_UNTIL_MS);
+  const limits = startLimits();
   const ids =
     channelIds ??
     (
@@ -344,58 +437,13 @@ export async function endServerCalls(
   const isBack = async () =>
     userId !== null && isBackInServer(bindings.db, serverId, userId);
 
-  const run = atMost(SERVER_ROOMS_AT_ONCE);
-  const rooms = ids.map((id) => leavingRoom(voiceRoomSlug(serverId, id)));
-  const firstDeadline = () =>
-    AbortSignal.any([AbortSignal.timeout(GATEWAY_TIMEOUT_MS), stop]);
-  for (let start = 0; start < rooms.length; start += SERVER_ROOMS_AT_ONCE) {
-    if (stop.aborted) {
-      for (const room of rooms.slice(start)) room.late = true;
-      break;
-    }
-    // With the lookup failed, the removal is what is known.
-    if (await isBack()) break;
-    await Promise.all(
-      rooms
-        .slice(start, start + SERVER_ROOMS_AT_ONCE)
-        .map((room) =>
-          leaveCallRoom(bindings, room, userId, reason, run, firstDeadline),
-        ),
-    );
-  }
-
-  const late = rooms.filter((room) => room.late);
-  if (late.length > 0) {
-    await pause(Math.min(ASK_AGAIN_AFTER_MS, timeLeft()));
-  }
-  for (let start = 0; start < late.length; start += SERVER_ROOMS_AT_ONCE) {
-    const back = await isBack();
-    const left = timeLeft();
-    if (left <= 0) break;
-    // The groups still to come get an equal share of the time.
-    const groups = Math.ceil((late.length - start) / SERVER_ROOMS_AT_ONCE);
-    const signal = AbortSignal.timeout(Math.floor(left / groups));
-    await Promise.all(
-      late.slice(start, start + SERVER_ROOMS_AT_ONCE).map(async (room) => {
-        // Media of sessions that did end goes in any case.
-        if (room.ended || back === false) {
-          await leaveCallRoom(
-            bindings,
-            room,
-            userId,
-            reason,
-            run,
-            () => signal,
-          );
-        }
-      }),
-    );
-  }
-  const failed = rooms.filter((room) => room.late || room.refused);
-  // Nothing was missed in a room that someone back in the server may be in.
-  return failed.length > 0 && (await isBack())
-    ? failed.filter((room) => room.ended).length
-    : failed.length;
+  return leaveCallRooms(
+    bindings,
+    ids.map((id) => leavingRoom(voiceRoomSlug(serverId, id), userId)),
+    reason,
+    limits,
+    isBack,
+  );
 }
 
 /**
@@ -407,7 +455,7 @@ export function endServerCallsAfterResponse(
   db: D1Database,
   serverId: string,
   userId: string | null,
-  waitUntil: ((promise: Promise<unknown>) => void) | undefined,
+  waitUntil: WaitUntil | undefined,
   channelIds?: readonly string[],
 ): void {
   const work = endServerCalls(
@@ -428,49 +476,116 @@ export function endServerCallsAfterResponse(
       });
     },
   );
-  try {
-    waitUntil?.(work);
-  } catch {
-    // Outside a request (tests): the promise still runs.
+  finishLater(work, waitUntil);
+}
+
+/**
+ * Waits for `work` as long as a person waits for an answer; what is not done
+ * by then goes on behind the response.
+ */
+async function waitForAnswer(
+  work: Promise<void>,
+  waitUntil: WaitUntil | undefined,
+): Promise<void> {
+  finishLater(work, waitUntil);
+  await Promise.race([work, pause(GATEWAY_TIMEOUT_MS)]);
+}
+
+/**
+ * The global gateway's answer, asked once more when the first one was lost.
+ * Null when it refused or could not be asked.
+ */
+async function askGateway(
+  meetingRooms: Namespace,
+  url: string,
+  body: unknown,
+  { run, stop }: Limits,
+): Promise<{ body: unknown; unsure: boolean } | null> {
+  for (let unsure = false; ; unsure = true) {
+    try {
+      const response = await run(() =>
+        send(meetingRooms, "global-gateway", url, body, stop),
+      );
+      return response.ok ? { body: await response.json(), unsure } : null;
+    } catch {
+      if (unsure || stop.aborted) return null;
+      await pause(ASK_AGAIN_AFTER_MS);
+    }
   }
 }
 
-/** Sockets closed, or null when the gateway could not be asked. */
+/** What is known of a disconnect when its caller is answered. */
+export interface DisconnectOutcome {
+  /** Sockets known to be closed. */
+  closed: number;
+  /** False when there may be more: something is late, failed or lost. */
+  complete: boolean;
+}
+
+/**
+ * Answers within GATEWAY_TIMEOUT_MS with what is known by then; the rest goes
+ * on behind the response.
+ */
 export async function disconnectUserEverywhere(
   bindings: UserSocketBindings,
   userId: string,
   reason: string,
-): Promise<number | null> {
+  waitUntil: WaitUntil | undefined,
+): Promise<DisconnectOutcome> {
   const { db, meetingRooms } = bindings;
-  // Where they are in voice, read before the gateway forgets them.
-  const before = await introspectGateway<VoiceRoster>(meetingRooms);
-  const channels = (before?.voice_channels ?? [])
-    .filter((room) => room.members.some((member) => member.user_id === userId))
-    .map((room) => room.channel_id);
-
-  const global = await post(meetingRooms, "global-gateway", DISCONNECT_URL, {
-    user_id: userId,
-    reason,
-  });
-  if (!global) return null;
-  const globalBody = (await global.json()) as { closed?: number };
-  let closed = typeof globalBody.closed === "number" ? globalBody.closed : 0;
-
-  const slugs = (
-    await Promise.all(
-      channels.map((channelId) =>
-        callRoomSlug(db, channelId).catch(() => null),
-      ),
-    )
-  ).filter((slug): slug is string => !!slug);
-  const rooms = [...new Set(slugs)].map(leavingRoom);
-  await Promise.all(
-    rooms.map((room) => leaveCallRoom(bindings, room, userId, reason)),
-  );
-  for (const room of rooms) {
-    if (!room.late && !room.refused) closed += room.closed;
-  }
-  return closed;
+  const outcome: DisconnectOutcome = { closed: 0, complete: false };
+  const disconnect = async () => {
+    const limits = startLimits();
+    // Where they are in voice. A gateway that is late with it is told to
+    // disconnect them all the same.
+    const reading = askGateway(meetingRooms, INTROSPECT_URL, {}, limits);
+    await Promise.race([reading, pause(GATEWAY_TIMEOUT_MS)]);
+    let failed = 0;
+    const leaveGateway = async () => {
+      const global = await askGateway(
+        meetingRooms,
+        DISCONNECT_URL,
+        { user_id: userId, reason },
+        limits,
+      );
+      if (!global) failed += 1;
+      const { closed } = (global?.body ?? {}) as { closed?: number };
+      if (typeof closed === "number") outcome.closed += closed;
+      return global?.unsure === true;
+    };
+    const leaveCalls = async () => {
+      const read = await reading;
+      if (!read) failed += 1;
+      const roster = (read?.body ?? {}) as VoiceRoster;
+      const slugs = await Promise.all(
+        (roster.voice_channels ?? [])
+          .filter((room) =>
+            room.members.some((member) => member.user_id === userId),
+          )
+          .map((room) =>
+            callRoomSlug(db, room.channel_id).catch(() => {
+              failed += 1;
+              return null;
+            }),
+          ),
+      );
+      const rooms = [...new Set(slugs.filter((slug) => slug !== null))].map(
+        (slug) => leavingRoom(slug, userId),
+      );
+      const missed = await leaveCallRooms(bindings, rooms, reason, limits);
+      failed += missed;
+      for (const room of rooms) {
+        if (!room.late && !room.refused) outcome.closed += room.closed;
+      }
+      return rooms.some((room) => room.unsure);
+    };
+    // At the same time: a gateway that hangs must not keep the calls going.
+    const unsure = await Promise.all([leaveGateway(), leaveCalls()]);
+    outcome.complete = failed === 0 && !unsure.includes(true);
+    if (failed > 0) logger.error("user_disconnect_incomplete", { failed });
+  };
+  await waitForAnswer(disconnect(), waitUntil);
+  return { ...outcome };
 }
 
 /** Two users' DM call room, `dm-call-<a>-<b>` (sorted), as admission names it. */
@@ -483,28 +598,34 @@ export function dmCallRoomSlug(userA: string, userB: string): string {
  * One of the two blocked the other: the global gateway ends any ring between
  * them (both clients and the callee's phones stop ringing), and both leave
  * their DM's call room, so a call running there ends. The room's admission
- * refuses them from then on. Never throws.
+ * refuses them from then on. Answers within GATEWAY_TIMEOUT_MS; a late room
+ * is still asked behind the response. Never throws.
  */
 export async function endCallsBetween(
   bindings: Pick<UserSocketBindings, "meetingRooms" | "voiceRooms">,
   userA: string,
   userB: string,
+  waitUntil: WaitUntil | undefined,
 ): Promise<void> {
   const slug = dmCallRoomSlug(userA, userB);
-  await Promise.allSettled([
-    post(
-      bindings.meetingRooms,
-      "global-gateway",
-      `https://internal${CALL_STOP_BETWEEN_PATH}`,
-      { user_ids: [userA, userB] },
-    ),
-    ...[userA, userB].map((userId) =>
-      leaveCallRoom(
-        bindings,
-        leavingRoom(slug),
-        userId,
-        "This call has ended.",
+  const end = async () => {
+    const limits = startLimits();
+    const [ring, rooms] = await Promise.all([
+      askGateway(
+        bindings.meetingRooms,
+        `https://internal${CALL_STOP_BETWEEN_PATH}`,
+        { user_ids: [userA, userB] },
+        limits,
       ),
-    ),
-  ]);
+      leaveCallRooms(
+        bindings,
+        [leavingRoom(slug, userA), leavingRoom(slug, userB)],
+        "This call has ended.",
+        limits,
+      ),
+    ]);
+    const failed = rooms + (ring ? 0 : 1);
+    if (failed > 0) logger.error("block_calls_end_incomplete", { failed });
+  };
+  await waitForAnswer(end(), waitUntil);
 }

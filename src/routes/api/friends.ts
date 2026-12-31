@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { waitUntil } from "cloudflare:workers";
 import { Schema } from "effect";
 
 import {
@@ -112,16 +113,19 @@ export const PUT = async ({ request, params: _params }: any) => {
 
     if (body.action === "block") {
       const result = await blockUser(db, userId, body.target_user_id);
-      for (const b of result.broadcasts) {
-        await executeBroadcast(b);
-      }
-      // A ring between them stops, and a DM call running ends for both.
+      // A ring between them stops, and a DM call running ends for both. Not
+      // after the broadcasts: a gateway that is late with one holds them up.
       const env = getEnv();
-      await endCallsBetween(
+      const callsEnd = endCallsBetween(
         { meetingRooms: env.MEETING_ROOM, voiceRooms: env.VOICE_ROOM },
         userId,
         body.target_user_id,
+        waitUntil,
       );
+      for (const b of result.broadcasts) {
+        await executeBroadcast(b);
+      }
+      await callsEnd;
       return apiSuccess({ success: true, type: result.type });
     }
 

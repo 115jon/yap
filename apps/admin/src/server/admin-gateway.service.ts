@@ -6,6 +6,8 @@
  *                   (src/services/user-sockets.service.ts)
  */
 
+import { waitUntil } from "cloudflare:workers";
+
 import {
   disconnectUserEverywhere,
   introspectGateway,
@@ -25,6 +27,6 @@ export function createAdminGateway(
     introspect: () =>
       introspectGateway<GatewayIntrospection>(bindings.meetingRooms),
     disconnectUser: (userId, reason) =>
-      disconnectUserEverywhere(bindings, userId, reason),
+      disconnectUserEverywhere(bindings, userId, reason, waitUntil),
   };
 }

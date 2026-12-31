@@ -671,6 +671,64 @@ describe("admin mutations write the audit log", () => {
     const [row] = await auditRows("user.disconnect");
     expect(JSON.parse(row!.after_json!)).toEqual({ closed_sockets: 0 });
   });
+
+  describe("when the gateway does not say who is in a call", () => {
+    /** The gateway closes `closed` sockets and fails any other request. */
+    async function withGateway(closed: number, work: () => Promise<void>) {
+      const real = adminEnv.MEETING_ROOM;
+      adminEnv.MEETING_ROOM = {
+        idFromName: (name: string) => name,
+        get: () => ({
+          fetch: async (url: string) => {
+            if (new URL(url).pathname === "/admin/disconnect-user") {
+              return Response.json({ closed });
+            }
+            throw new Error("gateway restarted");
+          },
+        }),
+      } as unknown as typeof real;
+      try {
+        await work();
+      } finally {
+        adminEnv.MEETING_ROOM = real;
+      }
+    }
+
+    it("does not say that nothing was closed", async () => {
+      await withGateway(0, async () => {
+        const response = await as("POST", `/api/users/${TARGET}/disconnect`);
+        expect(response.status).toBe(503);
+        expect(await response.json()).toMatchObject({
+          code: "GATEWAY_UNAVAILABLE",
+          error: expect.stringContaining("not known yet"),
+        });
+        const [row] = await auditRows("user.disconnect");
+        expect(JSON.parse(row!.after_json!)).toEqual({
+          error: "gateway_unavailable",
+        });
+
+        const suspended = await as("POST", `/api/users/${TARGET}/suspension`, {
+          suspended: true,
+        });
+        expect(suspended.status).toBe(200);
+        expect(await suspended.json()).toMatchObject({ closed_sockets: null });
+        await as("POST", `/api/users/${TARGET}/suspension`, {
+          suspended: false,
+        });
+      });
+    });
+
+    it("says that there may be more than the number it closed", async () => {
+      await withGateway(2, async () => {
+        const response = await as("POST", `/api/users/${TARGET}/disconnect`);
+        expect(response.status).toBe(200);
+        const result = { closed_sockets: 2, complete: false };
+        expect(await response.json()).toEqual(result);
+        const [row] = await auditRows("user.disconnect");
+        expect(JSON.parse(row!.after_json!)).toEqual(result);
+      });
+    });
+  });
 });
 
 // ── The shop catalog ────────────────────────────────────────────────────────

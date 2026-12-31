@@ -75,7 +75,10 @@ export function describeChange(entry: AdminAuditEntry): string {
     case "user.unsuspend":
       return "Sign-in restored";
     case "user.disconnect":
-      return `${Number(after.closed_sockets ?? 0)} connections closed`;
+      if (typeof after.closed_sockets !== "number") {
+        return "Not known whether connections were closed";
+      }
+      return `${after.closed_sockets} connections closed${after.complete === false ? ", maybe more" : ""}`;
     case "flags.update":
       return Object.entries(after)
         .map(([flag, on]) =>
