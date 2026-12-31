@@ -1,12 +1,20 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { waitUntil } from "cloudflare:workers";
 import { Schema } from "effect";
 
-import { apiError, apiSuccess, getDB, requireAuth } from "@/lib/api-helpers";
+import {
+  apiError,
+  apiSuccess,
+  getDB,
+  getEnv,
+  requireAuth,
+} from "@/lib/api-helpers";
 import { looseStruct } from "@/lib/schema";
 import { ServiceError } from "@/lib/service-error";
 import { validateBody } from "@/lib/validate-body";
 import { updateMemberRoles } from "@/services/role.service";
 import { executeAuditLog, executeBroadcast } from "@/services/service-helpers";
+import { recheckCallAccessAfterResponse } from "@/services/user-sockets.service";
 
 export const memberRolesBodySchema = looseStruct({
   roleIds: Schema.optional(Schema.mutable(Schema.Array(Schema.String))),
@@ -41,6 +49,9 @@ const PUT = async ({ request, params }: any) => {
       body.roleIds,
     );
     await executeBroadcast(result.broadcast);
+    recheckCallAccessAfterResponse(getEnv(), db, serverId, waitUntil, {
+      userId: targetUserId,
+    });
     await executeAuditLog(db, result.auditLog);
     return apiSuccess(result.roles);
   } catch (e) {

@@ -510,6 +510,15 @@ describe("voice roster: the room is the authority", () => {
     const channelId = `roster-voice-${crypto.randomUUID()}`;
     // A server voice room: the channel comes from the slug and server id.
     const roomSlug = `voice-${serverId}-${channelId}`;
+    // A join in a channel that is gone would be ended.
+    await env.DB.prepare(
+      "CREATE TABLE IF NOT EXISTS channels (id TEXT PRIMARY KEY, server_id TEXT, channel_type TEXT NOT NULL)",
+    ).run();
+    await env.DB.prepare(
+      "INSERT INTO channels (id, server_id, channel_type) VALUES (?, ?, 'voice')",
+    )
+      .bind(channelId, serverId)
+      .run();
     const socket = await openRoomSocket(roomSlug, userId, { serverId });
     await identify(socket);
     await waitForMember(channelId, userId, { connection_state: "connected" });

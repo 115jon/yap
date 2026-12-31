@@ -4,11 +4,13 @@ import {
   disconnectUserEverywhere,
   endCallsBetween,
   endServerCallsAfterResponse,
+  recheckCallAccessAfterResponse,
 } from "@/services/user-sockets.service";
 
 interface Asked {
   channelId: string;
   path: string;
+  userId?: string;
   /** Whose media is to end; null for the request that ends the sessions. */
   media: string | null;
   /** Milliseconds since the removal. */
@@ -41,6 +43,7 @@ function rooms(answer: Answer) {
         const request: Asked = {
           channelId: name.replace("voice-server-", ""),
           path: new URL(url).pathname,
+          userId: (JSON.parse(init.body) as { user_id?: string }).user_id,
           media: url.endsWith("/disconnect-participant")
             ? (JSON.parse(init.body) as { participant_id: string })
                 .participant_id
@@ -623,4 +626,106 @@ describe("ending calls between two people", () => {
     expect(seen.doneAt).toBeLessThan(20_010);
     expect(vi.mocked(logger.error).mock.calls).toEqual(incomplete(3));
   });
+});
+
+describe("asking a server's voice rooms who may stay", () => {
+  const recheck = async (
+    env: ReturnType<typeof rooms>["env"],
+    ids: string[],
+    only?: { channelId?: string; userId?: string },
+  ) => {
+    const db = {
+      prepare: () => ({
+        bind: () => ({
+          all: async () => ({ results: ids.map((id) => ({ id })) }),
+        }),
+      }),
+    } as unknown as D1Database;
+    const started = Date.now();
+    let took: number | null = null;
+    recheckCallAccessAfterResponse(
+      env,
+      db,
+      "server",
+      (promise) => {
+        void promise.then(() => {
+          took = Date.now() - started;
+        });
+      },
+      only,
+    );
+    await vi.advanceTimersByTimeAsync(60_000);
+    return took;
+  };
+  const incomplete = (failed: number) => [
+    ["call_access_recheck_incomplete", { serverId: "server", failed }],
+  ];
+
+  it("asks every room, or only the channel's, about one person if named", async () => {
+    const all = rooms(() => ended());
+    await recheck(all.env, ["c1", "c2"], { userId: "ann" });
+    expect(
+      all.asked.map(({ channelId, path, userId }) => [channelId, path, userId]),
+    ).toEqual([
+      ["c1", "/calls/check-access", "ann"],
+      ["c2", "/calls/check-access", "ann"],
+    ]);
+
+    const one = rooms(() => ended());
+    await recheck(one.env, ["c1", "c2"], { channelId: "c2" });
+    expect(
+      one.asked.map(({ channelId, userId }) => [channelId, userId]),
+    ).toEqual([["c2", undefined]]);
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it("asks late rooms again once all have been asked, six at a time", async () => {
+    const ids = channels(20);
+    const { env, open, times } = rooms(({ channelId }, nth) =>
+      nth === 1 && ids.indexOf(channelId) < 3 ? "silent" : ended(),
+    );
+
+    await recheck(env, ids);
+
+    for (const id of ids.slice(0, 3)) expect(times(id)).toEqual([0, 4_000]);
+    for (const id of ids.slice(3)) expect(times(id)).toHaveLength(1);
+    expect(open).toEqual({ now: 0, most: 6 });
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it("shares the rest of the time between the late rooms", async () => {
+    const ids = channels(14);
+    // The last ones would answer if they got their turn.
+    const { env, times } = rooms(({ channelId }, nth) =>
+      nth === 2 && ids.indexOf(channelId) >= 12 ? ended() : "silent",
+    );
+
+    await recheck(env, ids);
+
+    for (const id of ids) expect(times(id)).toHaveLength(2);
+    expect(vi.mocked(logger.error).mock.calls).toEqual(incomplete(12));
+  });
+
+  it("logs how many rooms could not be asked, once", async () => {
+    const { env, times } = rooms(({ channelId }) =>
+      channelId === "c1" ? "fails" : ended(),
+    );
+
+    await recheck(env, channels(2));
+
+    expect(times("c1")).toHaveLength(2);
+    expect(vi.mocked(logger.error).mock.calls).toEqual(incomplete(1));
+  });
+
+  it.each([14, 60])(
+    "gives up within 20 s when %i rooms hang",
+    async (count) => {
+      const { env, open } = rooms(() => "silent");
+
+      expect(await recheck(env, channels(count))).toBeLessThan(20_010);
+
+      expect(open).toEqual({ now: 0, most: 6 });
+      expect(vi.mocked(logger.error).mock.calls).toEqual(incomplete(count));
+    },
+  );
 });
