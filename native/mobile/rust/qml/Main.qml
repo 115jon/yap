@@ -1168,6 +1168,8 @@ Window {
     IncomingCallSheet {
         anchors.fill: parent
         call: window.shownRing
+        // TalkBack reads only the ring while it rings (cpp/a11y.h).
+        A11y.modal: shown
         onAnswerRequested: window.answerRing()
         onDeclineRequested: window.declineRing()
     }

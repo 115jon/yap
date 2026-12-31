@@ -1,0 +1,3 @@
+# Stand-ins for the parts of the phone's shim a component under test uses.
+module Yap.Mobile
+singleton Native 1.0 Native.qml

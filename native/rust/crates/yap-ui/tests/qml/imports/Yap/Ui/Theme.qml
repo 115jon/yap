@@ -31,7 +31,8 @@ QtObject {
     readonly property int callShift: 0
     readonly property bool reducedMotion: true
     readonly property real scalePress: 1
-    readonly property var type: ({ "control": Qt.font({ "pixelSize": 14 }), "controlSm": Qt.font({ "pixelSize": 12 }) })
+    readonly property var type: ({ "control": Qt.font({ "pixelSize": 14 }), "controlSm": Qt.font({ "pixelSize": 12 }),
+        "headline": Qt.font({ "pixelSize": 28 }), "silk": Qt.font({ "pixelSize": 12 }) })
     readonly property color ply0: "black"
     readonly property color ply2: "black"
     readonly property color ply3: "black"
