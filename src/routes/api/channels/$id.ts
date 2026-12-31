@@ -16,6 +16,7 @@ import { validateBody } from "@/lib/validate-body";
 import { Schema } from "effect";
 import { deleteChannel, updateChannel } from "@/services/channel.service";
 import { executeAuditLog, executeBroadcast } from "@/services/service-helpers";
+import { endServerCallsAfterResponse } from "@/services/user-sockets.service";
 
 const channelUpdateSchema = Schema.Struct({
   name: Schema.optional(Schema.String),
@@ -119,6 +120,17 @@ const DELETE = async ({ request: _request, params }: any) => {
     result.auditLog.actorId = userId;
 
     await executeBroadcast(result.broadcast);
+    if (result.auditLog.changes?.channel_type === "voice") {
+      endServerCallsAfterResponse(
+        getEnv(),
+        db,
+        result.serverId,
+        null,
+        waitUntil,
+        [channelId],
+        "This channel was deleted",
+      );
+    }
     await executeAuditLog(db, result.auditLog);
     scheduleSearchPurge(getEnv(), [channelId], waitUntil);
 

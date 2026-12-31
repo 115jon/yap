@@ -1,6 +1,13 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { waitUntil } from "cloudflare:workers";
 
-import { apiError, apiSuccess, getDB, requireAuth } from "@/lib/api-helpers";
+import {
+  apiError,
+  apiSuccess,
+  getDB,
+  getEnv,
+  requireAuth,
+} from "@/lib/api-helpers";
 import { PERMISSIONS } from "@/lib/permissions";
 import { requireChannelPermission } from "@/lib/require-permission";
 import { ServiceError } from "@/lib/service-error";
@@ -10,6 +17,7 @@ import {
   upsertPermissionOverride,
 } from "@/services/channel.service";
 import { executeBroadcast } from "@/services/service-helpers";
+import { recheckCallAccessAfterResponse } from "@/services/user-sockets.service";
 import { Schema } from "effect";
 import { looseStruct } from "@/lib/schema";
 
@@ -73,6 +81,9 @@ const PUT = async ({ request, params }: any) => {
       body.deny,
     );
     await executeBroadcast(result.broadcast);
+    recheckCallAccessAfterResponse(getEnv(), db, result.serverId, waitUntil, {
+      channelId,
+    });
     return apiSuccess({ success: true });
   } catch (e) {
     if (e instanceof ServiceError) {
@@ -116,6 +127,9 @@ const DELETE = async ({ request: _request, params }: any) => {
       targetId,
     );
     await executeBroadcast(result.broadcast);
+    recheckCallAccessAfterResponse(getEnv(), db, result.serverId, waitUntil, {
+      channelId,
+    });
     return apiSuccess({ success: true });
   } catch (e) {
     if (e instanceof ServiceError) {

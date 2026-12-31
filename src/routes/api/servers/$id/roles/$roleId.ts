@@ -1,10 +1,12 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { waitUntil } from "cloudflare:workers";
 import { Schema } from "effect";
 
 import {
   apiSuccess,
   broadcastToServerMembers,
   getDB,
+  getEnv,
   requireAuth,
 } from "@/lib/api-helpers";
 import { looseStruct } from "@/lib/schema";
@@ -12,6 +14,7 @@ import { ServiceError } from "@/lib/service-error";
 import { validateBody } from "@/lib/validate-body";
 import { deleteRole, updateRole } from "@/services/role.service";
 import { executeAuditLog } from "@/services/service-helpers";
+import { recheckCallAccessAfterResponse } from "@/services/user-sockets.service";
 
 export const roleUpdateBodySchema = looseStruct({
   name: Schema.optional(Schema.String),
@@ -40,6 +43,9 @@ const PATCH = async ({ request, params }: any) => {
     await broadcastToServerMembers(serverId, "ACCESS_INVALIDATE", {
       server_id: serverId,
     });
+    if (updates.permissions !== undefined) {
+      recheckCallAccessAfterResponse(getEnv(), db, serverId, waitUntil);
+    }
     if (result.auditLog) {
       await executeAuditLog(db, result.auditLog);
     }
@@ -72,6 +78,7 @@ const DELETE = async ({ request: _request, params }: any) => {
     await broadcastToServerMembers(serverId, "ACCESS_INVALIDATE", {
       server_id: serverId,
     });
+    recheckCallAccessAfterResponse(getEnv(), db, serverId, waitUntil);
     await executeAuditLog(db, result.auditLog);
 
     return apiSuccess({ deleted: true });

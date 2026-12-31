@@ -9,6 +9,8 @@
  * Used by the admin console (suspensions, apps/admin) and account deletion.
  * A block ends the pair's ring and DM call the same way (endCallsBetween),
  * and losing a server ends calls in its voice rooms (endServerCalls).
+ * When who may see a channel changes, its voice rooms ask again who may stay
+ * (recheckCallAccessAfterResponse).
  * Every call goes through a Durable Object stub; none of these paths is
  * reachable from a public URL. Callers are answered within GATEWAY_TIMEOUT_MS;
  * what is late goes on behind the response, until ASK_UNTIL_MS.
@@ -72,6 +74,9 @@ export async function closeSignedOutSockets(
 
 /** The global gateway's internal path that ends any ring between two users. */
 export const CALL_STOP_BETWEEN_PATH = "/calls/stop-between";
+
+/** A voice room's internal path that asks again who in its call may see the channel. */
+export const CALL_ACCESS_PATH = "/calls/check-access";
 
 type Namespace = Pick<DurableObjectNamespace, "get" | "idFromName">;
 
@@ -405,16 +410,20 @@ async function isBackInServer(
 
 /**
  * Ends calls in a server's voice rooms: one user's (kicked, banned, left), or
- * everyone's when `userId` is null (the server was deleted, so its
- * `channelIds` must be read before). Every voice room is asked: the gateway's
- * roster leaves out warm standby sessions. DM calls, other servers and the
- * chat socket stay. Returns how many rooms could not be asked.
+ * everyone's when `userId` is null (the server or the channels in
+ * `channelIds` were deleted, so those ids must be read before). Every voice
+ * room is asked: the gateway's roster leaves out warm standby sessions. DM
+ * calls, other servers and the chat socket stay. Returns how many rooms could
+ * not be asked.
  */
 export async function endServerCalls(
   bindings: UserSocketBindings,
   serverId: string,
   userId: string | null,
   channelIds?: readonly string[],
+  reason = userId === null
+    ? "This server was deleted"
+    : "You are no longer a member of this server",
 ): Promise<number> {
   const limits = startLimits();
   const ids =
@@ -427,11 +436,6 @@ export async function endServerCalls(
         .bind(serverId)
         .all<{ id: string }>()
     ).results.map((row) => row.id);
-  const reason =
-    userId === null
-      ? "This server was deleted"
-      : "You are no longer a member of this server";
-
   // This can run well after the removal: someone back in the server since
   // keeps the calls they joined.
   const isBack = async () =>
@@ -457,26 +461,117 @@ export function endServerCallsAfterResponse(
   userId: string | null,
   waitUntil: WaitUntil | undefined,
   channelIds?: readonly string[],
+  reason?: string,
 ): void {
-  const work = endServerCalls(
-    { db, meetingRooms: env.MEETING_ROOM, voiceRooms: env.VOICE_ROOM },
+  behindResponse(
+    endServerCalls(
+      { db, meetingRooms: env.MEETING_ROOM, voiceRooms: env.VOICE_ROOM },
+      serverId,
+      userId,
+      channelIds,
+      reason,
+    ),
+    "server_calls_end",
     serverId,
-    userId,
-    channelIds,
-  ).then(
+    waitUntil,
+  );
+}
+
+/** Runs `work` behind the response; it resolves to the rooms it missed. */
+function behindResponse(
+  work: Promise<number>,
+  event: string,
+  serverId: string,
+  waitUntil: WaitUntil | undefined,
+): void {
+  const logged = work.then(
     (failed) => {
       if (failed > 0) {
-        logger.error("server_calls_end_incomplete", { serverId, failed });
+        logger.error(`${event}_incomplete`, { serverId, failed });
       }
     },
     (error: unknown) => {
-      logger.error("server_calls_end_failed", {
+      logger.error(`${event}_failed`, {
         serverId,
         error: error instanceof Error ? error.name : "unknown",
       });
     },
   );
-  finishLater(work, waitUntil);
+  finishLater(logged, waitUntil);
+}
+
+/**
+ * For a route that has just changed who may see a server's channels: the
+ * server's voice rooms, or only `channelId`'s, ask again about the people in
+ * their call, or only about `userId`. An empty room looks nothing up.
+ */
+export function recheckCallAccessAfterResponse(
+  env: { MEETING_ROOM: Namespace },
+  db: D1Database,
+  serverId: string,
+  waitUntil: WaitUntil | undefined,
+  only: { channelId?: string; userId?: string } = {},
+): void {
+  behindResponse(
+    recheckCallAccess(env.MEETING_ROOM, db, serverId, only),
+    "call_access_recheck",
+    serverId,
+    waitUntil,
+  );
+}
+
+/**
+ * Asks each room, and once all have been asked, those that failed or were
+ * late once more. Returns how many could not be asked.
+ */
+async function recheckCallAccess(
+  meetingRooms: Namespace,
+  db: D1Database,
+  serverId: string,
+  only: { channelId?: string; userId?: string },
+): Promise<number> {
+  const { run, stop, timeLeft } = startLimits();
+  /** The rooms that did not answer, each given `ms`. */
+  const ask = async (ids: string[], ms: number): Promise<string[]> => {
+    const answered = await Promise.all(
+      ids.map(async (id) => {
+        try {
+          const response = await run(() => {
+            stop.throwIfAborted();
+            return send(
+              meetingRooms,
+              voiceRoomSlug(serverId, id),
+              `https://internal${CALL_ACCESS_PATH}`,
+              { user_id: only.userId },
+              AbortSignal.any([AbortSignal.timeout(ms), stop]),
+            );
+          });
+          return response.ok;
+        } catch {
+          return false;
+        }
+      }),
+    );
+    return ids.filter((_, index) => !answered[index]);
+  };
+
+  const { results } = await db
+    .prepare(
+      `SELECT id FROM channels WHERE server_id = ? AND channel_type = 'voice'`,
+    )
+    .bind(serverId)
+    .all<{ id: string }>();
+  const late = await ask(
+    results
+      .map((row) => row.id)
+      .filter((id) => !only.channelId || id === only.channelId),
+    GATEWAY_TIMEOUT_MS,
+  );
+  if (late.length === 0 || timeLeft() <= ASK_AGAIN_AFTER_MS) return late.length;
+  await pause(ASK_AGAIN_AFTER_MS);
+  // Those still waiting for a turn get an equal share of the time.
+  const groups = Math.ceil(late.length / ROOMS_AT_ONCE);
+  return (await ask(late, Math.floor(timeLeft() / groups))).length;
 }
 
 /**

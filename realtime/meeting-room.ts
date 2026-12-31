@@ -65,7 +65,10 @@ import {
   dmNotAcceptingMessage,
   RING_NOT_ACCEPTING_REASON,
 } from "../src/lib/dm-permission";
-import { CALL_STOP_BETWEEN_PATH } from "../src/services/user-sockets.service";
+import {
+  CALL_ACCESS_PATH,
+  CALL_STOP_BETWEEN_PATH,
+} from "../src/services/user-sockets.service";
 import {
   parseVoiceMoveGrantRecord,
   parseVoiceMoveGrantUse,
@@ -295,6 +298,12 @@ type VoiceStateDelta = Omit<
   VoiceState,
   "name" | "username" | "display_name" | "avatar_url" | "avatar_display"
 >;
+
+/** A session ended here that the VoiceRoom has to end too. */
+interface EndedSession {
+  participant_id: string;
+  user_id: string;
+}
 
 // Data stored on each WebSocket via serializeAttachment/deserializeAttachment
 interface WsAttachment {
@@ -690,6 +699,9 @@ export class MeetingRoom extends DurableObject<Env> {
   >();
   /** Room: a push ran out of retries; the alarm tries again from here. */
   private voiceRosterRetryAt: number | null = null;
+  /** Room: the newest access check under way per person. */
+  private readonly accessChecks = new Map<string, number>();
+  private lastAccessCheck = 0;
   /** Room: arrival order of the last voice join (see voice_join_order). */
   private lastVoiceJoinOrder = 0;
   private readonly voiceRosterPusher = new VoiceRosterPusher({
@@ -1144,7 +1156,7 @@ export class MeetingRoom extends DurableObject<Env> {
             accessMode: admission.accessMode,
             participantId: admission.participantId,
             subject: admission.subject,
-            // A server voice room's: membership is checked behind each join.
+            // A server voice room's: access is checked behind each join.
             ...(admission.serverId ? { serverId: admission.serverId } : {}),
             ...(admission.media ? { media: admission.media } : {}),
             ...(timeZone ? { timeZone } : {}),
@@ -1535,6 +1547,18 @@ export class MeetingRoom extends DurableObject<Env> {
       }
     }
 
+    // Who may see this room's channel may have changed (the routes that
+    // change it): ask again about the people in the call, or one of them.
+    // Answered at once; the check is the room's from here.
+    if (url.pathname === CALL_ACCESS_PATH && request.method === "POST") {
+      const body: unknown = await request.json().catch(() => null);
+      const only = this.isPlainObject(body) ? body.user_id : undefined;
+      this.startAccessCheck(
+        [...this.callUserIds()].filter((id) => !only || id === only),
+      );
+      return Response.json({ asked: true });
+    }
+
     // Site admin (src/services/admin): a read-only look at who is connected
     // and who is in voice, and closing one user's sockets. Reached only
     // through a Durable Object stub from the Worker's /api/admin routes;
@@ -1561,10 +1585,13 @@ export class MeetingRoom extends DurableObject<Env> {
       if (!userId && !everyone) {
         return Response.json({ error: "invalid" }, { status: 400 });
       }
-      const { closed, participants } = await this.adminDisconnectUser(
+      const { closed, participants, standbys } = await this.adminDisconnectUser(
         everyone ? null : userId,
         reason,
       );
+      // The answer can get lost, and nothing else ends a standby's media.
+      this.ctx.waitUntil(this.endVoiceSessions(standbys));
+      if (everyone) this.deleteSpatialAudioState(this.roomSlug);
       this.flushDirtyStorage();
       // The ids let the caller end the same sessions on the VoiceRoom.
       return Response.json({
@@ -1745,11 +1772,13 @@ export class MeetingRoom extends DurableObject<Env> {
     reason: string,
   ): Promise<{
     closed: number;
-    participants: Array<{ participant_id: string; user_id: string }>;
+    participants: EndedSession[];
+    standbys: EndedSession[];
   }> {
     const matches = (id: string | undefined): id is string =>
       !!id && (userId === null || id === userId);
-    const participants: Array<{ participant_id: string; user_id: string }> = [];
+    const participants: EndedSession[] = [];
+    const standbys: EndedSession[] = [];
     // A socket still identifying has no session yet: closing it makes the
     // Identify give up (abandonStaleIdentify).
     const joining = this.ctx
@@ -1771,10 +1800,9 @@ export class MeetingRoom extends DurableObject<Env> {
       matches(session.user_id),
     );
     for (const [ws, session] of sockets) {
-      participants.push({
-        participant_id: session.id,
-        user_id: session.user_id!,
-      });
+      const ended = { participant_id: session.id, user_id: session.user_id! };
+      participants.push(ended);
+      if (session.standby) standbys.push(ended);
       try {
         ws.close(CloseCode.AdmissionRejected, reason);
       } catch {
@@ -1788,10 +1816,19 @@ export class MeetingRoom extends DurableObject<Env> {
     );
     for (const [sessionId, session] of held) {
       const owner = session.user_id!;
-      participants.push({ participant_id: sessionId, user_id: owner });
+      const ended = { participant_id: sessionId, user_id: owner };
+      participants.push(ended);
+      if (session.standby) standbys.push(ended);
       await this.disconnectSessionImmediately(owner, sessionId);
     }
-    return { closed: sockets.length + joining.length, participants };
+    for (const lost of this.voiceRosterResetHeld.keys()) {
+      if (matches(lost)) this.voiceRosterResetHeld.delete(lost);
+    }
+    return {
+      closed: sockets.length + joining.length,
+      participants,
+      standbys,
+    };
   }
 
   async webSocketMessage(ws: WebSocket, rawMsg: string | ArrayBuffer) {
@@ -4735,8 +4772,8 @@ export class MeetingRoom extends DurableObject<Env> {
           },
           ws,
         );
-        this.checkMembershipBehindJoin(attachment);
       }
+      this.checkAccessBehindJoin(attachment);
 
       if (attachment.user_id) {
         if (!attachment.standby || othersChanged) {
@@ -5113,8 +5150,8 @@ export class MeetingRoom extends DurableObject<Env> {
         if (resumedAttachment.user_id && !liveSocket) {
           this.announcePresence(resumedAttachment.user_id, false, ws);
         }
-        this.checkMembershipBehindJoin(resumedAttachment);
       }
+      this.checkAccessBehindJoin(resumedAttachment);
 
       // The socket can close, or another Resume can take the session, during
       // the waits below. So only snapshots for this socket come after them.
@@ -5252,60 +5289,126 @@ export class MeetingRoom extends DurableObject<Env> {
   }
 
   /**
-   * The disconnect that follows losing a server ends only what it finds, and
-   * can fail: a ticket, standby or held session from before may join after
-   * it. So every join in a server's voice room, a promotion or resume
-   * included, is checked behind the join. Called once the room holds the
-   * session: the membership row goes before the disconnect is sent, so either
-   * the lookup finds none or the disconnect finds the session. A D1 error
-   * changes nothing.
+   * What ends the calls of someone who lost the channel ends only what it
+   * finds, and can fail: a ticket, standby or held session from before may
+   * join after it. So every join in a server's voice room, a promotion or
+   * resume included, is checked behind the join. Called once the room holds
+   * the session: the change is stored before the room is asked, so either
+   * this lookup sees it or that request finds the session.
    */
-  private checkMembershipBehindJoin(session: WsAttachment): void {
-    const serverId = session.admission?.serverId;
-    const userId = session.user_id;
-    const sessionId = session.id;
-    if (!serverId || !userId || !this.roomSlug.startsWith("voice-")) return;
-    const check = async () => {
-      const member = await this.env.DB.prepare(
-        "SELECT 1 FROM server_members WHERE server_id = ? AND user_id = ? LIMIT 1",
-      )
-        .bind(serverId, userId)
-        .first();
-      if (member) return;
-      // Whichever socket holds the session now (it may have resumed, or be
-      // held for a resume); no other session of the user is touched.
-      try {
-        this.getSessionSocket(sessionId)?.close(
-          CloseCode.AdmissionRejected,
-          "You are no longer a member of this server",
-        );
-      } catch {
-        /* already closed */
-      }
-      if (!(await this.disconnectSessionImmediately(userId, sessionId))) return;
-      this.flushDirtyStorage();
-      const voiceRoom = this.env.VOICE_ROOM;
-      if (!voiceRoom) return;
-      const response = await voiceRoom
-        .get(voiceRoom.idFromName(this.roomSlug))
-        .fetch("https://internal/disconnect-participant", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            participant_id: sessionId,
-            user_id: userId,
-          }),
-        });
-      await response.body?.cancel();
-    };
+  private checkAccessBehindJoin(session: WsAttachment): void {
+    if (session.admission?.serverId && session.user_id) {
+      this.startAccessCheck([session.user_id]);
+    }
+  }
+
+  private startAccessCheck(userIds: string[]): void {
     this.ctx.waitUntil(
-      check().catch((error: unknown) => {
+      this.checkCallAccess(userIds).catch((error: unknown) => {
         // The name only: a message could repeat what the lookup was given.
-        meetingLog.warn("Voice join's membership check failed", {
+        meetingLog.error("Call access check failed", {
           error: error instanceof Error ? error.name : "unknown",
         });
       }),
     );
+  }
+
+  /** Everyone in this call: live, standby, held for a resume or joining. */
+  private callUserIds(): Set<string> {
+    return new Set([
+      ...[...this.sessions.values(), ...this.resumableSessions.values()]
+        .map((session) => session.user_id)
+        .filter((userId) => userId !== undefined),
+      ...this.voiceRosterResetHeld.keys(),
+      ...this.openSockets().values(),
+    ]);
+  }
+
+  /** The open sockets, joining ones included, and whose they are. */
+  private openSockets(): Map<WebSocket, string> {
+    const open = new Map<WebSocket, string>();
+    for (const ws of this.ctx.getWebSockets()) {
+      const userId = this.getSessionAdmission(ws)?.subject;
+      if (userId && ws.readyState === WebSocket.OPEN) open.set(ws, userId);
+    }
+    return open;
+  }
+
+  /**
+   * Asks who of `userIds` may still see this room's channel, and ends the
+   * call of those who may not as a kick does. Losing only the right to join
+   * ends nothing, and neither does an unknown answer.
+   */
+  private async checkCallAccess(userIds: string[]): Promise<void> {
+    const channelId = this.voiceRosterChannelId;
+    if (!channelId || !this.roomSlug.startsWith("voice-")) return;
+    if (userIds.length === 0) return;
+    const check = ++this.lastAccessCheck;
+    for (const userId of userIds) this.accessChecks.set(userId, check);
+    const before = this.openSockets();
+    const answers = await this.readChannelAccess(channelId, userIds);
+
+    // A check that started later reads later: only its answer counts.
+    const current = userIds.filter(
+      (userId) => this.accessChecks.get(userId) === check,
+    );
+    const present = this.callUserIds();
+    for (const userId of current) this.accessChecks.delete(userId);
+    this.warnUnknownAccess(
+      "call access",
+      current.filter((userId) => !answers.has(userId) && present.has(userId))
+        .length,
+    );
+
+    const again: string[] = [];
+    const ended: EndedSession[] = [];
+    for (const userId of current) {
+      if (answers.get(userId) !== false) continue;
+      // Admitted since the lookup began, so it may be out of date.
+      const joined = [...this.openSockets()].some(
+        ([ws, owner]) => owner === userId && !before.has(ws),
+      );
+      if (joined) {
+        again.push(userId);
+        continue;
+      }
+      const { participants } = await this.adminDisconnectUser(
+        userId,
+        "You can no longer see this channel",
+      );
+      ended.push(...participants);
+    }
+    this.flushDirtyStorage();
+    await Promise.all([
+      this.endVoiceSessions(ended),
+      this.checkCallAccess(again),
+    ]);
+  }
+
+  /** Ends sessions that are over here in the VoiceRoom of this call too. */
+  private async endVoiceSessions(ended: EndedSession[]): Promise<void> {
+    const voiceRoom = this.env.VOICE_ROOM;
+    if (!voiceRoom) return;
+    const end = async (session: EndedSession): Promise<boolean> => {
+      try {
+        const response = await voiceRoom
+          .get(voiceRoom.idFromName(this.roomSlug))
+          .fetch("https://internal/disconnect-participant", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(session),
+          });
+        await response.body?.cancel();
+        return response.ok;
+      } catch {
+        return false;
+      }
+    };
+    const done = await Promise.all(ended.map(end));
+    const failed = done.filter((ok) => !ok).length;
+    if (failed > 0) {
+      meetingLog.error("Voice sessions not ended", { failed });
+    }
   }
 
   // ── Op 15: VoiceStateUpdate (C→S) — mute/camera state changes ──────
@@ -5341,7 +5444,7 @@ export class MeetingRoom extends DurableObject<Env> {
         if (session.user_id) {
           this.announcePresence(session.user_id, false, ws);
         }
-        this.checkMembershipBehindJoin(session);
+        this.checkAccessBehindJoin(session);
       }
       return;
     }
