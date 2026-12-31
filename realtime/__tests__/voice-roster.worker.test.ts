@@ -968,8 +968,14 @@ describe("voice roster: a room reset", () => {
 // A caller alone in the DM's call who rings again leaves that call for the new
 // ring. The leave can reach the gateway after the ring was registered.
 describe("voice roster: a ring started from the DM's own room", () => {
-  /** `alone`: who is alone in the DM's call when the caller rings. */
-  async function ringWith(alone: "caller" | "callee" | "nobody") {
+  /**
+   * `alone`: who is alone in the DM's call when the caller rings; `lost`: that
+   * one's connection dropped before, so they are held there for a resume.
+   */
+  async function ringWith(
+    alone: "caller" | "callee" | "nobody",
+    { lost = false } = {},
+  ) {
     const callerId = `re-ring-caller-${crypto.randomUUID()}`;
     const calleeId = `re-ring-callee-${crypto.randomUUID()}`;
     const { channelId, roomSlug } = await dmRoom([callerId, calleeId]);
@@ -987,13 +993,35 @@ describe("voice roster: a ring started from the DM's own room", () => {
     await identify(calleeChat);
     const seen = record(chat);
 
-    /** Joins the DM's call; returns how to leave it. */
-    const join = async (userId = callerId) => {
+    /** Joins the DM's call; returns how to leave it (or how the hold ends). */
+    const join = async (userId = callerId, held = lost) => {
       const socket = await openRoomSocket(roomSlug, userId, { channelId });
-      await identify(socket);
+      const ready = await identify(socket);
       await waitForMember(channelId, userId, {
         connection_state: "connected",
       });
+      if (held) {
+        socket.close();
+        await waitForMember(channelId, userId, {
+          connection_state: "reconnecting",
+        });
+        return async () => {
+          const room = meetingRoom(roomSlug);
+          await runInDurableObject(room, (instance) => {
+            (
+              instance as unknown as {
+                resumableSessionExpiry: Map<string, number>;
+              }
+            ).resumableSessionExpiry.set(
+              ready.participant_id,
+              Date.now() - 121_000,
+            );
+          });
+          expect(await runDurableObjectAlarm(room)).toBe(true);
+          await waitForMember(channelId, userId, null);
+          await settle(chat);
+        };
+      }
       return async () => {
         socket.send(JSON.stringify({ op: 11, d: {} }));
         await waitForMember(channelId, userId, null);
@@ -1080,12 +1108,23 @@ describe("voice roster: a ring started from the DM's own room", () => {
     await ring.done();
   });
 
-  it("ends when the callee, alone in the room, leaves it", async () => {
+  it("goes on when the callee, alone in the room, leaves it", async () => {
     const ring = await ringWith("callee");
 
     await ring.leave();
 
-    expect(ring.stops()).toEqual(["abandoned"]);
+    expect(ring.stops()).toEqual([]);
+    expect(await callStateOf(ring.channelId)).toMatchObject({ ringing: true });
+    await ring.done();
+  });
+
+  it("goes on when the hold of a callee who lost their connection runs out", async () => {
+    const ring = await ringWith("callee", { lost: true });
+
+    await ring.leave();
+
+    expect(ring.stops()).toEqual([]);
+    expect(await callStateOf(ring.channelId)).toMatchObject({ ringing: true });
     await ring.done();
   });
 
@@ -1096,6 +1135,37 @@ describe("voice roster: a ring started from the DM's own room", () => {
     await leave();
 
     expect(ring.stops()).toEqual(["abandoned"]);
+    await ring.done();
+  });
+
+  it("goes on when the hold of a caller who lost their connection runs out", async () => {
+    const ring = await ringWith("caller", { lost: true });
+    await runInDurableObject(meetingRoom(VOICE_ROSTER_GATEWAY), (instance) => {
+      const call = (
+        instance as unknown as {
+          pendingCalls: Map<string, { ownLeaveUntil?: number }>;
+        }
+      ).pendingCalls.get(ring.calleeId);
+      if (call) call.ownLeaveUntil = Date.now() - 1;
+    });
+
+    await ring.leave();
+
+    expect(ring.stops()).toEqual([]);
+    expect(await callStateOf(ring.channelId)).toMatchObject({ ringing: true });
+    await ring.done();
+  });
+
+  it("goes on when the caller leaves before the callee's hold runs out", async () => {
+    const ring = await ringWith("callee", { lost: true });
+    const callerLeaves = await ring.join(undefined, false);
+
+    await callerLeaves();
+    expect(ring.stops()).toEqual([]);
+    await ring.leave();
+
+    expect(ring.stops()).toEqual([]);
+    expect(await callStateOf(ring.channelId)).toMatchObject({ ringing: true });
     await ring.done();
   });
 
