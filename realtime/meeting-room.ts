@@ -3611,7 +3611,7 @@ export class MeetingRoom extends DurableObject<Env> {
       this.voiceChannelStartedAt.delete(channelId);
       this.persistVoiceChannelStartedAt();
       if (previous.size > 0) {
-        this.cancelAbandonedRing(channelId);
+        this.cancelAbandonedRing(channelId, previous);
         this.finishActiveCall(channelId);
       }
     } else {
@@ -3726,10 +3726,20 @@ export class MeetingRoom extends DurableObject<Env> {
     this.settleRing(pending, "accepted");
   }
 
-  /** The DM's voice emptied while it rang (the caller gave up). */
-  private cancelAbandonedRing(channelId: string): void {
+  /**
+   * The DM's voice emptied while it rang. The caller gave up only if they
+   * were among the last ones there and left. A hold after a lost connection
+   * outlasts a ring, so one that runs out now, on either side, began long
+   * before this ring.
+   */
+  private cancelAbandonedRing(
+    channelId: string,
+    lastMembers: ReadonlyMap<string, VoiceChannelMember>,
+  ): void {
     for (const call of this.pendingCalls.values()) {
       if (call.channelId !== channelId) continue;
+      const caller = lastMembers.get(call.callerId);
+      if (!caller || caller.connection_state === "reconnecting") return;
       const ownLeave = (call.ownLeaveUntil ?? 0) > Date.now();
       call.ownLeaveUntil = undefined;
       if (ownLeave) return;

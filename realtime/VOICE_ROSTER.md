@@ -43,9 +43,10 @@ media through a voice-socket reconnect, and no roster changes either way.
    that can see the channel, as before (full profiles when a member was inserted
    or a profile changed, else deltas for `supports_voice_state_deltas` clients).
    The same apply answers a ringing call (callee joined the DM's voice: ring
-   stops with `accepted`), cancels a ring whose DM emptied (`abandoned`; not when
-   it is the caller's own leave, up to 2 s after they rang from that room), and
-   writes the `ended` call record when an answered call's channel empties.
+   stops with `accepted`), cancels a ring whose DM emptied (`abandoned`; only if
+   the caller was among the last ones there; not when their hold ran out, nor
+   for their own leave up to 2 s after they rang from that room), and writes the `ended` call record when
+   an answered call's channel empties.
 
 A moderator move (`POST /api/voice/move`) is now two calls with one effect: the
 route records the move grant on the gateway (must precede the client's next
@@ -112,8 +113,8 @@ ring and the call carry on.
   again. Its new session replaces the held entry; after that, a leave removes
   the user as usual.
 - If the user is not back within the 120 s, the room alarm drops the entry. A
-  roster that empties then has the usual effects: ring cancelled, `ended`
-  record, `started_at` cleared.
+  roster that empties then has the usual effects (`ended` record, `started_at`
+  cleared), but a ring goes on: the hold began long before it.
 
 ## Gateway eviction and cold start
 
