@@ -378,10 +378,20 @@ impl State {
             }
         }
         // A stop for another call (a ring we declined while busy) is not ours.
-        let ours = self.calls.ring.as_ref().and_then(|r| r.call_id.as_deref());
-        if let (Some(ours), Some(theirs)) = (ours, stop.call_id.as_deref()) {
-            if ours != theirs {
-                return;
+        // Neither is one that names a ring while a call joined from the lobby
+        // runs, which has no id; only the tone of a ring we started ends.
+        if let (Some(ring), Some(theirs)) = (&self.calls.ring, stop.call_id.as_deref()) {
+            match ring.call_id.as_deref() {
+                Some(ours) if ours != theirs => return,
+                None if self
+                    .voice
+                    .as_ref()
+                    .is_some_and(|call| call.dm && call.channel_id == ring.channel_id) =>
+                {
+                    fx.view(ViewUpdate::StopSound(Sound::OutgoingRing));
+                    return;
+                }
+                _ => {}
             }
         }
         fx.view(ViewUpdate::StopSound(Sound::Ring));
