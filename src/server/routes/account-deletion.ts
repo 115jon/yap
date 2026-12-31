@@ -13,6 +13,7 @@
 // the route signs out the account's other Yap sessions at Kova and closes its
 // sockets; the client that asked signs itself out the usual way.
 
+import { waitUntil } from "cloudflare:workers";
 import { Effect, Option, Schema, type Layer } from "effect";
 
 import {
@@ -132,6 +133,7 @@ const requestDeletion = Effect.fn("accountDeletion.request")(function* (
       { db, meetingRooms: env.MEETING_ROOM, voiceRooms: env.VOICE_ROOM },
       userId,
       "Account scheduled for deletion",
+      waitUntil,
     ).catch(() => null),
   );
   yield* Effect.logInfo("account.deletion_requested").pipe(

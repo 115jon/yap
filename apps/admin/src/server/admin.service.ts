@@ -70,6 +70,7 @@ import {
   readSiteSettings,
   siteSettingStatement,
 } from "@/services/site-settings-store";
+import type { DisconnectOutcome } from "@/services/user-sockets.service";
 
 // ── Dependencies ────────────────────────────────────────────────────────────
 
@@ -98,8 +99,10 @@ export interface GatewayIntrospection {
 export interface AdminGateway {
   /** Null when the gateway could not be asked. */
   introspect: () => Promise<GatewayIntrospection | null>;
-  /** Sockets closed, or null when the gateway could not be asked. */
-  disconnectUser: (userId: string, reason: string) => Promise<number | null>;
+  disconnectUser: (
+    userId: string,
+    reason: string,
+  ) => Promise<DisconnectOutcome>;
 }
 
 export interface AdminDeps {
@@ -819,18 +822,28 @@ async function setSuspension(
   ]);
   // The main Worker's isolates pick the change up within SUSPENSION_TTL_MS
   // (src/lib/suspension.ts); the sockets close now.
-  let closed: number | null = null;
+  let disconnected: DisconnectOutcome | null = null;
   if (suspend) {
     // Refused from the next request; close what is already open too.
-    closed = await deps.gateway
+    disconnected = await deps.gateway
       .disconnectUser(userId, "Account suspended")
       .catch(() => null);
   }
   await deps.afterUserChange?.(userId);
   return json({
     person: await getPerson(db, userId, now),
-    closed_sockets: closed,
+    ...closedSockets(disconnected),
   });
+}
+
+/**
+ * How many sockets a disconnect closed, null for not known. `complete` is only
+ * there, as false, when there may be more.
+ */
+function closedSockets(outcome: DisconnectOutcome | null) {
+  if (outcome?.complete) return { closed_sockets: outcome.closed };
+  if (!outcome?.closed) return { closed_sockets: null };
+  return { closed_sockets: outcome.closed, complete: false };
 }
 
 async function disconnectUser(
@@ -858,16 +871,17 @@ async function disconnectUser(
     request,
     at: new Date(now).toISOString(),
   }).run();
-  const closed = await deps.gateway
+  const outcome = await deps.gateway
     .disconnectUser(userId, "Disconnected by an admin")
     .catch(() => null);
+  const result = closedSockets(outcome);
   await db
     .prepare(`UPDATE admin_audit_log SET after_json = ? WHERE id = ?`)
     .bind(
       JSON.stringify(
-        closed === null
+        result.closed_sockets === null
           ? { error: "gateway_unavailable" }
-          : { closed_sockets: closed },
+          : result,
       ),
       auditId,
     )
@@ -877,18 +891,18 @@ async function disconnectUser(
         level: "ERROR",
         message: "admin.audit_update_failed",
         audit_id: auditId,
-        closed_sockets: closed,
+        closed_sockets: result.closed_sockets,
         error: error instanceof Error ? error.message : String(error),
       }),
     );
-  if (closed === null) {
+  if (result.closed_sockets === null) {
     return fail(
-      "The gateway did not answer. Nothing was closed.",
+      "No answer in time. It is not known yet whether anything was closed. Check Live connections in a moment.",
       503,
       "GATEWAY_UNAVAILABLE",
     );
   }
-  return json({ closed_sockets: closed });
+  return json(result);
 }
 
 // ── Shop catalog ────────────────────────────────────────────────────────────

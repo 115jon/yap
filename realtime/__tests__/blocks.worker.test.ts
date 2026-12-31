@@ -6,6 +6,7 @@
 // get-session call; nothing else is stubbed.
 
 import { env } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
 import {
   afterEach,
   beforeAll,
@@ -1032,6 +1033,78 @@ describe("rings and calls across a new block", () => {
     // AdmissionRejected: the clients must not reconnect.
     await expect(aliceClosed).resolves.toBe(4008);
     await expect(bobClosed).resolves.toBe(4008);
+  });
+
+  it("ends a running DM call whose room failed the first time", async () => {
+    const alice = await newUser("alice");
+    const bob = await newUser("bob");
+    const channelId = await dmBetween(alice, bob);
+    const slug = dmCallRoomSlug(alice.id, bob.id);
+    const aliceClosed = closeOf(await openCallRoom(slug, channelId, alice));
+    const bobClosed = closeOf(await openCallRoom(slug, channelId, bob));
+    const room = env.MEETING_ROOM.get(env.MEETING_ROOM.idFromName(slug));
+    const failed = new Set<string>();
+    await runInDurableObject(room, (instance) => {
+      const live = instance as unknown as {
+        fetch(request: Request): Promise<Response>;
+      };
+      const answer = live.fetch.bind(instance);
+      live.fetch = async (request) => {
+        const body = await request.clone().text();
+        if (failed.has(body)) return answer(request);
+        failed.add(body);
+        throw new Error("room restarted");
+      };
+    });
+
+    expect((await block(alice, bob)).status).toBe(200);
+
+    await expect(aliceClosed).resolves.toBe(4008);
+    await expect(bobClosed).resolves.toBe(4008);
+    expect(failed.size).toBe(2);
+  });
+
+  it("ends a running DM call while the gateway holds a broadcast", async () => {
+    const alice = await newUser("alice");
+    const bob = await newUser("bob");
+    const channelId = await dmBetween(alice, bob);
+    const slug = dmCallRoomSlug(alice.id, bob.id);
+    const aliceClosed = closeOf(await openCallRoom(slug, channelId, alice));
+    const bobClosed = closeOf(await openCallRoom(slug, channelId, bob));
+    const gateway = env.MEETING_ROOM.get(
+      env.MEETING_ROOM.idFromName("global-gateway"),
+    );
+    let released = false;
+    let held = 0;
+    await runInDurableObject(gateway, (instance) => {
+      const live = instance as unknown as {
+        fetch(request: Request): Promise<Response>;
+      };
+      const answer = live.fetch.bind(instance);
+      live.fetch = async (request) => {
+        if (new URL(request.url).pathname === "/broadcast") {
+          held += 1;
+          while (!released) {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+          }
+        }
+        return answer(request);
+      };
+    });
+
+    try {
+      const blocked = block(alice, bob);
+      await expect(aliceClosed).resolves.toBe(4008);
+      await expect(bobClosed).resolves.toBe(4008);
+      await vi.waitFor(() => expect(held).toBe(1));
+      released = true;
+      expect((await blocked).status).toBe(200);
+    } finally {
+      released = true;
+      await runInDurableObject(gateway, (instance) => {
+        delete (instance as unknown as { fetch?: unknown }).fetch;
+      });
+    }
   });
 });
 

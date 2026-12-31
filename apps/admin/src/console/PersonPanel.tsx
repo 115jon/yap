@@ -43,7 +43,11 @@ import { assetUrl } from "./admin-format";
 import { cn } from "@/lib/utils";
 
 import { useAdminShell } from "./AdminConsole";
-import { useAdminResource, useAdminTransport } from "./admin-data";
+import {
+  AdminApiError,
+  useAdminResource,
+  useAdminTransport,
+} from "./admin-data";
 import {
   formatAgo,
   formatBytes,
@@ -57,6 +61,15 @@ import { PlanChip, PresenceWord, useAdminNow } from "./admin-ui";
 import { AuditList } from "./AuditSection";
 
 const DAY_MS = 86_400_000;
+/** The server goes on closing connections this long after it has answered. */
+const LATE_CLOSE_MS = 20_000;
+
+/** How many connections were closed: null for not known yet. */
+interface ClosedSockets {
+  closed_sockets: number | null;
+  /** Only there when there may be more. */
+  complete?: false;
+}
 
 type Extension = "30" | "90" | "365" | "none";
 
@@ -611,6 +624,13 @@ function SignInCard({
   const suspended = !!person.suspended_at;
   const live = detail?.live_sessions ?? null;
 
+  const reload = (result: ClosedSockets) => {
+    onReload();
+    if (result.closed_sockets === null || result.complete === false) {
+      setTimeout(onReload, LATE_CLOSE_MS);
+    }
+  };
+
   const setSuspended = async (suspend: boolean) => {
     const previous = person;
     applyLocal({
@@ -619,10 +639,9 @@ function SignInCard({
       suspended_reason: suspend ? reason.trim() || null : null,
     });
     try {
-      const result = await transport.send<{
-        person: AdminPerson | null;
-        closed_sockets: number | null;
-      }>("POST", `/api/users/${encodeURIComponent(person.id)}/suspension`, {
+      const result = await transport.send<
+        ClosedSockets & { person: AdminPerson | null }
+      >("POST", `/api/users/${encodeURIComponent(person.id)}/suspension`, {
         suspended: suspend,
         reason: reason.trim() || null,
       });
@@ -631,14 +650,18 @@ function SignInCard({
         suspend
           ? `${displayName(person)} is suspended`
           : `${displayName(person)} can sign in again`,
-        suspend && result.closed_sockets
+        suspend && result.closed_sockets !== 0
           ? {
-              description: `Closed ${result.closed_sockets} live connection${result.closed_sockets === 1 ? "" : "s"}.`,
+              description:
+                result.closed_sockets === null
+                  ? "It is not known yet whether live connections were closed."
+                  : `Closed ${result.closed_sockets} live connection${result.closed_sockets === 1 ? "" : "s"}${result.complete === false ? ". There may be more" : ""}.`,
             }
           : undefined,
       );
       setReason("");
-      onReload();
+      if (suspend) reload(result);
+      else onReload();
     } catch (error) {
       applyLocal(previous);
       throw error;
@@ -646,16 +669,35 @@ function SignInCard({
   };
 
   const disconnect = async () => {
-    const result = await transport.send<{ closed_sockets: number }>(
-      "POST",
-      `/api/users/${encodeURIComponent(person.id)}/disconnect`,
-    );
-    toast.success(
-      result.closed_sockets
-        ? `Closed ${result.closed_sockets} connection${result.closed_sockets === 1 ? "" : "s"}`
-        : "Nothing was connected",
-    );
-    onReload();
+    const result = await transport
+      .send<ClosedSockets>(
+        "POST",
+        `/api/users/${encodeURIComponent(person.id)}/disconnect`,
+      )
+      .catch((error: unknown): ClosedSockets => {
+        if (
+          error instanceof AdminApiError &&
+          error.code === "GATEWAY_UNAVAILABLE"
+        ) {
+          return { closed_sockets: null };
+        }
+        throw error;
+      });
+    if (result.closed_sockets === null) {
+      toast.info("It is not known yet whether connections were closed", {
+        description: "Live connections are read again in 20 seconds.",
+      });
+    } else {
+      toast.success(
+        result.closed_sockets
+          ? `Closed ${result.closed_sockets} connection${result.closed_sockets === 1 ? "" : "s"}`
+          : "Nothing was connected",
+        result.complete === false
+          ? { description: "There may be more." }
+          : undefined,
+      );
+    }
+    reload(result);
   };
 
   return (
