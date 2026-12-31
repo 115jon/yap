@@ -94,13 +94,14 @@ async function join(audience: Audience, name: string, subject: string) {
 
 /** Resolves when the object has answered `client`, so all it sent before is in. */
 async function settled(client: Client) {
-  const from = client.frames.length;
-  send(client, GatewayOp.Heartbeat, { settle: true });
-  await vi.waitFor(() => {
-    const later = client.frames.slice(from);
-    if (!later.some((frame) => frame.op === GatewayOp.HeartbeatACK))
-      throw new Error("no heartbeat answer yet");
+  const answered = new Promise<void>((resolve) => {
+    client.socket.addEventListener("message", (event) => {
+      const frame = JSON.parse(event.data as string) as Frame;
+      if (frame.op === GatewayOp.HeartbeatACK) resolve();
+    });
   });
+  send(client, GatewayOp.Heartbeat, { settle: true });
+  await answered;
 }
 
 it.each([
@@ -135,15 +136,18 @@ it.each([
     expect(resumed.d.participants).toHaveLength(others * 2);
     await settled(again);
 
+    // The object closes a socket once its leave is handled.
+    const left = new Promise((resolve) =>
+      again.socket.addEventListener("close", resolve),
+    );
     send(again, GatewayOp.ClientDisconnect, {});
-    await vi.waitFor(async () => {
-      await settled(watcher);
-      expect(
-        watcher.frames
-          .filter((frame) => frame.op === GatewayOp.VoiceStateUpdate)
-          .map((frame) => frame.d.action),
-      ).toEqual(actions);
-    });
+    await left;
+    await settled(watcher);
+    expect(
+      watcher.frames
+        .filter((frame) => frame.op === GatewayOp.VoiceStateUpdate)
+        .map((frame) => frame.d.action),
+    ).toEqual(actions);
     watcher.socket.close(1000, "done");
   },
 );

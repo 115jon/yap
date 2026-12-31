@@ -16,11 +16,6 @@ import {
   proxyEmbedsForDelivery,
 } from "../src/server/media-proxy/rewrite";
 import { DurableObject } from "cloudflare:workers";
-import {
-  resolveVisibleChannelPermissions,
-  type ChannelVisibilityOverride,
-  type ChannelVisibilityRole,
-} from "../src/lib/channel-visibility";
 import { getDisplayName } from "../src/lib/display-name";
 import {
   decodeMainGatewayClientFrame,
@@ -55,6 +50,7 @@ import {
   type BatchedChannelAccessDecision,
 } from "../src/lib/channel-access";
 import { PERMISSIONS } from "../src/lib/permissions";
+import { DeliveryOrder, readTwice } from "./meeting-room/second-read";
 import {
   BLOCK_MESSAGE_COPY,
   blockBetween,
@@ -579,6 +575,7 @@ export class MeetingRoom extends DurableObject<Env> {
    * member, role, channel and override change heard in /broadcast.
    */
   private readonly accessCache = new ServerAccessCache();
+  private readonly deliveryOrder = new DeliveryOrder();
   /** Sockets whose close or error has been delivered (see handleIdentify). */
   private readonly closedSockets = new WeakSet<WebSocket>();
   /**
@@ -2809,72 +2806,47 @@ export class MeetingRoom extends DurableObject<Env> {
     return channel;
   }
 
-  private async fetchServerMemberRolesForUser(
-    serverId: string,
-    userId: string,
-  ): Promise<ChannelVisibilityRole[]> {
-    const { results } = await this.env.DB.prepare(
-      `SELECT r.id, r.permissions, r.is_default
-       FROM server_members sm
-       JOIN member_roles mr ON mr.server_id = sm.server_id AND mr.user_id = sm.user_id
-       JOIN roles r ON r.id = mr.role_id
-       WHERE sm.server_id = ? AND sm.user_id = ?`,
-    )
-      .bind(serverId, userId)
-      .all()
-      .catch(() => ({ results: [] }));
-
-    return (results ?? []) as ChannelVisibilityRole[];
+  /**
+   * Who of `userIds` may see the channel now, as true or false, asked again
+   * once where the lookup failed. No answer for someone: it failed twice.
+   */
+  private async readChannelAccess(
+    channelId: string,
+    userIds: string[],
+    second?: () => void,
+  ): Promise<Map<string, boolean>> {
+    return readTwice(
+      userIds,
+      async (ids) => {
+        const answers = new Map<string, boolean>();
+        for (const [userId, { kind }] of await resolveChannelAccessForUsers(
+          this.env.DB,
+          channelId,
+          ids,
+        )) {
+          if (kind !== "error") answers.set(userId, kind === "allowed");
+        }
+        return answers;
+      },
+      second,
+    );
   }
 
+  /** One line per event, with counts only. */
+  private warnUnknownAccess(during: string, unknown: number) {
+    if (unknown > 0)
+      meetingLog.warn("Access unknown after a second read", {
+        during,
+        unknown,
+      });
+  }
+
+  /** Undefined: the lookup failed twice. Never show anything on that. */
   private async canUserAccessVoiceChannel(
     channelId: string,
     userId: string,
-  ): Promise<boolean> {
-    const channel = await this.getChannelMeta(channelId);
-    if (!channel) return false;
-
-    if (channel.channel_type === "dm" || channel.server_id === null) {
-      const recipient = await this.env.DB.prepare(
-        "SELECT 1 FROM dm_recipients WHERE channel_id = ? AND user_id = ? LIMIT 1",
-      )
-        .bind(channelId, userId)
-        .first()
-        .catch(() => null);
-
-      return !!recipient;
-    }
-
-    const userRoles = await this.fetchServerMemberRolesForUser(
-      channel.server_id,
-      userId,
-    );
-    if (userRoles.length === 0) return false;
-
-    const roleIds = userRoles.map((role) => role.id);
-    const placeholders =
-      roleIds.length > 0 ? roleIds.map(() => "?").join(",") : "''";
-    const { results: overrides } = await this.env.DB.prepare(
-      `SELECT channel_id, target_id, target_type, allow, deny
-       FROM channel_permission_overrides
-       WHERE channel_id = ?
-         AND (
-           (target_type = 'user' AND target_id = ?) OR
-           (target_type = 'role' AND target_id IN (${placeholders}))
-         )`,
-    )
-      .bind(channelId, userId, ...roleIds)
-      .all()
-      .catch(() => ({ results: [] }));
-
-    const visiblePermissions = resolveVisibleChannelPermissions(
-      [{ id: channelId }],
-      userId,
-      userRoles,
-      (overrides ?? []) as ChannelVisibilityOverride[],
-    );
-
-    return visiblePermissions[channelId] !== undefined;
+  ): Promise<boolean | undefined> {
+    return (await this.readChannelAccess(channelId, [userId])).get(userId);
   }
 
   /**
@@ -2892,6 +2864,7 @@ export class MeetingRoom extends DurableObject<Env> {
 
     const checkedChannelIds = new Set<string>();
     const visibleChannelIds = new Set<string>();
+    let unknown = 0;
     let data = this.buildVoiceChannelStatesPayload();
     // Updates go out live during the checks: read the members again after
     // them, or this would put older ones back.
@@ -2902,12 +2875,16 @@ export class MeetingRoom extends DurableObject<Env> {
       if (unchecked.length === 0) break;
       for (const channelId of unchecked) {
         checkedChannelIds.add(channelId);
-        if (await this.canUserAccessVoiceChannel(channelId, session.user_id)) {
-          visibleChannelIds.add(channelId);
-        }
+        const visible = await this.canUserAccessVoiceChannel(
+          channelId,
+          session.user_id,
+        );
+        if (visible) visibleChannelIds.add(channelId);
+        else if (visible === undefined) unknown += 1;
       }
       data = this.buildVoiceChannelStatesPayload();
     }
+    this.warnUnknownAccess("voice rosters", unknown);
 
     const filtered = filterVoiceChannelStatesPayload(data, visibleChannelIds);
     if (
@@ -2926,15 +2903,41 @@ export class MeetingRoom extends DurableObject<Env> {
     });
   }
 
+  /**
+   * Nobody may see a deleted channel, but the members of its server still
+   * have to hear that its last call ended. Null for any other update.
+   */
+  private async serverOfEmptiedDeletedChannel(
+    channelId: string,
+  ): Promise<string | null> {
+    const channel = await this.getChannelMeta(channelId);
+    if (!channel?.server_id || this.voiceChannelMembers.get(channelId)?.size)
+      return null;
+    const exists = await this.env.DB.prepare(
+      "SELECT 1 FROM channels WHERE id = ? LIMIT 1",
+    )
+      .bind(channelId)
+      .first()
+      .catch(() => true);
+    return exists ? null : channel.server_id;
+  }
+
   private async broadcastVoiceChannelState(
     channelId: string,
     excludeWs?: WebSocket,
     includeProfiles = false,
   ) {
+    let unknown = 0;
+    const deletedIn = await this.serverOfEmptiedDeletedChannel(channelId);
     for (const [ws, session] of this.sessions) {
       if (ws === excludeWs || !session.user_id) continue;
-      if (!(await this.canUserAccessVoiceChannel(channelId, session.user_id)))
-        continue;
+      const visible = deletedIn
+        ? (
+            await this.resolveServerMembership(deletedIn, [session.user_id])
+          ).get(session.user_id)
+        : await this.canUserAccessVoiceChannel(channelId, session.user_id);
+      if (visible === undefined) unknown += 1;
+      if (!visible) continue;
       // Gone meanwhile: a Resume brings the whole voice state again.
       if (this.getSession(ws) !== session) continue;
 
@@ -2947,6 +2950,7 @@ export class MeetingRoom extends DurableObject<Env> {
         channelId,
       });
     }
+    this.warnUnknownAccess("voice update", unknown);
   }
 
   private getSession(ws: WebSocket): WsAttachment | undefined {
@@ -5905,35 +5909,41 @@ export class MeetingRoom extends DurableObject<Env> {
     const uniqueUserIds = [
       ...new Set(candidates.map((candidate) => candidate.userId)),
     ];
-    const decisions = await resolveChannelAccessForUsers(
-      this.env.DB,
-      channelId,
-      uniqueUserIds,
-    );
-
-    let resumableChanged = false;
-    for (const candidate of candidates) {
-      const access = decisions.get(candidate.userId);
-      const recipient = this.currentRecipient(candidate);
-      if (!recipient) continue;
-      const { ws, session } = recipient;
-      if (!access || access.kind !== "allowed") {
-        // It moved since it was asked for: the next event asks again.
-        if (recipient !== candidate) continue;
-        const subscribers = this.channelSubscriptions.get(channelId);
-        if (ws) subscribers?.delete(ws);
-        session.subscribed_channels = session.subscribed_channels.filter(
-          (id) => id !== channelId,
+    await this.deliveryOrder.run(
+      [channelId],
+      (second) => this.readChannelAccess(channelId, uniqueUserIds, second),
+      (access) => {
+        let resumableChanged = false;
+        for (const candidate of candidates) {
+          const allowed = access.get(candidate.userId);
+          // No answer is no "no": it stays subscribed, and the next event asks.
+          if (allowed === undefined) continue;
+          const recipient = this.currentRecipient(candidate);
+          if (!recipient) continue;
+          const { ws, session } = recipient;
+          if (!allowed) {
+            // It moved since it was asked for: the next event asks again.
+            if (recipient !== candidate) continue;
+            const subscribers = this.channelSubscriptions.get(channelId);
+            if (ws) subscribers?.delete(ws);
+            session.subscribed_channels = session.subscribed_channels.filter(
+              (id) => id !== channelId,
+            );
+            if (ws) this.persist(ws, session);
+            else resumableChanged = true;
+            continue;
+          }
+          const scope: ReplayEntry["scope"] = { kind: "channel", channelId };
+          if (ws) this.sendReplayable(ws, session, msg, scope);
+          else this.queueResumable(session, msg, scope);
+        }
+        if (resumableChanged) this.persistResumableSessions();
+        this.warnUnknownAccess(
+          "channel event",
+          uniqueUserIds.length - access.size,
         );
-        if (ws) this.persist(ws, session);
-        else resumableChanged = true;
-        continue;
-      }
-      const scope: ReplayEntry["scope"] = { kind: "channel", channelId };
-      if (ws) this.sendReplayable(ws, session, msg, scope);
-      else this.queueResumable(session, msg, scope);
-    }
-    if (resumableChanged) this.persistResumableSessions();
+      },
+    );
   }
 
   /** Send a message to all sessions that are members of a server */
@@ -6008,51 +6018,69 @@ export class MeetingRoom extends DurableObject<Env> {
     const uniqueUserIds = [
       ...new Set(candidates.map((c) => c.session.user_id as string)),
     ];
-    const members = await this.resolveServerMembership(serverId, uniqueUserIds);
-
-    const channelDecisions = channelId
-      ? await this.resolveServerChannelAccess(
+    await this.deliveryOrder.run(
+      channelId ? [serverId, channelId] : [serverId],
+      async (second) => ({
+        members: await this.resolveServerMembership(
           serverId,
-          channelId,
           uniqueUserIds,
-        )
-      : null;
-    // Nothing is awaited from here on. A Resume may have replaced the set.
-    subscribers = this.serverSubscriptions.get(serverId);
-    const messageFor = this.presenceEventFor(msg);
-    let resumableChanged = false;
-    for (const candidate of candidates) {
-      const recipient = this.currentRecipient(candidate);
-      if (!recipient) continue;
-      const { ws, session } = recipient;
-      if (!members.has(session.user_id as string)) {
-        if (recipient !== candidate) continue;
-        if (ws) subscribers?.delete(ws);
-        session.subscribed_servers = session.subscribed_servers.filter(
-          (id) => id !== serverId,
+          second,
+        ),
+        channelDecisions: channelId
+          ? await this.resolveServerChannelAccess(
+              serverId,
+              channelId,
+              uniqueUserIds,
+            )
+          : null,
+      }),
+      ({ members, channelDecisions }) => {
+        // Nothing is awaited from here on. A Resume may have replaced the set.
+        subscribers = this.serverSubscriptions.get(serverId);
+        const messageFor = this.presenceEventFor(msg);
+        let resumableChanged = false;
+        for (const candidate of candidates) {
+          const recipient = this.currentRecipient(candidate);
+          if (!recipient) continue;
+          const { ws, session } = recipient;
+          const isMember = members.get(session.user_id as string);
+          // No answer is no "no": it stays subscribed, and the next event asks.
+          if (isMember === undefined) continue;
+          if (!isMember) {
+            if (recipient !== candidate) continue;
+            if (ws) subscribers?.delete(ws);
+            session.subscribed_servers = session.subscribed_servers.filter(
+              (id) => id !== serverId,
+            );
+            if (ws) this.persist(ws, session);
+            else resumableChanged = true;
+            continue;
+          }
+          if (
+            channelDecisions &&
+            (!channelDecisions.get(session.user_id as string) ||
+              channelDecisions.get(session.user_id as string)?.kind !==
+                "allowed")
+          ) {
+            continue;
+          }
+          const scope: ReplayEntry["scope"] = channelId
+            ? { kind: "channel", channelId }
+            : { kind: "server", serverId };
+          const own = messageFor ? messageFor(session.user_id as string) : msg;
+          if (!own) continue;
+          if (ws) this.sendReplayable(ws, session, own, scope);
+          else this.queueResumable(session, own, scope);
+        }
+        if (subscribers && subscribers.size === 0)
+          this.serverSubscriptions.delete(serverId);
+        if (resumableChanged) this.persistResumableSessions();
+        this.warnUnknownAccess(
+          "server event",
+          uniqueUserIds.length - members.size,
         );
-        if (ws) this.persist(ws, session);
-        else resumableChanged = true;
-        continue;
-      }
-      if (
-        channelDecisions &&
-        (!channelDecisions.get(session.user_id as string) ||
-          channelDecisions.get(session.user_id as string)?.kind !== "allowed")
-      ) {
-        continue;
-      }
-      const scope: ReplayEntry["scope"] = channelId
-        ? { kind: "channel", channelId }
-        : { kind: "server", serverId };
-      const own = messageFor ? messageFor(session.user_id as string) : msg;
-      if (!own) continue;
-      if (ws) this.sendReplayable(ws, session, own, scope);
-      else this.queueResumable(session, own, scope);
-    }
-    if (subscribers && subscribers.size === 0)
-      this.serverSubscriptions.delete(serverId);
-    if (resumableChanged) this.persistResumableSessions();
+      },
+    );
   }
 
   /**
@@ -6085,55 +6113,59 @@ export class MeetingRoom extends DurableObject<Env> {
   }
 
   /**
-   * Resolve which of `userIds` are members of `serverId` in a single batched
-   * query (chunked to stay within D1's 100 bound-parameter limit). Returns the
-   * set of member user IDs. On query failure the affected chunk is treated as
-   * non-members, matching the previous per-user fail-safe behaviour; that
-   * answer is not cached. Answers are kept for ACCESS_CACHE_TTL_MS and
-   * dropped when the server's members, roles or channels change.
+   * Which of `userIds` are members of `serverId`, as true or false, in one
+   * batched query (chunked to stay within D1's 100 bound-parameter limit).
+   * A failed query is no answer: its users are left out, and not cached.
+   */
+  private async readServerMembers(
+    serverId: string,
+    userIds: string[],
+  ): Promise<Map<string, boolean>> {
+    const answers = new Map<string, boolean>();
+    // 1 param for serverId leaves 99 for user IDs; chunk conservatively at 90.
+    const CHUNK = 90;
+    for (let i = 0; i < userIds.length; i += CHUNK) {
+      const chunk = userIds.slice(i, i + CHUNK);
+      const placeholders = chunk.map(() => "?").join(", ");
+      let rows: { user_id: string }[];
+      try {
+        const { results } = await this.env.DB.prepare(
+          `SELECT user_id FROM server_members WHERE server_id = ? AND user_id IN (${placeholders})`,
+        )
+          .bind(serverId, ...chunk)
+          .all<{ user_id: string }>();
+        rows = results ?? [];
+      } catch {
+        continue;
+      }
+      const found = new Set<string>();
+      for (const row of rows) {
+        if (typeof row.user_id === "string") found.add(row.user_id);
+      }
+      for (const userId of chunk) answers.set(userId, found.has(userId));
+    }
+    return answers;
+  }
+
+  /**
+   * `readServerMembers`, asked again once for those without an answer. In the
+   * gateway answers are kept for ACCESS_CACHE_TTL_MS and dropped when the
+   * server's members, roles or channels change.
    */
   private async resolveServerMembership(
     serverId: string,
     userIds: string[],
-  ): Promise<Set<string>> {
-    const readMemberships = async (
-      ids: string[],
-    ): Promise<ReadonlyMap<string, boolean>> => {
-      const answers = new Map<string, boolean>();
-      // 1 param for serverId leaves 99 for user IDs; chunk conservatively at 90.
-      const CHUNK = 90;
-      for (let i = 0; i < ids.length; i += CHUNK) {
-        const chunk = ids.slice(i, i + CHUNK);
-        const placeholders = chunk.map(() => "?").join(", ");
-        let rows: { user_id: string }[];
-        try {
-          const { results } = await this.env.DB.prepare(
-            `SELECT user_id FROM server_members WHERE server_id = ? AND user_id IN (${placeholders})`,
-          )
-            .bind(serverId, ...chunk)
-            .all<{ user_id: string }>();
-          rows = results ?? [];
-        } catch {
-          // Not an answer: left out, so it is neither used nor cached.
-          continue;
-        }
-        const found = new Set<string>();
-        for (const row of rows) {
-          if (typeof row.user_id === "string") found.add(row.user_id);
-        }
-        for (const userId of chunk) answers.set(userId, found.has(userId));
-      }
-      return answers;
-    };
-
-    const answers = this.usesAccessCache
-      ? await this.accessCache.memberships(serverId, userIds, readMemberships)
-      : await readMemberships(userIds);
-    const members = new Set<string>();
-    for (const [userId, isMember] of answers) {
-      if (isMember) members.add(userId);
-    }
-    return members;
+    second?: () => void,
+  ): Promise<Map<string, boolean>> {
+    const read = (ids: string[]) => this.readServerMembers(serverId, ids);
+    return readTwice(
+      userIds,
+      (ids) =>
+        this.usesAccessCache
+          ? this.accessCache.memberships(serverId, ids, read)
+          : read(ids),
+      second,
+    );
   }
 
   /** `resolveChannelAccessForUsers`, answered from the access cache where fresh. */
@@ -6298,7 +6330,8 @@ export class MeetingRoom extends DurableObject<Env> {
 
   /**
    * Re-checks a resuming session's subscriptions against D1, then applies
-   * the ones still allowed in one synchronous step. Nothing is touched if
+   * the ones not refused in one synchronous step. One without an answer
+   * stays: every event asks again before it goes out. Nothing is touched if
    * the socket closed during the checks (its close already held the
    * session), so a late apply cannot re-add a dead socket.
    */
@@ -6308,27 +6341,22 @@ export class MeetingRoom extends DurableObject<Env> {
   ) {
     const validChannels: string[] = [];
     const validServers: string[] = [];
-    if (session.user_id) {
+    const userId = session.user_id;
+    if (userId) {
+      let unknown = 0;
       for (const channelId of session.subscribed_channels ?? []) {
-        const access = await resolveChannelAccess(
-          this.env.DB,
-          session.user_id,
-          channelId,
-        );
-        if (!access || !hasChannelPermission(access, PERMISSIONS.VIEW_CHANNELS))
-          continue;
-        validChannels.push(channelId);
+        const access = await this.readChannelAccess(channelId, [userId]);
+        if (access.size === 0) unknown += 1;
+        if (access.get(userId) !== false) validChannels.push(channelId);
       }
       for (const serverId of session.subscribed_servers ?? []) {
-        const member = await this.env.DB.prepare(
-          "SELECT 1 FROM server_members WHERE server_id = ? AND user_id = ? LIMIT 1",
-        )
-          .bind(serverId, session.user_id)
-          .first()
-          .catch(() => null);
-        if (!member) continue;
-        validServers.push(serverId);
+        const member: Map<string, boolean> = await readTwice([userId], (ids) =>
+          this.readServerMembers(serverId, ids),
+        );
+        if (member.size === 0) unknown += 1;
+        if (member.get(userId) !== false) validServers.push(serverId);
       }
+      this.warnUnknownAccess("resume", unknown);
     }
     if (this.isSocketClosed(ws)) return;
 

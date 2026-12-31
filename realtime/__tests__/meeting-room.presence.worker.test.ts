@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   issueSocketTicket,
   verifySocketTicket,
@@ -10,6 +10,7 @@ import {
   createRealtimeAdmissionContext,
 } from "../realtime-admission";
 import { GatewayOp } from "../../src/lib/gateway-protocol";
+import { PERMISSIONS } from "../../src/lib/permissions";
 import { deliverAccountWebhook } from "./account-webhook";
 
 // Presence in a room (realtime/meeting-room.ts): what a person's own devices
@@ -1620,7 +1621,7 @@ describe("MeetingRoom sessions that change during a lookup", () => {
     resolveServerMembership: (
       serverId: string,
       userIds: string[],
-    ) => Promise<Set<string>>;
+    ) => Promise<Map<string, boolean>>;
     broadcastVoiceChannelState: (channelId: string) => Promise<void>;
     fetchProfile: (userId: string) => Promise<{ name: string } | null>;
   }
@@ -2174,5 +2175,483 @@ describe("MeetingRoom sessions that change during a lookup", () => {
     await vi.waitFor(async () => {
       expect((await stored(name, client))?.name).toBe("New name");
     }, SETTLE);
+  });
+
+  describe("while access lookups fail", () => {
+    const LOOKUP = {
+      channel: /FROM channels WHERE id = \?/,
+      server: /FROM server_members WHERE server_id = \?/,
+      "DM recipients": /FROM dm_recipients/,
+      roles: /JOIN member_roles/,
+      overrides: /channel_permission_overrides/,
+    };
+
+    /** The rooms share one env: what a test put in it goes with the test. */
+    const undo: (() => void)[] = [];
+    afterEach(() => undo.splice(0).forEach((put) => put()));
+
+    /**
+     * The next `times` lookups of this kind fail; with `hold`, the one after
+     * them stands still until `release`.
+     */
+    async function failLookups(
+      name: string,
+      lookup: RegExp,
+      times = Infinity,
+      hold = false,
+    ) {
+      let left = times;
+      let asked = 0;
+      let held = hold;
+      let standing = false;
+      const answer = async <T>(run: () => Promise<T>) => {
+        asked += 1;
+        if (left > 0) {
+          left -= 1;
+          throw new Error("unavailable");
+        }
+        if (hold) {
+          hold = false;
+          standing = true;
+          while (held) await sleep(5);
+        }
+        return run();
+      };
+      const restore = await inRoom(name, (room) => {
+        const original = room.env.DB;
+        const matching = new WeakSet<object>();
+        room.env.DB = new Proxy(original, {
+          get(target, key) {
+            if (key === "batch") {
+              return (statements: D1PreparedStatement[]) =>
+                statements.some((statement) => matching.has(statement))
+                  ? answer(() => target.batch(statements))
+                  : target.batch(statements);
+            }
+            if (key === "prepare") {
+              return (sql: string) => {
+                const statement = target.prepare(sql);
+                if (!lookup.test(sql)) return statement;
+                return {
+                  bind: (...values: unknown[]) => {
+                    const bound = statement.bind(...values);
+                    const first = bound.first.bind(bound);
+                    const all = bound.all.bind(bound);
+                    matching.add(bound);
+                    return Object.assign(bound, {
+                      first: () => answer(() => first()),
+                      all: () => answer(() => all()),
+                    });
+                  },
+                };
+              };
+            }
+            const value = Reflect.get(target, key);
+            return typeof value === "function" ? value.bind(target) : value;
+          },
+        });
+        const put = () => {
+          room.env.DB = original;
+        };
+        undo.push(put);
+        return put;
+      });
+      return {
+        asked: () => asked,
+        standing: () => vi.waitFor(() => expect(standing).toBe(true), SETTLE),
+        release: () => {
+          held = false;
+        },
+        end: () => inRoom(name, restore),
+      };
+    }
+
+    async function subscriber() {
+      const name = crypto.randomUUID();
+      const user = await person("online");
+      const channel_id = await dm(user);
+      const server_id = await shareServer(user);
+      const client = await connect(name, user);
+      send(client, GatewayOp.ChannelSubscribe, { channel_id });
+      send(client, GatewayOp.ServerSubscribe, { server_id });
+      await vi.waitFor(async () => {
+        const session = await stored(name, client);
+        expect(session?.subscribed_channels).toEqual([channel_id]);
+        expect(session?.subscribed_servers).toEqual([server_id]);
+      }, SETTLE);
+      return { name, user, client, channel_id, server_id };
+    }
+    type Subscriber = Awaited<ReturnType<typeof subscriber>>;
+    type Kind = "channel" | "server";
+    const kinds: Kind[] = ["channel", "server"];
+
+    const tell = (on: Kind, to: Subscriber, id: string) =>
+      on === "channel"
+        ? post(
+            to.name,
+            { channel_id: to.channel_id },
+            { id, channel_id: to.channel_id },
+          )
+        : post(to.name, { server_id: to.server_id }, { id });
+
+    /** On the session and in the room's own list. */
+    const subscribed = async (on: Kind, to: Subscriber, client = to.client) => {
+      const session = await stored(to.name, client);
+      const id = on === "channel" ? to.channel_id : to.server_id;
+      const listed = await inRoom(to.name, (room) =>
+        [
+          ...((on === "channel"
+            ? room.channelSubscriptions
+            : room.serverSubscriptions
+          ).get(id) ?? []),
+        ].map((ws) => room.sessions.get(ws)?.id),
+      );
+      const onSession = (
+        on === "channel"
+          ? session?.subscribed_channels
+          : session?.subscribed_servers
+      )?.includes(id);
+      expect(listed.includes(client.sessionId)).toBe(onSession);
+      return onSession;
+    };
+
+    const removeAccess = (on: Kind, to: Subscriber) =>
+      env.DB.prepare(
+        on === "channel"
+          ? "DELETE FROM dm_recipients WHERE channel_id = ? AND user_id = ?"
+          : "DELETE FROM server_members WHERE server_id = ? AND user_id = ?",
+      )
+        .bind(on === "channel" ? to.channel_id : to.server_id, to.user)
+        .run();
+
+    /** The room's warnings about lookups without an answer. */
+    function warnings() {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      return {
+        lines: () =>
+          warn.mock.calls
+            .map((call) =>
+              call
+                .map((part) =>
+                  typeof part === "string" ? part : JSON.stringify(part),
+                )
+                .join(" "),
+            )
+            .filter((line) => line.includes("Access unknown")),
+        restore: () => warn.mockRestore(),
+      };
+    }
+
+    it.each(kinds)("delivers after one failure (%s)", async (on) => {
+      const to = await subscriber();
+      const warned = warnings();
+      try {
+        const lookups = await failLookups(to.name, LOOKUP[on], 1);
+        await tell(on, to, "one");
+        expect(lookups.asked()).toBe(2);
+        await everyone(to.name, to.client, "after");
+        expect(messages(to.client)).toEqual(["one", "after"]);
+        expect(await subscribed(on, to)).toBe(true);
+        expect(warned.lines()).toEqual([]);
+      } finally {
+        warned.restore();
+      }
+    });
+
+    it.each(kinds)(
+      "keeps the subscription and sends nothing without an answer (%s)",
+      async (on) => {
+        const to = await subscriber();
+        const warned = warnings();
+        try {
+          const lookups = await failLookups(to.name, LOOKUP[on]);
+          await tell(on, to, "unknown");
+          expect(lookups.asked()).toBe(2);
+          await lookups.end();
+          expect(await subscribed(on, to)).toBe(true);
+          expect(warned.lines()).toHaveLength(1);
+          for (const id of [to.user, to.channel_id, to.server_id])
+            expect(warned.lines()[0]).not.toContain(id);
+        } finally {
+          warned.restore();
+        }
+        await tell(on, to, "next");
+        await everyone(to.name, to.client, "after");
+        expect(messages(to.client)).toEqual(["next", "after"]);
+      },
+    );
+
+    it.each(kinds)("unsubscribes on a no after a failure (%s)", async (on) => {
+      const to = await subscriber();
+      await removeAccess(on, to);
+      await failLookups(to.name, LOOKUP[on], 1);
+      await tell(on, to, "not theirs");
+      await everyone(to.name, to.client, "after");
+      expect(messages(to.client)).toEqual(["after"]);
+      expect(await subscribed(on, to)).toBe(false);
+    });
+
+    it.each(kinds)(
+      "keeps the order when only the first event needs a second read (%s)",
+      async (on) => {
+        const to = await subscriber();
+        const lookups = await failLookups(to.name, LOOKUP[on], 1, true);
+        const first = tell(on, to, "first");
+        await lookups.standing();
+        const second = tell(on, to, "second");
+        const third = tell(on, to, "third");
+        await sleep(50);
+        expect(messages(to.client)).toEqual([]);
+        lookups.release();
+        await Promise.all([first, second, third]);
+        await everyone(to.name, to.client, "after");
+        expect(messages(to.client)).toEqual([
+          "first",
+          "second",
+          "third",
+          "after",
+        ]);
+      },
+    );
+
+    it("holds up no other channel or server", async () => {
+      const to = await subscriber();
+      const lookups = await failLookups(to.name, LOOKUP.channel, 1, true);
+      const first = tell("channel", to, "first");
+      await lookups.standing();
+      await tell("server", to, "elsewhere");
+      await waitForFrame(to.client, isMessage("elsewhere"));
+      lookups.release();
+      await first;
+      await waitForFrame(to.client, isMessage("first"));
+    });
+
+    it.each(kinds)(
+      "reaches a connection that took over during the second read (%s)",
+      async (on) => {
+        const to = await subscriber();
+        const lookups = await failLookups(to.name, LOOKUP[on], 1, true);
+        const work = tell(on, to, "held");
+        await lookups.standing();
+        const back = await resume(to.name, to.user, to.client);
+        lookups.release();
+        await work;
+        await everyone(to.name, back, "after");
+        expect(messages(back)).toEqual(["held", "after"]);
+      },
+    );
+
+    it.each(kinds)(
+      "keeps a moved subscription on a no in the second read (%s)",
+      async (on) => {
+        const to = await subscriber();
+        const lookups = await failLookups(to.name, LOOKUP[on], 1, true);
+        const work = tell(on, to, "held");
+        await lookups.standing();
+        const back = await resume(to.name, to.user, to.client);
+        await removeAccess(on, to);
+        lookups.release();
+        await work;
+        await everyone(to.name, back, "after");
+        expect(messages(back)).toEqual(["after"]);
+        expect(await subscribed(on, to, back)).toBe(true);
+      },
+    );
+
+    it.each(kinds)("keeps the subscription on a resume (%s)", async (on) => {
+      const to = await subscriber();
+      to.client.socket.close(1000, "lost");
+      await waitUntilHeld(to.name, to.client);
+      const warned = warnings();
+      let back: Client;
+      try {
+        const lookups = await failLookups(to.name, LOOKUP[on]);
+        back = await resume(to.name, to.user, to.client);
+        await lookups.end();
+        expect(warned.lines()).toHaveLength(1);
+      } finally {
+        warned.restore();
+      }
+      expect(await subscribed(on, to, back)).toBe(true);
+      await tell(on, to, "next");
+      await everyone(to.name, back, "after");
+      expect(messages(back)).toEqual(["next", "after"]);
+    });
+
+    it.each(kinds)(
+      "sends nothing once access is gone, though a resume could not tell (%s)",
+      async (on) => {
+        const to = await subscriber();
+        to.client.socket.close(1000, "lost");
+        await waitUntilHeld(to.name, to.client);
+        await removeAccess(on, to);
+        const lookups = await failLookups(to.name, LOOKUP[on]);
+        const back = await resume(to.name, to.user, to.client);
+        await lookups.end();
+        expect(await subscribed(on, to, back)).toBe(true);
+        await tell(on, to, "not theirs");
+        await everyone(to.name, back, "after");
+        expect(messages(back)).toEqual(["after"]);
+        expect(await subscribed(on, to, back)).toBe(false);
+      },
+    );
+
+    it.each(kinds)("drops it on a resume after a no (%s)", async (on) => {
+      const to = await subscriber();
+      to.client.socket.close(1000, "lost");
+      await waitUntilHeld(to.name, to.client);
+      await removeAccess(on, to);
+      await failLookups(to.name, LOOKUP[on], 1);
+      const back = await resume(to.name, to.user, to.client);
+      expect(await subscribed(on, to, back)).toBe(false);
+    });
+
+    /** Voice in a DM and a server channel; the rosters `user` gets. */
+    async function voice(deny = 0) {
+      const name = crypto.randomUUID();
+      const user = await person("online");
+      const dmId = await dm(user);
+      const serverId = await shareServer(user);
+      const serverChannel = `voice-${crypto.randomUUID()}`;
+      const role = crypto.randomUUID();
+      const { VIEW_CHANNELS } = PERMISSIONS;
+      for (const [sql, ...values] of [
+        [
+          "INSERT INTO channels (id, server_id, channel_type) VALUES (?, ?, 'voice')",
+          serverChannel,
+          serverId,
+        ],
+        [
+          "INSERT INTO roles (id, permissions, position, is_default) VALUES (?, ?, 0, 1)",
+          role,
+          VIEW_CHANNELS,
+        ],
+        [
+          "INSERT INTO member_roles (server_id, user_id, role_id) VALUES (?, ?, ?)",
+          serverId,
+          user,
+          role,
+        ],
+        [
+          "INSERT INTO channel_permission_overrides (channel_id, target_id, target_type, allow, deny) VALUES (?, ?, 'user', 0, ?)",
+          serverChannel,
+          user,
+          deny,
+        ],
+      ] as [string, ...unknown[]][])
+        await env.DB.prepare(sql)
+          .bind(...values)
+          .run();
+      await runInDurableObject(roomOf(name), (instance) => {
+        const { voiceChannelMembers } = instance as unknown as {
+          voiceChannelMembers: Map<string, Map<string, unknown>>;
+        };
+        for (const id of [dmId, serverChannel])
+          voiceChannelMembers.set(
+            id,
+            new Map([["someone", { user_id: "someone", name: "someone" }]]),
+          );
+      });
+      const rosters = async () => {
+        const client = await connect(name, user);
+        const { d } = await waitForFrame(
+          client,
+          (frame) => frame.d?.event === "VOICE_CHANNEL_STATES",
+        );
+        return Object.keys(d.data.voice_states).sort();
+      };
+      return { name, user, dmId, serverChannel, rosters };
+    }
+    const voiceLookups = [
+      "channel",
+      "DM recipients",
+      "roles",
+      "overrides",
+    ] as const;
+
+    it.each(voiceLookups)(
+      "shows every voice roster after one failure (%s)",
+      async (lookup) => {
+        const { name, dmId, serverChannel, rosters } = await voice();
+        await failLookups(name, LOOKUP[lookup], 1);
+        expect(await rosters()).toEqual([dmId, serverChannel].sort());
+      },
+    );
+
+    it("shows no voice roster of a denied channel when the lookup fails", async () => {
+      const { name, user, dmId, serverChannel, rosters } = await voice(
+        PERMISSIONS.VIEW_CHANNELS,
+      );
+      expect(await rosters()).toEqual([dmId]);
+      const warned = warnings();
+      try {
+        await failLookups(name, LOOKUP.overrides);
+        expect(await rosters()).toEqual([dmId]);
+        expect(warned.lines()).toHaveLength(1);
+        for (const id of [user, serverChannel])
+          expect(warned.lines()[0]).not.toContain(id);
+      } finally {
+        warned.restore();
+      }
+    });
+
+    it("sends no update of a denied voice channel when the lookup fails", async () => {
+      const { name, user, serverChannel } = await voice(
+        PERMISSIONS.VIEW_CHANNELS,
+      );
+      const client = await connect(name, user);
+      await waitForFrame(
+        client,
+        (frame) => frame.d?.event === "VOICE_CHANNEL_STATES",
+      );
+      const warned = warnings();
+      try {
+        await failLookups(name, LOOKUP.overrides);
+        await inRoom(name, (room) =>
+          room.broadcastVoiceChannelState(serverChannel),
+        );
+        expect(warned.lines()).toHaveLength(1);
+      } finally {
+        warned.restore();
+      }
+      await everyone(name, client, "after");
+      expect(client.frames.filter(isVoiceUpdate)).toEqual([]);
+    });
+
+    it.each([
+      { channel: "deleted", deny: 0, updates: 1 },
+      { channel: "denied", deny: PERMISSIONS.VIEW_CHANNELS, updates: 0 },
+    ])(
+      "says that the call of a $channel channel ended to $updates",
+      async ({ channel, deny, updates }) => {
+        const { name, user, serverChannel } = await voice(deny);
+        const client = await connect(name, user);
+        await waitForFrame(
+          client,
+          (frame) => frame.d?.event === "VOICE_CHANNEL_STATES",
+        );
+        await inRoom(name, (room) =>
+          room.broadcastVoiceChannelState(serverChannel),
+        );
+        await everyone(name, client, "before");
+        const before = client.frames.filter(isVoiceUpdate).length;
+        if (channel === "deleted")
+          await env.DB.prepare("DELETE FROM channels WHERE id = ?")
+            .bind(serverChannel)
+            .run();
+        await runInDurableObject(roomOf(name), (instance) => {
+          (
+            instance as unknown as { voiceChannelMembers: Map<string, unknown> }
+          ).voiceChannelMembers.delete(serverChannel);
+        });
+        await inRoom(name, (room) =>
+          room.broadcastVoiceChannelState(serverChannel),
+        );
+        await everyone(name, client, "after");
+        const later = client.frames.filter(isVoiceUpdate).slice(before);
+        expect(later).toHaveLength(updates);
+        for (const { d } of later) expect(d.data.members).toEqual([]);
+      },
+    );
   });
 });
