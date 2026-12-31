@@ -10,11 +10,8 @@ import { useListenTogetherStore } from "@/stores/useListenTogetherStore";
 import { useListenTogetherAudioSettingsStore } from "@/stores/useListenTogetherAudioSettingsStore";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { signInForTests, signOutForTests } from "@/test/auth-record";
 import { VoiceListenTogetherManager } from "../VoiceListenTogetherManager";
-import { KOVA_AUTH_PUBLISHABLE_KEY } from "@/lib/kova-auth-config";
-
-/** Where the signed-in session's token lives (lib/desktop-auth). */
-const SESSION_KEY = `kova-auth:${KOVA_AUTH_PUBLISHABLE_KEY}:session-token`;
 
 class MockAudio extends EventTarget {
   public static instances: MockAudio[] = [];
@@ -137,7 +134,7 @@ describe("VoiceListenTogetherManager", () => {
         },
       },
     });
-    localStorage.setItem(SESSION_KEY, "desktop-token-1");
+    signInForTests("desktop-token-1");
   });
 
   afterEach(() => {
@@ -145,6 +142,7 @@ describe("VoiceListenTogetherManager", () => {
     vi.unstubAllGlobals();
     useListenTogetherStore.setState({ rooms: {} });
     localStorage.clear();
+    signOutForTests();
     resetMediaGrantForTests();
   });
 

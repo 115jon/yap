@@ -175,7 +175,7 @@ it("keeps a call's sockets when the same account signs in again", async () => {
 it("ends a call's sockets at once when a new account generation isn't named", async () => {
   const call = await inACall();
 
-  // Another tab on an older build takes over a bearer it can't name.
+  // Another tab writes a new generation that names no account.
   const current = readAuthState()!;
   localStorage.setItem(
     "yap:auth",
@@ -221,7 +221,6 @@ function otherTabSignsOutAndBackIn() {
       rev: current.rev + 2,
       nonce: crypto.randomUUID(),
       epoch: current.rev + 2,
-      at: Date.now(),
     }),
   );
   readAuthState();

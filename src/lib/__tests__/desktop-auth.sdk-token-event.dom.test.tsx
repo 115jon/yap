@@ -15,7 +15,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const PK = "pk_live_token_event";
 const TOKEN = "tok_minted_by_sdk";
-const PK_KEY = `kova-auth:${PK}:session-token`;
 
 vi.mock("@/lib/kova-auth-config", () => ({
   KOVA_AUTH_PUBLISHABLE_KEY: "pk_live_token_event",
@@ -94,20 +93,6 @@ describe("token event after the Kova SDK mints a session", () => {
         String(input).endsWith(`/apps/${PK}/session-token`),
       ),
     ).toBe(true);
-    unsubscribe();
-  });
-
-  it("fires on the web even when the slot already held the token", async () => {
-    // A token an older build left in its slot is moved into the record on
-    // start, and that still announces itself.
-    localStorage.setItem(PK_KEY, TOKEN);
-    const { events, unsubscribe } = recordTokenEvents();
-
-    render(<RootShell />);
-
-    await waitFor(() =>
-      expect(events).toContainEqual({ token: TOKEN, recorded: TOKEN }),
-    );
     unsubscribe();
   });
 });

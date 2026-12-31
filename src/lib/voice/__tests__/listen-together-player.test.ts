@@ -16,15 +16,12 @@ import {
   shouldTryAlternateListenTogetherFormat,
 } from "@/lib/voice/listen-together-player";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { signInForTests, signOutForTests } from "@/test/auth-record";
 import { issueMediaGrant, verifyMediaCap } from "@/lib/media-capability";
 import {
   resetMediaGrantForTests,
   seedMediaGrantForTests,
 } from "@/lib/media-grant";
-import { KOVA_AUTH_PUBLISHABLE_KEY } from "@/lib/kova-auth-config";
-
-/** Where the signed-in session's token lives (lib/desktop-auth). */
-const SESSION_KEY = `kova-auth:${KOVA_AUTH_PUBLISHABLE_KEY}:session-token`;
 
 function makeSnapshot(
   overrides: Partial<ListenTogetherStateSnapshot> = {},
@@ -257,11 +254,12 @@ describe("listen together playback plan", () => {
 
 afterEach(() => {
   localStorage.clear();
+  signOutForTests();
 });
 
 describe("listen together stream url", () => {
   it("signs the media URL for audio playback, never with the session token", () => {
-    localStorage.setItem(SESSION_KEY, "session-token");
+    signInForTests("session-token");
     seedMediaGrantForTests(
       issueMediaGrant("test-secret", "user-1", Date.now()),
       "session-token",
@@ -297,7 +295,7 @@ describe("listen together stream url", () => {
 
 describe("listen together warm-up", () => {
   it("signs warm=1 into the capability instead of appending it after", async () => {
-    localStorage.setItem(SESSION_KEY, "session-token");
+    signInForTests("session-token");
     seedMediaGrantForTests(
       issueMediaGrant("test-secret", "user-1", Date.now()),
       "session-token",

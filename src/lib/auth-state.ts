@@ -15,11 +15,9 @@ export type AuthState = {
   cause?: "elsewhere" | "signed-out" | "expired" | "ended";
   /** The account generation: kept only while one account stays signed in. */
   epoch?: number;
-  /** When this generation's sign-in was accepted (ms since the epoch). */
-  at?: number;
 };
 
-type NextState = Omit<AuthState, "rev" | "nonce" | "epoch" | "at">;
+type NextState = Omit<AuthState, "rev" | "nonce" | "epoch">;
 type TransitionResult =
   | { ok: true; current: AuthState }
   | { ok: false; current: AuthState | null };
@@ -54,38 +52,12 @@ function sameAccount(previous: AuthState | null, next: AuthState) {
   return !!previous && epochOf(previous) === epochOf(next);
 }
 
-/**
- * The bearers this tab handed out while no record existed: an older build's,
- * read from its slot (desktop-auth.ts), or none.
- */
-const legacyBearers = new Set<string | null>();
-
-/** desktop-auth.ts hands out `token` while no record exists. */
-export function noteLegacyBearer(token: string | null) {
-  if (snapshot === null && !unavailable) legacyBearers.add(token);
-}
-
-// The first record takes over the one older build's bearer this tab was
-// already using: the same bearer is the same account, so the work started
-// with it goes on. Any other bearer, or more than one, starts a new account.
-function takesOverLegacyBearer(previous: AuthState | null, next: AuthState) {
-  return (
-    previous === null &&
-    next.state === "signed-in" &&
-    legacyBearers.size === 1 &&
-    legacyBearers.has(next.token ?? null)
-  );
-}
-
 function publish(value: string, record: AuthState) {
   const previous = snapshot;
   serialized = value;
   snapshot = record;
   watchSignOut(record);
-  const kept =
-    sameAccount(previous, record) || takesOverLegacyBearer(previous, record);
-  legacyBearers.clear();
-  if (kept) notify();
+  if (sameAccount(previous, record)) notify();
   else invalidateAccount();
 }
 
@@ -124,7 +96,6 @@ function notify() {
 }
 
 function invalidateAccount() {
-  legacyBearers.clear();
   const previous = controller;
   controller = new AbortController();
   previous.abort();
@@ -187,40 +158,19 @@ export function subscribeAuthState(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-/** How a signed-in write came about. */
-export type SignInWrite = {
-  /**
-   * A person signed in (an explicit sign-in, a returned exchange, a password):
-   * the sign-in time starts again even for the same account.
-   */
-  signIn?: boolean;
-  /**
-   * An older build's bearer taken over while no record exists: the slot holds
-   * only the bearer, so the write can't name its user. Nothing of this build
-   * is signed in yet, so no view or call can be holding another account.
-   * Checked against the record under the lock, not the caller's revision.
-   */
-  legacyAdoption?: boolean;
-};
-
 /**
  * Every signed-in record names its account, so a view can always tell whose it
- * is. An unnamed write may only take over an older build's bearer while no
- * record exists, or keep the bearer an unnamed record already holds (an
- * attempt recorded over it).
+ * is. An unnamed write may only keep the bearer an unnamed record already
+ * holds (an attempt recorded over a bearer an earlier release stored unnamed).
  */
-function namesItsAccount(
-  current: AuthState | null,
-  next: NextState,
-  how: SignInWrite,
-) {
+function namesItsAccount(current: AuthState | null, next: NextState) {
   if (next.state !== "signed-in") return true;
   if (!next.userId)
-    return current === null
-      ? !!how.legacyAdoption
-      : current.state === "signed-in" &&
-          !current.userId &&
-          current.token === next.token;
+    return (
+      current?.state === "signed-in" &&
+      !current.userId &&
+      current.token === next.token
+    );
   // One bearer is one account: the same bearer named as another is refused.
   return !(
     current?.userId &&
@@ -232,7 +182,6 @@ function namesItsAccount(
 export async function transition(
   expectedRev: number,
   next: NextState,
-  how: SignInWrite = {},
 ): Promise<TransitionResult> {
   const rejected = (): TransitionResult => ({
     ok: false,
@@ -257,7 +206,7 @@ export async function transition(
     ) {
       return { ok: false, current };
     }
-    if (!namesItsAccount(current, next, how)) return { ok: false, current };
+    if (!namesItsAccount(current, next)) return { ok: false, current };
     try {
       const prior = serialized;
       const kept = keepsAccount(current, next);
@@ -267,8 +216,6 @@ export async function transition(
         nonce: crypto.randomUUID(),
         epoch: kept ? epochOf(current) : expectedRev + 1,
       };
-      if (next.state === "signed-in")
-        record.at = (kept && !how.signIn && current.at) || Date.now();
       const value = JSON.stringify(record);
       localStorage.setItem(AUTH_STORAGE_KEY, value);
       const stored = localStorage.getItem(AUTH_STORAGE_KEY);
@@ -322,6 +269,5 @@ export function resetAuthStateForTests() {
   snapshot = null;
   serialized = null;
   unavailable = false;
-  legacyBearers.clear();
   controller = new AbortController();
 }
