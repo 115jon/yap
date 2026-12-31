@@ -8,7 +8,11 @@ import Yap.Ui
 // the open one (there the DM's call area answers). The caller as a tile
 // (avatar with the ringing ring, Bricolage 18/800 name, the "Incoming
 // voice call" LED word), then Decline (danger) and Accept (talk green).
-// Focus lands on Accept; Escape declines. Accept opens the DM.
+// Accept opens the DM.
+//
+// A call may come while someone is typing, so no key or click meant for the
+// app answers it. The card takes the focus only when nothing has it, and then
+// itself, not a button; F8 brings the focus over; Escape declines inside only.
 Popup {
     id: root
 
@@ -16,6 +20,29 @@ Popup {
     readonly property DmCallModel call: DmCallModel {}
     readonly property var calls: call.view
     readonly property bool wanted: call.incomingElsewhere
+
+    // F8 brought the focus here. Escape on a card that only took a free
+    // focus is left to the app.
+    property bool reached: false
+    property Item returnFocus: null
+    // Announced once: the card closes and opens again as its DM is opened
+    // and left while it rings.
+    property string announcedCall
+    signal announcing(string text)
+    onAnnouncing: text => body.Accessible.announce(text, Accessible.Assertive)
+    readonly property bool holdsFocus: {
+        // A window in the background has no focus item, only the one it
+        // goes back to.
+        if (!body.Window.active)
+            return reached && (body.parent?.focus ?? false)
+        for (let at = body.Window.activeFocusItem; at; at = at.parent) {
+            if (at === body)
+                return true
+        }
+        return false
+    }
+    // The user's own F8 keybind wins.
+    readonly property bool f8Free: !JSON.parse(Hotkeys.bindings || "[]").some(binding => binding.keys === "F8")
 
     onWantedChanged: wanted ? open() : close()
     // Made as the call rings (LazyPopup).
@@ -27,9 +54,42 @@ Popup {
     width: 320
     padding: 0
     modal: false
-    focus: true
     closePolicy: Popup.NoAutoClose
-    onOpened: acceptKey.forceActiveFocus()
+    onAboutToShow: {
+        // A window in the background gives its focus back once it is in front.
+        const focused = body.Window.activeFocusItem
+        if (body.Window.active && (!focused || focused === body.Window.contentItem))
+            body.forceActiveFocus()
+        else if (announcedCall !== call.callId)
+            announcing((f8Free ? qsTr("Incoming voice call from %1. Press F8 to answer or decline.")
+                : qsTr("Incoming voice call from %1")).arg(calls.remote.name ?? ""))
+        announcedCall = call.callId
+    }
+    onAboutToHide: {
+        if (!holdsFocus)
+            returnFocus = null
+        returnFocus?.forceActiveFocus()
+        reached = false
+    }
+    // Again: as the exit ends, Qt moves a focus the card had to the window's
+    // content, past an open dialog.
+    onClosed: {
+        returnFocus?.forceActiveFocus()
+        returnFocus = null
+    }
+
+    Shortcut {
+        sequence: "F8"
+        context: Qt.ApplicationShortcut
+        enabled: root.wanted && root.f8Free
+        onActivated: {
+            root.reached = true
+            if (root.holdsFocus)
+                return
+            root.returnFocus = body.Window.activeFocusItem
+            body.forceActiveFocus(Qt.ShortcutFocusReason)
+        }
+    }
 
     background: Rectangle {
         radius: 2
@@ -38,6 +98,15 @@ Popup {
         border.color: Theme.lineStrong
         FloatShadow {}
         Rectangle { width: parent.width; height: 2; color: Theme.ink1 }
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: -4
+            visible: root.reached && body.activeFocus
+            color: "transparent"
+            radius: Theme.radius
+            border.width: 2
+            border.color: Theme.focus
+        }
     }
     // IncomingCallModal.tsx: fade in and drop the last 8 px over 200 ms
     // (slide-in-from-top-2, the house ease-out); out, a 100 ms fade.
@@ -52,7 +121,17 @@ Popup {
     }
 
     contentItem: Column {
-        Keys.onEscapePressed: root.call.decline()
+        id: body
+        Accessible.role: Accessible.Dialog
+        Accessible.name: qsTr("Incoming voice call from %1").arg(root.calls.remote.name ?? "")
+        readonly property bool takesEscape: root.reached || !activeFocus
+        // Before the app's own Escape shortcuts (leaving fullscreen).
+        Keys.onShortcutOverride: event => event.accepted = event.key === Qt.Key_Escape && takesEscape
+        Keys.onEscapePressed: event => {
+            event.accepted = takesEscape
+            if (event.accepted)
+                root.call.decline()
+        }
         Rectangle {
             width: root.width
             height: 72
@@ -122,7 +201,6 @@ Popup {
                 onClicked: root.call.decline()
             }
             KitButton {
-                id: acceptKey
                 width: (root.width - 32) / 2
                 variant: "talk"
                 iconName: "call"

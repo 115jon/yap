@@ -23,4 +23,26 @@ QtObject {
     readonly property color tint1: "gray"
     readonly property color tint2: "gray"
     readonly property color focus: "white"
+    readonly property int keySm: 32
+    readonly property int control: 40
+    readonly property int controlLg: 48
+    readonly property int dur2Exit: 100
+    readonly property int dur3: 0
+    readonly property int callShift: 0
+    readonly property bool reducedMotion: true
+    readonly property real scalePress: 1
+    readonly property var type: ({ "control": Qt.font({ "pixelSize": 14 }), "controlSm": Qt.font({ "pixelSize": 12 }) })
+    readonly property color ply0: "black"
+    readonly property color ply2: "black"
+    readonly property color ply3: "black"
+    readonly property color line: "gray"
+    readonly property color lineStrong: "gray"
+    readonly property color accentInk: "white"
+    readonly property color primaryFill: "gray"
+    readonly property color primaryFillInk: "white"
+    readonly property color dangerFill: "red"
+    readonly property color dangerFillInk: "white"
+    readonly property color dangerTint: "gray"
+    readonly property color talk: "green"
+    readonly property color talkFillInk: "white"
 }

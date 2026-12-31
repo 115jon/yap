@@ -1,0 +1,3 @@
+# Stand-ins for the parts of the desktop's own module a component under test uses.
+module com.yap.native
+singleton Hotkeys 1.0 Hotkeys.qml
