@@ -536,6 +536,108 @@ fn a_ring_while_in_another_active_call_should_be_declined_at_once() {
 }
 
 #[test]
+fn the_stop_of_another_ring_should_not_end_a_rejoined_call() {
+    for reason in [
+        "declined",
+        "timeout",
+        "cancelled",
+        "abandoned",
+        "accepted",
+        "disconnected",
+        "blocked",
+        "expired",
+    ] {
+        let mut c = Client::online();
+        // Joined again from the lobby: this entry has no id.
+        let fx = c.calls(CallsCommand::Join {
+            channel_id: DM.into(),
+            video: false,
+        });
+        assert!(voice_start(&fx).is_some());
+        let fx = c.dispatch(
+            "CALL_RING",
+            json!({ "call_id": "call-9", "caller_id": ALICE, "channel_id": DM }),
+        );
+        assert_eq!(
+            gateway_frames(&fx)[0],
+            json!({ "op": 38, "d": { "call_id": "call-9" } })
+        );
+        let fx = c.dispatch(
+            "CALL_RING_STOP",
+            json!({ "call_id": "call-9", "reason": reason }),
+        );
+        assert!(sounds(&fx).is_empty(), "{reason}: no tone");
+        assert_eq!(c.view.status, RingStatus::Active, "{reason}");
+        assert!(c.state.voice().is_some(), "{reason}: still in the room");
+    }
+}
+
+#[test]
+fn a_rejoined_call_left_from_the_sidebar_should_not_block_later_rings() {
+    let mut c = Client::online();
+    c.calls(CallsCommand::Join {
+        channel_id: DM.into(),
+        video: false,
+    });
+    c.command(Command::LeaveVoice);
+    assert!(c.state.voice().is_none());
+    ring(&mut c);
+    c.dispatch(
+        "CALL_RING_STOP",
+        json!({ "call_id": "call-1", "reason": "declined" }),
+    );
+    c.dispatch(
+        "CALL_RING",
+        json!({ "call_id": "call-2", "caller_id": ALICE, "channel_id": DM }),
+    );
+    assert_eq!(c.view.status, RingStatus::RingingIncoming);
+}
+
+#[test]
+fn the_stop_of_our_earlier_ring_should_only_end_its_tone_in_a_rejoined_call() {
+    let mut c = Client::online();
+    start(&mut c);
+    let fx = c.dispatch(
+        "CALL_RINGING",
+        json!({ "call_id": "call-1", "callee_id": ALICE, "channel_id": DM }),
+    );
+    assert!(sounds(&fx).contains(&Sound::OutgoingRing));
+    // Someone else rings meanwhile and is declined; the tone of ours goes on.
+    c.dispatch(
+        "CALL_RING",
+        json!({ "call_id": "call-2", "caller_id": "user_fixture_bob", "channel_id": "dm_bob" }),
+    );
+    c.calls(CallsCommand::Decline);
+    c.calls(CallsCommand::Join {
+        channel_id: DM.into(),
+        video: false,
+    });
+    let fx = c.dispatch(
+        "CALL_RING_STOP",
+        json!({ "call_id": "call-1", "reason": "declined" }),
+    );
+    assert!(fx.contains(&Effect::View(ViewUpdate::StopSound(Sound::OutgoingRing))));
+    assert!(sounds(&fx).is_empty());
+    assert_eq!(c.view.status, RingStatus::Active);
+    assert!(c.state.voice().is_some());
+}
+
+#[test]
+fn a_refused_start_should_still_end_a_rejoined_call() {
+    let mut c = Client::online();
+    c.calls(CallsCommand::Join {
+        channel_id: DM.into(),
+        video: false,
+    });
+    c.dispatch(
+        "CALL_RING_STOP",
+        json!({ "call_id": null, "reason": "unavailable" }),
+    );
+    assert_eq!(c.view.status, RingStatus::Idle);
+    assert!(c.state.voice().is_none());
+}
+
+#[test]
 fn an_accept_racing_a_cancelled_stop_should_end_the_call_and_ignore_the_expired_reply() {
     let mut c = Client::online();
     ring(&mut c);
