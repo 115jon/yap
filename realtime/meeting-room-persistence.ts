@@ -8,6 +8,8 @@ const MAX_SPATIAL_DIMENSION = 10_000;
 export interface StoredPendingCall {
   callId: string;
   callerId: string;
+  /** The session that called; missing in calls stored by older versions. */
+  callerSessionId?: string;
   calleeId: string;
   channelId: string;
   voiceRoomId: string;
@@ -66,6 +68,8 @@ function isStoredPendingCall(value: unknown): value is StoredPendingCall {
   return (
     typeof value.callId === "string" &&
     typeof value.callerId === "string" &&
+    (value.callerSessionId === undefined ||
+      typeof value.callerSessionId === "string") &&
     typeof value.calleeId === "string" &&
     typeof value.channelId === "string" &&
     typeof value.voiceRoomId === "string" &&
@@ -88,6 +92,7 @@ export function serializePendingCall(
   return {
     callId: call.callId,
     callerId: call.callerId,
+    callerSessionId: call.callerSessionId,
     calleeId: call.calleeId,
     channelId: call.channelId,
     voiceRoomId: call.voiceRoomId,

@@ -220,14 +220,15 @@ export class GameActivityRegistry {
 
   /**
    * Sets (or with `null` clears) one session's activity. Returns false when
-   * nothing changed. The caller checks the session is still live after the
-   * await (the first activity of a user reads share_activity from D1).
+   * nothing changed, or when `isCurrent` says no after the await (the first
+   * activity of a user reads share_activity from D1).
    */
   async set(
     sessionId: string,
     userId: string,
     activity: GameActivity | null,
     now = Date.now(),
+    isCurrent = () => true,
   ): Promise<boolean> {
     const previous = this.bySession.get(sessionId);
     if (activity === null) return this.removeSession(sessionId, now);
@@ -245,6 +246,7 @@ export class GameActivityRegistry {
     }
     if (!this.shareByUser.has(userId)) {
       const share = await this.loadShare(userId);
+      if (!isCurrent()) return false;
       // A profile update (setShare) may have answered while D1 was read.
       if (!this.shareByUser.has(userId)) this.shareByUser.set(userId, share);
     }

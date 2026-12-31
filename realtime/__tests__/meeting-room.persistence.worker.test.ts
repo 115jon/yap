@@ -12,6 +12,7 @@ import {
 const pendingCall: StoredPendingCall = {
   callId: "call-1",
   callerId: "caller-1",
+  callerSessionId: "session-1",
   calleeId: "callee-1",
   channelId: "channel-1",
   voiceRoomId: "voice-1",
@@ -54,6 +55,19 @@ describe("MeetingRoom durable state serialization", () => {
 
     expect(restored.valid).toEqual({ "callee-1": pendingCall });
     expect(restored.expiredKeys).toEqual(["callee-2"]);
+  });
+
+  it("restores a pending call stored without the caller's session", () => {
+    const { callerSessionId: _, ...older } = pendingCall;
+    expect(deserializePendingCalls({ "callee-1": older }, 1_000).valid).toEqual(
+      { "callee-1": older },
+    );
+    expect(
+      deserializePendingCalls(
+        { "callee-1": { ...older, callerSessionId: 5 } },
+        1_000,
+      ).valid,
+    ).toEqual({});
   });
 
   it("accepts only serializable spatial audio layouts", () => {
