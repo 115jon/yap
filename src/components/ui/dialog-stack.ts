@@ -23,11 +23,14 @@ export function isDialogTopmost(id: string) {
  * True for targets inside a Base UI drawer (ui/drawer.tsx) portal or a Base UI
  * popover/menu portal (ui/popover.tsx, ui/dropdown-menu.tsx). Those portal
  * outside Radix's layer stack, so a Radix dialog must not call them outside.
+ * The incoming call card is the same: answering it leaves the dialog open.
  */
 export function isDrawerLayerTarget(target: EventTarget | null): boolean {
   return (
     target instanceof Element &&
-    !!target.closest('[data-slot="drawer-portal"], [data-rm-floating-layer]')
+    !!target.closest(
+      '[data-slot="drawer-portal"], [data-rm-floating-layer], [data-incoming-call]',
+    )
   );
 }
 

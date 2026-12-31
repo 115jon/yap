@@ -667,6 +667,12 @@ const SETTINGS_PANELS: SettingsPanelDef[] = [
             label: "Cancel a reply",
             keywords: ["escape", "esc", "reply"],
           },
+          {
+            id: "kb-incoming-call",
+            label: "Go to an incoming call",
+            desc: "Then pick Accept or Decline.",
+            keywords: ["f8", "call", "answer", "accept", "decline"],
+          },
         ],
       },
     ],
