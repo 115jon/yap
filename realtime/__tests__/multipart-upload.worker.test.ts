@@ -439,7 +439,7 @@ describe("chunked uploads: metadata", () => {
     const data = owned(
       concat(
         box("ftyp", text("isom"), [0, 0, 0, 0], text("isom")),
-        box("mdat", bytes(2 * PART)),
+        box("mdat", bytes(PART)),
         moov,
       ),
     );
@@ -850,7 +850,7 @@ describe("chunked uploads: the plan decides the limit", () => {
     const f = fixture();
     await grant(f.user, "loud");
     const h = planHandlers(f);
-    const data = bytes(25 * MB + PART);
+    const data = bytes(25 * MB + 1);
     const session = await startUpload(h, f, data.length);
     for (let n = 1; n <= session.part_count; n++) {
       expect(
