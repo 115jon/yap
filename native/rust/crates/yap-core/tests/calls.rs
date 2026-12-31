@@ -573,7 +573,7 @@ fn the_stop_of_another_ring_should_not_end_a_rejoined_call() {
 }
 
 #[test]
-fn a_rejoined_call_left_from_the_sidebar_should_not_block_later_rings() {
+fn a_rejoined_call_left_from_the_sidebar_should_let_the_next_ring_through() {
     let mut c = Client::online();
     c.calls(CallsCommand::Join {
         channel_id: DM.into(),
@@ -582,15 +582,132 @@ fn a_rejoined_call_left_from_the_sidebar_should_not_block_later_rings() {
     c.command(Command::LeaveVoice);
     assert!(c.state.voice().is_none());
     ring(&mut c);
-    c.dispatch(
-        "CALL_RING_STOP",
-        json!({ "call_id": "call-1", "reason": "declined" }),
-    );
+    assert_eq!(c.view.status, RingStatus::RingingIncoming);
+}
+
+/// Leaves the DM call `call` without the hang-up key.
+type Way = fn(&mut Client, CallId) -> Vec<Effect>;
+
+const WAYS: [(&str, Way); 4] = [
+    ("the sidebar", |c, _| c.command(Command::LeaveVoice)),
+    ("a voice channel", |c, _| {
+        let voice = voice_channel(c);
+        c.command(Command::JoinVoice(voice))
+    }),
+    ("a meeting room", |c, _| {
+        c.command(Command::JoinRoom {
+            slug: "fixture-room".into(),
+            name: "Me".into(),
+        })
+    }),
+    ("a move", |c, call| {
+        c.voice(
+            call,
+            VoiceUpdate::Moved(VoiceMoved {
+                server_id: SERVER.into(),
+                channel_id: "chan_target".into(),
+                channel_name: "Lounge".into(),
+                mover_name: "Mod".into(),
+                grant: None,
+            }),
+        )
+    }),
+];
+
+#[test]
+fn a_call_left_without_the_hang_up_key_should_let_the_next_ring_through() {
+    for (way, leave) in WAYS {
+        let mut c = Client::online();
+        let call = in_dm_call(&mut c);
+        let fx = leave(&mut c, call);
+        assert_eq!(leaves(&fx, call), 1, "{way}");
+        assert_eq!(c.view.status, RingStatus::Idle, "{way}");
+        assert_eq!(c.view.end_reason, "left", "{way}");
+        assert!(!sounds(&fx).contains(&Sound::CallEnd), "{way}");
+
+        let fx = c.dispatch(
+            "CALL_RING",
+            json!({ "call_id": "call-2", "caller_id": ALICE, "channel_id": DM }),
+        );
+        assert!(gateway_frames(&fx).is_empty(), "{way}: not declined");
+        assert!(sounds(&fx).contains(&Sound::Ring), "{way}");
+        assert_eq!(c.view.status, RingStatus::RingingIncoming, "{way}");
+    }
+}
+
+#[test]
+fn a_call_left_without_the_hang_up_key_should_let_us_ring_again() {
+    for (way, leave) in WAYS {
+        let mut c = Client::online();
+        let call = in_dm_call(&mut c);
+        leave(&mut c, call);
+        start(&mut c);
+        c.dispatch(
+            "CALL_RINGING",
+            json!({ "call_id": "call-2", "callee_id": ALICE, "channel_id": DM }),
+        );
+        assert_eq!(c.view.status, RingStatus::RingingOutgoing, "{way}");
+    }
+}
+
+#[test]
+fn leaving_a_voice_channel_should_not_end_a_ring() {
+    let mut c = Client::online();
+    let voice = voice_channel(&c);
+    c.command(Command::JoinVoice(voice));
+    ring(&mut c);
+    c.command(Command::LeaveVoice);
+    assert_eq!(c.view.status, RingStatus::RingingIncoming);
+}
+
+/// Still in Alice's room, its call dropped here; now Bob rings.
+fn bob_rings_in_alices_room(c: &mut Client) {
+    in_dm_call(c);
+    c.calls(CallsCommand::Decline);
+    assert!(c.state.voice().is_some());
     c.dispatch(
         "CALL_RING",
-        json!({ "call_id": "call-2", "caller_id": ALICE, "channel_id": DM }),
+        json!({ "call_id": "call-2", "caller_id": "user_fixture_bob", "channel_id": "dm_bob" }),
     );
     assert_eq!(c.view.status, RingStatus::RingingIncoming);
+}
+
+#[test]
+fn leaving_a_dm_room_should_not_end_a_ring() {
+    let mut c = Client::online();
+    bob_rings_in_alices_room(&mut c);
+    c.command(Command::LeaveVoice);
+    assert!(c.state.voice().is_none());
+    assert_eq!(c.view.status, RingStatus::RingingIncoming);
+}
+
+#[test]
+fn accepting_another_dm_call_should_keep_the_new_one() {
+    let mut c = Client::online();
+    bob_rings_in_alices_room(&mut c);
+    c.calls(CallsCommand::Accept { video: false });
+    let fx = c.dispatch(
+        "CALL_RING_STOP",
+        json!({ "call_id": "call-2", "reason": "accepted" }),
+    );
+    let (_, target) = voice_start(&fx).expect("joins");
+    assert_eq!(target.channel_id, "dm_bob");
+    assert_eq!(c.view.status, RingStatus::Active);
+}
+
+#[test]
+fn a_running_call_ended_by_the_server_should_keep_its_reason() {
+    for reason in ["cancelled", "disconnected"] {
+        let mut c = Client::online();
+        let call = in_dm_call(&mut c);
+        let fx = c.dispatch(
+            "CALL_RING_STOP",
+            json!({ "call_id": "call-1", "reason": reason }),
+        );
+        assert_eq!(leaves(&fx, call), 1, "{reason}");
+        assert_eq!(c.view.status, RingStatus::Idle, "{reason}");
+        assert_eq!(c.view.end_reason, reason);
+    }
 }
 
 #[test]
@@ -769,7 +886,7 @@ fn hang_up_should_leave_the_room_play_the_end_tone_and_end_the_call() {
     );
     let (call, _) = voice_start(&fx).expect("joins");
     let fx = c.calls(CallsCommand::Leave);
-    assert!(sounds(&fx).contains(&Sound::CallEnd));
+    assert_eq!(sounds(&fx), [Sound::CallEnd]);
     assert!(fx.contains(&Effect::Voice {
         call,
         command: VoiceCommand::Leave
