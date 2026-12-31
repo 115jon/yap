@@ -4,3 +4,9 @@ singleton Theme 1.0 Theme.qml
 Icon 1.0 Icon.qml
 Tooltip 1.0 Tooltip.qml
 LazyPopup 1.0 LazyPopup.qml
+Avatar 1.0 Avatar.qml
+DmCallModel 1.0 DmCallModel.qml
+FloatShadow 1.0 FloatShadow.qml
+LedLabel 1.0 LedLabel.qml
+# The real one: its keys are part of what is tested.
+KitButton 1.0 ../../../../../qml/components/KitButton.qml
