@@ -49,6 +49,7 @@ import {
   resolveChannelAccessForUsers,
 } from "../src/lib/channel-access";
 import { PERMISSIONS } from "../src/lib/permissions";
+import { AccessRetries } from "./meeting-room/access-retries";
 import { DeliveryOrder, readTwice } from "./meeting-room/second-read";
 import {
   BLOCK_MESSAGE_COPY,
@@ -699,6 +700,8 @@ export class MeetingRoom extends DurableObject<Env> {
   >();
   /** Room: a push ran out of retries; the alarm tries again from here. */
   private voiceRosterRetryAt: number | null = null;
+  /** Room: whose access to the channel is unknown (checkCallAccess). */
+  private readonly accessRetries = new AccessRetries();
   /** Room: the newest access check under way per person. */
   private readonly accessChecks = new Map<string, number>();
   private lastAccessCheck = 0;
@@ -946,6 +949,7 @@ export class MeetingRoom extends DurableObject<Env> {
         if (typeof rosterState.retry_at === "number") {
           this.voiceRosterRetryAt = rosterState.retry_at;
         }
+        this.accessRetries.restore(rosterState.access_retries);
       }
 
       // Restore voice channel started timestamps
@@ -1549,7 +1553,7 @@ export class MeetingRoom extends DurableObject<Env> {
 
     // Who may see this room's channel may have changed (the routes that
     // change it): ask again about the people in the call, or one of them.
-    // Answered at once; the check is the room's from here.
+    // Answered at once; the check and its retries are the room's from here.
     if (url.pathname === CALL_ACCESS_PATH && request.method === "POST") {
       const body: unknown = await request.json().catch(() => null);
       const only = this.isPlainObject(body) ? body.user_id : undefined;
@@ -2131,6 +2135,7 @@ export class MeetingRoom extends DurableObject<Env> {
         this.persistVoiceRosterState();
         this.voiceRosterPusher.request();
       }
+      await this.retryCallAccess(now);
 
       // Flush any dirty storage accumulated during alarm processing
       this.flushDirtyStorage();
@@ -2145,7 +2150,8 @@ export class MeetingRoom extends DurableObject<Env> {
         this.pendingCalls.size > 0 ||
         this.voiceRosterSources.size > 0 ||
         this.voiceRosterResetHeld.size > 0 ||
-        this.voiceRosterRetryAt !== null
+        this.voiceRosterRetryAt !== null ||
+        this.accessRetries.size > 0
       ) {
         await this.scheduleAlarm(true);
       }
@@ -2187,6 +2193,7 @@ export class MeetingRoom extends DurableObject<Env> {
     if (this.voiceRosterRetryAt !== null) {
       deadlines.push(this.voiceRosterRetryAt);
     }
+    deadlines.push(...this.accessRetries.deadlines());
 
     return getNextVoicePresenceAlarmTime(
       now,
@@ -3244,6 +3251,7 @@ export class MeetingRoom extends DurableObject<Env> {
       started_at: this.voiceRosterStartedAt,
       members: this.voiceRosterMembers,
       retry_at: this.voiceRosterRetryAt,
+      access_retries: this.accessRetries.toJSON(),
     });
   }
 
@@ -5337,9 +5345,13 @@ export class MeetingRoom extends DurableObject<Env> {
   /**
    * Asks who of `userIds` may still see this room's channel, and ends the
    * call of those who may not as a kick does. Losing only the right to join
-   * ends nothing, and neither does an unknown answer.
+   * ends nothing. Neither does an unknown answer: the alarm asks again
+   * (retryCallAccess).
    */
-  private async checkCallAccess(userIds: string[]): Promise<void> {
+  private async checkCallAccess(
+    userIds: string[],
+    retry = false,
+  ): Promise<void> {
     const channelId = this.voiceRosterChannelId;
     if (!channelId || !this.roomSlug.startsWith("voice-")) return;
     if (userIds.length === 0) return;
@@ -5353,12 +5365,26 @@ export class MeetingRoom extends DurableObject<Env> {
       (userId) => this.accessChecks.get(userId) === check,
     );
     const present = this.callUserIds();
-    for (const userId of current) this.accessChecks.delete(userId);
-    this.warnUnknownAccess(
-      "call access",
-      current.filter((userId) => !answers.has(userId) && present.has(userId))
-        .length,
-    );
+    const now = Date.now();
+    const waited = this.accessRetries.size > 0;
+    let unknown = 0;
+    let givenUp = 0;
+    for (const userId of current) {
+      this.accessChecks.delete(userId);
+      if (answers.has(userId) || !present.has(userId)) {
+        this.accessRetries.settle(userId);
+        continue;
+      }
+      unknown += 1;
+      if (!this.accessRetries.unknown(userId, now, retry)) givenUp += 1;
+    }
+    if (waited || unknown > 0) this.persistVoiceRosterState();
+    this.warnUnknownAccess("call access", unknown);
+    if (givenUp > 0) {
+      meetingLog.error("Call access still unknown after the last retry", {
+        unknown: givenUp,
+      });
+    }
 
     const again: string[] = [];
     const ended: EndedSession[] = [];
@@ -5379,10 +5405,23 @@ export class MeetingRoom extends DurableObject<Env> {
       ended.push(...participants);
     }
     this.flushDirtyStorage();
+    // Not awaited: a media room that hangs must not hold up the alarm.
+    this.ctx.waitUntil(this.endVoiceSessions(ended));
     await Promise.all([
-      this.endVoiceSessions(ended),
+      this.accessRetries.size > 0 ? this.scheduleAlarm() : null,
       this.checkCallAccess(again),
     ]);
+  }
+
+  /** Alarm: asks again about those whose access was unknown and is due. */
+  private async retryCallAccess(now: number): Promise<void> {
+    if (this.accessRetries.size === 0) return;
+    if (this.accessRetries.keep(this.callUserIds())) {
+      this.persistVoiceRosterState();
+    }
+    // What the alarm did so far goes out without waiting for the lookups.
+    this.flushDirtyStorage();
+    await this.checkCallAccess(this.accessRetries.due(now), true);
   }
 
   /** Ends sessions that are over here in the VoiceRoom of this call too. */

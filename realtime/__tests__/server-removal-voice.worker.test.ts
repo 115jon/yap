@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { runInDurableObject } from "cloudflare:test";
+import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import {
   afterAll,
   afterEach,
@@ -444,6 +444,9 @@ function promote(standby: Call) {
 const meetingRoom = (room: Room) =>
   env.MEETING_ROOM.get(env.MEETING_ROOM.idFromName(room.slug));
 
+/** Lookups made to fail answer again after the test: its room asks later. */
+const watched = new Set<{ mode: string }>();
+
 /**
  * Watches the room's channel access lookups: counted, and failing or held on
  * request. A held one has read its answer already, so it can go out of date.
@@ -511,6 +514,7 @@ async function watchAccessLookups(
     } as unknown as D1Database;
     live.env = { ...live.env, DB };
   });
+  watched.add(state);
   return state;
 }
 
@@ -547,6 +551,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  for (const watch of watched) watch.mode = "pass";
+  watched.clear();
   for (const client of opened.splice(0)) {
     try {
       client.socket.close(1000, "test complete");
@@ -566,9 +572,11 @@ afterAll(async () => {
   const gateway = env.MEETING_ROOM.get(
     env.MEETING_ROOM.idFromName("global-gateway"),
   );
-  for (const stub of [...touched, gateway]) {
-    await runInDurableObject(stub, () => {});
-  }
+  // All rooms at once: one after the other takes too long on a busy machine.
+  await Promise.all(
+    [...touched].map((stub) => runInDurableObject(stub, () => {})),
+  );
+  await runInDurableObject(gateway, () => {});
 });
 
 const removals = {
@@ -1468,21 +1476,348 @@ describe("denied, then allowed again", () => {
 });
 
 describe("an unknown answer", () => {
-  it("keeps the call, with one line that names nobody", async () => {
+  /** What the room stores about people whose access is unknown. */
+  const stored = (room: Room) =>
+    runInDurableObject(meetingRoom(room), async (_instance, state) => {
+      const roster = await state.storage.get<{
+        access_retries?: Record<string, { since: number; looks: number }>;
+      }>("vc:roster");
+      return roster?.access_retries ?? {};
+    });
+
+  const nextAlarm = (room: Room) =>
+    runInDurableObject(meetingRoom(room), (_instance, state) =>
+      state.storage.getAlarm(),
+    );
+
+  /** The room's alarm, `ms` after the access was first unknown. */
+  async function alarmAfter(room: Room, ms: number) {
+    await runInDurableObject(meetingRoom(room), (instance) => {
+      const { entries } = (
+        instance as unknown as {
+          accessRetries: { entries: Map<string, { since: number }> };
+        }
+      ).accessRetries;
+      for (const entry of entries.values()) entry.since = Date.now() - ms;
+    });
+    await runDurableObjectAlarm(meetingRoom(room));
+  }
+
+  /** Denied while nothing can be looked up. */
+  async function denied(world: World) {
+    const watch = await watchAccessLookups(world.lounge, "fail");
+    await deny(world);
+    await until(async () =>
+      expect(await stored(world.lounge)).toMatchObject({
+        [world.member]: { looks: 0 },
+      }),
+    );
+    expect(watch.lookups).toBe(2);
+    return watch;
+  }
+
+  /** The database again as before `deny`; the room is not told. */
+  const allowQuietly = (world: World) =>
+    run(
+      `DELETE FROM channel_permission_overrides WHERE channel_id = ?`,
+      world.lounge.channelId,
+    );
+
+  it("keeps the call, with one line that names nobody, and asks again until there is one", async () => {
     const world = await seed();
     const joined = await call(world.lounge, world.member);
     const stays = await call(world.lounge, world.mate);
     const warn = vi.spyOn(console, "warn");
-    await watchAccessLookups(world.lounge, "fail");
     const logged = () => lines(warn, "Access unknown after a second read");
 
-    await deny(world);
+    const watch = await denied(world);
 
-    await until(() => expect(logged()).toHaveLength(1));
     await settled();
     expect(logged()).toHaveLength(1);
+    expect(logged()[0]).toContain("call access");
     expect(logged()[0]).not.toContain(world.member);
     await expectAlive(...both(joined, stays));
+    const alarm = await nextAlarm(world.lounge);
+    expect(alarm! - Date.now()).toBeLessThanOrEqual(10_000);
+
+    // Not due yet: nothing is asked.
+    await alarmAfter(world.lounge, 5_000);
+    expect(watch.lookups).toBe(2);
+
+    watch.mode = "pass";
+    await alarmAfter(world.lounge, 10_001);
+    await expectEnded(joined);
+    expect(watch.lookups).toBe(3);
+    await expectAlive(...both(stays));
+    expect(await stored(world.lounge)).toEqual({});
+  });
+
+  it("is asked again for that person only", async () => {
+    const world = await seed();
+    const joined = await call(world.lounge, world.member);
+    const stays = await call(world.lounge, world.mate);
+    const watch = await watchAccessLookups(world.lounge, "fail");
+    await owner(
+      world,
+      MemberRolesRoute,
+      "PUT",
+      { id: world.server, userId: world.member },
+      { roleIds: [] },
+    );
+    await until(async () =>
+      expect(Object.keys(await stored(world.lounge))).toEqual([world.member]),
+    );
+
+    await alarmAfter(world.lounge, 10_001);
+
+    expect(watch.asked).toEqual(Array(4).fill([world.member]));
+    await expectAlive(...both(joined, stays));
+  });
+
+  it("stops after five minutes with one error line, and keeps the call", async () => {
+    const world = await seed();
+    const joined = await call(world.lounge, world.member);
+    const error = vi.spyOn(console, "error");
+    const logged = () =>
+      lines(error, "Call access still unknown after the last retry");
+    const watch = await denied(world);
+
+    await alarmAfter(world.lounge, 10_001);
+    expect(watch.lookups).toBe(4);
+    await alarmAfter(world.lounge, 50_000);
+    expect(watch.lookups).toBe(4);
+    await alarmAfter(world.lounge, 60_001);
+    expect(watch.lookups).toBe(6);
+    await alarmAfter(world.lounge, 290_000);
+    expect(watch.lookups).toBe(6);
+    expect(logged()).toEqual([]);
+    await alarmAfter(world.lounge, 300_001);
+    expect(watch.lookups).toBe(8);
+    expect(logged()).toHaveLength(1);
+    expect(logged()[0]).not.toContain(world.member);
+
+    expect(await stored(world.lounge)).toEqual({});
+    await alarmAfter(world.lounge, 600_000);
+    expect(watch.lookups).toBe(8);
+    await expectAlive(...both(joined));
+  });
+
+  it("is asked again after a reset of the room", async () => {
+    const world = await seed();
+    await call(world.lounge, world.member);
+    await until(() =>
+      runInDurableObject(
+        meetingRoom(world.lounge),
+        async (_instance, state) => {
+          const roster = await state.storage.get<{ members: unknown[] }>(
+            "vc:roster",
+          );
+          expect(roster?.members).toHaveLength(1);
+        },
+      ),
+    );
+    await denied(world);
+    await runInDurableObject(meetingRoom(world.lounge), (_instance, state) => {
+      state.abort("reset");
+    }).catch(() => {});
+    // A stub from before the reset only repeats its error.
+    for (const stub of touched) {
+      if (stub.id.equals(meetingRoom(world.lounge).id)) touched.delete(stub);
+    }
+    touched.add(meetingRoom(world.lounge));
+    const held = () =>
+      runInDurableObject(meetingRoom(world.lounge), (instance) => [
+        ...(
+          instance as unknown as { voiceRosterResetHeld: Map<string, unknown> }
+        ).voiceRosterResetHeld.keys(),
+      ]);
+    expect(await held()).toEqual([world.member]);
+    expect(await stored(world.lounge)).toHaveProperty(world.member);
+
+    await alarmAfter(world.lounge, 10_001);
+
+    await until(async () => expect(await held()).toEqual([]));
+    expect(await stored(world.lounge)).toEqual({});
+  });
+
+  it("keeps someone who is allowed again by the time it is asked again", async () => {
+    const world = await seed();
+    const joined = await call(world.lounge, world.member);
+    const watch = await denied(world);
+    await allowQuietly(world);
+
+    watch.mode = "pass";
+    await alarmAfter(world.lounge, 10_001);
+    expect(watch.lookups).toBe(3);
+
+    await settled();
+    await expectAlive(...both(joined));
+    expect(await stored(world.lounge)).toEqual({});
+  });
+
+  it("is not asked again once a later change was answered", async () => {
+    const world = await seed();
+    const joined = await call(world.lounge, world.member);
+    const watch = await denied(world);
+
+    watch.mode = "pass";
+    await override(world, world.member, "user", 0, 0);
+    await until(async () => expect(await stored(world.lounge)).toEqual({}));
+    expect(watch.lookups).toBe(3);
+
+    await alarmAfter(world.lounge, 10_001);
+    expect(watch.lookups).toBe(3);
+    await expectAlive(...both(joined));
+  });
+
+  it("is not asked again about someone who left", async () => {
+    const world = await seed();
+    const joined = await call(world.lounge, world.member);
+    const watch = await denied(world);
+    joined.room.socket.send(JSON.stringify({ op: 11, d: {} }));
+    await until(() =>
+      runInDurableObject(meetingRoom(world.lounge), (instance) => {
+        const live = instance as unknown as { callUserIds(): Set<string> };
+        expect(live.callUserIds().size).toBe(0);
+      }),
+    );
+
+    // Forgotten by the next alarm, also when no retry is due yet.
+    await alarmAfter(world.lounge, 5_000);
+
+    expect(watch.lookups).toBe(2);
+    expect(await stored(world.lounge)).toEqual({});
+  });
+
+  it("starts the retries over for a later change, once per person", async () => {
+    const world = await seed();
+    const joined = await call(world.lounge, world.member);
+    const watch = await denied(world);
+    await alarmAfter(world.lounge, 10_001);
+    expect(await stored(world.lounge)).toMatchObject({
+      [world.member]: { looks: 1 },
+    });
+
+    await deny(world);
+    await until(async () =>
+      expect(await stored(world.lounge)).toMatchObject({
+        [world.member]: { looks: 0 },
+      }),
+    );
+    expect(Object.keys(await stored(world.lounge))).toEqual([world.member]);
+    expect(watch.lookups).toBe(6);
+
+    await alarmAfter(world.lounge, 10_001);
+    expect(watch.lookups).toBe(8);
+    await expectAlive(...both(joined));
+  });
+
+  it("to a later check drops an earlier no, and the retry ends the call", async () => {
+    const world = await seed();
+    const joined = await call(world.lounge, world.member);
+    const watch = await watchAccessLookups(world.lounge, "hold");
+    await deny(world);
+    await until(() => expect(watch.lookups).toBe(1));
+
+    watch.mode = "fail";
+    await deny(world);
+    await until(async () =>
+      expect(await stored(world.lounge)).toHaveProperty(world.member),
+    );
+    watch.released = true;
+    await settled();
+    await expectAlive(...both(joined));
+
+    watch.mode = "pass";
+    await alarmAfter(world.lounge, 10_001);
+    await expectEnded(joined);
+  });
+
+  it("to a change during the last retry starts the retries over", async () => {
+    const world = await seed();
+    const joined = await call(world.lounge, world.member);
+    const error = vi.spyOn(console, "error");
+    const watch = await denied(world);
+    await alarmAfter(world.lounge, 10_001);
+    await alarmAfter(world.lounge, 60_001);
+    expect(watch.lookups).toBe(6);
+
+    watch.mode = "hold";
+    const last = alarmAfter(world.lounge, 300_001);
+    await until(() => expect(watch.lookups).toBe(7));
+    watch.mode = "fail";
+    await deny(world);
+    await until(async () =>
+      expect(await stored(world.lounge)).toMatchObject({
+        [world.member]: { looks: 0 },
+      }),
+    );
+    watch.released = true;
+    await last;
+    expect(lines(error, "Call access still unknown")).toEqual([]);
+    await expectAlive(...both(joined));
+
+    watch.mode = "pass";
+    await alarmAfter(world.lounge, 10_001);
+    await expectEnded(joined);
+  });
+
+  it("does not hold up the alarm while the media room is slow to end the call", async () => {
+    const world = await seed();
+    // A standby's media socket is closed by this request only.
+    const standby = await call(world.lounge, world.member, { standby: true });
+    const stays = await call(world.lounge, world.mate);
+    const watch = await denied(world);
+    const media = { asked: 0, released: false };
+    await runInDurableObject(
+      env.VOICE_ROOM.get(env.VOICE_ROOM.idFromName(world.lounge.slug)),
+      (instance) => {
+        const live = instance as unknown as {
+          fetch: (request: Request) => Promise<Response>;
+        };
+        const answer = live.fetch.bind(instance);
+        live.fetch = async (request) => {
+          if (new URL(request.url).pathname === "/disconnect-participant") {
+            media.asked += 1;
+            while (!media.released) {
+              await new Promise((resolve) => setTimeout(resolve, 10));
+            }
+          }
+          return answer(request);
+        };
+      },
+    );
+
+    watch.mode = "pass";
+    let finished = false;
+    const alarm = alarmAfter(world.lounge, 10_001).then(() => {
+      finished = true;
+    });
+    try {
+      await until(() => expect(media.asked).toBe(1));
+      await until(() => expect(finished).toBe(true));
+      expect(await nextAlarm(world.lounge)).not.toBeNull();
+      expect(standby.voice.closed).toBeNull();
+    } finally {
+      media.released = true;
+      await alarm;
+    }
+    await expectEnded(standby);
+    await expectAlive(...both(stays));
+  });
+
+  it("about someone still joining is asked again too, after an alarm with nothing due", async () => {
+    const world = await seed();
+    const joining = await openRoomSocket(world.lounge, world.member);
+    const watch = await denied(world);
+
+    await alarmAfter(world.lounge, 5_000);
+    expect(watch.lookups).toBe(2);
+    expect(await nextAlarm(world.lounge)).not.toBeNull();
+
+    watch.mode = "pass";
+    await alarmAfter(world.lounge, 10_001);
+    await until(() => expect(joining.closed?.code).toBe(4008));
   });
 });
 
