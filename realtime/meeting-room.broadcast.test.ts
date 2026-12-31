@@ -127,13 +127,8 @@ it("delivers once per socket in order across overlapping server, channel and res
     deliveryOrder: new DeliveryOrder(),
     resolveServerMembership: async (_: string, ids: string[]) =>
       new Map(ids.map((id) => [id, members.has(id)])),
-    resolveServerChannelAccess: async () =>
-      new Map(
-        [...members].map((user) => [
-          user,
-          { kind: user === "denied" ? "denied" : "allowed" },
-        ]),
-      ),
+    readChannelAccess: async () =>
+      new Map([...members].map((user) => [user, user !== "denied"])),
     sendReplayable: (ws: string) => delivered.push(ws),
     queueResumable: (held: { id: string }) => delivered.push(held.id),
     persist: vi.fn(),

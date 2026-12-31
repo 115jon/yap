@@ -20,44 +20,58 @@ export async function readTwice<V>(
 /** How long an event waits for the ones before it. Then it goes out anyway. */
 export const MAX_HOLD_MS = 5000;
 
+/** An event in line: when it started, and settled once it is out. */
+interface Place {
+  start: number;
+  out: Promise<void>;
+}
+
 /**
- * Keeps events of one channel or server in order while one of them reads a
- * second time. The others are not held up.
+ * Keeps events with a common key (a channel, a server, a person) in order
+ * while one of them reads a second time. The others are not held up.
  */
 export class DeliveryOrder {
-  /** Per channel or server: settled once the last event in line is out. */
-  private readonly last = new Map<string, Promise<void>>();
+  private readonly lines = new Map<string, Set<Place>>();
+  private starts = 0;
 
   /**
    * Runs `lookup`, then `deliver` in one step. An event steps in line for
-   * `keys` when its lookup says it needs a second read, or when another one
-   * is in line by the time its answers are there.
+   * `keys` when its lookup says it needs a second read, or when one that
+   * started earlier is in line by the time its answers are there. It waits
+   * for those only, never for one that started later.
    */
   async run<T>(
     keys: string[],
     lookup: (second: () => void) => Promise<T>,
     deliver: (answers: T) => void,
   ): Promise<void> {
-    let before: Promise<unknown> | undefined;
+    const start = ++this.starts;
     let leave: (() => void) | undefined;
     const stepIn = () => {
       if (leave) return;
-      before = Promise.all(keys.map((key) => this.last.get(key)));
       const { promise, resolve } = Promise.withResolvers<void>();
-      for (const key of keys) this.last.set(key, promise);
+      const place = { start, out: promise };
+      for (const key of keys)
+        this.lines.set(key, (this.lines.get(key) ?? new Set()).add(place));
       leave = () => {
         resolve();
-        for (const key of keys)
-          if (this.last.get(key) === promise) this.last.delete(key);
+        for (const key of keys) {
+          const line = this.lines.get(key);
+          line?.delete(place);
+          if (line?.size === 0) this.lines.delete(key);
+        }
       };
     };
     try {
       const answers = await lookup(stepIn);
-      if (keys.some((key) => this.last.has(key))) stepIn();
-      if (before) {
+      const before = keys
+        .flatMap((key) => [...(this.lines.get(key) ?? [])])
+        .filter((place) => place.start < start);
+      if (before.length > 0) {
+        stepIn();
         let limit: ReturnType<typeof setTimeout> | undefined;
         await Promise.race([
-          before,
+          Promise.all(before.map((place) => place.out)),
           new Promise((resolve) => {
             limit = setTimeout(resolve, MAX_HOLD_MS);
           }),

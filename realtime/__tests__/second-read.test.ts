@@ -38,14 +38,14 @@ describe("DeliveryOrder", () => {
   function setUp() {
     const order = new DeliveryOrder();
     const out: string[] = [];
-    /** `slow` needs a second read, which ends with `finish`. */
-    const event = (name: string, keys: string[], slow = false) => {
+    /** The `slow` read, the second or the only one, ends with `finish`. */
+    const event = (name: string, keys: string[], slow?: "second" | "only") => {
       const read = Promise.withResolvers<void>();
       const done = order.run(
         keys,
         async (second) => {
           if (!slow) return name;
-          second();
+          if (slow === "second") second();
           await read.promise;
           return name;
         },
@@ -56,13 +56,13 @@ describe("DeliveryOrder", () => {
       );
       return { done, finish: () => read.resolve() };
     };
-    return { out, event };
+    return { out, event, order };
   }
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
   it("holds later events of the same keys, also through one that waits", async () => {
     const { out, event } = setUp();
-    const first = event("first", ["server"], true);
+    const first = event("first", ["server"], "second");
     const second = event("second", ["server", "channel"]);
     const third = event("third", ["channel"]);
     const other = event("other", ["elsewhere"]);
@@ -75,8 +75,8 @@ describe("DeliveryOrder", () => {
 
   it("keeps the order of two that both read again", async () => {
     const { out, event } = setUp();
-    const first = event("first", ["channel"], true);
-    const second = event("second", ["channel"], true);
+    const first = event("first", ["channel"], "second");
+    const second = event("second", ["channel"], "second");
     second.finish();
     await settle();
     expect(out).toEqual([]);
@@ -85,11 +85,35 @@ describe("DeliveryOrder", () => {
     expect(out).toEqual(["first", "second"]);
   });
 
+  it("holds no earlier event for one that started later", async () => {
+    const { out, event } = setUp();
+    const first = event("first", ["channel"], "only");
+    const second = event("second", ["channel"], "second");
+    const third = event("third", ["channel"]);
+    first.finish();
+    await first.done;
+    expect(out).toEqual(["first"]);
+    second.finish();
+    await Promise.all([second.done, third.done]);
+    expect(out).toEqual(["first", "second", "third"]);
+  });
+
+  it("forgets a line once everyone is out", async () => {
+    const { event, order } = setUp();
+    const first = event("first", ["server", "channel"], "second");
+    const second = event("second", ["channel"]);
+    await settle();
+    expect(order["lines"].size).toBe(2);
+    first.finish();
+    await Promise.all([first.done, second.done]);
+    expect(order["lines"].size).toBe(0);
+  });
+
   it("does not wait for ever", async () => {
     vi.useFakeTimers();
     try {
       const { out, event } = setUp();
-      event("stuck", ["channel"], true);
+      event("stuck", ["channel"], "second");
       const second = event("second", ["channel"]);
       await vi.advanceTimersByTimeAsync(MAX_HOLD_MS - 1);
       expect(out).toEqual([]);
@@ -104,7 +128,7 @@ describe("DeliveryOrder", () => {
 
   it("goes on after a delivery that throws", async () => {
     const { out, event } = setUp();
-    const first = event("throws", ["channel"], true);
+    const first = event("throws", ["channel"], "second");
     const second = event("second", ["channel"]);
     first.finish();
     await expect(first.done).rejects.toThrow("throws");
