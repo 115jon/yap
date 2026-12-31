@@ -576,6 +576,97 @@ describe.each(Object.entries(removals))("a %s", (_name, remove) => {
   });
 });
 
+type Answer = (request: Request) => Promise<Response>;
+
+/** `how` answers the room's next request to end someone's sessions. */
+async function nextDisconnect(
+  room: Room,
+  how: (request: Request, answer: Answer) => Promise<Response>,
+) {
+  const seen = { asked: 0 };
+  await runInDurableObject(meetingRoom(room), (instance) => {
+    const live = instance as unknown as { fetch: Answer };
+    const answer = live.fetch.bind(instance);
+    live.fetch = async (request) => {
+      if (new URL(request.url).pathname !== "/admin/disconnect-user") {
+        return answer(request);
+      }
+      seen.asked += 1;
+      return seen.asked === 1 ? how(request, answer) : answer(request);
+    };
+  });
+  return seen;
+}
+
+describe("a room that is slow or fails while someone is removed", () => {
+  it("still ends the call when it was too slow the first time", async () => {
+    const world = await seed();
+    const joined = await call(world.lounge, world.member);
+    const seen = await nextDisconnect(world.lounge, async (request, answer) => {
+      await new Promise((resolve) => setTimeout(resolve, 3_500));
+      return answer(request);
+    });
+
+    expect((await removals.kick(world)).status).toBeLessThan(300);
+
+    await expectEnded(joined);
+    expect(seen.asked).toBe(2);
+  });
+
+  it("is asked again when the request failed", async () => {
+    const world = await seed();
+    const joined = await call(world.lounge, world.member);
+    const mate = await call(world.lounge, world.mate);
+    const seen = await nextDisconnect(world.lounge, async (request) => {
+      // Not before the caller listens: that would count as unhandled.
+      await request.text();
+      throw new Error("room restarted");
+    });
+
+    expect((await removals.kick(world)).status).toBeLessThan(300);
+
+    await expectEnded(joined);
+    expect(seen.asked).toBe(2);
+    await expectAlive(...both(mate));
+  });
+
+  it("is asked again when only its answer was lost", async () => {
+    const world = await seed();
+    const joined = await call(world.lounge, world.member);
+    const mate = await call(world.lounge, world.mate);
+    const seen = await nextDisconnect(world.lounge, async (request, answer) => {
+      await answer(request);
+      throw new Error("answer lost");
+    });
+
+    expect((await removals.kick(world)).status).toBeLessThan(300);
+
+    await expectEnded(joined);
+    await vi.waitFor(() => expect(seen.asked).toBe(2), { timeout: 3_000 });
+    await expectAlive(...both(mate));
+  });
+
+  it("is not asked again about someone who is back in the server", async () => {
+    const world = await seed();
+    const joined = await call(world.lounge, world.member);
+    const seen = await nextDisconnect(world.lounge, async () => {
+      await run(
+        `INSERT INTO server_members (server_id, user_id) VALUES (?, ?)`,
+        world.server,
+        world.member,
+      );
+      throw new Error("room restarted");
+    });
+
+    expect((await removals.kick(world)).status).toBeLessThan(300);
+
+    // The second try would come after 1 s.
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    expect(seen.asked).toBe(1);
+    await expectAlive(...both(joined));
+  });
+});
+
 describe("deleting a server", () => {
   it("ends everyone's calls in its voice rooms only", async () => {
     const world = await seed();

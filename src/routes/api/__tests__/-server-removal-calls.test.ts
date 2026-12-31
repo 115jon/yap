@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Kick, ban, leave and server deletion through the real handlers: the
 // server's voice rooms are asked after the removal, and neither a failing nor
@@ -127,6 +127,10 @@ const cases = [
   },
 ];
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 beforeEach(() => {
   mocks.log.length = 0;
   voiceChannels = ["vc-1", "vc-2"];
@@ -191,12 +195,15 @@ describe.each(cases)("$name", ({ run, userId }) => {
     ["failing", () => Promise.reject(new Error("room down"))],
     ["hanging", () => new Promise<Response>(() => {})],
   ])("answers as usual with a %s room", async (_label, answer) => {
+    vi.useFakeTimers();
     mocks.getEnv.mockReturnValue(rooms(answer));
 
     const response = await run();
 
     expect(response.status).toBeLessThan(300);
     expect(mocks.waitUntil).toHaveBeenCalledOnce();
+    // A failing room is asked again: not in a later test.
+    await vi.runAllTimersAsync();
   });
 
   it("asks only a few rooms at a time, all of them in the end", async () => {
