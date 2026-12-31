@@ -1592,3 +1592,587 @@ describe("MeetingRoom events while a resume finishes", () => {
     },
   );
 });
+
+describe("MeetingRoom sessions that change during a lookup", () => {
+  interface Stored {
+    id: string;
+    name: string;
+    self_mute: boolean;
+    voice_channel_id?: string | null;
+    subscribed_channels: string[];
+    subscribed_servers: string[];
+    avatar_url?: string | null;
+  }
+  interface Internals {
+    env: { DB: D1Database };
+    sessions: Map<WebSocket, Stored>;
+    channelSubscriptions: Map<string, Set<WebSocket>>;
+    serverSubscriptions: Map<string, Set<WebSocket>>;
+    resumableSessions: Map<string, { user_id: string }>;
+    replayBuffers: Map<string, { seq: number }[]>;
+    handleChannelSubscribe: (...args: unknown[]) => Promise<void>;
+    handleServerSubscribe: (...args: unknown[]) => Promise<void>;
+    gameActivity: { loadShare: (userId: string) => Promise<boolean> };
+    canUserAccessVoiceChannel: (
+      channelId: string,
+      userId: string,
+    ) => Promise<boolean>;
+    resolveServerMembership: (
+      serverId: string,
+      userIds: string[],
+    ) => Promise<Set<string>>;
+    broadcastVoiceChannelState: (channelId: string) => Promise<void>;
+    fetchProfile: (userId: string) => Promise<{ name: string } | null>;
+  }
+  type Held =
+    | "channel"
+    | "server"
+    | "voice channel"
+    | "subscribe"
+    | "server subscribe"
+    | "call"
+    | "answer";
+  /** The query each lookup makes that `holdLookup` stops at. */
+  const QUERY: Partial<Record<Held, RegExp>> = {
+    channel: /^SELECT id, .* FROM channels WHERE id = \?/,
+    "server subscribe": /^SELECT 1 FROM server_members WHERE server_id = \?/,
+    call: /^SELECT user_id FROM dm_recipients WHERE channel_id = \?/,
+    answer: /^SELECT user_id FROM relationships\s+WHERE type = 1/,
+  };
+
+  beforeAll(async () => {
+    for (const sql of [
+      "CREATE TABLE IF NOT EXISTS channels (id TEXT PRIMARY KEY, server_id TEXT, channel_type TEXT)",
+      "CREATE TABLE IF NOT EXISTS roles (id TEXT PRIMARY KEY, permissions INTEGER NOT NULL, position INTEGER NOT NULL, is_default INTEGER NOT NULL)",
+      "CREATE TABLE IF NOT EXISTS member_roles (server_id TEXT NOT NULL, user_id TEXT NOT NULL, role_id TEXT NOT NULL)",
+      "CREATE TABLE IF NOT EXISTS channel_permission_overrides (channel_id TEXT NOT NULL, target_id TEXT NOT NULL, target_type TEXT NOT NULL, allow INTEGER NOT NULL, deny INTEGER NOT NULL)",
+      "CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, author_id TEXT NOT NULL)",
+      "ALTER TABLE users ADD COLUMN display_name TEXT",
+      "ALTER TABLE users ADD COLUMN dm_permission TEXT",
+    ]) {
+      await env.DB.prepare(sql).run();
+    }
+  });
+
+  async function dm(...userIds: string[]) {
+    const id = `dm-${crypto.randomUUID()}`;
+    await env.DB.prepare(
+      "INSERT INTO channels (id, server_id, channel_type) VALUES (?, NULL, 'dm')",
+    )
+      .bind(id)
+      .run();
+    for (const userId of userIds) {
+      await env.DB.prepare(
+        "INSERT INTO dm_recipients (channel_id, user_id) VALUES (?, ?)",
+      )
+        .bind(id, userId)
+        .run();
+    }
+    return id;
+  }
+
+  const inRoom = <T>(name: string, run: (room: Internals) => T) =>
+    runInDurableObject(roomOf(name), (instance) =>
+      run(instance as unknown as Internals),
+    );
+
+  const stored = (name: string, client: Client) =>
+    inRoom(name, (room) => {
+      const session = [...room.sessions.values()].find(
+        ({ id }) => id === client.sessionId,
+      );
+      return session && structuredClone(session);
+    });
+
+  /** The next lookup of this kind that asks for `userId` stands still. */
+  async function holdLookup(name: string, held: Held, userId: string) {
+    let reached = false;
+    let released = false;
+    const stand = async () => {
+      reached = true;
+      while (!released) await sleep(5);
+    };
+    await inRoom(name, (room) => {
+      if (held === "voice channel") {
+        room.canUserAccessVoiceChannel = async (_channelId, id) => {
+          if (id === userId && !reached) await stand();
+          return true;
+        };
+        return;
+      }
+      if (held === "server") {
+        const original = room.resolveServerMembership;
+        room.resolveServerMembership = async (serverId, ids) => {
+          if (!reached) await stand();
+          return original.call(room, serverId, ids);
+        };
+        return;
+      }
+      room.env.DB = new Proxy(room.env.DB, {
+        get(target, key) {
+          if (key === "batch" && held === "subscribe") {
+            return async (statements: D1PreparedStatement[]) => {
+              if (!reached) await stand();
+              return target.batch(statements);
+            };
+          }
+          const query = QUERY[held];
+          if (key === "prepare" && query) {
+            return (sql: string) => {
+              const statement = target.prepare(sql);
+              if (reached || !query.test(sql)) return statement;
+              return {
+                bind: (...values: unknown[]) => ({
+                  first: async () => {
+                    await stand();
+                    return statement.bind(...values).first();
+                  },
+                  all: async () => {
+                    await stand();
+                    return statement.bind(...values).all();
+                  },
+                }),
+              };
+            };
+          }
+          const value = Reflect.get(target, key);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+    });
+    return {
+      reached: () => vi.waitFor(() => expect(reached).toBe(true), SETTLE),
+      release: () => {
+        released = true;
+      },
+    };
+  }
+
+  const post = (name: string, target: Record<string, unknown>, data: object) =>
+    roomOf(name).fetch("https://internal/broadcast", {
+      method: "POST",
+      body: JSON.stringify({ ...target, event: "MESSAGE_CREATE", data }),
+    });
+  const isMessage = (id: string) => (frame: Frame) =>
+    frame.d?.event === "MESSAGE_CREATE" && frame.d.data.id === id;
+  const isVoiceUpdate = (frame: Frame) =>
+    frame.d?.event === "VOICE_CHANNEL_STATE_UPDATE";
+  const messages = (client: Client) =>
+    client.frames
+      .filter(({ d }) => d?.event === "MESSAGE_CREATE")
+      .map(({ d }) => d.data.id);
+  const seqs = (client: Client) =>
+    client.frames
+      .filter(({ d }) => typeof d?.seq === "number")
+      .map(({ d }) => d.seq);
+
+  /** An event for everyone; `client` has it when this resolves. */
+  async function everyone(name: string, client: Client, id: string) {
+    await post(name, { broadcast_all: true }, { id });
+    await waitForFrame(client, isMessage(id));
+  }
+
+  /** Watches the next subscribe handler of this kind; wait for it to return. */
+  async function watchHandler(name: string, held: Held) {
+    if (held !== "subscribe" && held !== "server subscribe")
+      return () => Promise.resolve();
+    let done = false;
+    await inRoom(name, (room) => {
+      const key =
+        held === "subscribe"
+          ? "handleChannelSubscribe"
+          : "handleServerSubscribe";
+      const original = room[key];
+      room[key] = async (...args) => {
+        room[key] = original;
+        await original.apply(room, args);
+        done = true;
+      };
+    });
+    return () => vi.waitFor(() => expect(done).toBe(true), SETTLE);
+  }
+
+  /** Someone in a DM and a server whose `held` lookup has begun. */
+  async function during(held: Held) {
+    const name = crypto.randomUUID();
+    const user = await person("online");
+    const channel_id = await dm(user);
+    const left = await dm(user);
+    const server_id = await shareServer(user);
+    const client = await connect(name, user);
+    for (const id of [channel_id, left]) {
+      send(client, GatewayOp.ChannelSubscribe, { channel_id: id });
+    }
+    send(client, GatewayOp.ServerSubscribe, { server_id });
+    await vi.waitFor(async () => {
+      const session = await stored(name, client);
+      expect(session?.subscribed_channels).toHaveLength(2);
+      expect(session?.subscribed_servers).toEqual([server_id]);
+    }, SETTLE);
+
+    const joined = await dm(user);
+    const more = await shareServer(user);
+    const friend = await person("online");
+    const callDm = await dm(user, friend);
+    let callId = "";
+    if (held === "call" || held === "answer") {
+      const other = await connect(name, friend);
+      if (held === "answer") {
+        send(other, GatewayOp.CallInitiate, {
+          target_user_id: user,
+          channel_id: callDm,
+        });
+        const ring = await waitForFrame(
+          client,
+          (frame) => frame.d?.event === "CALL_RING",
+        );
+        callId = ring.d.data.call_id;
+      }
+    }
+    const hold = await holdLookup(name, held, user);
+    const returned = await watchHandler(name, held);
+    let work: Promise<unknown> | undefined;
+    if (held === "channel")
+      work = post(name, { channel_id }, { id: "held", channel_id });
+    else if (held === "server")
+      work = post(name, { server_id }, { id: "held" });
+    else if (held === "voice channel")
+      work = inRoom(name, (room) => room.broadcastVoiceChannelState("voice"));
+    else {
+      if (held === "subscribe")
+        send(client, GatewayOp.ChannelSubscribe, { channel_id: joined });
+      else if (held === "server subscribe")
+        send(client, GatewayOp.ServerSubscribe, { server_id: more });
+      else if (held === "call")
+        send(client, GatewayOp.CallInitiate, {
+          target_user_id: friend,
+          channel_id: callDm,
+        });
+      else send(client, GatewayOp.CallAccept, { call_id: callId });
+    }
+    await hold.reached();
+    return {
+      name,
+      user,
+      client,
+      channel_id,
+      left,
+      joined,
+      server_id,
+      /** Lets the lookup answer and waits until its handler has returned. */
+      release: async () => {
+        hold.release();
+        await work;
+        await returned();
+      },
+      /** Lets the lookup answer and waits until its work is done. */
+      finish: async () => {
+        hold.release();
+        await work;
+        if (held === "subscribe") {
+          await vi.waitFor(async () => {
+            const session = await stored(name, client);
+            expect(session?.subscribed_channels).toContain(joined);
+          }, SETTLE);
+        } else if (held === "server subscribe") {
+          await vi.waitFor(async () => {
+            const session = await stored(name, client);
+            expect(session?.subscribed_servers).toContain(more);
+          }, SETTLE);
+        } else if (held === "call" || held === "answer") {
+          await vi.waitFor(async () => {
+            const session = await stored(name, client);
+            expect(session?.voice_channel_id).toBe(callDm);
+          }, SETTLE);
+        } else if (held === "voice channel") {
+          await waitForFrame(client, isVoiceUpdate);
+        }
+      },
+    };
+  }
+
+  const all: Held[] = [
+    "channel",
+    "server",
+    "voice channel",
+    "subscribe",
+    "server subscribe",
+    "call",
+    "answer",
+  ];
+  const broadcasts: Held[] = ["channel", "server"];
+
+  it.each(all)("never uses a number twice (%s)", async (held) => {
+    const { name, client, finish } = await during(held);
+    await everyone(name, client, "one");
+    await everyone(name, client, "two");
+    await finish();
+    await everyone(name, client, "three");
+    const numbers = seqs(client);
+    expect(numbers).toEqual([...new Set(numbers)].sort((a, b) => a - b));
+    if (broadcasts.includes(held))
+      expect(messages(client)).toEqual(["one", "two", "held", "three"]);
+  });
+
+  it("never uses a number twice after another connection took over", async () => {
+    const { name, user, client, release } = await during("voice channel");
+    const back = await resume(name, user, client);
+    await everyone(name, back, "one");
+    await release();
+    await everyone(name, back, "two");
+    const kept = await inRoom(name, (room) =>
+      (room.replayBuffers.get(client.sessionId) ?? []).map(({ seq }) => seq),
+    );
+    expect(kept.length).toBeGreaterThan(1);
+    expect(new Set(kept).size).toBe(kept.length);
+  });
+
+  it.each(all)("keeps an unmute (%s)", async (held) => {
+    const { name, client, finish } = await during(held);
+    await everyone(name, client, "one");
+    send(client, GatewayOp.VoiceStateUpdate, { self_mute: false });
+    await vi.waitFor(async () => {
+      expect((await stored(name, client))?.self_mute).toBe(false);
+    }, SETTLE);
+    await finish();
+    expect((await stored(name, client))?.self_mute).toBe(false);
+  });
+
+  it.each(broadcasts)(
+    "keeps a channel joined after leaving one (%s)",
+    async (held) => {
+      const { name, client, left, joined, finish } = await during(held);
+      await everyone(name, client, "one");
+      send(client, GatewayOp.ChannelUnsubscribe, { channel_id: left });
+      send(client, GatewayOp.ChannelSubscribe, { channel_id: joined });
+      const has = async () =>
+        expect((await stored(name, client))?.subscribed_channels).toContain(
+          joined,
+        );
+      await vi.waitFor(has, SETTLE);
+      await finish();
+      await has();
+    },
+  );
+
+  it.each(all)("keeps a channel left (%s)", async (held) => {
+    const { name, client, left, finish } = await during(held);
+    await everyone(name, client, "one");
+    send(client, GatewayOp.ChannelUnsubscribe, { channel_id: left });
+    const hasNot = async () =>
+      expect((await stored(name, client))?.subscribed_channels).not.toContain(
+        left,
+      );
+    await vi.waitFor(hasNot, SETTLE);
+    await finish();
+    await hasNot();
+  });
+
+  it.each(broadcasts)(
+    "reaches a connection that came back meanwhile (%s)",
+    async (held) => {
+      const { name, user, client, finish } = await during(held);
+      client.socket.close(1000, "lost");
+      await waitUntilHeld(name, client);
+      const back = await resume(name, user, client);
+      await finish();
+      await everyone(name, back, "after");
+      expect(messages(back)).toEqual(["held", "after"]);
+    },
+  );
+
+  it.each(broadcasts)(
+    "reaches a connection that took over meanwhile (%s)",
+    async (held) => {
+      const { name, user, client, channel_id, server_id, finish } =
+        await during(held);
+      const back = await resume(name, user, client);
+      await finish();
+      // Still subscribed: the next one arrives as well.
+      if (held === "channel")
+        await post(name, { channel_id }, { id: "next", channel_id });
+      else await post(name, { server_id }, { id: "next" });
+      await everyone(name, back, "after");
+      expect(messages(back)).toEqual(["held", "next", "after"]);
+    },
+  );
+
+  it.each(broadcasts)(
+    "keeps the subscription of a connection that moved before a no (%s)",
+    async (held) => {
+      const { name, user, client, channel_id, server_id, finish } =
+        await during(held);
+      const back = await resume(name, user, client);
+      const [table, column, id] =
+        held === "channel"
+          ? ["dm_recipients", "channel_id", channel_id]
+          : ["server_members", "server_id", server_id];
+      await env.DB.prepare(
+        `DELETE FROM ${table} WHERE ${column} = ? AND user_id = ?`,
+      )
+        .bind(id, user)
+        .run();
+      await finish();
+      await everyone(name, back, "after");
+      expect(messages(back)).toEqual(["after"]);
+      const session = await stored(name, back);
+      expect(
+        held === "channel"
+          ? session?.subscribed_channels
+          : session?.subscribed_servers,
+      ).toContain(id);
+    },
+  );
+
+  it("shortens only what the socket stores, never the live session", async () => {
+    const name = crypto.randomUUID();
+    const client = await connect(name, await person("online"));
+    const channels = Array.from({ length: 40 }, (_, i) => `channel-${i}`);
+    const avatar_url = "x".repeat(17_000);
+    await inRoom(name, (room) => {
+      for (const session of room.sessions.values()) {
+        session.subscribed_channels = [...channels];
+        session.avatar_url = avatar_url;
+      }
+    });
+    send(client, GatewayOp.VoiceStateUpdate, { self_mute: false });
+    await vi.waitFor(async () => {
+      expect((await stored(name, client))?.self_mute).toBe(false);
+    }, SETTLE);
+    const session = await stored(name, client);
+    expect(session?.subscribed_channels).toEqual(channels);
+    expect(session?.avatar_url).toBe(avatar_url);
+    const attachment = await inRoom(
+      name,
+      (room) => [...room.sessions.keys()][0].deserializeAttachment() as Stored,
+    );
+    expect(attachment.subscribed_channels).toEqual(channels.slice(-32));
+    expect(attachment.avatar_url).toBeNull();
+  });
+
+  it.each(broadcasts)("never reaches another person (%s)", async (held) => {
+    const { name, client, finish } = await during(held);
+    client.socket.close(1000, "lost");
+    await waitUntilHeld(name, client);
+    await inRoom(name, (room) => {
+      const session = room.resumableSessions.get(client.sessionId);
+      if (session) session.user_id = "someone else";
+    });
+    await finish();
+    const kept = await inRoom(name, (room) =>
+      JSON.stringify(room.replayBuffers.get(client.sessionId) ?? []),
+    );
+    expect(kept).not.toContain('"held"');
+  });
+
+  it.each(broadcasts)(
+    "reaches a held session that came back meanwhile (%s)",
+    async (held) => {
+      const first = await during("voice channel");
+      await first.finish();
+      const { name, user, client, channel_id, server_id } = first;
+      client.socket.close(1000, "lost");
+      await waitUntilHeld(name, client);
+      const hold = await holdLookup(name, held, user);
+      const work =
+        held === "channel"
+          ? post(name, { channel_id }, { id: "held", channel_id })
+          : post(name, { server_id }, { id: "held" });
+      await hold.reached();
+      const back = await resume(name, user, client);
+      hold.release();
+      await work;
+      await everyone(name, back, "after");
+      expect(messages(back)).toEqual(["held", "after"]);
+    },
+  );
+
+  it.each(broadcasts)(
+    "is there for a connection that comes back later (%s)",
+    async (held) => {
+      const { name, user, client, finish } = await during(held);
+      await everyone(name, client, "one");
+      client.socket.close(1000, "lost");
+      await waitUntilHeld(name, client);
+      await post(name, { broadcast_all: true }, { id: "away" });
+      await finish();
+      const back = await resume(
+        name,
+        user,
+        client,
+        "global",
+        client.frames.find(isMessage("one"))?.d.seq,
+      );
+      await everyone(name, back, "after");
+      expect(messages(back)).toEqual(["away", "held", "after"]);
+      const numbers = seqs(back);
+      expect(new Set(numbers).size).toBe(numbers.length);
+    },
+  );
+
+  it.each(["subscribe", "server subscribe"] as const)(
+    "leaves no subscription on a connection that is gone (%s)",
+    async (held) => {
+      const { name, user, client, joined, server_id, release } =
+        await during(held);
+      client.socket.close(1000, "lost");
+      await waitUntilHeld(name, client);
+      await release();
+      const subscribed = await inRoom(name, (room) =>
+        [
+          ...room.channelSubscriptions.values(),
+          ...room.serverSubscriptions.values(),
+        ].reduce((sum, sockets) => sum + sockets.size, 0),
+      );
+      expect(subscribed).toBe(0);
+      const back = await resume(name, user, client);
+      const session = await stored(name, back);
+      expect(session?.subscribed_channels).not.toContain(joined);
+      expect(session?.subscribed_servers).toEqual([server_id]);
+    },
+  );
+
+  it("shows an activity although an event came during its lookup", async () => {
+    const { name, watcher, watcherId } = await roomWithWatcher();
+    const user = await person("online");
+    await shareServer(user, watcherId);
+    const client = await connect(name, user);
+    await setActivityInterval(name, 20);
+    let asked = false;
+    let released = false;
+    await inRoom(name, (room) => {
+      room.gameActivity.loadShare = async () => {
+        asked = true;
+        while (!released) await sleep(5);
+        return true;
+      };
+    });
+    play(client, "Hades");
+    await vi.waitFor(() => expect(asked).toBe(true), SETTLE);
+    await everyone(name, client, "one");
+    released = true;
+    await waitForFrame(watcher, isPlaying(user, "Hades"));
+  });
+
+  it("takes a new name although an event came during its lookup", async () => {
+    const name = crypto.randomUUID();
+    const user = await person("online");
+    const client = await connect(name, user);
+    let asked = false;
+    let released = false;
+    await inRoom(name, (room) => {
+      room.fetchProfile = async () => {
+        asked = true;
+        while (!released) await sleep(5);
+        return { name: "New name" };
+      };
+    });
+    send(client, GatewayOp.ProfileRefresh, {});
+    await vi.waitFor(() => expect(asked).toBe(true), SETTLE);
+    await everyone(name, client, "one");
+    released = true;
+    await vi.waitFor(async () => {
+      expect((await stored(name, client))?.name).toBe("New name");
+    }, SETTLE);
+  });
+});

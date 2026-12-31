@@ -2247,6 +2247,10 @@ export class MeetingRoom extends DurableObject<Env> {
 
   // ── Helpers ────────────────────────────────────────────────────────────
 
+  /**
+   * Stores `data` itself, never a copy of it: whoever holds the session over
+   * an await then still sees, and changes, the live one.
+   */
   private persist(ws: WebSocket, data: WsAttachment) {
     // A socket that closed (or whose session was ended) never comes back:
     // a persist that finishes after an await must not re-add it.
@@ -2254,30 +2258,31 @@ export class MeetingRoom extends DurableObject<Env> {
     const wasEmpty = this.sessions.size === 0;
     const admission =
       data.admission ?? this.getSessionAdmission(ws) ?? undefined;
-    // A caller that awaited may hold the session from before a status change.
-    const { status } = this.sessions.get(ws) ?? data;
-    const nextData = { ...data, status };
-    if (admission) nextData.admission = admission;
+    const held = this.sessions.get(ws);
+    if (held && held !== data) {
+      // A copy misses every change since it was made.
+      meetingLog.error("A copy of a live session was persisted");
+      data.status = held.status;
+    }
+    if (admission) data.admission = admission;
     const serializedBytes = new TextEncoder().encode(
-      JSON.stringify(nextData),
+      JSON.stringify(data),
     ).byteLength;
     const compactData: WsAttachment = {
-      ...nextData,
+      ...data,
       stream_preview_url: null,
       avatar_url: null,
       avatar_display: null,
       username: undefined,
       display_name: null,
       tracks: [],
-      subscribed_channels: nextData.subscribed_channels.slice(-32),
-      subscribed_servers: nextData.subscribed_servers.slice(-32),
-      name: nextData.name.slice(0, 256),
+      subscribed_channels: data.subscribed_channels.slice(-32),
+      subscribed_servers: data.subscribed_servers.slice(-32),
+      name: data.name.slice(0, 256),
     };
     try {
       ws.serializeAttachment(
-        serializedBytes > MAX_WEBSOCKET_ATTACHMENT_BYTES
-          ? compactData
-          : nextData,
+        serializedBytes > MAX_WEBSOCKET_ATTACHMENT_BYTES ? compactData : data,
       );
     } catch (error) {
       try {
@@ -2289,7 +2294,7 @@ export class MeetingRoom extends DurableObject<Env> {
         });
       }
     }
-    this.sessions.set(ws, nextData);
+    this.sessions.set(ws, data);
     if (wasEmpty) this.ctx.waitUntil(this.scheduleAlarm());
   }
 
@@ -2930,6 +2935,8 @@ export class MeetingRoom extends DurableObject<Env> {
       if (ws === excludeWs || !session.user_id) continue;
       if (!(await this.canUserAccessVoiceChannel(channelId, session.user_id)))
         continue;
+      // Gone meanwhile: a Resume brings the whole voice state again.
+      if (this.getSession(ws) !== session) continue;
 
       const message = this.buildVoiceChannelStateUpdateMessage(
         channelId,
@@ -2944,6 +2951,27 @@ export class MeetingRoom extends DurableObject<Env> {
 
   private getSession(ws: WebSocket): WsAttachment | undefined {
     return this.sessions.get(ws);
+  }
+
+  /**
+   * Where a recipient picked before an await is now. Its session may have
+   * dropped (held for a Resume), come back or moved to another socket since;
+   * an event for the socket it had then would be lost. Null once it is gone.
+   */
+  private currentRecipient(picked: {
+    ws?: WebSocket;
+    session: WsAttachment;
+  }): { ws?: WebSocket; session: WsAttachment } | null {
+    const { ws: before, session: old } = picked;
+    const unmoved = before
+      ? this.getSession(before) === old
+      : this.resumableSessions.get(old.id) === old;
+    if (unmoved) return picked;
+    const ws = this.getSessionSocket(old.id);
+    const session = ws
+      ? this.getSession(ws)
+      : this.resumableSessions.get(old.id);
+    return session && session.user_id === old.user_id ? { ws, session } : null;
   }
 
   private getSessionSocket(sessionId: string): WebSocket | undefined {
@@ -5884,9 +5912,14 @@ export class MeetingRoom extends DurableObject<Env> {
     );
 
     let resumableChanged = false;
-    for (const { ws, session, userId } of candidates) {
-      const access = decisions.get(userId);
+    for (const candidate of candidates) {
+      const access = decisions.get(candidate.userId);
+      const recipient = this.currentRecipient(candidate);
+      if (!recipient) continue;
+      const { ws, session } = recipient;
       if (!access || access.kind !== "allowed") {
+        // It moved since it was asked for: the next event asks again.
+        if (recipient !== candidate) continue;
         const subscribers = this.channelSubscriptions.get(channelId);
         if (ws) subscribers?.delete(ws);
         session.subscribed_channels = session.subscribed_channels.filter(
@@ -5910,7 +5943,7 @@ export class MeetingRoom extends DurableObject<Env> {
     excludeWs?: WebSocket,
   ) {
     const channelId = this.getDispatchChannelId(msg);
-    const subscribers = this.serverSubscriptions.get(serverId);
+    let subscribers = this.serverSubscriptions.get(serverId);
 
     // Gather candidate sessions first, pruning any socket without an
     // authenticated user. Then resolve membership for all of them in a single
@@ -5984,11 +6017,16 @@ export class MeetingRoom extends DurableObject<Env> {
           uniqueUserIds,
         )
       : null;
-    // Nothing is awaited from here on.
+    // Nothing is awaited from here on. A Resume may have replaced the set.
+    subscribers = this.serverSubscriptions.get(serverId);
     const messageFor = this.presenceEventFor(msg);
     let resumableChanged = false;
-    for (const { ws, session } of candidates) {
+    for (const candidate of candidates) {
+      const recipient = this.currentRecipient(candidate);
+      if (!recipient) continue;
+      const { ws, session } = recipient;
       if (!members.has(session.user_id as string)) {
+        if (recipient !== candidate) continue;
         if (ws) subscribers?.delete(ws);
         session.subscribed_servers = session.subscribed_servers.filter(
           (id) => id !== serverId,
@@ -6211,6 +6249,9 @@ export class MeetingRoom extends DurableObject<Env> {
       return;
     }
 
+    // Dropped or taken over during the check: the client subscribes again.
+    if (this.getSession(ws) !== session) return;
+
     // Add to channel subscription map
     let subs = this.channelSubscriptions.get(d.channel_id);
     if (!subs) {
@@ -6311,12 +6352,7 @@ export class MeetingRoom extends DurableObject<Env> {
     }
     session.subscribed_channels = validChannels;
     session.subscribed_servers = validServers;
-    // Events during the checks counted up the stored session, not this copy:
-    // going back would give a later event the number of an earlier one.
-    this.persist(ws, {
-      ...session,
-      outbound_seq: this.getSession(ws)?.outbound_seq ?? session.outbound_seq,
-    });
+    this.persist(ws, session);
   }
 
   // ── Op 33 / 34: VoiceChannelJoin / VoiceChannelLeave (legacy hints) ───
@@ -7161,6 +7197,9 @@ export class MeetingRoom extends DurableObject<Env> {
       log.error(`ServerSubscribe D1 error:`, e);
       return;
     }
+
+    // Dropped or taken over during the check: the client subscribes again.
+    if (this.getSession(ws) !== session) return;
 
     // Add to server subscription map
     let subs = this.serverSubscriptions.get(d.server_id);
