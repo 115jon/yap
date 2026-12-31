@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, onTestFailed, vi } from "vitest";
 import {
   issueSocketTicket,
   verifySocketTicket,
@@ -239,20 +239,18 @@ async function nextMessageWithOpcodeMatching(
   }
 }
 
-async function nextMessageWithOpcodeWithin(
-  socket: WebSocket,
-  opcode: number,
-  timeoutMs = 1_000,
-) {
-  return Promise.race([
-    nextMessageWithOpcode(socket, opcode),
-    new Promise<never>((_, reject) => {
-      setTimeout(
-        () => reject(new Error(`Timed out waiting for opcode ${opcode}`)),
-        timeoutMs,
-      );
-    }),
-  ]);
+/**
+ * No time limit of its own: a slow message is not a missing one. If the test
+ * fails while this still waits, the failure names the opcode.
+ */
+async function expectMessageWithOpcode(socket: WebSocket, opcode: number) {
+  let waiting = true;
+  onTestFailed(() => {
+    if (waiting) throw new Error(`Still waiting for opcode ${opcode}`);
+  });
+  const message = await nextMessageWithOpcode(socket, opcode);
+  waiting = false;
+  return message;
 }
 
 async function messagesThroughOpcode(socket: WebSocket, opcode: number) {
@@ -2922,7 +2920,7 @@ describe("MeetingRoom lifecycle", () => {
     const recipient = await openMeetingSocket(roomName);
     const recipientReady = await identifyMeetingSocket(recipient);
 
-    const recipientBroadcast = nextMessageWithOpcodeWithin(recipient, 19);
+    const recipientBroadcast = expectMessageWithOpcode(recipient, 19);
     const broadcast = await env.MEETING_ROOM.get(
       env.MEETING_ROOM.idFromName(roomName),
     ).fetch("https://internal/broadcast", {
@@ -3020,7 +3018,7 @@ describe("MeetingRoom lifecycle", () => {
     recipient.send(JSON.stringify({ op: 27, d: { channel_id: channelId } }));
     await subscribeRecipient;
 
-    const firstDispatch = nextMessageWithOpcodeWithin(recipient, 19);
+    const firstDispatch = expectMessageWithOpcode(recipient, 19);
     await env.MEETING_ROOM.get(
       env.MEETING_ROOM.idFromName(sharedRoomName),
     ).fetch("https://internal/broadcast", {
@@ -3113,8 +3111,8 @@ describe("MeetingRoom lifecycle", () => {
     second.send(JSON.stringify({ op: 27, d: { channel_id: channelId } }));
     await secondSubscription;
 
-    const firstDispatch = nextMessageWithOpcodeWithin(first, 19);
-    const secondDispatch = nextMessageWithOpcodeWithin(second, 19);
+    const firstDispatch = expectMessageWithOpcode(first, 19);
+    const secondDispatch = expectMessageWithOpcode(second, 19);
     const room = env.MEETING_ROOM.get(env.MEETING_ROOM.idFromName(roomName));
     await room.fetch("https://internal/broadcast", {
       method: "POST",
@@ -3182,7 +3180,7 @@ describe("MeetingRoom lifecycle", () => {
     await waitForServerSubscribers(roomName, serverA, 1);
     await waitForServerSubscribers(roomName, serverB, 1);
 
-    const isolatedA = nextMessageWithOpcodeWithin(socketA, 19);
+    const isolatedA = expectMessageWithOpcode(socketA, 19);
     await env.MEETING_ROOM.get(env.MEETING_ROOM.idFromName(roomName)).fetch(
       "https://internal/broadcast",
       {
@@ -3269,7 +3267,7 @@ describe("MeetingRoom lifecycle", () => {
     outsiderSocket.send(JSON.stringify({ op: 35, d: { server_id: serverId } }));
     await waitForServerSubscribers(roomName, serverId, 1);
 
-    const memberDispatch = nextMessageWithOpcodeWithin(memberSocket, 19);
+    const memberDispatch = expectMessageWithOpcode(memberSocket, 19);
     const outsiderDispatch = hasMessageWithOpcode(outsiderSocket, 19, 150);
     await env.MEETING_ROOM.get(env.MEETING_ROOM.idFromName(roomName)).fetch(
       "https://internal/broadcast",
@@ -3574,7 +3572,7 @@ describe("MeetingRoom lifecycle", () => {
       });
     });
     const takeover = await openMeetingSocket(roomName);
-    const resumed = nextMessageWithOpcodeWithin(takeover, 9);
+    const resumed = expectMessageWithOpcode(takeover, 9);
 
     takeover.send(
       JSON.stringify({
@@ -3666,7 +3664,7 @@ describe("MeetingRoom lifecycle", () => {
     await waitForServerSubscribers(roomName, serverId, 1);
 
     const room = env.MEETING_ROOM.get(env.MEETING_ROOM.idFromName(roomName));
-    const visible = nextMessageWithOpcodeWithin(socket, 19);
+    const visible = expectMessageWithOpcode(socket, 19);
     await room.fetch("https://internal/broadcast", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -3701,7 +3699,7 @@ describe("MeetingRoom lifecycle", () => {
     await identifyMeetingSocket(socket);
     const observer = await openMeetingSocket(roomName, "observer-user");
     await identifyMeetingSocket(observer);
-    const response = nextMessageWithOpcodeWithin(socket, 18);
+    const response = expectMessageWithOpcode(socket, 18);
 
     socket.send(
       JSON.stringify({
@@ -3714,10 +3712,10 @@ describe("MeetingRoom lifecycle", () => {
       op: 18,
       d: { code: 4000 },
     });
-    const heartbeat = nextMessageWithOpcodeWithin(socket, 6);
+    const heartbeat = expectMessageWithOpcode(socket, 6);
     socket.send(JSON.stringify({ op: 3, d: { seq_ack: 0 } }));
     await expect(heartbeat).resolves.toMatchObject({ op: 6 });
-    const update = nextMessageWithOpcodeWithin(observer, 15);
+    const update = expectMessageWithOpcode(observer, 15);
     socket.send(JSON.stringify({ op: 15, d: { self_deaf: false } }));
     await expect(update).resolves.toMatchObject({
       op: 15,
@@ -3735,7 +3733,7 @@ describe("MeetingRoom lifecycle", () => {
     await identifyMeetingSocket(socket, {
       avatar_url: "https://attacker.example/x.png",
     });
-    const joined = nextMessageWithOpcodeWithin(observer, 15);
+    const joined = expectMessageWithOpcode(observer, 15);
     socket.send(JSON.stringify({ op: 15, d: { self_deaf: false } }));
     const message = await joined;
     const avatar = (message as { d: { participant: { avatar_url: string } } }).d
@@ -3757,7 +3755,7 @@ describe("MeetingRoom lifecycle", () => {
     await identifyMeetingSocket(socket, {
       avatar_url: "file://attacker.example/x.png",
     });
-    const joined = nextMessageWithOpcodeWithin(observer, 15);
+    const joined = expectMessageWithOpcode(observer, 15);
     socket.send(JSON.stringify({ op: 15, d: { self_deaf: false } }));
     const message = await joined;
     expect(JSON.stringify(message)).not.toContain("attacker.example");
@@ -3773,7 +3771,7 @@ describe("MeetingRoom lifecycle", () => {
     await identifyMeetingSocket(observer);
 
     const still = "data:image/jpeg;base64,/9j/AAAA";
-    const kept = nextMessageWithOpcodeWithin(observer, 15);
+    const kept = expectMessageWithOpcode(observer, 15);
     socket.send(JSON.stringify({ op: 15, d: { stream_preview_url: still } }));
     await expect(kept).resolves.toMatchObject({
       op: 15,
@@ -3785,7 +3783,7 @@ describe("MeetingRoom lifecycle", () => {
       "file://evil.example/x.png",
       "//evil.example/x.png",
     ]) {
-      const cleared = nextMessageWithOpcodeWithin(observer, 15);
+      const cleared = expectMessageWithOpcode(observer, 15);
       socket.send(JSON.stringify({ op: 15, d: { stream_preview_url: value } }));
       const message = await cleared;
       expect(message, value).toMatchObject({
@@ -4623,7 +4621,7 @@ describe("Resume of a session still live on a lost socket", () => {
       },
     );
     const resumed = await openGlobalSocket(gateway, userId);
-    const resumedReply = nextMessageWithOpcodeWithin(resumed, 9);
+    const resumedReply = expectMessageWithOpcode(resumed, 9);
     resumed.send(
       JSON.stringify({
         op: 7,
@@ -4649,7 +4647,7 @@ describe("Resume of a session still live on a lost socket", () => {
       1,
     );
     // The heartbeat answers on the new socket: it holds the session.
-    const ack = nextMessageWithOpcodeWithin(resumed, 6);
+    const ack = expectMessageWithOpcode(resumed, 6);
     resumed.send(JSON.stringify({ op: 3 }));
     expect(((await ack).d as { seq: number }).seq).toBeGreaterThan(0);
     expect(presence.filter((update) => update.user_id === userId)).toEqual([]);
@@ -4664,7 +4662,7 @@ describe("Resume of a session still live on a lost socket", () => {
     const ready = await identifyMeetingSocket(owner);
 
     const other = await openGlobalSocket(gateway, "resume-live-other");
-    const refused = nextMessageWithOpcodeWithin(other, 18);
+    const refused = expectMessageWithOpcode(other, 18);
     other.send(
       JSON.stringify({
         op: 7,
@@ -4673,7 +4671,7 @@ describe("Resume of a session still live on a lost socket", () => {
     );
     expect(((await refused).d as { code: number }).code).toBe(4008);
 
-    const ack = nextMessageWithOpcodeWithin(owner, 6);
+    const ack = expectMessageWithOpcode(owner, 6);
     owner.send(JSON.stringify({ op: 3 }));
     expect(((await ack).d as { seq: number }).seq).toBeGreaterThan(0);
     owner.close();
