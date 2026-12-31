@@ -59,6 +59,9 @@ export default function KeybindsPanel() {
         <SettingsRow id="kb-cancel-reply" layout="inline">
           {() => <Keys keys={["Esc"]} label="Escape" />}
         </SettingsRow>
+        <SettingsRow id="kb-incoming-call" layout="inline">
+          {() => <Keys keys={["F8"]} label="F8" />}
+        </SettingsRow>
       </SettingsCard>
     </>
   );
