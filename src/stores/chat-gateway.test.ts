@@ -927,6 +927,7 @@ describe("chat gateway CALL_RING_STOP", () => {
   async function connectWithCall(callState: {
     status: string;
     callId: string | null;
+    channelId?: string;
     hasJoinedSFU?: boolean;
   }) {
     const endCall = vi.fn();
@@ -989,6 +990,101 @@ describe("chat gateway CALL_RING_STOP", () => {
     expect(playOutgoingRingStop).not.toHaveBeenCalled();
     expect(playCallEnd).not.toHaveBeenCalled();
     expect(playCallConnect).not.toHaveBeenCalled();
+    gateway.disconnectGateway();
+  });
+
+  it.each(["declined", "cancelled", "timeout", "accepted"])(
+    "keeps a rejoined call through another ring's %s stop",
+    async (reason) => {
+      const { gateway, socket, endCall, acceptCall } = await connectWithCall({
+        status: "active",
+        callId: null,
+        channelId: "dm-1",
+        hasJoinedSFU: true,
+      });
+
+      socket.message({
+        op: 19,
+        d: {
+          seq: 1,
+          event: "CALL_RING",
+          data: {
+            call_id: "call-foreign",
+            caller_id: "user-3",
+            caller_name: "Three",
+            channel_id: "dm-3",
+          },
+        },
+      });
+      expect(sentMessages(socket)).toContainEqual({
+        op: 38,
+        d: { call_id: "call-foreign" },
+      });
+      ringStop(socket, { call_id: "call-foreign", reason });
+
+      expect(endCall).not.toHaveBeenCalled();
+      expect(acceptCall).not.toHaveBeenCalled();
+      expect(playRingStop).not.toHaveBeenCalled();
+      expect(playOutgoingRingStop).not.toHaveBeenCalled();
+      expect(playCallEnd).not.toHaveBeenCalled();
+      expect(playCallConnect).not.toHaveBeenCalled();
+      gateway.disconnectGateway();
+    },
+  );
+
+  it("stops the tone of a ring this tab started from a rejoined call", async () => {
+    const { gateway, socket } = await connectWithCall({
+      status: "active",
+      callId: null,
+      channelId: "dm-1",
+    });
+
+    gateway.sendCallInitiate("user-2", "dm-2");
+    ringing(socket, "call-2", "dm-2");
+    expect(playOutgoingRingStart).toHaveBeenCalledTimes(1);
+    ringStop(socket, { call_id: "call-2", reason: "declined" });
+
+    expect(playOutgoingRingStop).toHaveBeenCalledTimes(1);
+    gateway.disconnectGateway();
+  });
+
+  it("still ends a rejoined call when the stop has no call id", async () => {
+    const { gateway, socket, endCall } = await connectWithCall({
+      status: "active",
+      callId: null,
+      channelId: "dm-1",
+    });
+
+    // An earlier call of this tab, from before it joined this one.
+    gateway.sendCallAccept("call-earlier");
+    ringStop(socket, { call_id: null, reason: "busy" });
+
+    expect(endCall).toHaveBeenCalledWith("busy");
+    gateway.disconnectGateway();
+  });
+
+  it("clears an active state that has no call behind it", async () => {
+    const { gateway, socket, endCall } = await connectWithCall({
+      status: "active",
+      callId: null,
+    });
+
+    ringStop(socket, { call_id: "call-foreign", reason: "declined" });
+
+    expect(endCall).toHaveBeenCalledWith("declined");
+    gateway.disconnectGateway();
+  });
+
+  it("still ends the call this tab is being rung for", async () => {
+    const { gateway, socket, endCall } = await connectWithCall({
+      status: "ringing_incoming",
+      callId: "call-1",
+    });
+
+    ringStop(socket, { call_id: "call-1", reason: "cancelled" });
+
+    expect(endCall).toHaveBeenCalledWith("cancelled");
+    expect(playRingStop).toHaveBeenCalledTimes(1);
     gateway.disconnectGateway();
   });
 
@@ -1299,6 +1395,7 @@ describe("chat gateway CALL_RING_STOP", () => {
     const { gateway, socket, endCall } = await connectWithCall({
       status: "ringing_outgoing",
       callId: null,
+      channelId: "dm-1",
     });
 
     ringStop(socket, { call_id: "call-x", reason: "cancelled" });
