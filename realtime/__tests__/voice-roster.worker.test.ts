@@ -965,6 +965,159 @@ describe("voice roster: a room reset", () => {
   });
 });
 
+// A caller alone in the DM's call who rings again leaves that call for the new
+// ring. The leave can reach the gateway after the ring was registered.
+describe("voice roster: a ring started from the DM's own room", () => {
+  /** `alone`: who is alone in the DM's call when the caller rings. */
+  async function ringWith(alone: "caller" | "callee" | "nobody") {
+    const callerId = `re-ring-caller-${crypto.randomUUID()}`;
+    const calleeId = `re-ring-callee-${crypto.randomUUID()}`;
+    const { channelId, roomSlug } = await dmRoom([callerId, calleeId]);
+    // What the ring reads besides the DM: blocks and who can DM the callee.
+    for (const table of [
+      "relationships (user_id TEXT NOT NULL, target_user_id TEXT NOT NULL, type INTEGER NOT NULL)",
+      "users (id TEXT PRIMARY KEY, username TEXT, display_name TEXT, avatar_url TEXT, avatar_display TEXT, status TEXT, dm_permission TEXT)",
+      "messages (id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, author_id TEXT NOT NULL, content TEXT NOT NULL, reply_to_id TEXT, created_at TEXT, content_revision INTEGER, type TEXT, metadata TEXT)",
+    ]) {
+      await env.DB.prepare(`CREATE TABLE IF NOT EXISTS ${table}`).run();
+    }
+    const chat = await openGatewaySocket(callerId);
+    await identify(chat);
+    const calleeChat = await openGatewaySocket(calleeId);
+    await identify(calleeChat);
+    const seen = record(chat);
+
+    /** Joins the DM's call; returns how to leave it. */
+    const join = async (userId = callerId) => {
+      const socket = await openRoomSocket(roomSlug, userId, { channelId });
+      await identify(socket);
+      await waitForMember(channelId, userId, {
+        connection_state: "connected",
+      });
+      return async () => {
+        socket.send(JSON.stringify({ op: 11, d: {} }));
+        await waitForMember(channelId, userId, null);
+        await settle(chat);
+      };
+    };
+
+    const leave =
+      alone === "nobody"
+        ? async () => {}
+        : await join(alone === "caller" ? callerId : calleeId);
+    chat.send(
+      JSON.stringify({
+        op: 36,
+        d: { target_user_id: calleeId, channel_id: channelId },
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(seen.some(({ d }) => d?.event === "CALL_RINGING")).toBe(true),
+    );
+    return {
+      calleeId,
+      channelId,
+      roomSlug,
+      join,
+      leave,
+      stops: () => ringStops(seen).map(({ d }) => d.data.reason),
+      done: async () => {
+        await runInDurableObject(
+          meetingRoom(VOICE_ROSTER_GATEWAY),
+          (instance) => {
+            const { pendingCalls } = instance as unknown as {
+              pendingCalls: Map<string, { timeout?: number }>;
+            };
+            clearTimeout(pendingCalls.get(calleeId)?.timeout);
+            pendingCalls.delete(calleeId);
+          },
+        );
+        chat.close();
+        calleeChat.close();
+      },
+    };
+  }
+
+  it("goes on when the caller's own leave arrives after it", async () => {
+    const ring = await ringWith("caller");
+
+    await ring.leave();
+
+    expect(ring.stops()).toEqual([]);
+    expect(await callStateOf(ring.channelId)).toMatchObject({ ringing: true });
+    await ring.done();
+  });
+
+  it("ends when the caller comes back and leaves again", async () => {
+    const ring = await ringWith("caller");
+    await ring.leave();
+    expect(ring.stops()).toEqual([]);
+
+    const leaveAgain = await ring.join();
+    await leaveAgain();
+
+    expect(ring.stops()).toEqual(["abandoned"]);
+    await ring.done();
+  });
+
+  it("ends when the room empties later on", async () => {
+    const ring = await ringWith("caller");
+    await runInDurableObject(meetingRoom(VOICE_ROSTER_GATEWAY), (instance) => {
+      const call = (
+        instance as unknown as {
+          pendingCalls: Map<string, { ownLeaveUntil?: number }>;
+        }
+      ).pendingCalls.get(ring.calleeId);
+      const left = (call?.ownLeaveUntil ?? 0) - Date.now();
+      expect(left).toBeGreaterThan(0);
+      expect(left).toBeLessThanOrEqual(2_000);
+      if (call) call.ownLeaveUntil = Date.now() - 1;
+    });
+
+    await ring.leave();
+
+    expect(ring.stops()).toEqual(["abandoned"]);
+    await ring.done();
+  });
+
+  it("ends when the callee, alone in the room, leaves it", async () => {
+    const ring = await ringWith("callee");
+
+    await ring.leave();
+
+    expect(ring.stops()).toEqual(["abandoned"]);
+    await ring.done();
+  });
+
+  it("ends when a caller who rang from outside joins and leaves", async () => {
+    const ring = await ringWith("nobody");
+
+    const leave = await ring.join();
+    await leave();
+
+    expect(ring.stops()).toEqual(["abandoned"]);
+    await ring.done();
+  });
+
+  it("is still answered by the callee joining the room", async () => {
+    const ring = await ringWith("caller");
+    await ring.leave();
+
+    const callee = await openRoomSocket(ring.roomSlug, ring.calleeId, {
+      channelId: ring.channelId,
+    });
+    await identify(callee);
+
+    await vi.waitFor(() => expect(ring.stops()).toEqual(["accepted"]));
+    expect(await callStateOf(ring.channelId)).toMatchObject({
+      active: true,
+      ringing: false,
+    });
+    callee.close();
+    await ring.done();
+  });
+});
+
 describe("voice roster: a room seq behind the gateway's", () => {
   // The room lost its stored seq and its host's clock is an hour behind:
   // the gateway holds a seq above anything the room would count to.
