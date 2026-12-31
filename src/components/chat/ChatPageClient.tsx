@@ -875,14 +875,22 @@ export default function ChatPage() {
         gateway?.sendCallInitiate(target.userId, target.channelId);
       };
 
-      // If already in a voice session, use the switch guard
-      if (isInVoiceSession && shouldShowVoiceSwitchModal()) {
+      // If already in a voice session, use the switch guard. Ringing someone
+      // again from their own call leaves nothing behind.
+      const sameCall = callActive && callChannelId === target.channelId;
+      if (isInVoiceSession && !sameCall && shouldShowVoiceSwitchModal()) {
         setPendingSwitch({ type: "call", action: doCall });
       } else {
         doCall();
       }
     },
-    [voiceState.joined, localStreamState, isInVoiceSession],
+    [
+      voiceState.joined,
+      localStreamState,
+      isInVoiceSession,
+      callActive,
+      callChannelId,
+    ],
   );
 
   const executeStartCallRef = useRef(executeStartCall);

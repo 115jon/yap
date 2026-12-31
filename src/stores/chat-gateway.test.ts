@@ -10,12 +10,17 @@ import {
   normalizeThemePreferences,
 } from "@/lib/theme-preferences";
 import type { ChatRestActions } from "./chat-actions";
+import type * as CallStoreModule from "./useCallStore";
+
+type CallStore = ReturnType<typeof CallStoreModule.useCallStore.getState>;
 
 const mocks = vi.hoisted(() => ({
   fetchSocketProtocols: vi.fn(),
   bootstrapChat: vi.fn(),
   loadMessages: vi.fn(),
   callState: {} as Record<string, unknown>,
+  /** The real call store, for the tests that follow a call through. */
+  callStore: null as { getState: () => CallStore } | null,
 }));
 
 vi.mock("@/lib/voice/socket-ticket-client", () => ({
@@ -61,7 +66,9 @@ vi.mock("@/lib/sounds", () => ({
   playVoiceLeave: vi.fn(),
 }));
 vi.mock("./useCallStore", () => ({
-  useCallStore: { getState: () => mocks.callState },
+  useCallStore: {
+    getState: () => mocks.callStore?.getState() ?? mocks.callState,
+  },
 }));
 vi.mock("./useSoundSettingsStore", () => ({
   isSoundEnabled: vi.fn(() => false),
@@ -1401,6 +1408,270 @@ describe("chat gateway CALL_RING_STOP", () => {
     ringStop(socket, { call_id: "call-x", reason: "cancelled" });
 
     expect(endCall).toHaveBeenCalledWith("cancelled");
+    gateway.disconnectGateway();
+  });
+});
+
+describe("chat gateway starting a call from another one", () => {
+  let calls: typeof CallStoreModule.useCallStore;
+
+  beforeEach(async () => {
+    FakeWebSocket.instances = [];
+    mocks.fetchSocketProtocols.mockResolvedValue([]);
+    vi.stubGlobal("WebSocket", FakeWebSocket);
+    vi.clearAllMocks();
+    calls = (await vi.importActual<typeof CallStoreModule>("./useCallStore"))
+      .useCallStore;
+    mocks.callStore = calls;
+  });
+
+  afterEach(() => {
+    calls.getState().reset();
+    mocks.callStore = null;
+    vi.unstubAllGlobals();
+  });
+
+  /** `members`: who is in the voice room of dm-1, once that is known. */
+  async function connect(members?: string[], state = {}) {
+    const { gateway } = createFixture({
+      overrides: {
+        voiceChannelStates: members
+          ? {
+              "dm-1": members.map((user_id) => ({
+                user_id,
+                name: user_id,
+                self_mute: false,
+                self_deaf: false,
+                self_video: false,
+                self_stream: false,
+                ...state,
+              })),
+            }
+          : {},
+      },
+    });
+    gateway.initGateway("user-1");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const socket = FakeWebSocket.instances[0]!;
+    socket.open();
+    socket.message({ op: 8, d: { heartbeat_interval: 45_000 } });
+    socket.message({ op: 2, d: { participant_id: "session-1" } });
+    const event = (name: string, data: Record<string, string>) =>
+      socket.message({ op: 19, d: { seq: 1, event: name, data } });
+    return { gateway, socket, event };
+  }
+
+  function inCall(
+    callId: string | null,
+    status: "active" | "ringing_outgoing" = "active",
+  ) {
+    calls.setState({
+      status,
+      callId,
+      channelId: "dm-1",
+      voiceRoomId: "room-1",
+      remoteUser: { id: "user-9", username: "nine" },
+      hasJoinedSFU: status === "active",
+    });
+  }
+
+  const newRing = {
+    call_id: "call-new",
+    callee_id: "user-2",
+    callee_name: "Two",
+    channel_id: "dm-2",
+  };
+  const callOps = (socket: FakeWebSocket) =>
+    sentMessages(socket)
+      .filter(({ op }) => op >= 36 && op <= 39)
+      .map(({ op, d }) => [op, d?.call_id ?? d?.channel_id]);
+  const last = (mock: unknown) =>
+    vi.mocked(mock as () => void).mock.invocationCallOrder.at(-1) ?? 0;
+
+  it.each(
+    ["call-old", null].flatMap((callId) =>
+      ["declined", "timeout", "accepted"].map((reason) => ({ callId, reason })),
+    ),
+  )(
+    "leaves call $callId for the new one, which is $reason",
+    async ({ callId, reason }) => {
+      const { gateway, socket, event } = await connect();
+      inCall(callId);
+
+      gateway.sendCallInitiate("user-2", "dm-2");
+      expect(calls.getState()).toMatchObject({
+        status: "idle",
+        endReason: "switched",
+      });
+      event("CALL_RINGING", newRing);
+      expect(calls.getState()).toMatchObject({
+        status: "ringing_outgoing",
+        callId: "call-new",
+        channelId: "dm-2",
+      });
+      event("CALL_RING_STOP", { call_id: "call-new", reason });
+
+      expect(calls.getState()).toMatchObject({
+        status: "active",
+        callId: "call-new",
+        channelId: "dm-2",
+        hasJoinedSFU: true,
+      });
+      expect(last(playOutgoingRingStart)).toBeGreaterThan(0);
+      expect(last(playOutgoingRingStop)).toBeGreaterThan(
+        last(playOutgoingRingStart),
+      );
+      expect(playCallEnd).not.toHaveBeenCalled();
+      expect(callOps(socket)).toEqual([[36, "dm-2"]]);
+      gateway.disconnectGateway();
+    },
+  );
+
+  it("cancels its earlier ring before the new one", async () => {
+    const { gateway, socket, event } = await connect();
+    inCall("call-old", "ringing_outgoing");
+
+    gateway.sendCallInitiate("user-2", "dm-2");
+    expect(callOps(socket)).toEqual([
+      [39, "call-old"],
+      [36, "dm-2"],
+    ]);
+    expect(playOutgoingRingStop).toHaveBeenCalled();
+    event("CALL_RING_STOP", { call_id: "call-old", reason: "cancelled" });
+    event("CALL_RINGING", newRing);
+
+    expect(calls.getState()).toMatchObject({
+      status: "ringing_outgoing",
+      callId: "call-new",
+    });
+    expect(playCallEnd).not.toHaveBeenCalled();
+    expect(last(playOutgoingRingStart)).toBeGreaterThan(
+      last(playOutgoingRingStop),
+    );
+    gateway.disconnectGateway();
+  });
+
+  it("ignores a late answer to the ring it left", async () => {
+    const { gateway, event } = await connect();
+    gateway.sendCallInitiate("user-9", "dm-1");
+    event("CALL_RINGING", {
+      ...newRing,
+      call_id: "call-old",
+      callee_id: "user-9",
+      channel_id: "dm-1",
+    });
+
+    gateway.sendCallInitiate("user-2", "dm-2");
+    event("CALL_RING_STOP", { call_id: "call-old", reason: "accepted" });
+    expect(calls.getState().status).toBe("idle");
+    event("CALL_RINGING", newRing);
+
+    expect(calls.getState()).toMatchObject({
+      status: "ringing_outgoing",
+      callId: "call-new",
+      channelId: "dm-2",
+    });
+    gateway.disconnectGateway();
+  });
+
+  it("leaves its earlier ring of the same DM alone", async () => {
+    const { gateway, socket } = await connect();
+    inCall("call-old", "ringing_outgoing");
+
+    gateway.sendCallInitiate("user-9", "dm-1");
+
+    expect(calls.getState()).toMatchObject({
+      status: "ringing_outgoing",
+      callId: "call-old",
+      hasJoinedSFU: false,
+    });
+    expect(callOps(socket)).toEqual([]);
+    gateway.disconnectGateway();
+  });
+
+  it("neither ends nor rings a call the other person is in", async () => {
+    const { gateway, socket } = await connect(["user-1", "user-9"]);
+    inCall("call-old");
+
+    gateway.sendCallInitiate("user-9", "dm-1");
+
+    expect(calls.getState()).toMatchObject({
+      status: "active",
+      callId: "call-old",
+    });
+    expect(callOps(socket)).toEqual([]);
+    gateway.disconnectGateway();
+  });
+
+  it.each([
+    ["the other person is not in", ["user-1"]],
+    ["nobody is known to be in", undefined],
+  ])("rings again from a call %s", async (_, members) => {
+    const { gateway, socket, event } = await connect(members);
+    inCall("call-old");
+
+    gateway.sendCallInitiate("user-9", "dm-1");
+    event("CALL_RINGING", {
+      ...newRing,
+      callee_id: "user-9",
+      channel_id: "dm-1",
+    });
+
+    expect(callOps(socket)).toEqual([[36, "dm-1"]]);
+    expect(calls.getState()).toMatchObject({
+      status: "ringing_outgoing",
+      callId: "call-new",
+      channelId: "dm-1",
+    });
+    gateway.disconnectGateway();
+  });
+
+  it("rings someone again whose connection to the call was lost", async () => {
+    const { gateway, socket } = await connect(["user-1", "user-9"], {
+      connected: false,
+    });
+    inCall("call-old");
+
+    gateway.sendCallInitiate("user-9", "dm-1");
+
+    expect(callOps(socket)).toEqual([[36, "dm-1"]]);
+    gateway.disconnectGateway();
+  });
+
+  it("keeps the call when the new ring cannot go out", async () => {
+    const { gateway, socket } = await connect();
+    inCall("call-old");
+
+    socket.readyState = FakeWebSocket.CLOSED;
+    gateway.sendCallInitiate("user-2", "dm-2");
+    expect(calls.getState()).toMatchObject({
+      status: "active",
+      callId: "call-old",
+    });
+
+    gateway.disconnectGateway();
+    gateway.sendCallInitiate("user-2", "dm-2");
+    expect(calls.getState()).toMatchObject({
+      status: "active",
+      callId: "call-old",
+    });
+  });
+
+  it("keeps the call and says so while the connection is coming back", async () => {
+    const { gateway, socket } = await connect();
+    inCall("call-old");
+    socket.close();
+
+    gateway.sendCallInitiate("user-2", "dm-2");
+
+    expect(calls.getState()).toMatchObject({
+      status: "active",
+      callId: "call-old",
+    });
+    expect(toast.error).toHaveBeenCalledWith(
+      "Not connected. Try calling again in a moment.",
+      { account: true },
+    );
     gateway.disconnectGateway();
   });
 });
