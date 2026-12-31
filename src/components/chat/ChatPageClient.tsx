@@ -37,7 +37,7 @@ import {
   resolveStreamPreviewAutomation,
   type StreamPreviewAutomationState,
 } from "@/lib/stream-preview-automation";
-import { onSoundInteractionNeeded, resumeSoundContext } from "@/lib/sounds";
+import { resumeSoundContext } from "@/lib/sounds";
 import type { User } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { prewarmAudioContext } from "@/lib/voice/prewarm-audio-context";
@@ -48,6 +48,7 @@ import { useCallStore } from "@/stores/useCallStore";
 import { useVoiceSettingsStore } from "@/stores/useVoiceSettingsStore";
 import { warmLazyPanels } from "./lazy-panels";
 import { getPersistentVoiceViewIdentity } from "./voice-session-view";
+import { SoundBlockedDialog } from "./SoundBlockedDialog";
 import { VoiceSurface } from "./VoiceSurface";
 import {
   Suspense,
@@ -64,11 +65,6 @@ import {
 import { lazy } from "@/lib/recoverable-lazy";
 import { useShallow } from "zustand/shallow";
 
-const AudioInteractionModal = lazy(() =>
-  import("@/components/voice/AudioInteractionModal").then((mod) => ({
-    default: mod.AudioInteractionModal,
-  })),
-);
 const CallVoiceManager = lazy(() =>
   import("@/components/chat/CallVoiceManager").then((mod) => ({
     default: mod.CallVoiceManager,
@@ -225,7 +221,6 @@ export default function ChatPage() {
   useEffect(() => warmLazyPanels(), []);
 
   // ── Unified audio interaction modal ──────────────────────────────────────
-  const [showAudioModal, setShowAudioModal] = useState(false);
   const [voiceAppsModal, setVoiceAppsModal] = useState<null | "activities">(
     null,
   );
@@ -247,11 +242,6 @@ export default function ChatPage() {
       }) as CSSProperties,
     [channelSidebarWidth],
   );
-
-  useEffect(() => {
-    onSoundInteractionNeeded(() => setShowAudioModal(true));
-    return () => onSoundInteractionNeeded(null);
-  }, []);
 
   const {
     sidebarOpen,
@@ -1709,17 +1699,7 @@ export default function ChatPage() {
         <ProfileModalHost />
         <ProfileStudioHost />
 
-        <VoiceSurface open={showAudioModal}>
-          <AudioInteractionModal
-            open={showAudioModal}
-            onInteract={() => {
-              prewarmAudioContext();
-              resumeSoundContext();
-              setShowAudioModal(false);
-            }}
-            onClose={() => setShowAudioModal(false)}
-          />
-        </VoiceSurface>
+        <SoundBlockedDialog />
 
         {/* Call Modals + SFU Manager */}
         <VoiceSurface open={callActive}>
