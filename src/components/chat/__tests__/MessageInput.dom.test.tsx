@@ -14,6 +14,7 @@ import type { Message } from "@/lib/types";
 import { useChatStore } from "@/stores/chat-store";
 import MessageInput, { ComposerReadOnly } from "../MessageInput";
 import { COMPOSER_RESTORE_EVENT } from "@/stores/chat-actions";
+import { clearDrafts } from "@/stores/composer-drafts";
 
 const apiUpload = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/api-client", () => ({
@@ -73,6 +74,8 @@ function type(textarea: HTMLTextAreaElement, value: string) {
     target: { value, selectionStart: value.length, selectionEnd: value.length },
   });
 }
+
+afterEach(() => act(clearDrafts));
 
 describe("composer box", () => {
   it("is a ply-2 plate with a line-field edge, 2px corners, min 48 and spellcheck on", () => {
@@ -254,10 +257,10 @@ describe("failed-send restore (rm:composer-restore)", () => {
     expect(textarea.value).toBe("half a thought");
   });
 
-  it("ignores another channel's composer and empty payloads", () => {
+  it("leaves the open channel's composer alone for another channel, and ignores empty payloads", () => {
     const { textarea } = renderComposer();
     act(() => {
-      expect(restoreComposerText("c2", "wrong room")).toBe(false);
+      expect(restoreComposerText("c2", "wrong room")).toBe(true);
       expect(restoreComposerText("c1", "")).toBe(false);
     });
     expect(textarea.value).toBe("");

@@ -25,6 +25,7 @@ import type { Attachment, Message } from "@/lib/types";
 import { useMyEntitlement } from "@/hooks/useEntitlement";
 import { clientUploadLimitFor } from "@/lib/upload-limits";
 import { useChatActions, useChatStore } from "@/stores/chat-store";
+import { updateDraft, useDraftReply } from "@/stores/composer-drafts";
 import {
   useCallback,
   useEffect,
@@ -136,7 +137,6 @@ export function useChatArea({
       /** The channel whose opening target `anchorScrollId` was worked out for. */
       openedChannelId: null as string | null,
       initialScrollBehavior: "auto" as "auto" | "smooth",
-      replyTo: null as Message | null,
       showSearch: false,
       isDragging: false,
       dragOversize: null as TooBigSituation | null,
@@ -157,6 +157,8 @@ export function useChatArea({
     },
   );
 
+  const replyTo = useDraftReply(channelId);
+
   const {
     pinModal,
     showPins,
@@ -166,7 +168,6 @@ export function useChatArea({
     hasMoreAfterAnchor,
     anchorScrollId,
     initialScrollBehavior,
-    replyTo,
     showSearch,
     isDragging,
     dragOversize,
@@ -1042,7 +1043,10 @@ export function useChatArea({
         optimisticAttachments,
         nsfwAttachmentIds,
       );
-      setLocalState({ replyTo: null });
+      // A GIF is sent late: a reply chosen since then stays.
+      updateDraft(channelId, (draft) =>
+        draft.replyTo?.id === replyToId ? { replyTo: null } : {},
+      );
     },
     [channelId, sendMessage, state.messages, replyTo],
   );
@@ -1063,9 +1067,12 @@ export function useChatArea({
     loadPins(channelId);
   }, [showPins, channelId, loadPins]);
 
-  const handleReply = useCallback((message: Message) => {
-    setLocalState({ replyTo: message });
-  }, []);
+  const handleReply = useCallback(
+    (message: Message) => {
+      if (channelId) updateDraft(channelId, { replyTo: message });
+    },
+    [channelId],
+  );
 
   const handleUnpin = useCallback(
     (message: Message, skipConfirm: boolean = false) => {
@@ -1247,7 +1254,6 @@ export function useChatArea({
       hasMore: hasCachedMessages ? cachedHasMoreBefore : true,
       loading: !hasCachedMessages,
       showPins: false,
-      replyTo: null,
       threadMessageId: null,
       showChannelDetails: false,
       isDetached: false,

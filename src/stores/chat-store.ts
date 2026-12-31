@@ -14,6 +14,7 @@ import type { User } from "@/lib/types";
 import { useMemo } from "react";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import { draftsFollow } from "./composer-drafts";
 import { notifyThreadChanges } from "./thread-changes";
 import { createChatActions, type ChatRestActions } from "./chat-actions";
 import { createChatGateway, type ChatGatewayActions } from "./chat-gateway";
@@ -47,7 +48,9 @@ export const useChatStore = create<ChatStore>()(
   persist(
     (set, get) => {
       const dispatch = (action: ChatAction) => {
+        const before = get();
         set((state) => chatReducer(state, action));
+        draftsFollow(action, before);
         notifyThreadChanges(action);
       };
 

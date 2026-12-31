@@ -34,7 +34,22 @@ import {
 import { COMPOSER_RESTORE_EVENT } from "@/stores/chat-actions";
 import { anySignal } from "@/lib/any-signal";
 import { useChatStore } from "@/stores/chat-store";
-import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
+import {
+  draftSignal,
+  readDraft,
+  updateDraft,
+  useDraft,
+  type DraftUpdate,
+} from "@/stores/composer-drafts";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 
 import {
   allocateComposerCustomEmojiPlaceholder,
@@ -50,6 +65,7 @@ import {
  * the plate's `min-h-12`. Heights are set inline, so this must not drift.
  */
 const COMPOSER_MIN_HEIGHT_PX = 48;
+const COMPOSER_MAX_HEIGHT_PX = 200;
 
 /**
  * Saved chunked-upload ids, so a Retry or a reload resumes a big file.
@@ -125,14 +141,9 @@ export interface UploadedFileInfo {
 }
 
 export interface MessageInputState {
-  value: string;
   showEmoji: boolean;
   showGifPicker: boolean;
   gifPickerMediaType: GifPickerMediaType;
-  uploadedFiles: UploadedFile[];
-  pendingUploads: PendingUpload[];
-  oversized: OversizedBatch | null;
-  composerCustomEmojiMap: ComposerCustomEmojiMap;
   mentionQuery: { text: string; startPos: number; endPos: number } | null;
   mentionIndex: number;
   hoveredMention: string | null;
@@ -148,6 +159,16 @@ function getGifFilenameExtension(
   if (contentType === "image/png") return "png";
   return "gif";
 }
+
+const NOTHING_OPEN: MessageInputState = {
+  showEmoji: false,
+  showGifPicker: false,
+  gifPickerMediaType: "gifs",
+  mentionQuery: null,
+  mentionIndex: 0,
+  hoveredMention: null,
+  mentionTooltipPos: { left: 0, top: 0 },
+};
 
 export function useMessageInput({
   channelId,
@@ -170,14 +191,9 @@ export function useMessageInput({
 }) {
   const [
     {
-      value,
       showEmoji,
       showGifPicker,
       gifPickerMediaType,
-      uploadedFiles,
-      pendingUploads,
-      oversized,
-      composerCustomEmojiMap,
       mentionQuery,
       mentionIndex,
       hoveredMention,
@@ -200,34 +216,41 @@ export function useMessageInput({
       }
       return { ...state, ...updates };
     },
-    {
-      value: "",
-      showEmoji: false,
-      showGifPicker: false,
-      gifPickerMediaType: "gifs",
-      uploadedFiles: [] as UploadedFile[],
-      pendingUploads: [] as PendingUpload[],
-      oversized: null,
-      composerCustomEmojiMap: {},
-      mentionQuery: null,
-      mentionIndex: 0,
-      hoveredMention: null,
-      mentionTooltipPos: { left: 0, top: 0 },
-    },
+    NOTHING_OPEN,
+  );
+  const [openIn, setOpenIn] = useState(channelId);
+  if (openIn !== channelId) {
+    setOpenIn(channelId);
+    setLocalState(NOTHING_OPEN);
+  }
+
+  const {
+    value,
+    uploadedFiles,
+    pendingUploads,
+    oversized,
+    composerCustomEmojiMap,
+  } = useDraft(channelId);
+  const setDraft = useCallback(
+    (update: DraftUpdate) => updateDraft(channelId, update),
+    [channelId],
   );
 
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const hadFocusRef = useRef(false);
+  // Each channel has its own textarea, so undo and an unfinished composition
+  // can't cross over. The one that goes says whether it had the focus.
+  const setTextarea = useCallback((ta: HTMLTextAreaElement | null) => {
+    if (!ta)
+      hadFocusRef.current = document.activeElement === textareaRef.current;
+    textareaRef.current = ta;
+  }, []);
   const twinRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const lastTypingRef = useRef(0);
   const handleFileUploadRef = useRef<
     ((files: FileList | File[]) => void) | null
   >(null);
-  // Latest state for listeners that must not re-subscribe on every keystroke.
-  const valueRef = useRef("");
-  valueRef.current = value;
-  const pendingUploadsRef = useRef<PendingUpload[]>([]);
-  pendingUploadsRef.current = pendingUploads;
 
   const members = useChatStore((s) => s.members);
   const attachmentLimit = clientUploadLimitFor(
@@ -253,7 +276,7 @@ export function useMessageInput({
       if (box) box.style.height = `${box.offsetHeight}px`;
       ta.style.height = `${COMPOSER_MIN_HEIGHT_PX}px`;
       const newHeight = ta.value
-        ? Math.min(ta.scrollHeight, 200)
+        ? Math.min(ta.scrollHeight, COMPOSER_MAX_HEIGHT_PX)
         : COMPOSER_MIN_HEIGHT_PX;
       ta.style.height = newHeight + "px";
       if (box) box.style.height = "";
@@ -262,6 +285,29 @@ export function useMessageInput({
       }
     }
   }, []);
+
+  // Opens the channel's draft: the box fits it, the caret is at its end. No
+  // focus on touch, where it could open the keyboard.
+  useLayoutEffect(() => {
+    lastTypingRef.current = 0;
+    const ta = textareaRef.current;
+    if (!ta) return;
+    if (ta.value) {
+      syncHeight();
+      ta.setSelectionRange(ta.value.length, ta.value.length);
+      if (ta.style.height === `${COMPOSER_MAX_HEIGHT_PX}px`) {
+        ta.scrollTop = ta.scrollHeight;
+      }
+    } else if (twinRef.current) {
+      twinRef.current.style.height = "";
+    }
+    if (
+      hadFocusRef.current &&
+      !window.matchMedia?.("(pointer: coarse)").matches
+    ) {
+      ta.focus();
+    }
+  }, [channelId, syncHeight]);
 
   const hasText = value.length > 0;
   useEffect(() => {
@@ -347,6 +393,7 @@ export function useMessageInput({
         start?: number;
         end?: number;
         nextState?: Partial<MessageInputState>;
+        composerCustomEmojiMap?: ComposerCustomEmojiMap;
       },
     ) => {
       const ta = textareaRef.current;
@@ -355,40 +402,39 @@ export function useMessageInput({
       const next = replaceTextRange(value, replacement, start, end);
       const resolvedComposerCustomEmojiMap = pruneComposerCustomEmojiMap(
         next.value,
-        options?.nextState?.composerCustomEmojiMap ?? composerCustomEmojiMap,
+        options?.composerCustomEmojiMap ?? composerCustomEmojiMap,
       );
 
-      setLocalState({
+      setDraft({
         value: next.value,
-        ...(options?.nextState ?? {}),
         composerCustomEmojiMap: resolvedComposerCustomEmojiMap,
       });
+      setLocalState(options?.nextState ?? {});
 
       requestAnimationFrame(() => {
-        const textarea = textareaRef.current;
-        if (!textarea) return;
+        if (!ta || textareaRef.current !== ta) return;
 
-        textarea.focus();
-        textarea.setSelectionRange(next.cursor, next.cursor);
+        ta.focus();
+        ta.setSelectionRange(next.cursor, next.cursor);
         syncHeight();
         updateMentionQuery(next.value, next.cursor);
       });
 
       return next;
     },
-    [composerCustomEmojiMap, syncHeight, updateMentionQuery, value],
+    [composerCustomEmojiMap, setDraft, syncHeight, updateMentionQuery, value],
   );
 
   const handleInput = useCallback(
     (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-      setLocalState({
+      setDraft({
         value: e.target.value,
-        hoveredMention: null,
         composerCustomEmojiMap: pruneComposerCustomEmojiMap(
           e.target.value,
           composerCustomEmojiMap,
         ),
       });
+      setLocalState({ hoveredMention: null });
       syncHeight();
 
       const now = Date.now();
@@ -399,7 +445,13 @@ export function useMessageInput({
 
       updateMentionQuery(e.target.value, e.target.selectionStart);
     },
-    [composerCustomEmojiMap, onTyping, updateMentionQuery, syncHeight],
+    [
+      composerCustomEmojiMap,
+      onTyping,
+      setDraft,
+      updateMentionQuery,
+      syncHeight,
+    ],
   );
 
   const handleMouseMove = useCallback(
@@ -448,14 +500,17 @@ export function useMessageInput({
         fileInfos,
         nsfwAttachmentIds.length > 0 ? nsfwAttachmentIds : undefined,
       );
-      setLocalState({ value: "", hoveredMention: null });
+      setDraft({
+        value: "",
+        uploadedFiles: [],
+        oversized: null,
+        composerCustomEmojiMap: {},
+      });
       uploadedFiles.forEach((f) => {
         if (f.previewUrl) URL.revokeObjectURL(f.previewUrl);
       });
-      setLocalState({ uploadedFiles: [], oversized: null });
-      setLocalState({ composerCustomEmojiMap: {} });
       lastTypingRef.current = 0;
-      setLocalState({ mentionQuery: null });
+      setLocalState({ mentionQuery: null, hoveredMention: null });
       if (textareaRef.current) {
         textareaRef.current.style.height = `${COMPOSER_MIN_HEIGHT_PX}px`;
       }
@@ -466,7 +521,7 @@ export function useMessageInput({
       // strand focus on a control that is about to unmount.
       textareaRef.current?.focus();
     }
-  }, [composerCustomEmojiMap, onSend, replyTo, uploadedFiles, value]);
+  }, [composerCustomEmojiMap, onSend, replyTo, setDraft, uploadedFiles, value]);
 
   const getValidMentions = useCallback(() => {
     const regex = /@([a-zA-Z0-9_]+)/g;
@@ -560,13 +615,11 @@ export function useMessageInput({
         );
 
         applyComposerEdit(placeholder, {
-          nextState: {
-            composerCustomEmojiMap: {
-              ...composerCustomEmojiMap,
-              [placeholder]: {
-                id: customEmoji.id,
-                shortcode: customEmoji.shortcode,
-              },
+          composerCustomEmojiMap: {
+            ...composerCustomEmojiMap,
+            [placeholder]: {
+              id: customEmoji.id,
+              shortcode: customEmoji.shortcode,
             },
           },
         });
@@ -696,6 +749,7 @@ export function useMessageInput({
 
   const handleFileUpload = useCallback(
     async (files: FileList | File[], owner = accountSignal()) => {
+      const draft = draftSignal(channelId);
       // Files over the limit never upload: they stay in the tray as a card
       // (the toobig spec). The rest of the same drop still goes up.
       const { fits, tooBig } = partitionBySize(
@@ -703,7 +757,7 @@ export function useMessageInput({
         attachmentLimit,
       );
       if (tooBig.length > 0) {
-        setLocalState((prev: { oversized: OversizedBatch | null }) => ({
+        setDraft((prev) => ({
           oversized: {
             files: [
               ...(prev.oversized?.files ?? []),
@@ -722,14 +776,18 @@ export function useMessageInput({
         // A JPEG or PNG over 2 MB goes up re-encoded, at most 2560 px.
         if (!accountIsCurrent(owner)) return;
         const file = await compressImageForUpload(original);
-        if (!accountIsCurrent(owner)) return;
+        if (!accountIsCurrent(owner) || draft.aborted) return;
         const tempId = crypto.randomUUID();
         const previewUrl =
           file.type.startsWith("image/") || file.type.startsWith("video/")
             ? URL.createObjectURL(file)
             : undefined;
         const abortController = new AbortController();
-        const { signal, release } = anySignal([abortController.signal, owner]);
+        const { signal, release } = anySignal([
+          abortController.signal,
+          owner,
+          draft,
+        ]);
 
         const pending: PendingUpload = {
           owner,
@@ -739,7 +797,7 @@ export function useMessageInput({
           previewUrl,
           abortController,
         };
-        setLocalState((prev: { pendingUploads: PendingUpload[] }) => ({
+        setDraft((prev) => ({
           pendingUploads: [...prev.pendingUploads, pending],
         }));
 
@@ -771,7 +829,7 @@ export function useMessageInput({
                   return;
                 }
                 lastRender = now;
-                setLocalState((prev: { pendingUploads: PendingUpload[] }) => ({
+                setDraft((prev) => ({
                   pendingUploads: prev.pendingUploads.map((p) =>
                     p.tempId === tempId
                       ? {
@@ -794,9 +852,9 @@ export function useMessageInput({
             );
           }
 
-          if (!accountIsCurrent(owner))
-            throw new DOMException("Account changed", "AbortError");
-          setLocalState((prev: { uploadedFiles: UploadedFile[] }) => ({
+          if (!accountIsCurrent(owner) || draft.aborted)
+            throw new DOMException("Draft dropped", "AbortError");
+          setDraft((prev) => ({
             uploadedFiles: [
               ...prev.uploadedFiles,
               {
@@ -829,7 +887,7 @@ export function useMessageInput({
         } finally {
           release();
           const failed = failure;
-          setLocalState((prev: { pendingUploads: PendingUpload[] }) => ({
+          setDraft((prev) => ({
             pendingUploads: failed
               ? prev.pendingUploads.map((p) =>
                   p.tempId === tempId
@@ -841,7 +899,7 @@ export function useMessageInput({
         }
       }
     },
-    [attachmentLimit, channelId],
+    [attachmentLimit, channelId, setDraft],
   );
 
   handleFileUploadRef.current = handleFileUpload;
@@ -856,21 +914,23 @@ export function useMessageInput({
   }, []);
 
   // A failed send was deleted (`COMPOSER_RESTORE_EVENT`, detail
-  // `{ channelId, content }`): put its text back, but only into an empty
-  // composer for the same channel, so nothing the user typed is overwritten.
+  // `{ channelId, content }`): put its text back in its own channel, but only
+  // if nothing is typed there, so nothing is overwritten.
   useEffect(() => {
     const handler = (e: Event) => {
       const detail = (
         e as CustomEvent<{ channelId?: string; content?: string } | undefined>
       ).detail;
-      if (!detail?.content || detail.channelId !== channelId) return;
-      if (valueRef.current.trim().length > 0) return;
+      if (!detail?.content || !detail.channelId) return;
+      if (readDraft(detail.channelId).value.trim().length > 0) return;
       e.preventDefault();
       const content = detail.content;
-      setLocalState({ value: content, mentionQuery: null });
+      updateDraft(detail.channelId, { value: content });
+      if (detail.channelId !== channelId) return;
+      setLocalState({ mentionQuery: null });
+      const ta = textareaRef.current;
       requestAnimationFrame(() => {
-        const ta = textareaRef.current;
-        if (!ta) return;
+        if (!ta || textareaRef.current !== ta) return;
         ta.focus();
         ta.setSelectionRange(content.length, content.length);
         syncHeight();
@@ -880,61 +940,71 @@ export function useMessageInput({
     return () => window.removeEventListener(COMPOSER_RESTORE_EVENT, handler);
   }, [channelId, syncHeight]);
 
-  const handleReplyChange = useCallback(() => {
-    if (replyTo) {
+  // Choosing a reply focuses the box; opening a channel that kept one doesn't.
+  const lastReplyRef = useRef({ channelId, replyTo });
+  useEffect(() => {
+    const last = lastReplyRef.current;
+    lastReplyRef.current = { channelId, replyTo };
+    if (replyTo && last.channelId === channelId && last.replyTo !== replyTo) {
       textareaRef.current?.focus();
     }
-  }, [replyTo]);
+  }, [channelId, replyTo]);
 
-  useEffect(() => {
-    handleReplyChange();
-  }, [handleReplyChange]);
-
-  const cancelUpload = useCallback((tempId: string) => {
-    setLocalState((prev: { pendingUploads: PendingUpload[] }) => {
-      const item = prev.pendingUploads.find((p) => p.tempId === tempId);
-      if (item) {
-        item.abortController.abort();
-        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
-      }
-      return {
-        pendingUploads: prev.pendingUploads.filter((p) => p.tempId !== tempId),
-      };
-    });
-  }, []);
+  const cancelUpload = useCallback(
+    (tempId: string) => {
+      setDraft((prev) => {
+        const item = prev.pendingUploads.find((p) => p.tempId === tempId);
+        if (item) {
+          item.abortController.abort();
+          if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+        }
+        return {
+          pendingUploads: prev.pendingUploads.filter(
+            (p) => p.tempId !== tempId,
+          ),
+        };
+      });
+    },
+    [setDraft],
+  );
 
   /** Re-run a failed upload: the failed tile is replaced by a fresh one. */
   const retryUpload = useCallback(
     (tempId: string) => {
-      const failed = pendingUploadsRef.current.find((p) => p.tempId === tempId);
+      const failed = readDraft(channelId).pendingUploads.find(
+        (p) => p.tempId === tempId,
+      );
       if (!failed) return;
       if (failed.previewUrl) URL.revokeObjectURL(failed.previewUrl);
-      setLocalState((prev: { pendingUploads: PendingUpload[] }) => ({
+      setDraft((prev) => ({
         pendingUploads: prev.pendingUploads.filter((p) => p.tempId !== tempId),
       }));
       if (failed.owner && accountIsCurrent(failed.owner))
         void handleFileUpload([failed.file], failed.owner);
     },
-    [handleFileUpload],
+    [channelId, handleFileUpload, setDraft],
   );
 
   /** Drop one too-big card; the last one clears the batch. */
-  const removeOversized = useCallback((id: string) => {
-    setLocalState((prev: { oversized: OversizedBatch | null }) => {
-      const files = prev.oversized?.files.filter((f) => f.id !== id) ?? [];
-      return {
-        oversized:
-          files.length > 0 && prev.oversized
-            ? { ...prev.oversized, files }
-            : null,
-      };
-    });
-  }, []);
+  const removeOversized = useCallback(
+    (id: string) => {
+      setDraft((prev) => {
+        const files = prev.oversized?.files.filter((f) => f.id !== id) ?? [];
+        return {
+          oversized:
+            files.length > 0 && prev.oversized
+              ? { ...prev.oversized, files }
+              : null,
+        };
+      });
+    },
+    [setDraft],
+  );
 
   /** "Remove the big ones": every too-big card goes. */
   const clearOversized = useCallback(() => {
-    setLocalState({ oversized: null });
-  }, []);
+    setDraft({ oversized: null });
+  }, [setDraft]);
 
   /** "Choose another": drop the card and open the file picker. */
   const replaceOversized = useCallback(
@@ -945,21 +1015,27 @@ export function useMessageInput({
     [removeOversized],
   );
 
-  const removeUploadedFile = useCallback((id: string) => {
-    setLocalState((prev: { uploadedFiles: UploadedFile[] }) => {
-      const f = prev.uploadedFiles.find((x) => x.id === id);
-      if (f?.previewUrl) URL.revokeObjectURL(f.previewUrl);
-      return { uploadedFiles: prev.uploadedFiles.filter((f) => f.id !== id) };
-    });
-  }, []);
+  const removeUploadedFile = useCallback(
+    (id: string) => {
+      setDraft((prev) => {
+        const f = prev.uploadedFiles.find((x) => x.id === id);
+        if (f?.previewUrl) URL.revokeObjectURL(f.previewUrl);
+        return { uploadedFiles: prev.uploadedFiles.filter((f) => f.id !== id) };
+      });
+    },
+    [setDraft],
+  );
 
-  const toggleUploadedFileSensitive = useCallback((id: string) => {
-    setLocalState((prev: { uploadedFiles: UploadedFile[] }) => ({
-      uploadedFiles: prev.uploadedFiles.map((file) =>
-        file.id === id ? { ...file, is_nsfw: !file.is_nsfw } : file,
-      ),
-    }));
-  }, []);
+  const toggleUploadedFileSensitive = useCallback(
+    (id: string) => {
+      setDraft((prev) => ({
+        uploadedFiles: prev.uploadedFiles.map((file) =>
+          file.id === id ? { ...file, is_nsfw: !file.is_nsfw } : file,
+        ),
+      }));
+    },
+    [setDraft],
+  );
 
   const handlePaste = useCallback(
     (e: React.ClipboardEvent) => {
@@ -989,6 +1065,7 @@ export function useMessageInput({
 
   const handleGifSelect = useCallback(
     async (gif: GifPickerItem) => {
+      const ta = textareaRef.current;
       try {
         const data = await apiPost<
           {
@@ -1028,8 +1105,10 @@ export function useMessageInput({
         }
 
         onSend(" ", replyTo?.id, [gifFile.id], [gifFile]);
+        // Answered after a switch: the box here is another channel's.
+        if (textareaRef.current !== ta) return;
         setLocalState({ showGifPicker: false, gifPickerMediaType: "gifs" });
-        textareaRef.current?.focus();
+        ta?.focus();
       } catch (error) {
         console.error("GIF send failed:", error);
         toast.error(
@@ -1060,7 +1139,7 @@ export function useMessageInput({
     hoveredMention,
     mentionTooltipPos,
     setLocalState,
-    textareaRef,
+    textareaRef: setTextarea,
     twinRef,
     fileInputRef,
     hoveredMember,

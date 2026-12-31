@@ -290,7 +290,15 @@ const DialogSurface = React.forwardRef<
     onCloseAutoFocus?.(event);
     if (event.defaultPrevented) return;
 
-    const opener = rootContext?.openerRef.current;
+    let opener = rootContext?.openerRef.current;
+    // Opened from the composer, closed in another channel: that one's box.
+    if (
+      opener?.matches("[data-composer]") &&
+      !opener.isConnected &&
+      !window.matchMedia?.("(pointer: coarse)").matches
+    ) {
+      opener = document.querySelector<HTMLElement>("[data-composer]");
+    }
     if (opener?.isConnected && opener !== document.body) {
       event.preventDefault();
       opener.focus({ preventScroll: true });
