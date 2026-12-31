@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { runInDurableObject } from "cloudflare:test";
+import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   issueSocketTicket,
@@ -1613,7 +1613,15 @@ describe("MeetingRoom sessions that change during a lookup", () => {
     replayBuffers: Map<string, { seq: number }[]>;
     handleChannelSubscribe: (...args: unknown[]) => Promise<void>;
     handleServerSubscribe: (...args: unknown[]) => Promise<void>;
-    gameActivity: { loadShare: (userId: string) => Promise<boolean> };
+    handleLeave: (...args: unknown[]) => Promise<void>;
+    handleActivityUpdate: (...args: unknown[]) => Promise<void>;
+    gameActivity: {
+      size: number;
+      loadShare: (userId: string) => Promise<boolean>;
+      visible: (userId: string) => { name: string } | null;
+    };
+    pendingCalls: Map<string, { callId: string; callerSessionId?: string }>;
+    resumableSessionExpiry: Map<string, number>;
     canUserAccessVoiceChannel: (
       channelId: string,
       userId: string,
@@ -1859,6 +1867,7 @@ describe("MeetingRoom sessions that change during a lookup", () => {
       channel_id,
       left,
       joined,
+      more,
       server_id,
       /** Lets the lookup answer and waits until its handler has returned. */
       release: async () => {
@@ -2153,6 +2162,248 @@ describe("MeetingRoom sessions that change during a lookup", () => {
     await everyone(name, client, "one");
     released = true;
     await waitForFrame(watcher, isPlaying(user, "Hades"));
+  });
+
+  it.each(["subscribe", "server subscribe"] as const)(
+    "lists a subscription asked for twice only once (%s)",
+    async (held) => {
+      const { name, client, joined, more, release } = await during(held);
+      const [op, d, id] =
+        held === "subscribe"
+          ? [GatewayOp.ChannelSubscribe, { channel_id: joined }, joined]
+          : [GatewayOp.ServerSubscribe, { server_id: more }, more];
+      const ids = async () => {
+        const session = await stored(name, client);
+        return held === "subscribe"
+          ? session?.subscribed_channels
+          : session?.subscribed_servers;
+      };
+      send(client, op, d);
+      await vi.waitFor(async () => expect(await ids()).toContain(id), SETTLE);
+      await release();
+      expect((await ids())?.filter((entry) => entry === id)).toEqual([id]);
+    },
+  );
+
+  describe("an activity whose lookup answers late", () => {
+    /** Someone whose "Old game" waits for its share_activity lookup. */
+    async function lateActivity() {
+      const { name, watcher, watcherId } = await roomWithWatcher();
+      const user = await person("online");
+      await shareServer(user, watcherId);
+      const client = await connect(name, user);
+      await setActivityInterval(name, 20);
+      let asked = false;
+      let released = false;
+      let done = false;
+      await inRoom(name, (room) => {
+        room.gameActivity.loadShare = async () => {
+          if (asked) return true;
+          asked = true;
+          while (!released) await sleep(5);
+          return true;
+        };
+        const original = room.handleActivityUpdate;
+        room.handleActivityUpdate = async (...args) => {
+          room.handleActivityUpdate = original;
+          await original.apply(room, args);
+          done = true;
+        };
+      });
+      play(client, "Old game");
+      await vi.waitFor(() => expect(asked).toBe(true), SETTLE);
+      return {
+        name,
+        user,
+        client,
+        watcher,
+        answer: async () => {
+          released = true;
+          await vi.waitFor(() => expect(done).toBe(true), SETTLE);
+        },
+        shown: () =>
+          inRoom(name, (room) => room.gameActivity.visible(user)?.name),
+      };
+    }
+
+    it("does not end the one of the connection that took over", async () => {
+      const { name, user, client, watcher, answer, shown } =
+        await lateActivity();
+      const back = await resume(name, user, client);
+      play(back, "New game");
+      await waitForFrame(watcher, isPlaying(user, "New game"));
+      await answer();
+      expect(await shown()).toBe("New game");
+    });
+
+    it("is not shown for a connection that took over without one", async () => {
+      const { name, user, client, answer } = await lateActivity();
+      await resume(name, user, client);
+      await answer();
+      expect(await inRoom(name, (room) => room.gameActivity.size)).toBe(0);
+    });
+
+    it("does not replace a newer one", async () => {
+      const { user, client, watcher, answer, shown } = await lateActivity();
+      play(client, "New game");
+      await waitForFrame(watcher, isPlaying(user, "New game"));
+      await answer();
+      expect(await shown()).toBe("New game");
+    });
+
+    it("is not kept for a connection that is gone", async () => {
+      const { name, client, answer } = await lateActivity();
+      client.socket.close(1000, "lost");
+      await waitUntilHeld(name, client);
+      await answer();
+      expect(await inRoom(name, (room) => room.gameActivity.size)).toBe(0);
+    });
+  });
+
+  describe("a ring and the caller's connections", () => {
+    const isStop = (callId: string) => (frame: Frame) =>
+      frame.d?.event === "CALL_RING_STOP" && frame.d.data.call_id === callId;
+    const ringing = (name: string) =>
+      inRoom(name, (room) =>
+        [...room.pendingCalls.values()].map(({ callId }) => callId),
+      );
+
+    async function call(
+      caller: Client,
+      callee: Client,
+      target_user_id: string,
+      channel_id: string,
+    ) {
+      const from = callee.frames.length;
+      send(caller, GatewayOp.CallInitiate, { target_user_id, channel_id });
+      const ring = await waitForFrame(
+        callee,
+        (frame) => frame.d?.event === "CALL_RING",
+        from,
+      );
+      return ring.d.data.call_id as string;
+    }
+
+    /** `client` rings `callee`; `other` is the caller's second device. */
+    async function ring() {
+      const name = crypto.randomUUID();
+      const [user, calleeId] = [await person("online"), await person("online")];
+      const channel_id = await dm(user, calleeId);
+      const client = await connect(name, user);
+      const other = await connect(name, user);
+      const callee = await connect(name, calleeId);
+      const callId = await call(client, callee, calleeId, channel_id);
+      return {
+        name,
+        user,
+        calleeId,
+        channel_id,
+        client,
+        other,
+        callee,
+        callId,
+      };
+    }
+
+    async function lose(name: string, client: Client) {
+      client.socket.close(1000, "lost");
+      await waitUntilHeld(name, client);
+    }
+
+    it("goes on when another of the caller's devices disconnects", async () => {
+      const { name, other, callee, callId } = await ring();
+      await lose(name, other);
+      expect(await ringing(name)).toEqual([callId]);
+      await everyone(name, callee, "after");
+      expect(callee.frames.some(isStop(callId))).toBe(false);
+    });
+
+    it("stops when the connection that called closes, whoever else is there", async () => {
+      const { name, client, callee, callId } = await ring();
+      await lose(name, client);
+      await waitForFrame(callee, isStop(callId));
+      expect(await ringing(name)).toEqual([]);
+    });
+
+    it("stops when the caller's only connection closes", async () => {
+      const { name, client, other, callee, calleeId, channel_id, callId } =
+        await ring();
+      await lose(name, client);
+      await waitForFrame(callee, isStop(callId));
+      const again = await call(other, callee, calleeId, channel_id);
+      await lose(name, other);
+      await waitForFrame(callee, isStop(again));
+      expect(await ringing(name)).toEqual([]);
+    });
+
+    it.each(["is ended", "runs out"])(
+      "goes on when an older held session of the caller %s",
+      async (how) => {
+        const { name, user, client, other, callee, calleeId, channel_id } =
+          await ring();
+        await lose(name, client);
+        await lose(name, other);
+        const reloaded = await connect(name, user);
+        const again = await call(reloaded, callee, calleeId, channel_id);
+        if (how === "is ended") {
+          const response = await roomOf(name).fetch(
+            "https://internal/disconnect-session",
+            {
+              method: "POST",
+              body: JSON.stringify({
+                user_id: user,
+                session_id: client.sessionId,
+              }),
+            },
+          );
+          expect(await response.json()).toEqual({ disconnected: true });
+        } else {
+          await inRoom(name, (room) =>
+            room.resumableSessionExpiry.set(client.sessionId, 0),
+          );
+          expect(await runDurableObjectAlarm(roomOf(name))).toBe(true);
+        }
+        const held = await inRoom(name, (room) => [
+          ...room.resumableSessions.keys(),
+        ]);
+        expect(held).toEqual([other.sessionId]);
+        expect(await ringing(name)).toEqual([again]);
+        await everyone(name, callee, "after");
+        expect(callee.frames.some(isStop(again))).toBe(false);
+      },
+    );
+
+    it("moves with the session when another connection takes it over", async () => {
+      const { name, user, client, callee, callId } = await ring();
+      const back = await resume(name, user, client);
+      let closed = false;
+      await inRoom(name, (room) => {
+        const original = room.handleLeave;
+        room.handleLeave = async (...args) => {
+          room.handleLeave = original;
+          await original.apply(room, args);
+          closed = true;
+        };
+      });
+      client.socket.close(1000, "lost");
+      await vi.waitFor(() => expect(closed).toBe(true), SETTLE);
+      expect(await ringing(name)).toEqual([callId]);
+      await lose(name, back);
+      await waitForFrame(callee, isStop(callId));
+    });
+
+    it.each([
+      ["stored without the one that called", undefined],
+      ["the one that called is gone without a close", "gone"],
+    ])("stops with any of the caller's connections when %s", async (_, id) => {
+      const { name, other, callee, callId } = await ring();
+      await inRoom(name, (room) => {
+        for (const pending of room.pendingCalls.values())
+          pending.callerSessionId = id;
+      });
+      await lose(name, other);
+      await waitForFrame(callee, isStop(callId));
+    });
   });
 
   it("takes a new name although an event came during its lookup", async () => {

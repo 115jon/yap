@@ -3170,7 +3170,7 @@ export class MeetingRoom extends DurableObject<Env> {
     delete resumable.voice_channel_id;
 
     if (resumable.user_id) {
-      this.cleanupCallsForUser(resumable.user_id, "disconnected");
+      this.cleanupCallsForUser(resumable.user_id, sessionId, "disconnected");
     }
 
     this.revokeVoiceJoin(resumable);
@@ -5491,14 +5491,19 @@ export class MeetingRoom extends DurableObject<Env> {
       userId,
       d.game_activity,
     );
-    if (this.getSession(ws) !== session) return;
-    if (this.activitySeq.get(session.id) !== seq) return;
-    const changed = await this.gameActivity.set(session.id, userId, activity);
-    // Closed while share_activity was read: the close dropped its activity.
-    if (this.getSession(ws) !== session) {
-      this.gameActivity.removeSession(session.id);
-      return;
-    }
+    // Closed, taken over or overtaken by a newer frame: what the session
+    // shows by then is not this frame's to change.
+    const isCurrent = () =>
+      this.getSession(ws) === session &&
+      this.activitySeq.get(session.id) === seq;
+    if (!isCurrent()) return;
+    const changed = await this.gameActivity.set(
+      session.id,
+      userId,
+      activity,
+      Date.now(),
+      isCurrent,
+    );
     if (changed) this.gameActivity.schedule(userId);
   }
 
@@ -5638,7 +5643,7 @@ export class MeetingRoom extends DurableObject<Env> {
 
     // Clean up calls — cancel pending or end active
     if (session.user_id && !session.standby) {
-      this.cleanupCallsForUser(session.user_id, "disconnected", ws);
+      this.cleanupCallsForUser(session.user_id, session.id, "disconnected", ws);
     }
 
     // Clean up channel and server subscriptions
@@ -7240,8 +7245,11 @@ export class MeetingRoom extends DurableObject<Env> {
 
     // Track on the session
     if (!session.subscribed_servers) session.subscribed_servers = [];
-    session.subscribed_servers.push(d.server_id);
-    this.persist(ws, session);
+    // The same frame may have come twice before the check answered.
+    if (!session.subscribed_servers.includes(d.server_id)) {
+      session.subscribed_servers.push(d.server_id);
+      this.persist(ws, session);
+    }
 
     log.info(`${session.name} subscribed to server ${d.server_id}`);
   }
@@ -7447,6 +7455,7 @@ export class MeetingRoom extends DurableObject<Env> {
     const pendingCallData: StoredPendingCall = {
       callId,
       callerId,
+      callerSessionId: session.id,
       calleeId,
       channelId: d.channel_id,
       voiceRoomId,
@@ -7756,6 +7765,7 @@ export class MeetingRoom extends DurableObject<Env> {
    */
   private cleanupCallsForUser(
     userId: string,
+    sessionId: string,
     reason: CallRingStopReason,
     closing?: WebSocket,
   ) {
@@ -7788,9 +7798,14 @@ export class MeetingRoom extends DurableObject<Env> {
       this.settleRing(pendingAsCallee, reason);
     }
 
-    // Clean up pending calls (as caller)
+    // Clean up pending calls (as caller). A ring belongs to the session that
+    // called: while that one is connected, another going away does not end it.
     for (const [calleeId, call] of this.pendingCalls) {
-      if (call.callerId === userId) {
+      const owner = call.callerSessionId;
+      if (
+        call.callerId === userId &&
+        (!owner || owner === sessionId || !this.getSessionSocket(owner))
+      ) {
         log.info(`Cleaning up pending call as caller: callId=${call.callId}`);
         clearTimeout(call.timeout);
         this.pendingCalls.delete(calleeId);
