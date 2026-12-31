@@ -78,6 +78,7 @@ import type {
 import type { ChatRestActions } from "./chat-actions";
 import { historyToRefresh } from "./chat-history";
 import { toast } from "@/components/ui/toast";
+import { isVoiceMemberReconnecting } from "@/lib/voice-presence";
 import { applyVoiceJoinAction } from "@/components/chat/voice-join-toast";
 import { CALL_BLOCKED_COPY, blockedUserIds, hasBlocked } from "@/lib/blocks";
 import {
@@ -1438,7 +1439,39 @@ export function createChatGateway(
     sendVoiceStateUpdate: (data) =>
       sendWhenReady({ op: GatewayOp.VoiceStateUpdate, d: data }),
     sendGateway,
+    // Every way to start a call comes through here. The call this tab is in
+    // makes room for the new one, as the switch dialog says.
     sendCallInitiate: (targetUserId: string, channelId: string) => {
+      const current = useCallStore.getState();
+      const ringingOut = current.status === "ringing_outgoing";
+      const inCall = ringingOut || current.status === "active";
+      if (inCall && current.channelId === channelId) {
+        if (ringingOut) return;
+        // Both are in it. Alone in it (a ring they declined or missed), this
+        // is the way to ring them again.
+        const bothIn =
+          current.hasJoinedSFU &&
+          get().voiceChannelStates[channelId]?.some(
+            (member) =>
+              member.user_id === targetUserId &&
+              !isVoiceMemberReconnecting(member),
+          );
+        if (bothIn) return;
+      }
+      // The ring could not go out now, so the call stays.
+      if (inCall && !socket.isReady) {
+        toast.error("Not connected. Try calling again in a moment.", {
+          account: true,
+        });
+        return;
+      }
+      // The server refuses a second ring ("busy") while the first one is up.
+      if (ringingOut && current.callId) {
+        sendWhenReady({
+          op: GatewayOp.CallEnd,
+          d: { call_id: current.callId },
+        });
+      }
       initiatingChannelId = channelId;
       initiateQueued = !socket.isReady;
       const sent = sendWhenReady({
@@ -1448,6 +1481,13 @@ export function createChatGateway(
       if (!sent) {
         initiatingChannelId = null;
         initiateQueued = false;
+        return;
+      }
+      if (inCall) {
+        if (ringingOut) playOutgoingRingStop();
+        // They may have answered the old ring just now.
+        ownCallId = null;
+        current.endCall("switched");
       }
     },
     sendCallAccept: (callId: string) => {
