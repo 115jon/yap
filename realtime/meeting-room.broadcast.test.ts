@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { MeetingRoom } from "./meeting-room";
+import { DeliveryOrder } from "./meeting-room/second-read";
 
 vi.mock("cloudflare:workers", () => ({
   env: {},
@@ -123,7 +124,9 @@ it("delivers once per socket in order across overlapping server, channel and res
       ["phone", session("phone", "a")],
       ["held", session("held")],
     ]),
-    resolveServerMembership: async () => members,
+    deliveryOrder: new DeliveryOrder(),
+    resolveServerMembership: async (_: string, ids: string[]) =>
+      new Map(ids.map((id) => [id, members.has(id)])),
     resolveServerChannelAccess: async () =>
       new Map(
         [...members].map((user) => [
