@@ -598,11 +598,24 @@ export function useChatPageLogic() {
       pendingMessageId,
     );
     const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-    if (current === path) return;
+    if (current !== path) {
+      void navigate({ to: path as any, replace: true } as any).catch(() => {
+        silentPush(path);
+      });
+    }
 
-    void navigate({ to: path as any, replace: true } as any).catch(() => {
-      silentPush(path);
-    });
+    // Back and Forward do not switch chats, they only bring an older address
+    // with them: put the open chat's there. The router hears of a Back first,
+    // and of this replace as well.
+    const keepAddress = () => {
+      const { pathname } = window.location;
+      if (pathname !== "/chat" && !pathname.startsWith("/chat/")) return;
+      const [open] = path.split("?");
+      if (decodeSegment(pathname) === decodeSegment(open)) return;
+      window.history.replaceState(window.history.state, "", path);
+    };
+    window.addEventListener("popstate", keepAddress);
+    return () => window.removeEventListener("popstate", keepAddress);
   }, [activeServerId, activeChannelId, navigate, ui.pendingJump]);
 
   const isDmMode = activeServerId === "@me" || activeServerId === "%40me";
