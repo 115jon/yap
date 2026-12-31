@@ -1620,7 +1620,10 @@ describe("MeetingRoom sessions that change during a lookup", () => {
       loadShare: (userId: string) => Promise<boolean>;
       visible: (userId: string) => { name: string } | null;
     };
-    pendingCalls: Map<string, { callId: string; callerSessionId?: string }>;
+    pendingCalls: Map<
+      string,
+      { callId: string; callerSessionId?: string; pushed: boolean }
+    >;
     resumableSessionExpiry: Map<string, number>;
     canUserAccessVoiceChannel: (
       channelId: string,
@@ -2268,6 +2271,12 @@ describe("MeetingRoom sessions that change during a lookup", () => {
         [...room.pendingCalls.values()].map(({ callId }) => callId),
       );
 
+    /** How many stops of this ring `client` got, everything before now included. */
+    async function stops(name: string, client: Client, callId: string) {
+      await everyone(name, client, crypto.randomUUID());
+      return client.frames.filter(isStop(callId)).length;
+    }
+
     async function call(
       caller: Client,
       callee: Client,
@@ -2403,6 +2412,60 @@ describe("MeetingRoom sessions that change during a lookup", () => {
       });
       await lose(name, other);
       await waitForFrame(callee, isStop(callId));
+    });
+
+    it.each([
+      ["caller", ""],
+      ["callee", ""],
+      ["caller", ", also across a restart of the room"],
+      ["callee", ", also across a restart of the room"],
+    ])("tells the %s who lost the connection once%s", async (who, restart) => {
+      const { name, user, calleeId, client, callee, callId } = await ring();
+      const [lostId, lost, there] =
+        who === "caller" ? [user, client, callee] : [calleeId, callee, client];
+      await lose(name, lost);
+      expect(await stops(name, there, callId)).toBe(1);
+      if (restart) {
+        await vi.waitFor(async () => {
+          const held = await runInDurableObject(roomOf(name), (_, state) =>
+            state.storage.get<Record<string, unknown>>("resumableSessions"),
+          );
+          expect(held).toHaveProperty(lost.sessionId);
+        }, SETTLE);
+        await runInDurableObject(roomOf(name), (_, state) => {
+          state.abort("reset");
+        }).catch(() => {});
+      }
+      const back = await resume(name, lostId, lost);
+      expect(await stops(name, back, callId)).toBe(1);
+      expect(await ringing(name)).toEqual([]);
+    });
+
+    it("goes on when one of the callee's two devices disconnects", async () => {
+      const { name, calleeId, client, callee, callId } = await ring();
+      const second = await connect(name, calleeId);
+      await lose(name, callee);
+      expect(await ringing(name)).toEqual([callId]);
+      expect(await stops(name, client, callId)).toBe(0);
+      expect(await stops(name, second, callId)).toBe(0);
+    });
+
+    it("goes on when the callee's phone was rung and its socket closes", async () => {
+      const { name, client, callee, callId } = await ring();
+      await inRoom(name, (room) => {
+        for (const pending of room.pendingCalls.values()) pending.pushed = true;
+      });
+      await lose(name, callee);
+      expect(await ringing(name)).toEqual([callId]);
+      expect(await stops(name, client, callId)).toBe(0);
+    });
+
+    it("stops once for the callee when the caller leaves on purpose", async () => {
+      const { name, client, callee, callId } = await ring();
+      send(client, GatewayOp.ClientDisconnect, {});
+      await waitForFrame(callee, isStop(callId));
+      expect(await stops(name, callee, callId)).toBe(1);
+      expect(await ringing(name)).toEqual([]);
     });
   });
 

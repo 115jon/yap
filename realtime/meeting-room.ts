@@ -7855,8 +7855,8 @@ export class MeetingRoom extends DurableObject<Env> {
 
   /**
    * Ends a ring that is still in pendingCalls for `reason`: both people's
-   * clients stop ringing (CALL_RING_STOP), and settleRing stops the callee's
-   * phones.
+   * clients stop ringing (CALL_RING_STOP), one that lost its connection once
+   * it resumes, and settleRing stops the callee's phones.
    */
   private stopPendingCall(pending: PendingCall, reason: CallRingStopReason) {
     clearTimeout(pending.timeout);
@@ -7927,39 +7927,19 @@ export class MeetingRoom extends DurableObject<Env> {
       log.info(
         `Cleaning up pending call as callee: callId=${pendingAsCallee.callId}`,
       );
-      clearTimeout(pendingAsCallee.timeout);
-      this.pendingCalls.delete(userId);
-      this.persistPendingCalls();
-      this.broadcastToUser(pendingAsCallee.callerId, {
-        op: Op.Dispatch,
-        d: {
-          event: "CALL_RING_STOP",
-          data: { call_id: pendingAsCallee.callId, reason },
-        },
-      });
-      this.settleRing(pendingAsCallee, reason);
+      this.stopPendingCall(pendingAsCallee, reason);
     }
 
     // Clean up pending calls (as caller). A ring belongs to the session that
     // called: while that one is connected, another going away does not end it.
-    for (const [calleeId, call] of this.pendingCalls) {
+    for (const call of this.pendingCalls.values()) {
       const owner = call.callerSessionId;
       if (
         call.callerId === userId &&
         (!owner || owner === sessionId || !this.getSessionSocket(owner))
       ) {
         log.info(`Cleaning up pending call as caller: callId=${call.callId}`);
-        clearTimeout(call.timeout);
-        this.pendingCalls.delete(calleeId);
-        this.persistPendingCalls();
-        this.broadcastToUser(calleeId, {
-          op: Op.Dispatch,
-          d: {
-            event: "CALL_RING_STOP",
-            data: { call_id: call.callId, reason },
-          },
-        });
-        this.settleRing(call, reason);
+        this.stopPendingCall(call, reason);
       }
     }
 
