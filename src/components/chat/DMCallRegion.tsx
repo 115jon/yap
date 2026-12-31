@@ -326,6 +326,7 @@ export function DMCallRegion({ channelId }: { channelId: string }) {
     videoJoin.current?.cancel();
     disposePrewarmedAudioContext();
     playRingStop();
+    resumeSoundContext();
     if (callId) gateway?.sendCallDecline(callId);
     useCallStore.getState().endCall("declined");
   };

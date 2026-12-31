@@ -1,8 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   LIMITER,
   limiterMakeupTrim,
   SoundEngine,
+  START_GRACE_MS,
   volumeToGain,
   type SoundEngineOptions,
 } from "../sounds";
@@ -53,6 +54,7 @@ class FakeContext {
   sources: FakeSource[] = [];
   limiter: Record<string, FakeParam> | null = null;
   resume = vi.fn(() => Promise.resolve());
+  onstatechange: (() => void) | null = null;
   createGain() {
     const g = new FakeGain();
     this.gains.push(g);
@@ -453,14 +455,90 @@ describe("without Web Audio", () => {
     expect(() => engine.stop("ring")).not.toThrow();
     await expect(engine.decode(file(2))).rejects.toThrow();
   });
+});
 
-  it("asks for a user gesture when the context is suspended", () => {
+describe("a context that waits for a click", () => {
+  const start = () => {
+    ctx.state = "running";
+    ctx.onstatechange?.();
+  };
+  let engine: SoundEngine;
+  let heard: boolean[];
+
+  beforeEach(() => {
+    vi.useFakeTimers();
     ctx.state = "suspended";
-    const engine = makeEngine();
-    const cb = vi.fn();
-    engine.onInteractionNeeded(cb);
+    engine = makeEngine();
+    heard = [];
+    engine.onInteractionNeeded((needed) => heard.push(needed));
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("asks for one when the sound stays blocked", () => {
     engine.play("mute");
     expect(ctx.resume).toHaveBeenCalled();
-    expect(cb).toHaveBeenCalled();
+    vi.advanceTimersByTime(START_GRACE_MS);
+    expect(heard).toEqual([true]);
+  });
+
+  it("does not ask when the context starts by itself", () => {
+    engine.play("mute");
+    start();
+    vi.advanceTimersByTime(START_GRACE_MS);
+    expect(heard).toEqual([]);
+  });
+
+  it("stops asking once the context runs", () => {
+    engine.play("mute");
+    vi.advanceTimersByTime(START_GRACE_MS);
+    start();
+    expect(heard).toEqual([true, false]);
+  });
+
+  it("stops asking at a click, and asks again if that did not help", () => {
+    engine.play("mute");
+    vi.advanceTimersByTime(START_GRACE_MS);
+    void engine.resume();
+    expect(heard).toEqual([true, false]);
+    vi.advanceTimersByTime(START_GRACE_MS);
+    expect(heard).toEqual([true, false, true]);
+  });
+
+  it("gives a click during the wait the whole wait again", () => {
+    engine.play("mute");
+    vi.advanceTimersByTime(START_GRACE_MS - 100);
+    void engine.resume();
+    vi.advanceTimersByTime(START_GRACE_MS - 100);
+    start();
+    vi.advanceTimersByTime(START_GRACE_MS);
+    expect(heard).toEqual([]);
+  });
+
+  it("asks once, a whole wait after a click that did not help", () => {
+    engine.play("mute");
+    vi.advanceTimersByTime(START_GRACE_MS - 100);
+    void engine.resume();
+    vi.advanceTimersByTime(START_GRACE_MS - 1);
+    expect(heard).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(heard).toEqual([true]);
+    vi.advanceTimersByTime(START_GRACE_MS * 2);
+    expect(heard).toEqual([true]);
+  });
+
+  it("stays quiet once dismissed, until the next blocked sound", () => {
+    engine.play("mute");
+    vi.advanceTimersByTime(START_GRACE_MS);
+    clock += 1000;
+    engine.play("deafen");
+    engine.dismissInteraction();
+    vi.advanceTimersByTime(START_GRACE_MS);
+    void engine.resume();
+    vi.advanceTimersByTime(START_GRACE_MS);
+    expect(heard).toEqual([true, false]);
+    clock += 1000;
+    engine.play("unmute");
+    vi.advanceTimersByTime(START_GRACE_MS);
+    expect(heard).toEqual([true, false, true]);
   });
 });
