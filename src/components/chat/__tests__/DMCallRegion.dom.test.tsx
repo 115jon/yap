@@ -8,10 +8,11 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { lazy, Suspense } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { VoiceActions } from "@/components/voice/types";
+import { playRingStop, resumeSoundContext } from "@/lib/sounds";
 import { useCallStore } from "@/stores/useCallStore";
 import { useCallVoiceStore } from "@/stores/useCallVoiceStore";
 
@@ -275,6 +276,26 @@ describe("DMCallRegion video joins", () => {
 
     await waitFor(() => expect(useCallVoiceStore.getState().joined).toBe(true));
     expect(mocks.voice.toggleCamera).toHaveBeenCalledOnce();
+  });
+
+  it("stops the ring before a decline turns the sound on", () => {
+    const sendCallDecline = vi.fn();
+    const steps = [playRingStop, resumeSoundContext].map((step) =>
+      vi.mocked(step).mockClear(),
+    );
+    Object.assign(mocks.chatState, { gateway: { sendCallDecline } });
+    onTestFinished(() => {
+      Object.assign(mocks.chatState, { gateway: null });
+    });
+    renderCall();
+    fireEvent.click(screen.getByRole("button", { name: /decline/i }));
+    const [ringStops, soundOn] = steps.map(
+      (step) => step.mock.invocationCallOrder,
+    );
+    expect(ringStops).toHaveLength(1);
+    expect(soundOn).toHaveLength(1);
+    expect(ringStops[0]).toBeLessThan(soundOn[0]);
+    expect(sendCallDecline).toHaveBeenCalledExactlyOnceWith("first-call");
   });
 
   it("does not start video on a later voice-only call when the first join was cancelled during loading", async () => {

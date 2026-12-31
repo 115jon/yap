@@ -104,6 +104,7 @@ export function IncomingCallModal() {
     if (!ringingId) return;
     disposePrewarmedAudioContext();
     playRingStop();
+    resumeSoundContext();
     gateway?.sendCallDecline(ringingId);
     useCallStore.getState().endCall("declined");
   }, [gateway, ringingId]);

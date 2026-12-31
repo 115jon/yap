@@ -109,6 +109,13 @@ export function limiterMakeupTrim(): number {
   return Math.pow(10, (0.6 * fullRangeDb) / 20);
 }
 
+/**
+ * How long a context may take to start before its sound counts as blocked.
+ * Firefox creates every context suspended, also one it lets play, and a
+ * sleeping or Bluetooth output takes a while to open.
+ */
+export const START_GRACE_MS = 1000;
+
 /** Perceptual taper for the 0-100 volume setting; 100 is unity gain. */
 export function volumeToGain(volume: number): number {
   if (!Number.isFinite(volume)) return 1;
@@ -140,7 +147,10 @@ export class SoundEngine {
   /** Rings waiting for their buffer, by start token. */
   private readonly pendingLoops = new Map<LoopId, number>();
   private loopToken = 0;
-  private interactionCallback: (() => void) | null = null;
+  private interactionCallback: ((needed: boolean) => void) | null = null;
+  /** The last thing the callback heard was that a click is needed. */
+  private interactionNeeded = false;
+  private startCheck: ReturnType<typeof setTimeout> | undefined;
   private readonly opts: Required<SoundEngineOptions>;
 
   constructor(options: SoundEngineOptions) {
@@ -153,7 +163,7 @@ export class SoundEngine {
     };
   }
 
-  onInteractionNeeded(cb: (() => void) | null) {
+  onInteractionNeeded(cb: ((needed: boolean) => void) | null) {
     this.interactionCallback = cb;
   }
 
@@ -165,7 +175,19 @@ export class SoundEngine {
   resume(): Promise<void> {
     const a = this.context(false);
     if (!a) return Promise.resolve();
+    // Also while a check is pending: this resume gets the whole wait.
+    if (this.interactionNeeded || this.startCheck !== undefined) {
+      this.dismissInteraction();
+      this.askIfBlocked(a);
+    }
     return a.resume();
+  }
+
+  /** Stops asking for a click, until the next sound that is blocked. */
+  dismissInteraction() {
+    clearTimeout(this.startCheck);
+    this.startCheck = undefined;
+    if (this.interactionNeeded) this.setInteractionNeeded(false);
   }
 
   /** Resolves once the stored custom files have been decoded (or failed). */
@@ -292,12 +314,32 @@ export class SoundEngine {
       this.voices.clear();
       this.loops.clear();
       this.customLoad = this.loadCustom(this.ctx);
+      const created = this.ctx;
+      created.onstatechange = () => {
+        if (created.state === "running" && this.interactionNeeded)
+          this.setInteractionNeeded(false);
+      };
     }
     if (this.ctx.state === "suspended") {
       this.ctx.resume().catch(() => {});
-      if (notify) this.interactionCallback?.();
+      if (notify) this.askIfBlocked(this.ctx);
     }
     return this.ctx;
+  }
+
+  /** Asks for a click if `a` is still suspended after it had time to start. */
+  private askIfBlocked(a: AudioContext) {
+    clearTimeout(this.startCheck);
+    this.startCheck = setTimeout(() => {
+      this.startCheck = undefined;
+      if (this.ctx === a && a.state === "suspended")
+        this.setInteractionNeeded(true);
+    }, START_GRACE_MS);
+  }
+
+  private setInteractionNeeded(needed: boolean) {
+    this.interactionNeeded = needed;
+    this.interactionCallback?.(needed);
   }
 
   private async loadCustom(a: AudioContext): Promise<void> {
@@ -448,11 +490,18 @@ export function resumeSoundContext(): Promise<void> {
   return engine.resume();
 }
 
+/** The user closed the request for a click without making one. */
+export function dismissSoundInteraction() {
+  engine.dismissInteraction();
+}
+
 /**
- * Register a callback fired when a sound tries to play but the AudioContext
- * is suspended. Use this to show an "Interaction Required" popup.
+ * Register a callback that hears `true` when a sound cannot play until the
+ * user clicks, and `false` when it can again or a click has been made.
  */
-export function onSoundInteractionNeeded(cb: (() => void) | null) {
+export function onSoundInteractionNeeded(
+  cb: ((needed: boolean) => void) | null,
+) {
   engine.onInteractionNeeded(cb);
 }
 
