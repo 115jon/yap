@@ -20,6 +20,7 @@ import { PinModal } from "./PinModal";
 import { PinnedMessagesSidebar } from "./PinnedMessagesSidebar";
 import type { SearchScope } from "./SearchPanel";
 import { OPEN_MESSAGE_SEARCH_EVENT } from "./search/open-message-search";
+import { updateDraft } from "@/stores/composer-drafts";
 import { useChatStore } from "@/stores/chat-store";
 import { useCallStore } from "@/stores/useCallStore";
 import ThreadSidebar from "./ThreadSidebar";
@@ -501,7 +502,7 @@ export default function ChatArea({
                 onSend={handleSend}
                 onTyping={handleTyping}
                 replyTo={replyTo}
-                onCancelReply={() => setLocalState({ replyTo: null })}
+                onCancelReply={() => updateDraft(channelId, { replyTo: null })}
               />
             ) : (
               <ComposerReadOnly />

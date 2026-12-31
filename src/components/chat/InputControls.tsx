@@ -22,6 +22,7 @@ import { PRESS } from "@/components/ui/interaction";
 const SLOT = "rounded-none focus-visible:outline-offset-[-2px]";
 
 export function InputControls({
+  channelId,
   showEmoji,
   showGifPicker,
   gifPickerMediaType,
@@ -31,6 +32,7 @@ export function InputControls({
   canSend,
   onSend,
 }: {
+  channelId: string;
   showEmoji: boolean;
   showGifPicker: boolean;
   gifPickerMediaType: GifPickerMediaType;
@@ -166,6 +168,8 @@ export function InputControls({
           }
         />
         <EmojiPicker
+          // It keeps its search while closed: not into another channel.
+          key={channelId}
           open={showEmoji}
           onSelect={handleEmojiSelect}
           onClose={() => setLocalState({ showEmoji: false })}

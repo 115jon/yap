@@ -14,6 +14,7 @@ describe("InputControls media launchers", () => {
     const markup = renderToStaticMarkup(
       <TooltipProvider>
         <InputControls
+          channelId="c-1"
           showEmoji={false}
           showGifPicker={false}
           gifPickerMediaType="gifs"
@@ -35,6 +36,7 @@ describe("InputControls media launchers", () => {
     const markup = renderToStaticMarkup(
       <TooltipProvider>
         <InputControls
+          channelId="c-1"
           showEmoji
           showGifPicker={false}
           gifPickerMediaType="gifs"
@@ -69,6 +71,7 @@ describe("InputControls media launchers", () => {
       renderToStaticMarkup(
         <TooltipProvider>
           <InputControls
+            channelId="c-1"
             showEmoji={false}
             showGifPicker={false}
             gifPickerMediaType="gifs"

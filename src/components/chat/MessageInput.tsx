@@ -43,21 +43,30 @@ const REPLY_EXIT_MS = 100;
 
 /**
  * Keeps the last reply target mounted for the exit fade after `replyTo` is
- * cleared (sent, cancelled, Esc), then drops it. The target is held in state
- * and swapped during render, so there is never a frame without the bar.
+ * cleared (sent, cancelled, Esc), then drops it. Another channel drops it at
+ * once. The target is held in state and swapped during render, so there is
+ * never a frame without the bar.
  */
-function useLingeringReply(replyTo: Message | null | undefined) {
-  const [lingering, setLingering] = useState<Message | null>(replyTo ?? null);
-  if (replyTo && replyTo !== lingering) setLingering(replyTo);
+function useLingeringReply(
+  channelId: string,
+  replyTo: Message | null | undefined,
+) {
+  const [last, setLast] = useState({ channelId, reply: replyTo ?? null });
+  if (last.channelId !== channelId || (replyTo && replyTo !== last.reply)) {
+    setLast({ channelId, reply: replyTo ?? null });
+  }
 
-  const closing = !replyTo && lingering !== null;
+  const closing = !replyTo && last.reply !== null;
   useEffect(() => {
     if (!closing) return;
-    const id = window.setTimeout(() => setLingering(null), REPLY_EXIT_MS);
+    const id = window.setTimeout(
+      () => setLast({ channelId, reply: null }),
+      REPLY_EXIT_MS,
+    );
     return () => window.clearTimeout(id);
-  }, [closing]);
+  }, [channelId, closing]);
 
-  return { shown: replyTo ?? lingering, closing };
+  return { shown: replyTo ?? last.reply, closing };
 }
 
 /**
@@ -159,7 +168,7 @@ export default function MessageInput({
   onCancelReply,
   isDM = false,
 }: Props) {
-  const reply = useLingeringReply(replyTo);
+  const reply = useLingeringReply(channelId, replyTo);
   const replyDisplayName = replyTo
     ? getDisplayName(replyTo.author, "message")
     : null;
@@ -320,6 +329,8 @@ export default function MessageInput({
             </div>
 
             <textarea
+              key={channelId}
+              data-composer=""
               ref={textareaRef}
               rows={1}
               value={value}
@@ -352,6 +363,7 @@ export default function MessageInput({
           </div>
 
           <InputControls
+            channelId={channelId}
             showEmoji={showEmoji}
             showGifPicker={showGifPicker}
             gifPickerMediaType={gifPickerMediaType}
