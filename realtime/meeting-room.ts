@@ -443,6 +443,11 @@ interface ProfileIdentityPatch {
 type SpatialAudioState = StoredSpatialAudioState;
 interface PendingCall extends StoredPendingCall {
   timeout: ReturnType<typeof setTimeout>;
+  /**
+   * The caller rang from the DM's own room, which their client leaves for the
+   * ring: until then the room emptying once does not end it. Not stored.
+   */
+  ownLeaveUntil?: number;
 }
 
 /** See applyPostedStatus for `frames`. */
@@ -463,6 +468,8 @@ const POSTED_STATUS_LAG_MS = 10_000;
 const CHOSEN_STATUS_MEMORY_MS = 60_000;
 const PRUNE_ALARM_INTERVAL_MS = 300_000; // 5 min safety-net — client zombie detection fires first
 const CALL_RING_TIMEOUT_MS = 30_000; // auto-cancel after 30s
+/** How long the caller's leave of the DM's room may trail their new ring. */
+const OWN_LEAVE_GRACE_MS = 2_000;
 /** POST /call-accept and /call-decline answers. */
 const REST_ANSWER_STATUS = {
   ok: 200,
@@ -3723,6 +3730,9 @@ export class MeetingRoom extends DurableObject<Env> {
   private cancelAbandonedRing(channelId: string): void {
     for (const call of this.pendingCalls.values()) {
       if (call.channelId !== channelId) continue;
+      const ownLeave = (call.ownLeaveUntil ?? 0) > Date.now();
+      call.ownLeaveUntil = undefined;
+      if (ownLeave) return;
       log.info(`DM Call ${call.callId} emptied during ring, cancelling`);
       clearTimeout(call.timeout);
       this.pendingCalls.delete(call.calleeId);
@@ -7616,6 +7626,9 @@ export class MeetingRoom extends DurableObject<Env> {
       ...pendingCallData,
       timeout: this.schedulePendingCallTimeout(pendingCallData),
     };
+    if (this.voiceChannelMembers.get(d.channel_id)?.has(callerId)) {
+      pendingCall.ownLeaveUntil = Date.now() + OWN_LEAVE_GRACE_MS;
+    }
     this.pendingCalls.set(calleeId, pendingCall);
     this.persistPendingCalls();
 
