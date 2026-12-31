@@ -1,6 +1,5 @@
 import QtQuick
 import Yap.Mobile
-import com.yap.mobile
 import Yap.Ui
 
 // A DM call ringing this phone, over everything (the Expo app's
@@ -15,7 +14,21 @@ Rectangle {
 
     // `{callId, channelId, callerId, callerName, callerAvatar}`, or empty.
     property var call: ({})
-    readonly property bool shown: (call.callId ?? "").length > 0
+    readonly property bool shown: callId.length > 0
+
+    // False for a call's first second: a tap or Back meant for the page as
+    // the sheet came up must not answer or decline. A screen reader's press is
+    // aimed at the key, so it counts at once.
+    property bool ready: false
+    readonly property string callId: call.callId ?? ""
+    onCallIdChanged: {
+        ready = false
+        if (callId.length > 0)
+            firstSecond.restart()
+        else
+            firstSecond.stop()
+    }
+    Timer { id: firstSecond; interval: 1000; onTriggered: sheet.ready = true }
 
     signal answerRequested()
     signal declineRequested()
@@ -29,8 +42,6 @@ Rectangle {
     visible: shownLevel > 0
     opacity: shownLevel
     z: 120
-    // TalkBack reads only the ring while it rings (cpp/a11y.h).
-    A11y.modal: shown
     color: Theme.ply0
     Accessible.role: Accessible.AlertMessage
     Accessible.name: qsTr("Incoming voice call from %1").arg(call.callerName ?? "")
@@ -49,7 +60,7 @@ Rectangle {
     Component.onDestruction: if (layered) Native.popBackLayer(sheet)
     function backProgressed(progress) {}
     function backCancelled() {}
-    function backInvoked() { sheet.declineRequested() }
+    function backInvoked() { if (ready) sheet.declineRequested() }
 
     MouseArea {
         anchors.fill: parent
@@ -178,7 +189,7 @@ Rectangle {
                 }
                 TapHandler {
                     id: tap
-                    enabled: sheet.shown
+                    enabled: sheet.shown && sheet.ready
                     onTapped: key.press()
                 }
             }

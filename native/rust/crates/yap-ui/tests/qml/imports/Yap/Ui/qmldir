@@ -10,3 +10,4 @@ FloatShadow 1.0 FloatShadow.qml
 LedLabel 1.0 LedLabel.qml
 # The real one: its keys are part of what is tested.
 KitButton 1.0 ../../../../../qml/components/KitButton.qml
+Led 1.0 Led.qml
