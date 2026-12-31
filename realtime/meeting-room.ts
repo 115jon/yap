@@ -47,7 +47,6 @@ import {
   hasChannelPermission,
   resolveChannelAccess,
   resolveChannelAccessForUsers,
-  type BatchedChannelAccessDecision,
 } from "../src/lib/channel-access";
 import { PERMISSIONS } from "../src/lib/permissions";
 import { DeliveryOrder, readTwice } from "./meeting-room/second-read";
@@ -2808,22 +2807,24 @@ export class MeetingRoom extends DurableObject<Env> {
 
   /**
    * Who of `userIds` may see the channel now, as true or false, asked again
-   * once where the lookup failed. No answer for someone: it failed twice.
+   * once where the lookup failed. No answer for someone: it failed twice. With
+   * the channel's `serverId`, answered from the access cache where fresh.
    */
   private async readChannelAccess(
     channelId: string,
     userIds: string[],
     second?: () => void,
+    serverId?: string,
   ): Promise<Map<string, boolean>> {
+    const read = (ids: string[]) =>
+      resolveChannelAccessForUsers(this.env.DB, channelId, ids);
     return readTwice(
       userIds,
       async (ids) => {
         const answers = new Map<string, boolean>();
-        for (const [userId, { kind }] of await resolveChannelAccessForUsers(
-          this.env.DB,
-          channelId,
-          ids,
-        )) {
+        for (const [userId, { kind }] of serverId && this.usesAccessCache
+          ? await this.accessCache.channelAccess(serverId, channelId, ids, read)
+          : await read(ids)) {
           if (kind !== "error") answers.set(userId, kind === "allowed");
         }
         return answers;
@@ -5036,15 +5037,23 @@ export class MeetingRoom extends DurableObject<Env> {
 
       // Replay retained messages after subscription restoration. Events arriving
       // during restoration are queued and become part of this same ordered batch.
-      const replayedSeqs = new Set<number>();
+      const checkedSeqs = new Set<number>();
       const missed: ReplayEntry[] = [];
+      let unknown = 0;
+      // One lookup per channel or server, however much was missed in it.
+      const answers = new Map<string, boolean | undefined>();
       for (const entry of this.replayBuffers.get(d.session_id) ?? buffer) {
-        if (
-          entry.seq > d.seq_ack &&
-          (await this.canReplayEntry(resumedAttachment, entry))
-        ) {
-          missed.push(entry);
-        }
+        if (entry.seq <= d.seq_ack) continue;
+        checkedSeqs.add(entry.seq);
+        const scope = JSON.stringify(entry.scope);
+        if (!answers.has(scope))
+          answers.set(
+            scope,
+            await this.canReplayEntry(resumedAttachment, entry),
+          );
+        const allowed = answers.get(scope);
+        if (allowed) missed.push(entry);
+        else if (allowed === undefined) unknown += 1;
       }
       log.info(
         `Resumed session: ${d.session_id}, replaying ${missed.length} messages (seq_ack=${d.seq_ack})`,
@@ -5052,7 +5061,6 @@ export class MeetingRoom extends DurableObject<Env> {
 
       for (const entry of missed) {
         this.sendTo(ws, entry.msg);
-        replayedSeqs.add(entry.seq);
       }
 
       // Resumed carries no voice credentials: clients admitted by
@@ -5061,13 +5069,13 @@ export class MeetingRoom extends DurableObject<Env> {
         throw new Error("Resume continuity buffer exceeded");
       }
       for (const entry of this.pendingResumeMessages.get(ws) ?? []) {
-        if (
-          !replayedSeqs.has(entry.seq) &&
-          (await this.canReplayEntry(resumedAttachment, entry))
-        ) {
-          this.sendTo(ws, entry.msg);
-        }
+        // Checked above: now it would come after later ones.
+        if (checkedSeqs.has(entry.seq)) continue;
+        const allowed = await this.canReplayEntry(resumedAttachment, entry);
+        if (allowed) this.sendTo(ws, entry.msg);
+        else if (allowed === undefined) unknown += 1;
       }
+      this.warnUnknownAccess("replay", unknown);
 
       const participants = this.buildRoomRoster();
 
@@ -6026,15 +6034,16 @@ export class MeetingRoom extends DurableObject<Env> {
           uniqueUserIds,
           second,
         ),
-        channelDecisions: channelId
-          ? await this.resolveServerChannelAccess(
-              serverId,
+        channelAccess: channelId
+          ? await this.readChannelAccess(
               channelId,
               uniqueUserIds,
+              second,
+              serverId,
             )
           : null,
       }),
-      ({ members, channelDecisions }) => {
+      ({ members, channelAccess }) => {
         // Nothing is awaited from here on. A Resume may have replaced the set.
         subscribers = this.serverSubscriptions.get(serverId);
         const messageFor = this.presenceEventFor(msg);
@@ -6056,14 +6065,8 @@ export class MeetingRoom extends DurableObject<Env> {
             else resumableChanged = true;
             continue;
           }
-          if (
-            channelDecisions &&
-            (!channelDecisions.get(session.user_id as string) ||
-              channelDecisions.get(session.user_id as string)?.kind !==
-                "allowed")
-          ) {
+          if (channelAccess && !channelAccess.get(session.user_id as string))
             continue;
-          }
           const scope: ReplayEntry["scope"] = channelId
             ? { kind: "channel", channelId }
             : { kind: "server", serverId };
@@ -6077,7 +6080,11 @@ export class MeetingRoom extends DurableObject<Env> {
         if (resumableChanged) this.persistResumableSessions();
         this.warnUnknownAccess(
           "server event",
-          uniqueUserIds.length - members.size,
+          uniqueUserIds.filter(
+            (id) =>
+              !members.has(id) ||
+              (members.get(id) && channelAccess?.has(id) === false),
+          ).length,
         );
       },
     );
@@ -6168,31 +6175,36 @@ export class MeetingRoom extends DurableObject<Env> {
     );
   }
 
-  /** `resolveChannelAccessForUsers`, answered from the access cache where fresh. */
-  private async resolveServerChannelAccess(
-    serverId: string,
-    channelId: string,
-    userIds: string[],
-  ): Promise<ReadonlyMap<string, BatchedChannelAccessDecision>> {
-    const read = (ids: string[]) =>
-      resolveChannelAccessForUsers(this.env.DB, channelId, ids);
-    return this.usesAccessCache
-      ? this.accessCache.channelAccess(serverId, channelId, userIds, read)
-      : read(userIds);
-  }
-
   private async broadcastToUserServers(userId: string, msg: ServerMsg) {
-    const { results } = await this.env.DB.prepare(
-      "SELECT server_id FROM server_members WHERE user_id = ?",
-    )
-      .bind(userId)
-      .all()
-      .catch(() => ({ results: [] }));
-
-    for (const row of results ?? []) {
-      if (typeof row.server_id !== "string") continue;
-      await this.broadcastToServerMembers(row.server_id, msg);
-    }
+    const read = async () => {
+      const servers = new Map<string, string[]>();
+      try {
+        const { results } = await this.env.DB.prepare(
+          "SELECT server_id FROM server_members WHERE user_id = ?",
+        )
+          .bind(userId)
+          .all<{ server_id: string }>();
+        servers.set(
+          userId,
+          results.map((row) => row.server_id),
+        );
+      } catch {}
+      return servers;
+    };
+    const send = async (serverIds: string[]) => {
+      for (const serverId of serverIds)
+        await this.broadcastToServerMembers(serverId, msg);
+    };
+    let sending: Promise<void> | undefined;
+    await this.deliveryOrder.run(
+      [userId],
+      (second) => readTwice([userId], read, second),
+      (servers) => {
+        this.warnUnknownAccess("person event", 1 - servers.size);
+        sending = send(servers.get(userId) ?? []);
+      },
+    );
+    await sending;
   }
 
   private getDispatchChannelId(msg: ServerMsg): string | null {
@@ -6209,34 +6221,23 @@ export class MeetingRoom extends DurableObject<Env> {
       : null;
   }
 
+  /** Undefined: the lookup failed twice. */
   private async canReplayEntry(
     session: WsAttachment,
     entry: ReplayEntry,
-  ): Promise<boolean> {
+  ): Promise<boolean | undefined> {
     if (!entry.scope) return false;
-    if (!session.user_id || entry.scope.kind === "global") return true;
+    const { scope } = entry;
+    const userId = session.user_id;
+    if (!userId || scope.kind === "global") return true;
 
-    try {
-      if (entry.scope.kind === "channel") {
-        const access = await resolveChannelAccess(
-          this.env.DB,
-          session.user_id,
-          entry.scope.channelId,
-        );
-        return Boolean(
-          access && hasChannelPermission(access, PERMISSIONS.VIEW_CHANNELS),
-        );
-      }
-
-      const membership = await this.env.DB.prepare(
-        "SELECT 1 FROM server_members WHERE server_id = ? AND user_id = ? LIMIT 1",
-      )
-        .bind(entry.scope.serverId, session.user_id)
-        .first();
-      return membership !== null;
-    } catch {
-      return false;
-    }
+    const access: Map<string, boolean> =
+      scope.kind === "channel"
+        ? await this.readChannelAccess(scope.channelId, [userId])
+        : await readTwice([userId], (ids) =>
+            this.readServerMembers(scope.serverId, ids),
+          );
+    return access.get(userId);
   }
 
   /** Send a message to all sessions of a specific user */
