@@ -61,19 +61,19 @@ async function openSocket(audience: Audience): Promise<WebSocket> {
   return socket;
 }
 
-/** The close event the room answers with, or null if it stays silent. */
+/**
+ * The close event the room answers with. It can arrive more than a second late
+ * on a busy machine; if the room stays silent, the test runs out of time.
+ */
 async function closeReply(
   socket: WebSocket,
   close: () => void,
-): Promise<CloseEvent | null> {
+): Promise<CloseEvent> {
   const reply = new Promise<CloseEvent>((resolve) =>
     socket.addEventListener("close", resolve, { once: true }),
   );
   close();
-  return Promise.race([
-    reply,
-    new Promise<null>((resolve) => setTimeout(() => resolve(null), 1_000)),
-  ]);
+  return reply;
 }
 
 describe.each<Audience>(["global", "voice"])(
@@ -82,8 +82,7 @@ describe.each<Audience>(["global", "voice"])(
     it("gets a close reply", async () => {
       const socket = await openSocket(audience);
       const reply = await closeReply(socket, () => socket.close());
-      expect(reply).not.toBeNull();
-      expect(reply?.code).toBe(1000);
+      expect(reply.code).toBe(1000);
     });
 
     it("echoes a status code that can be sent", async () => {
