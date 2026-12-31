@@ -358,6 +358,48 @@ async function expectEnded(...calls: Call[]) {
 }
 
 /**
+ * What happens to a call from now on, step by step. This went red once under
+ * load without a visible cause; the steps say where it stopped.
+ */
+async function stepsOf(room: Room, { room: main, voice }: Call) {
+  const started = Date.now();
+  const steps: string[] = [];
+  const step = (name: string) =>
+    steps.push(`${name} after ${Date.now() - started} ms`);
+  const name = async (stub: DurableObjectStub, path: string, who: string) =>
+    runInDurableObject(stub, (instance) => {
+      const live = instance as unknown as {
+        fetch: (request: Request) => Promise<Response>;
+      };
+      const answer = live.fetch.bind(instance);
+      live.fetch = async (request) => {
+        if (new URL(request.url).pathname !== path) return answer(request);
+        step(`${who} asked`);
+        const response = await answer(request);
+        step(`${who} answered ${response.status}`);
+        return response;
+      };
+    });
+  await name(meetingRoom(room), "/admin/disconnect-user", "room");
+  await name(
+    env.VOICE_ROOM.get(env.VOICE_ROOM.idFromName(room.slug)),
+    "/disconnect-participant",
+    "media room",
+  );
+  main.socket.addEventListener("close", () => step("room socket closed"));
+  voice.socket.addEventListener("close", () => step("media socket closed"));
+  return {
+    step,
+    /** Adds the steps to the message of a failure. */
+    explain: (error: Error) => {
+      throw new Error(`${error.message}\nSteps: ${steps.join(", ")}`, {
+        cause: error,
+      });
+    },
+  };
+}
+
+/**
  * Still open: a heartbeat with a payload is not auto-answered, so its ack
  * comes from the room, after everything it was asked before.
  */
@@ -568,10 +610,12 @@ describe.each(Object.entries(removals))("a %s", (_name, remove) => {
     const world = await seed();
     const elsewhere = await call(world.elsewhere, world.member);
     const standby = await call(world.lounge, world.member, { standby: true });
+    const { step, explain } = await stepsOf(world.lounge, standby);
 
     expect((await remove(world)).status).toBeLessThan(300);
+    step("removal answered");
 
-    await expectEnded(standby);
+    await expectEnded(standby).catch(explain);
     await expectAlive(...both(elsewhere));
   });
 });
