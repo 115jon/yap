@@ -158,6 +158,8 @@ export interface ChatGatewayActions {
   sendCallAccept: (callId: string) => void;
   sendCallDecline: (callId: string) => void;
   sendCallEnd: (callId: string) => void;
+  /** Ends the ring this tab has out, if any: another call is being joined. */
+  leaveOwnRing: () => void;
   /**
    * This session's game activity (null clears it). Kept and sent again
    * after every Ready or Resumed: the server drops it when the socket closes.
@@ -212,6 +214,8 @@ export function createChatGateway(
    * Resumed or Ready that came without that CALL_RINGING.
    */
   let initiatingChannelId: string | null = null;
+  /** Another call was joined since: that ring ends once its answer names it. */
+  let initiatingLeft = false;
   /** When that op 36 went out (monotonic). */
   let initiateSentAt = 0;
   /** The call this tab started or answered. */
@@ -965,6 +969,10 @@ export function createChatGateway(
         // there, not here.
         if (initiatingChannelId !== channel_id) break;
         initiatingChannelId = null;
+        if (initiatingLeft) {
+          sendWhenReady({ op: GatewayOp.CallEnd, d: { call_id } });
+          break;
+        }
         ownCallId = call_id;
         const callState = useCallStore.getState();
         const currentUser = get().user;
@@ -1022,7 +1030,11 @@ export function createChatGateway(
 
         // A null id is our op 36 being refused (busy, unavailable, blocked,
         // or the callee's "who can DM you" setting, which sends its sentence).
-        if (call_id === null) initiatingChannelId = null;
+        if (call_id === null) {
+          const left = initiatingChannelId !== null && initiatingLeft;
+          initiatingChannelId = null;
+          if (left) break;
+        }
         if (call_id === null && reason === "blocked") {
           toast.error(CALL_BLOCKED_COPY, { account: true });
         }
@@ -1527,6 +1539,7 @@ export function createChatGateway(
         return;
       }
       initiatingChannelId = channelId;
+      initiatingLeft = false;
       initiateSentAt = performance.now();
       const sent = sendWhenReady({
         op: GatewayOp.CallInitiate,
@@ -1546,6 +1559,18 @@ export function createChatGateway(
       sendWhenReady({ op: GatewayOp.CallDecline, d: { call_id: callId } }),
     sendCallEnd: (callId: string) =>
       sendWhenReady({ op: GatewayOp.CallEnd, d: { call_id: callId } }),
+    leaveOwnRing: () => {
+      initiatingLeft = true;
+      const { status, callId, endCall } = useCallStore.getState();
+      if (status !== "ringing_outgoing") return;
+      if (callId) {
+        sendWhenReady({ op: GatewayOp.CallEnd, d: { call_id: callId } });
+      }
+      playOutgoingRingStop();
+      // They may have answered it just now.
+      ownCallId = null;
+      endCall("switched");
+    },
     setGameActivity: (activity: GameActivity | null) => {
       if (activity === null && gameActivity === null) return;
       gameActivity = activity;

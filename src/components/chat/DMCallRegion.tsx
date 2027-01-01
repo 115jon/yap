@@ -147,16 +147,11 @@ const EMPTY_MEMBERS: any[] = [];
  */
 export function DMCallRegion({ channelId }: { channelId: string }) {
   const streamQualities = useStreamQualities();
-  const {
-    status,
-    callId,
-    remoteUser,
-    channelId: callChannelId,
-    startedAt: _startedAt,
-    hasConnected,
-    hasJoinedSFU,
-    voiceRoomId,
-  } = useCallStore();
+  const call = useCallStore();
+  const { status, channelId: callChannelId } = call;
+  // A ring or call in another DM says nothing about this one.
+  const { callId, remoteUser, hasConnected, hasJoinedSFU, voiceRoomId } =
+    callChannelId === channelId ? call : useCallStore.getInitialState();
   const gateway = useChatStore((s) => s.gateway);
   const currentUser = useChatStore((s) => s.user);
 
@@ -276,11 +271,13 @@ export function DMCallRegion({ channelId }: { channelId: string }) {
       // in the voice channel, but we still need the server handshake.
       gateway?.sendCallAccept(callId);
     } else if (isActive) {
+      // A ring of ours to someone else ends first, as for a new call.
+      gateway?.leaveOwnRing();
       // Rejoining an existing call (lobby → SFU).
       // After a page reload the call store is empty (idle), so we need to
       // bootstrap the full call metadata before CallVoiceManager can render.
       const store = useCallStore.getState();
-      if (store.status === "idle") {
+      if (store.status === "idle" || store.channelId !== channelId) {
         // Reconstruct remote user from the voice channel member list
         const remoteMember = voiceMembers.find(
           (m: any) => m.user_id !== currentUser?.id,
