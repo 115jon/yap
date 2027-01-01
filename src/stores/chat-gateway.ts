@@ -1210,6 +1210,9 @@ export function createChatGateway(
     const ringingOut = status === "ringing_outgoing";
     if (sessionId && (ringingOut || status === "ringing_incoming")) {
       if (ringingOut && callId) {
+        // They may have answered it just now. An answer of ours to a ring
+        // that comes again still counts.
+        ownCallId = null;
         sendGateway({ op: GatewayOp.CallEnd, d: { call_id: callId } });
       }
       endRing();
@@ -1618,8 +1621,11 @@ export function createChatGateway(
       ownCallId = callId;
       sendWhenReady({ op: GatewayOp.CallAccept, d: { call_id: callId } });
     },
-    sendCallDecline: (callId: string) =>
-      sendWhenReady({ op: GatewayOp.CallDecline, d: { call_id: callId } }),
+    sendCallDecline: (callId: string) => {
+      // Accepted before, perhaps: that reply is nothing to us any more.
+      if (ownCallId === callId) ownCallId = null;
+      sendWhenReady({ op: GatewayOp.CallDecline, d: { call_id: callId } });
+    },
     sendCallEnd: (callId: string) =>
       sendWhenReady({ op: GatewayOp.CallEnd, d: { call_id: callId } }),
     leaveOwnRing: () => {
