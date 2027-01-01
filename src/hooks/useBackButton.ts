@@ -138,6 +138,23 @@ function initGlobalBackListener() {
   });
 }
 
+const toSignIn = () => window.location.replace("/sign-in");
+const onShownAgain = (event: PageTransitionEvent) => {
+  if (event.persisted) toSignIn();
+};
+
+/**
+ * After a sign-out: loads the sign-in page in place of this one. Our own step
+ * back would cancel that load (Chromium), so our entry is given up and becomes
+ * the sign-in's. Back can still bring this page out of the browser's cache
+ * (Firefox); it then goes to the sign-in once more.
+ */
+export function leaveForSignIn() {
+  ownsHistoryEntry = false;
+  window.addEventListener("pageshow", onShownAgain);
+  toSignIn();
+}
+
 /**
  * Registers a handler to be called when the hardware back button is pressed.
  * The handler should return `true` to consume the event, or `false` to pass it on.

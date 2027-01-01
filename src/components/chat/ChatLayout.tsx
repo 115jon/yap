@@ -11,6 +11,7 @@ import {
   subscribeAuthState,
   type AuthState,
 } from "@/lib/auth-state";
+import { leaveForSignIn } from "@/hooks/useBackButton";
 import CommandMenu from "@/components/CommandMenu";
 import { Button } from "@/components/ui/button";
 import { ChatGateway } from "@/components/chat/ChatGateway";
@@ -277,7 +278,7 @@ function ChatSessionView({ userId }: { userId: string }) {
   }, []);
   useEffect(() => {
     // A full load: nothing of this account stays in memory either.
-    if (left) window.location.replace("/sign-in");
+    if (left) leaveForSignIn();
   }, [left]);
   useEffect(() => {
     // Another account: the socket goes now, not after the grace an unmount
