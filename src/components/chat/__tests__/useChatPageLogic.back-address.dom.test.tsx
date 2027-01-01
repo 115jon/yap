@@ -289,6 +289,19 @@ describe("the address after Back", () => {
     expect(window.location.search).toBe("?message=m1");
   });
 
+  it("names no message any more once its jump is done", async () => {
+    const page = await openAt(`${pathOf(B)}?message=m1`);
+    await go(-1);
+    expect(window.location.search).toBe("?message=m1");
+    act(() =>
+      page.result.current.uiDispatch({ type: "SET_PENDING_JUMP", jump: null }),
+    );
+    await settle();
+    await go(-1);
+    expectAt(B);
+    expect(window.location.search).toBe("");
+  });
+
   it("keeps the router's state of the entry", async () => {
     await openAt(pathOf(A));
     await show(D);

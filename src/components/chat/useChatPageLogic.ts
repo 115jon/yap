@@ -388,6 +388,35 @@ export function useChatPageLogic() {
     }
   }, [user, chatUser, dispatch, resetReadStateTracking]);
 
+  // A jump into a server whose channels may not be loaded yet: once they are, a
+  // voice channel shows its text chat, which starts the jump over. It is over
+  // when another channel opens first.
+  const jumpToUnknownChannel = useRef<UIState["pendingJump"]>(null);
+  const showJumpInVoiceChat = useCallback(() => {
+    const jump = jumpToUnknownChannel.current;
+    if (!jump) return;
+    // From the store: the page load has switched since this render.
+    const open = useChatStore.getState();
+    const serverId = open.activeServerId ?? "@me";
+    const isOpen = open.activeChannelId === jump.channelId;
+    const loaded =
+      open.channels.length > 0 || open.channelsLoadedByServerId[serverId];
+    if (isOpen && !loaded) return;
+    jumpToUnknownChannel.current = null;
+    const channel = open.channels.find((c) => c.id === jump.channelId);
+    // The list names no direct messages.
+    if (!isOpen || (!channel && serverId !== "@me"))
+      uiDispatch({ type: "SET_PENDING_JUMP", jump: null });
+    if (!isOpen || channel?.channel_type !== "voice") return;
+    uiDispatch({ type: "SET_PENDING_JUMP", jump });
+    uiDispatch({ type: "SET_VOICE_TEXT", channelId: jump.channelId });
+  }, []);
+  useEffect(showJumpInVoiceChat, [
+    stateChannels,
+    activeChannelId,
+    showJumpInVoiceChat,
+  ]);
+
   useEffect(() => {
     if (initializedRef.current) return;
 
@@ -437,10 +466,10 @@ export function useChatPageLogic() {
         channelId: targetId,
       });
       if (urlMessage && targetId) {
-        uiDispatch({
-          type: "SET_PENDING_JUMP",
-          jump: { channelId: targetId, messageId: urlMessage },
-        });
+        const jump = { channelId: targetId, messageId: urlMessage };
+        uiDispatch({ type: "SET_PENDING_JUMP", jump });
+        jumpToUnknownChannel.current = jump;
+        showJumpInVoiceChat();
       }
     } else if (hasServers) {
       const firstServer = servers[0].id;
@@ -451,7 +480,7 @@ export function useChatPageLogic() {
         channelId: targetId,
       });
     }
-  }, [servers, slug, dispatch, getRestorableChannelId]);
+  }, [servers, slug, dispatch, getRestorableChannelId, showJumpInVoiceChat]);
 
   useEffect(() => {
     if (!activeServerId || activeServerId === "@me") return;
@@ -585,12 +614,15 @@ export function useChatPageLogic() {
     dispatch,
   ]);
 
+  /** The messages the address has named for a jump. */
+  const jumpedTo = useRef(new Set<string | null>());
   useEffect(() => {
     if (!activeServerId) return;
     const pendingMessageId =
       activeChannelId && ui.pendingJump?.channelId === activeChannelId
         ? ui.pendingJump.messageId
         : null;
+    if (pendingMessageId) jumpedTo.current.add(pendingMessageId);
     const path = buildChatUrl(
       activeServerId,
       activeChannelId,
@@ -604,13 +636,15 @@ export function useChatPageLogic() {
     }
 
     // Back and Forward do not switch chats, they only bring an older address
-    // with them: put the open chat's there. The router hears of a Back first,
-    // and of this replace as well.
+    // with them: put the open chat's there, without a jump that is done. The
+    // router hears of a Back first, and of this replace as well.
     const keepAddress = () => {
-      const { pathname } = window.location;
+      const { pathname, search } = window.location;
       if (pathname !== "/chat" && !pathname.startsWith("/chat/")) return;
       const [open] = path.split("?");
-      if (decodeSegment(pathname) === decodeSegment(open)) return;
+      const message = new URLSearchParams(search).get("message");
+      const jumpDone = !pendingMessageId && jumpedTo.current.has(message);
+      if (decodeSegment(pathname) === decodeSegment(open) && !jumpDone) return;
       window.history.replaceState(window.history.state, "", path);
     };
     window.addEventListener("popstate", keepAddress);
@@ -715,20 +749,6 @@ export function useChatPageLogic() {
     },
     [activeChannelId, dispatch, stateChannels],
   );
-
-  // A jump into a server whose channels were not loaded yet: once they are, a
-  // voice channel shows its text chat, which starts the jump over.
-  const jumpToUnknownChannel = useRef<UIState["pendingJump"]>(null);
-  useEffect(() => {
-    const jump = jumpToUnknownChannel.current;
-    if (!jump || stateChannels.length === 0) return;
-    jumpToUnknownChannel.current = null;
-    const channel = stateChannels.find((c) => c.id === activeChannelId);
-    if (channel?.id !== jump.channelId || channel.channel_type !== "voice")
-      return;
-    uiDispatch({ type: "SET_PENDING_JUMP", jump });
-    uiDispatch({ type: "SET_VOICE_TEXT", channelId: jump.channelId });
-  }, [stateChannels, activeChannelId]);
 
   useEffect(() => {
     const handler = (e: Event) => {
