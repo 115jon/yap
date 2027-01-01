@@ -42,6 +42,7 @@ import {
   dmPermissionOf,
 } from "@/lib/dm-permission";
 import { useDmBlockStore } from "./useDmBlockStore";
+import { returnToDraft } from "./composer-drafts";
 import { useMediaSafetySettingsStore } from "./useMediaSafetySettingsStore";
 import {
   createNotificationSettingsActions,
@@ -403,6 +404,29 @@ export interface FailedSend {
   retry: () => Promise<void>;
   /** Drop the row and forget the failure. */
   discard: () => void;
+  /** Files of the row a retry sent without. */
+  leftOut?: ReadonlySet<string>;
+  /** Set when the server refused files of it: `retry` sends without them. */
+  refused?: {
+    files: Attachment[];
+    /** Something is left to send without them. */
+    canSendRest: boolean;
+    /**
+     * Instead of `discard`: the rest goes back to its channel's message box,
+     * then the row goes. False, and nothing happens, if the box isn't empty.
+     */
+    giveBack: () => boolean;
+  };
+}
+
+/** The files a send was refused for, as the server names them. */
+function refusedFileIds(error: unknown): string[] {
+  const { code, body } = (error ?? {}) as {
+    code?: unknown;
+    body?: { attachment_ids?: unknown };
+  };
+  const ids = body?.attachment_ids;
+  return code === "ATTACHMENT_UNAVAILABLE" && Array.isArray(ids) ? ids : [];
 }
 
 /**
@@ -653,6 +677,8 @@ export function createChatActions(
     dispatch({ type: "CLEAR_TYPING", channelId, userId: user?.id ?? "" });
 
     const pendingId = `pending-${nonce}`;
+    const leftOut = new Set<string>();
+    const still = (ids?: string[]) => ids?.filter((id) => !leftOut.has(id));
     // The 201 carries the stored message, so the row is confirmed from it
     // without waiting for the gateway's echo. Both go through APPEND_MESSAGE:
     // whichever arrives first replaces the optimistic row (matched by nonce),
@@ -665,8 +691,8 @@ export function createChatActions(
           content,
           reply_to_id: replyToId,
           nonce,
-          attachment_ids: attachmentIds,
-          nsfw_attachment_ids: nsfwAttachmentIds,
+          attachment_ids: still(attachmentIds),
+          nsfw_attachment_ids: still(nsfwAttachmentIds),
         },
         { signal: owner },
       );
@@ -684,8 +710,32 @@ export function createChatActions(
     // (the optimistic row keeps `pending: true`; the registry below marks it
     // failed). Retry re-posts with the same nonce, so the server echo still
     // replaces the optimistic row.
-    const markFailed = () => {
+    const markFailed = (error: unknown) => {
       if (!accountIsCurrent(owner)) return;
+      const ids = refusedFileIds(error);
+      const sent = (optimisticAttachments ?? []).filter(
+        ({ id }) => !leftOut.has(id),
+      );
+      const files = sent.filter(({ id }) => ids.includes(id));
+      const rest = sent.filter(({ id }) => !ids.includes(id));
+      const discard = () => {
+        clearFailedSend(nonce);
+        dispatch({ type: "DELETE_MESSAGE", id: pendingId });
+      };
+      const giveBack = () => {
+        // A reply to a message that is gone could not be sent.
+        const replyTo = get().messagesByChannelId[channelId]?.find(
+          ({ id }) => id === replyToMsg?.id,
+        );
+        if (
+          accountIsCurrent(owner) &&
+          !returnToDraft(channelId, content.trim(), rest, replyTo)
+        ) {
+          return false;
+        }
+        discard();
+        return true;
+      };
       setFailedSend(nonce, {
         nonce,
         channelId,
@@ -699,19 +749,26 @@ export function createChatActions(
           }
           const entry = failedSends.get(nonce);
           if (!entry || entry.retrying) return;
+          for (const { id } of files) leftOut.add(id);
           setFailedSend(nonce, { ...entry, retrying: true });
           try {
             await post();
             clearFailedSend(nonce);
           } catch (error) {
             if (refusedByBlock(error)) clearFailedSend(nonce);
-            else markFailed();
+            else markFailed(error);
           }
         },
-        discard: () => {
-          clearFailedSend(nonce);
-          dispatch({ type: "DELETE_MESSAGE", id: pendingId });
-        },
+        discard,
+        leftOut,
+        refused:
+          files.length > 0
+            ? {
+                files,
+                canSendRest: !!content.trim() || rest.length > 0,
+                giveBack,
+              }
+            : undefined,
       });
     };
 
@@ -733,7 +790,7 @@ export function createChatActions(
     try {
       await post();
     } catch (error) {
-      if (!refusedByBlock(error)) markFailed();
+      if (!refusedByBlock(error)) markFailed(error);
     }
   };
 
