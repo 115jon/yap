@@ -10,27 +10,14 @@ import { useUserResolution } from "@/hooks/useUserResolution";
 import { playCallEnd, playRingStop, resumeSoundContext } from "@/lib/sounds";
 import { cn } from "@/lib/utils";
 import type { AvatarDisplay } from "@/lib/avatar-display";
-import {
-  callUserOfVoiceMember,
-  isVoiceMemberReconnecting,
-} from "@/lib/voice-presence";
-import {
-  disposePrewarmedAudioContext,
-  prewarmAudioContext,
-} from "@/lib/voice/prewarm-audio-context";
+import { isVoiceMemberReconnecting } from "@/lib/voice-presence";
+import { disposePrewarmedAudioContext } from "@/lib/voice/prewarm-audio-context";
 import { useStreamQualities } from "@/hooks/useEntitlement";
 import { useChatStore } from "@/stores/chat-store";
 import { useCallStore } from "@/stores/useCallStore";
 import { useCallVoiceStore } from "@/stores/useCallVoiceStore";
 import { useVoiceSettingsStore } from "@/stores/useVoiceSettingsStore";
-import {
-  Suspense,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type MouseEvent,
-} from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { lazy } from "@/lib/recoverable-lazy";
 import { TileAvatar, TileNameplate } from "@/components/voice/TileParts";
 import {
@@ -43,6 +30,7 @@ import { VoiceControls } from "@/components/voice/VoiceControls";
 import { VoiceGrid } from "@/components/voice/VoiceGrid";
 import { requestCallVideoJoin } from "./call-video-join";
 import { sayIncomingCallFirst } from "./incoming-call-first";
+import { joinDmCall, mayJoinCallNow } from "./join-dm-call";
 import { callControlsRef } from "./floating/call-controls";
 
 const UnifiedScreenShareModal = lazy(() =>
@@ -130,10 +118,6 @@ function LobbyTile({
       </div>
     </li>
   );
-}
-
-function getEventEpochMs(event: MouseEvent<HTMLElement>) {
-  return Math.round(performance.timeOrigin + event.timeStamp);
 }
 
 /** Stable empty array for Zustand selector fallback (avoids infinite re-renders) */
@@ -253,64 +237,22 @@ export function DMCallRegion({ channelId }: { channelId: string }) {
 
   // ── Handlers ──────────────────────────────────────────────────────────────
 
-  const handleAccept = (joinedAt: number) => {
-    // Joining this call would take over another DM's ring.
+  const handleAccept = (video: boolean) => {
+    // Joining this call would take over another DM's ring, so do not ask.
     if (status === "ringing_incoming" && !isRingingIncoming) {
       sayIncomingCallFirst();
       return;
     }
-    videoJoin.current?.cancel();
-    prewarmAudioContext();
-    resumeSoundContext();
-    window.dispatchEvent(new CustomEvent("force-voice-disconnect"));
-
-    if (isRingingIncoming && callId) {
-      // Answering a ringing call — MUST send accept to the server so it
-      // clears the pending ring and transitions both parties to active.
-      // Note: isActive may already be true here because the caller is already
-      // in the voice channel, but we still need the server handshake.
-      gateway?.sendCallAccept(callId);
-    } else if (isActive) {
-      // A ring of ours to someone else ends first, as for a new call.
-      gateway?.leaveOwnRing();
-      // Rejoining an existing call (lobby → SFU).
-      // After a page reload the call store is empty (idle), so we need to
-      // bootstrap the full call metadata before CallVoiceManager can render.
-      const store = useCallStore.getState();
-      if (store.status === "idle" || store.channelId !== channelId) {
-        // Reconstruct remote user from the voice channel member list
-        const remoteMember = voiceMembers.find(
-          (m: any) => m.user_id !== currentUser?.id,
-        );
-        const remoteInfo = remoteMember
-          ? callUserOfVoiceMember(remoteMember)
-          : otherUserId
-            ? {
-                id: otherUserId,
-                username: activeRemoteUser.username,
-                display_name: activeRemoteUser.displayName,
-                avatar_url: activeRemoteUser.avatarUrl || undefined,
-                avatar_display: activeRemoteUser.avatarDisplay,
-              }
-            : null;
-
-        // Set the store to active with all required metadata so CallVoiceManager renders
-        store.joinRunningCall({
-          remoteUser: remoteInfo,
-          channelId,
-          voiceRoomId: actualVoiceRoomId,
-          joinedAt,
-        });
-      } else {
-        // Already have call metadata, just flip SFU on
-        store.joinSFU();
-      }
-    }
-  };
-
-  const handleAcceptWithVideo = (event: MouseEvent<HTMLButtonElement>) => {
-    handleAccept(getEventEpochMs(event));
-    videoJoin.current = requestCallVideoJoin(channelId);
+    const recipient = dmChannel?.recipient ?? null;
+    const target = { channelId, voiceRoomId: actualVoiceRoomId, recipient };
+    const join = () => {
+      if (!joinDmCall(target)) return;
+      videoJoin.current?.cancel();
+      if (video) videoJoin.current = requestCallVideoJoin(channelId);
+    };
+    const name = getDisplayName(recipient ?? remoteMember, "");
+    // Answering a ring is an answer already: the page does not ask again.
+    if (isRingingIncoming || mayJoinCallNow({ channelId, name, join })) join();
   };
 
   const handleDecline = () => {
@@ -677,7 +619,7 @@ export function DMCallRegion({ channelId }: { channelId: string }) {
                     state="rest"
                     icon="camera"
                     tooltip="Join with video"
-                    onClick={handleAcceptWithVideo}
+                    onClick={() => handleAccept(true)}
                   />
                   <IconButton
                     variant="plain"
@@ -686,7 +628,7 @@ export function DMCallRegion({ channelId }: { channelId: string }) {
                     iconState="active"
                     tooltip="Join voice"
                     className={CALL_ACCEPT}
-                    onClick={(event) => handleAccept(getEventEpochMs(event))}
+                    onClick={() => handleAccept(false)}
                   />
                   {isRingingIncoming && (
                     // Decline ends the call: the same solid as Leave.

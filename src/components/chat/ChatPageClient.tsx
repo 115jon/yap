@@ -42,6 +42,7 @@ import type { User } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { prewarmAudioContext } from "@/lib/voice/prewarm-audio-context";
 import { useFollowVoiceMove } from "./useFollowVoiceMove";
+import { REQUEST_JOIN_CALL_EVENT, type JoinCallRequest } from "./join-dm-call";
 import { useJoinVoiceAfterLeave } from "./useJoinVoiceAfterLeave";
 import { useChatActions, useChatStore } from "@/stores/chat-store";
 import { useCallStore } from "@/stores/useCallStore";
@@ -453,6 +454,8 @@ export default function ChatPage() {
         type: "call";
         /** Who is called, whichever chat is open. */
         targetName: string;
+        /** The running call this joins; once it is empty or joined, no question. */
+        joinsChannelId?: string;
         action: () => void;
       };
   const [pendingSwitch, setPendingSwitch] = useState<PendingSwitch | null>(
@@ -562,6 +565,16 @@ export default function ChatPage() {
     ],
   );
 
+  const pendingJoinId =
+    pendingSwitch?.type === "call" ? pendingSwitch.joinsChannelId : undefined;
+  const pendingJoinEnded = useChatStore(
+    (s) =>
+      pendingJoinId !== undefined &&
+      !s.voiceChannelStates[pendingJoinId]?.length,
+  );
+  const pendingJoinDone = callActive && callChannelId === pendingJoinId;
+  if (pendingJoinEnded || pendingJoinDone) setPendingSwitch(null);
+
   const pendingSwitchName =
     pendingSwitch?.type === "call"
       ? pendingSwitch.targetName || "call"
@@ -586,6 +599,28 @@ export default function ChatPage() {
     },
     [isInVoiceSession],
   );
+
+  // "Join voice" in a DM whose call runs without us (DMCallRegion).
+  useEffect(() => {
+    const onJoinCall = (event: Event) => {
+      const { channelId, name, join } = (event as CustomEvent<JoinCallRequest>)
+        .detail;
+      const sameCall = callActive && callChannelId === channelId;
+      if (!isInVoiceSession || sameCall || !shouldShowVoiceSwitchModal()) {
+        return;
+      }
+      event.preventDefault();
+      setPendingSwitch({
+        type: "call",
+        targetName: name,
+        joinsChannelId: channelId,
+        action: join,
+      });
+    };
+    window.addEventListener(REQUEST_JOIN_CALL_EVENT, onJoinCall);
+    return () =>
+      window.removeEventListener(REQUEST_JOIN_CALL_EVENT, onJoinCall);
+  }, [isInVoiceSession, callActive, callChannelId]);
 
   const handleVoiceDisconnect = useCallback(() => {
     if (localStreamState) {

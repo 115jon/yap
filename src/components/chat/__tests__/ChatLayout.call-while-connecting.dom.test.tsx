@@ -33,6 +33,11 @@ const voice = vi.hoisted(() => ({
   }[],
 }));
 
+const prewarmAudioContext = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/voice/prewarm-audio-context", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  prewarmAudioContext,
+}));
 vi.mock("@/lib/voice/socket-ticket-client", () => ({
   fetchSocketProtocols: async () => [],
   SocketTicketError: class extends Error {},
@@ -117,6 +122,26 @@ vi.mock("@tanstack/react-router", () => {
   const navigate = async () => {};
   return { Navigate: () => null, useNavigate: () => navigate };
 });
+// Left out, as they take most of the time here: the message box (with every
+// emoji), the bar with the own controls, the profile editor, the screen share
+// dialog and the panels loaded at idle.
+vi.mock("@/components/chat/MessageInput", () => ({
+  default: () => null,
+  ComposerReadOnly: () => null,
+}));
+vi.mock("@/components/chat/VoiceDashboard", () => ({
+  VoiceDashboard: () => null,
+}));
+vi.mock("@/components/UnifiedScreenShareModal", () => ({
+  UnifiedScreenShareModal: () => null,
+}));
+vi.mock("@/components/chat/ProfileEditorModal", () => ({
+  default: () => null,
+}));
+vi.mock("@/components/chat/lazy-panels", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  warmLazyPanels: () => () => {},
+}));
 vi.mock("@/components/CommandMenu", () => ({ default: () => null }));
 vi.mock("@/components/chat/ChatGateway", () => ({ ChatGateway: () => null }));
 vi.mock("@/components/chat/ConnectionReturn", () => ({
@@ -166,6 +191,8 @@ let endChat: (() => void) | undefined;
 beforeAll(async () => {
   await import("../ChatLayout");
   await import("../VoiceSwitchModal");
+  await import("../DMCallRegion");
+  await import("../CallVoiceManager");
 }, 60_000);
 
 beforeEach(() => {
@@ -401,5 +428,206 @@ describe("the question before a call, in a voice channel", () => {
     expect(
       await screen.findByRole("dialog", { name: "Switch to B?" }),
     ).toBeVisible();
+  });
+});
+
+describe("joining the call that runs in another DM", () => {
+  const roomB = "dm-call-user-a-user-b";
+  const roomC = "dm-call-user-a-user-c";
+
+  /** B's chat with its running call; this tab is in `session`. */
+  async function atTheCallOfB(session: "channel" | "call" | "none") {
+    const page = await connectingToAChannel(["user-b"]);
+    const { useChatStore } = await import("@/stores/chat-store");
+    const { useCallStore } = await import("@/stores/useCallStore");
+    const { getCallVideoJoin } = await import("../call-video-join");
+    const calls = () => useCallStore.getState();
+    const join = (peer: string) =>
+      act(() =>
+        calls().joinRunningCall({
+          remoteUser: { id: `user-${peer}`, username: peer },
+          channelId: `dm-${peer}`,
+          voiceRoomId: `dm-call-user-a-user-${peer}`,
+          joinedAt: 1,
+        }),
+      );
+    const open = (activeChannelId: string) =>
+      act(() =>
+        useChatStore.setState({
+          user: { id: "user-a", username: "a" } as never,
+          activeServerId: "@me",
+          activeChannelId,
+          dmChannels: ["b", "c"].map((id) => ({
+            id: `dm-${id}`,
+            recipient: {
+              id: `user-${id}`,
+              username: id,
+              display_name: id.toUpperCase(),
+            },
+          })) as never,
+        }),
+      );
+    if (session === "channel") act(() => page.channel.connect());
+    else act(() => window.dispatchEvent(new Event("force-voice-disconnect")));
+    open("dm-b");
+    if (session === "call") {
+      join("c");
+      await waitFor(() => expect(rooms()).toEqual([roomC]));
+    }
+    // The call area is its own chunk: wait for the load, not for a time.
+    await act(async () => {
+      await vi.dynamicImportSettled();
+    });
+    expect(screen.getByLabelText("Join voice")).toBeVisible();
+    prewarmAudioContext.mockClear();
+    const sent = page.socket.sent.length;
+    return {
+      ...page,
+      open,
+      join,
+      calls,
+      getCallVideoJoin,
+      newFrames: () => page.socket.sent.slice(sent),
+      callOfBEnds: () =>
+        useChatStore.setState({ voiceChannelStates: { "dm-b": [] } }),
+    };
+  }
+  // By label and text: a search by role reads the whole page each time.
+  const press = (label: string) =>
+    fireEvent.click(screen.getByLabelText(label));
+  const answer = (label: string) => fireEvent.click(screen.getByText(label));
+  const question = () => screen.findByText("Switch to B?");
+  const noQuestion = () =>
+    expect(screen.queryByText(/^Switch to /)).not.toBeInTheDocument();
+  const joinsOfB = () =>
+    voice.sessions.filter(({ room }) => room === roomB).length;
+
+  it.each([
+    ["Join voice", "channel", "voice-1"],
+    ["Join with video", "call", roomC],
+  ] as const)(
+    "%s from a %s asks, and joins once on Switch",
+    async (name, session, room) => {
+      const at = await atTheCallOfB(session);
+      const before = at.calls();
+
+      press(name);
+
+      await question();
+      expect(rooms()).toEqual([room]);
+      expect(at.calls()).toEqual(before);
+      expect(at.newFrames()).toEqual([]);
+      expect(at.getCallVideoJoin()).toBeUndefined();
+      expect(prewarmAudioContext).not.toHaveBeenCalled();
+
+      answer("Switch");
+      await waitFor(() => expect(rooms()).toEqual([roomB]));
+      expect(joinsOfB()).toBe(1);
+      expect(at.getCallVideoJoin() !== undefined).toBe(
+        name === "Join with video",
+      );
+    },
+  );
+
+  it("leaves everything as it was on Cancel", async () => {
+    const at = await atTheCallOfB("call");
+    const before = at.calls();
+
+    press("Join with video");
+    await question();
+    answer("Cancel");
+
+    await waitFor(noQuestion);
+    expect(rooms()).toEqual([roomC]);
+    expect(at.calls()).toEqual(before);
+    expect(at.newFrames()).toEqual([]);
+    expect(at.getCallVideoJoin()).toBeUndefined();
+    expect(prewarmAudioContext).not.toHaveBeenCalled();
+  });
+
+  it("asks on after the own call ends, until that call ends", async () => {
+    const at = await atTheCallOfB("call");
+    press("Join voice");
+    const title = await question();
+
+    act(() => at.calls().endCall("left"));
+    expect(title).toBeVisible();
+    act(at.callOfBEnds);
+
+    await waitFor(noQuestion);
+    expect(joinsOfB()).toBe(0);
+  });
+
+  it("stops asking once that call was joined another way", async () => {
+    const at = await atTheCallOfB("call");
+    press("Join voice");
+    await question();
+
+    at.join("b");
+
+    await waitFor(noQuestion);
+    await waitFor(() => expect(rooms()).toEqual([roomB]));
+  });
+
+  it("joins the call that was clicked when another chat opens", async () => {
+    const at = await atTheCallOfB("call");
+    press("Join with video");
+    await question();
+
+    at.open("dm-c");
+    await waitFor(() =>
+      expect(screen.queryByLabelText("Join with video")).toBeNull(),
+    );
+    answer("Switch");
+
+    await waitFor(() => expect(rooms()).toEqual([roomB]));
+    expect(at.calls()).toMatchObject({
+      channelId: "dm-b",
+      remoteUser: { id: "user-b" },
+    });
+    expect(at.getCallVideoJoin()).toBeDefined();
+  });
+
+  it("joins at once when the question is off", async () => {
+    await atTheCallOfB("channel");
+    const { VOICE_SWITCH_CONFIRM_KEY } =
+      await import("../voice-confirmation-preferences");
+    localStorage.setItem(VOICE_SWITCH_CONFIRM_KEY, "true");
+
+    press("Join voice");
+
+    await waitFor(() => expect(rooms()).toEqual([roomB]));
+    noQuestion();
+  });
+
+  it("does not ask without a session, nor for the call it is in", async () => {
+    const at = await atTheCallOfB("none");
+
+    press("Join voice");
+    await waitFor(() => expect(rooms()).toEqual([roomB]));
+    noQuestion();
+
+    act(() => at.calls().leaveCall());
+    press("Join voice");
+    await waitFor(() => expect(joinsOfB()).toBe(2));
+    noQuestion();
+  });
+
+  it("does not ask when the answer is to a ring", async () => {
+    const at = await atTheCallOfB("channel");
+    at.event("CALL_RING", {
+      call_id: "call-b",
+      caller_id: "user-b",
+      caller_name: "B",
+      channel_id: "dm-b",
+    });
+
+    press("Join voice");
+
+    expect(at.newFrames()).toEqual([
+      expect.objectContaining({ d: { call_id: "call-b" } }),
+    ]);
+    expect(rooms()).toEqual([]);
+    noQuestion();
   });
 });
