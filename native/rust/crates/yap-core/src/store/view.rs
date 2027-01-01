@@ -1311,6 +1311,8 @@ pub enum ViewUpdate {
     Mentions(ViewDiff<MentionRow>),
     /// A short-lived line about something that failed (a toast).
     Notice(String),
+    /// Why our call was refused. The phone's call page says it itself.
+    CallRefused(String),
     /// Home (DMs) is shown instead of a server.
     Home(bool),
     /// The open DM, or the default when a server channel (or nothing) is open.

@@ -329,6 +329,17 @@ pub const CALL_OFFLINE: &str = "You're offline. Try again in a moment.";
 /// someone rings: declining them is not ours to decide.
 pub const INCOMING_CALL_FIRST: &str = "Answer or decline the incoming call first.";
 
+/// The notice for a call the server refused (chat-gateway.ts), besides the
+/// two with their own (`blocked`, `not_accepting`). "busy": either person,
+/// this one on another device perhaps, is in a ring.
+pub fn refusal(reason: &str) -> Option<&'static str> {
+    match reason {
+        "busy" => Some("One of you is already in a call. Try again in a moment."),
+        "unavailable" => Some("They can't be reached right now. Try again later."),
+        _ => None,
+    }
+}
+
 /// Why a ring ended on this device when another device of ours answered
 /// it (the server's stop only says `accepted`).
 pub const ANSWERED_ELSEWHERE: &str = "answered_elsewhere";

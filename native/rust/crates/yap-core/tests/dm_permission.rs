@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use serde_json::{json, Value};
 use yap_core::store::blocks::DmBlock;
+use yap_core::store::calls::CallsCommand;
 use yap_core::store::view::{DmView, MessageRow, SettingsView};
 use yap_core::store::{
     reduce, ApiRequest, Command, Dispatch, Effect, GatewayEvent, Input, RequestId, State, ViewDiff,
@@ -305,6 +306,9 @@ fn a_send_refused_by_their_setting_should_drop_the_row_and_name_them() {
 #[test]
 fn a_ring_refused_by_their_setting_should_say_why() {
     let mut client = Client::online(json!({}));
+    client.command(Command::Calls(CallsCommand::Start {
+        channel_id: DM.into(),
+    }));
     let fx = client.dispatch(
         "CALL_RING_STOP",
         json!({ "call_id": null, "reason": "not_accepting",
@@ -316,6 +320,9 @@ fn a_ring_refused_by_their_setting_should_say_why() {
     assert!(yap_core::store::calls::silent_stop("not_accepting"));
 
     // An older server's stop without the sentence still says something.
+    client.command(Command::Calls(CallsCommand::Start {
+        channel_id: DM.into(),
+    }));
     let fx = client.dispatch(
         "CALL_RING_STOP",
         json!({ "call_id": null, "reason": "not_accepting" }),
