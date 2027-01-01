@@ -5135,6 +5135,9 @@ impl State {
         if let Some(call) = self.voice.take() {
             self.apps_call_ended(fx);
             self.calls_call_ended();
+            if call.dm {
+                self.dm_call_left(fx, &call.channel_id);
+            }
             // A DM call plays its own end tone (DMCallRegion `handleLeave`).
             if call.joined && !call.dm {
                 fx.view(ViewUpdate::Sound(Sound::Disconnect));

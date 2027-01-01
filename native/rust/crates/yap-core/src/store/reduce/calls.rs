@@ -420,10 +420,11 @@ impl State {
             if was && !c::silent_stop(&stop.reason) {
                 fx.view(ViewUpdate::Sound(Sound::CallEnd));
             }
+            // First, or leaving the room would end the call as "left".
+            self.end_ring(fx, &stop.reason);
             if was && self.voice.as_ref().is_some_and(|call| call.dm) {
                 self.leave_voice(fx);
             }
-            self.end_ring(fx, &stop.reason);
             // Refused before it rang (busy, unavailable, invalid): no ring
             // to end, but the reason still says why (the phone's call page).
             if !was && stop.call_id.is_none() {
@@ -462,6 +463,20 @@ impl State {
     pub(super) fn dm_call_ended(&mut self, fx: &mut Effects) {
         self.end_ring(fx, "disconnected");
         self.sync_calls(fx);
+    }
+
+    /// We left a DM call's room, by any way: the call is over here, or it
+    /// would count as running and every later ring would be declined.
+    pub(super) fn dm_call_left(&mut self, fx: &mut Effects, channel_id: &str) {
+        let ours = self
+            .calls
+            .ring
+            .as_ref()
+            .is_some_and(|r| r.status == RingStatus::Active && r.channel_id == channel_id);
+        if ours {
+            self.end_ring(fx, "left");
+            self.sync_calls(fx);
+        }
     }
 
     /// The DM call joined: "Join with video" turns the camera on.
