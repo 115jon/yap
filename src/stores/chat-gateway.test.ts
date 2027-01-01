@@ -1703,19 +1703,32 @@ describe("chat gateway starting a call from another one", () => {
     gateway.disconnectGateway();
   });
 
-  it("says why a call is refused as busy, but not for a ring it left", async () => {
+  it.each([
+    ["busy", "One of you is already in a call. Try again in a moment."],
+    ["unavailable", "They can't be reached right now. Try again later."],
+  ])(
+    "says why a call is refused (%s), but not for a ring it left",
+    async (reason, text) => {
+      const { gateway, event } = await connect();
+      gateway.sendCallInitiate("user-2", "dm-2");
+      event("CALL_RING_STOP", { call_id: null, reason });
+      expect(toast.error).toHaveBeenCalledExactlyOnceWith(text, {
+        account: true,
+      });
+
+      gateway.sendCallInitiate("user-2", "dm-2");
+      gateway.leaveOwnRing();
+      event("CALL_RING_STOP", { call_id: null, reason });
+      expect(toast.error).toHaveBeenCalledOnce();
+      gateway.disconnectGateway();
+    },
+  );
+
+  it("says nothing when a call is refused as invalid", async () => {
     const { gateway, event } = await connect();
     gateway.sendCallInitiate("user-2", "dm-2");
-    event("CALL_RING_STOP", { call_id: null, reason: "busy" });
-    expect(toast.error).toHaveBeenCalledExactlyOnceWith(
-      "One of you is already in a call. Try again in a moment.",
-      { account: true },
-    );
-
-    gateway.sendCallInitiate("user-2", "dm-2");
-    gateway.leaveOwnRing();
-    event("CALL_RING_STOP", { call_id: null, reason: "busy" });
-    expect(toast.error).toHaveBeenCalledOnce();
+    event("CALL_RING_STOP", { call_id: null, reason: "invalid" });
+    expect(toast.error).not.toHaveBeenCalled();
     gateway.disconnectGateway();
   });
 

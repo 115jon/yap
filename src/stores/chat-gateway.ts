@@ -113,6 +113,8 @@ const CALL_ANSWER_WAIT_MS = 10_000;
 /** "busy": either person, this one on another device perhaps, is in a ring. */
 const CALL_BUSY_COPY =
   "One of you is already in a call. Try again in a moment.";
+const CALL_UNAVAILABLE_COPY =
+  "They can't be reached right now. Try again later.";
 
 /** A DM call's voice room: both user ids, sorted, as the server builds it. */
 function dmCallRoomSlug(userId: string, peerId: string): string {
@@ -1027,6 +1029,8 @@ export function createChatGateway(
           if (left) break;
           if (reason === "busy") {
             toast.error(CALL_BUSY_COPY, { account: true });
+          } else if (reason === "unavailable") {
+            toast.error(CALL_UNAVAILABLE_COPY, { account: true });
           } else if (reason === "blocked") {
             toast.error(CALL_BLOCKED_COPY, { account: true });
           } else if (reason === RING_NOT_ACCEPTING_REASON) {
