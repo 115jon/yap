@@ -42,6 +42,7 @@ import {
 import { VoiceControls } from "@/components/voice/VoiceControls";
 import { VoiceGrid } from "@/components/voice/VoiceGrid";
 import { requestCallVideoJoin } from "./call-video-join";
+import { sayIncomingCallFirst } from "./incoming-call-first";
 import { callControlsRef } from "./floating/call-controls";
 
 const UnifiedScreenShareModal = lazy(() =>
@@ -258,6 +259,11 @@ export function DMCallRegion({ channelId }: { channelId: string }) {
   // ── Handlers ──────────────────────────────────────────────────────────────
 
   const handleAccept = (joinedAt: number) => {
+    // Joining this call would take over another DM's ring.
+    if (status === "ringing_incoming" && !isRingingIncoming) {
+      sayIncomingCallFirst();
+      return;
+    }
     videoJoin.current?.cancel();
     prewarmAudioContext();
     resumeSoundContext();

@@ -82,6 +82,7 @@ import {
   callUserOfVoiceMember,
   isVoiceMemberReconnecting,
 } from "@/lib/voice-presence";
+import { sayIncomingCallFirst } from "@/components/chat/incoming-call-first";
 import { applyVoiceJoinAction } from "@/components/chat/voice-join-toast";
 import { CALL_BLOCKED_COPY, blockedUserIds, hasBlocked } from "@/lib/blocks";
 import {
@@ -1051,6 +1052,10 @@ export function createChatGateway(
           // Active: the duration timer starts, the remoteUser stays for the
           // lobby UI, and CallVoiceManager joins the room.
           if (reason === "accepted") playCallConnect();
+          // A server voice channel joined since the ring went out ends here.
+          if (callState.status === "ringing_outgoing") {
+            window.dispatchEvent(new CustomEvent("force-voice-disconnect"));
+          }
           callState.acceptCall();
         } else if (callGoesOn) {
           // Another session of ours answered or placed it: the ring ends
@@ -1458,8 +1463,15 @@ export function createChatGateway(
       // Without a fresh roster nobody knows whether they are in the call.
       if (!socket.isReady || !voiceSnapshotSeen) {
         toast.error("Not connected. Try calling again in a moment.", {
+          id: "start-call",
           account: true,
         });
+        return;
+      }
+      const current = useCallStore.getState();
+      // Starting another call would drop the ring here without an answer.
+      if (current.status === "ringing_incoming") {
+        sayIncomingCallFirst();
         return;
       }
       // A second press while the first ring waits for its answer: the server
@@ -1470,7 +1482,6 @@ export function createChatGateway(
       ) {
         return;
       }
-      const current = useCallStore.getState();
       const ringingOut = current.status === "ringing_outgoing";
       const inCall = ringingOut || current.status === "active";
       // The other person, if they are in the DM's call now.
@@ -1502,7 +1513,7 @@ export function createChatGateway(
       // They are in the call already: join it, as "Join voice" does. Their
       // app declines a ring for it, which would read as a declined call.
       const myId = appUserId || get().user?.id;
-      if (there && myId && current.status !== "ringing_incoming") {
+      if (there && myId) {
         // An answer to an earlier ring that comes this late is not ours.
         initiatingChannelId = null;
         leaveCurrent();
