@@ -10,6 +10,7 @@ import {
 import { lazy, Suspense } from "react";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
+import { Toaster, toast } from "@/components/ui/toast";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { VoiceActions } from "@/components/voice/types";
 import { playRingStop, resumeSoundContext } from "@/lib/sounds";
@@ -169,7 +170,9 @@ vi.mock("@/lib/voice-presence", () => ({
   isVoiceMemberReconnecting: () => false,
 }));
 
+import { getCallVideoJoin } from "@/components/chat/call-video-join";
 import { DMCallRegion } from "@/components/chat/DMCallRegion";
+import { sayIncomingCallFirst } from "@/components/chat/incoming-call-first";
 import { DMCallRegionHost } from "@/components/chat/ChatArea";
 import { callControlElements } from "@/components/chat/floating/call-controls";
 
@@ -276,6 +279,63 @@ describe("DMCallRegion video joins", () => {
 
     await waitFor(() => expect(useCallVoiceStore.getState().joined).toBe(true));
     expect(mocks.voice.toggleCamera).toHaveBeenCalledOnce();
+  });
+
+  it.each(["Join voice", "Join with video"])(
+    "%s in another DM leaves the incoming ring as it is",
+    (name) => {
+      const info = vi.spyOn(toast, "info").mockReturnValue("start-call");
+      const leaveVoice = vi.fn();
+      window.addEventListener("force-voice-disconnect", leaveVoice);
+      onTestFinished(() => {
+        info.mockRestore();
+        window.removeEventListener("force-voice-disconnect", leaveVoice);
+      });
+      useCallStore.setState({ channelId: "channel-of-the-caller" });
+      const ringing = useCallStore.getState();
+      renderCall();
+      fireEvent.click(screen.getByRole("button", { name }));
+
+      expect(useCallStore.getState()).toEqual(ringing);
+      expect(leaveVoice).not.toHaveBeenCalled();
+      expect(getCallVideoJoin()).toBeUndefined();
+      expect(info).toHaveBeenCalledExactlyOnceWith(
+        "Answer or decline the incoming call first.",
+        { id: "start-call", account: true },
+      );
+    },
+  );
+
+  it("takes the place of a message that stays, and goes by itself", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const advance = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    const cards = () =>
+      [...document.querySelectorAll("[data-sonner-toast]")].map(
+        (card) => card.textContent,
+      );
+    render(<Toaster />);
+    act(() => {
+      toast.error("Not connected.", { id: "start-call", account: true });
+    });
+    await advance(20_000);
+    expect(cards()).toEqual([expect.stringContaining("Not connected.")]);
+
+    act(() => sayIncomingCallFirst());
+    await advance(1000);
+    act(() => sayIncomingCallFirst());
+    await advance(3000);
+    expect(cards()).toEqual([
+      expect.stringContaining("Answer or decline the incoming call first."),
+    ]);
+    // 4 s from the last press, and the card's way out.
+    await advance(1500);
+    expect(cards()).toEqual([]);
   });
 
   it("stops the ring before a decline turns the sound on", () => {

@@ -79,7 +79,9 @@ vi.mock("./useSoundSettingsStore", () => ({
 vi.mock("@/components/chat/voice-join-toast", () => ({
   applyVoiceJoinAction: vi.fn(),
 }));
-vi.mock("@/components/ui/toast", () => ({ toast: { error: vi.fn() } }));
+vi.mock("@/components/ui/toast", () => ({
+  toast: { error: vi.fn(), info: vi.fn() },
+}));
 vi.mock("@/lib/voice-join-setting-sync", () => ({
   applyVoiceJoinNotifyUpdate: vi.fn(),
   reconcileVoiceJoinNotify: vi.fn(),
@@ -1366,7 +1368,7 @@ describe("chat gateway CALL_RING_STOP", () => {
     gateway.sendCallInitiate("user-2", "dm-2");
     expect(toast.error).toHaveBeenCalledWith(
       "Not connected. Try calling again in a moment.",
-      { account: true },
+      { id: "start-call", account: true },
     );
     gateway.initGateway("user-1");
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -1591,6 +1593,36 @@ describe("chat gateway starting a call from another one", () => {
     gateway.disconnectGateway();
   });
 
+  it.each([
+    ["the ringing person's own DM", "user-3", "dm-3", []],
+    ["another DM", "user-9", "dm-1", []],
+    ["a DM whose call the other person is in", "user-9", "dm-1", ["user-9"]],
+  ])(
+    "keeps an incoming ring when the call button is pressed in %s",
+    async (_, userId, channelId, members) => {
+      const { gateway, socket } = await connect(members);
+      calls.getState().setIncomingCall({
+        callId: "call-in",
+        remoteUser: { id: "user-3", username: "three" },
+        channelId: "dm-3",
+        voiceRoomId: "room-3",
+      });
+      const ring = calls.getState();
+      const leaveVoice = vi.fn();
+
+      gateway.sendCallInitiate(userId, channelId, leaveVoice);
+
+      expect(calls.getState()).toEqual(ring);
+      expect(callOps(socket)).toEqual([]);
+      expect(leaveVoice).not.toHaveBeenCalled();
+      expect(toast.info).toHaveBeenCalledWith(
+        "Answer or decline the incoming call first.",
+        { id: "start-call", account: true },
+      );
+      gateway.disconnectGateway();
+    },
+  );
+
   it("neither ends nor rings a call the other person is in", async () => {
     const { gateway, socket } = await connect(["user-1", "user-9"]);
     inCall("call-old");
@@ -1686,7 +1718,7 @@ describe("chat gateway starting a call from another one", () => {
     expect(calls.getState().status).toBe("idle");
     expect(toast.error).toHaveBeenCalledWith(
       "Not connected. Try calling again in a moment.",
-      { account: true },
+      { id: "start-call", account: true },
     );
     socket.message(emptyRoster);
     gateway.sendCallInitiate("user-9", "dm-1", leaveVoice);
@@ -1841,7 +1873,7 @@ describe("chat gateway starting a call from another one", () => {
     });
     expect(toast.error).toHaveBeenCalledWith(
       "Not connected. Try calling again in a moment.",
-      { account: true },
+      { id: "start-call", account: true },
     );
     gateway.disconnectGateway();
   });
