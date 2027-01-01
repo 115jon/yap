@@ -65,7 +65,13 @@ vi.mock("@/hooks/useVoiceChannel", async () => {
           window.removeEventListener("force-voice-disconnect", disconnect);
         };
       }, [room]);
-      return { sfu: null, joined, connectionState: "connected" };
+      return {
+        sfu: null,
+        joined,
+        connectionState: "connected",
+        // The call region reads it as a list, as the real hook gives it.
+        gridItems: [],
+      };
     },
   };
 });
