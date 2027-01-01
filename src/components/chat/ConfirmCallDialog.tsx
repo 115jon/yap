@@ -39,6 +39,14 @@ export function ConfirmCallDialog({
   onCancel: () => void;
 }) {
   const [dontAskAgain, setDontAskAgain] = useState(false);
+  // Each question starts unticked: the dialog stays mounted between them, and
+  // one can take the place of another.
+  const question = open ? title : null;
+  const [asked, setAsked] = useState(question);
+  if (question !== asked) {
+    setAsked(question);
+    if (question !== null) setDontAskAgain(false);
+  }
   const checkboxId = useId();
 
   const handleConfirm = useCallback(() => {

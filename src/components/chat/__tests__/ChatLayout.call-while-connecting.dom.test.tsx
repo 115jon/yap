@@ -191,6 +191,7 @@ let endChat: (() => void) | undefined;
 beforeAll(async () => {
   await import("../ChatLayout");
   await import("../VoiceSwitchModal");
+  await import("../StartCallModal");
   await import("../DMCallRegion");
   await import("../CallVoiceManager");
 }, 60_000);
@@ -416,6 +417,21 @@ describe("the question before a call, in a voice channel", () => {
 
     expect(dialog).toHaveAccessibleName("Switch to B?");
   });
+
+  it.each(["Cancel", "Start call"])(
+    "keeps the name in the call question while it closes on %s",
+    async (answer) => {
+      const { callB } = await inAChannel();
+      localStorage.removeItem("rm-start-call-skip-confirm");
+      callB();
+      const title = await screen.findByText("Call B?");
+
+      fireEvent.click(screen.getByText(answer));
+      await waitFor(() => expect(title).not.toBeInTheDocument());
+
+      expect(title).toHaveTextContent("Call B?");
+    },
+  );
 
   it("names the person whose chat is open for its call button", async () => {
     const { open } = await inAChannel();
