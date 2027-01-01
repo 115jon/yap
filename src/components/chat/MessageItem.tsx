@@ -36,7 +36,7 @@ import {
   rememberRecentReaction,
 } from "@/lib/message-reaction-recents";
 import { createAttachmentClipFavorite } from "@/lib/gif-favorite-item";
-import type { Message, Reaction } from "@/lib/types";
+import type { Attachment, Message, Reaction } from "@/lib/types";
 import { shouldBlurSensitiveAttachment } from "@/lib/media-safety";
 import { cn } from "@/lib/utils";
 import { useChatActions, useChatStore } from "@/stores/chat-store";
@@ -891,11 +891,22 @@ const MessageItem = memo(
     const handleDiscardFailed = useCallback(() => {
       if (!failedSend) return;
       const { channelId, content } = failedSend;
-      failedSend.discard();
+      if (failedSend.refused) {
+        if (!failedSend.refused.giveBack()) {
+          toast.error("Empty the message box first", {
+            id: `discard-${failedSend.nonce}`,
+            description: "This message goes back into it when you delete it.",
+            account: true,
+          });
+          return;
+        }
+      } else {
+        failedSend.discard();
+      }
       if (content.trim() && typeof window !== "undefined") {
         window.dispatchEvent(
           new CustomEvent(COMPOSER_RESTORE_EVENT, {
-            detail: { channelId, content },
+            detail: { channelId, content, placed: !!failedSend.refused },
           }),
         );
       }
@@ -1223,18 +1234,20 @@ const MessageItem = memo(
 
     // Split attachments into image / video / file buckets
     // Only Chromium-playable video formats get the inline player; the rest are files.
-    const imageAttachments =
-      message.attachments?.filter((a) =>
-        a.content_type?.startsWith("image/"),
-      ) ?? [];
-    const videoAttachments =
-      message.attachments?.filter((a) => isPlayableVideo(a.content_type)) ?? [];
-    const fileAttachments =
-      message.attachments?.filter(
-        (a) =>
-          !a.content_type?.startsWith("image/") &&
-          !isPlayableVideo(a.content_type),
-      ) ?? [];
+    // A file the server refused is a card that says so, whatever its type.
+    const refused = failedSend?.retrying ? undefined : failedSend?.refused;
+    const isRefused = (a: Attachment) => !!refused?.files.includes(a);
+    const attachments =
+      message.attachments?.filter((a) => !failedSend?.leftOut?.has(a.id)) ?? [];
+    const imageAttachments = attachments.filter(
+      (a) => a.content_type?.startsWith("image/") && !isRefused(a),
+    );
+    const videoAttachments = attachments.filter(
+      (a) => isPlayableVideo(a.content_type) && !isRefused(a),
+    );
+    const fileAttachments = attachments.filter(
+      (a) => !imageAttachments.includes(a) && !videoAttachments.includes(a),
+    );
 
     const savingEdit =
       savingContent !== null && savingContent !== message.content;
@@ -1564,21 +1577,33 @@ const MessageItem = memo(
                   <span className="text-ink-3">Sending…</span>
                 ) : (
                   <>
-                    <span className="font-medium text-danger-ink">
-                      Not sent.
+                    <span className="min-w-0 font-medium break-words text-danger-ink">
+                      {!refused
+                        ? "Not sent."
+                        : refused.files.length === 1
+                          ? `“${refused.files[0]!.filename}” is no longer available, so the message wasn't sent.`
+                          : `${refused.files.length} files are no longer available, so the message wasn't sent.`}
                     </span>
-                    <Button
-                      type="button"
-                      variant="link"
-                      size="xs"
-                      className="text-ui-xs"
-                      onClick={() => void failedSend.retry()}
-                    >
-                      Retry
-                    </Button>
-                    <span aria-hidden className="text-ink-3">
-                      ·
-                    </span>
+                    {(!refused || refused.canSendRest) && (
+                      <>
+                        <Button
+                          type="button"
+                          variant="link"
+                          size="xs"
+                          className="text-ui-xs"
+                          onClick={() => void failedSend.retry()}
+                        >
+                          {!refused
+                            ? "Retry"
+                            : refused.files.length === 1
+                              ? "Send without it"
+                              : "Send without them"}
+                        </Button>
+                        <span aria-hidden className="text-ink-3">
+                          ·
+                        </span>
+                      </>
+                    )}
                     <Button
                       type="button"
                       variant="link"
@@ -1698,6 +1723,26 @@ const MessageItem = memo(
             {fileAttachments.length > 0 && (
               <div className="mt-2 flex max-w-100 flex-col gap-2">
                 {fileAttachments.map((att) => {
+                  if (isRefused(att)) {
+                    return (
+                      <div
+                        key={att.id}
+                        className="flex items-center gap-3 rounded-lg border border-danger-ink bg-ply-2 py-2 pr-3 pl-2"
+                      >
+                        <span className="flex size-10 shrink-0 items-center justify-center rounded-md bg-tint-2 text-danger-ink">
+                          <Icon name="warning" size="lg" />
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-ui-sm font-medium text-ink-2">
+                            {att.filename}
+                          </span>
+                          <span className="block text-ui-xs text-danger-ink">
+                            No longer available
+                          </span>
+                        </span>
+                      </div>
+                    );
+                  }
                   const { icon: typeIcon } = getFileIcon(
                     att.filename,
                     att.content_type ?? undefined,

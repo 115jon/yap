@@ -6,7 +6,7 @@ import type {
 } from "@/components/chat/useMessageInput";
 import { accountSignal, subscribeAuthState } from "@/lib/auth-state";
 import type { ChatAction, ChatState } from "@/lib/chat-reducer";
-import type { Message } from "@/lib/types";
+import type { Attachment, Message } from "@/lib/types";
 import { useSyncExternalStore } from "react";
 
 /** What a channel's composer holds and has not sent. In memory only. */
@@ -72,6 +72,39 @@ export function updateDraft(channelId: string, payload: DraftUpdate) {
   if (keys.every((key) => Object.is(prev[key], updates[key]))) return;
   drafts.set(channelId, { ...prev, ...updates });
   notify();
+}
+
+/** An unsent message goes back to its box. False if the box isn't empty. */
+export function returnToDraft(
+  channelId: string,
+  value: string,
+  files: Attachment[],
+  replyTo: Message | null = null,
+): boolean {
+  if (!value && files.length === 0) return true;
+  const draft = readDraft(channelId);
+  if (
+    draft.value.trim() ||
+    draft.uploadedFiles.length > 0 ||
+    draft.pendingUploads.length > 0 ||
+    draft.oversized ||
+    draft.replyTo
+  ) {
+    return false;
+  }
+  updateDraft(channelId, {
+    value,
+    replyTo,
+    uploadedFiles: files.map((file) => ({
+      id: file.id,
+      url: file.url ?? file.file_key,
+      filename: file.filename,
+      content_type: file.content_type ?? "",
+      size: file.size_bytes ?? 0,
+      is_nsfw: file.is_nsfw,
+    })),
+  });
+  return true;
 }
 
 /** Follows the draft: aborted when it is dropped, not when it is sent. */
