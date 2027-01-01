@@ -3,7 +3,7 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { createBrowserHistory } from "@tanstack/react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useBackButton } from "@/hooks/useBackButton";
+import { carryAddressOnOwnStep, useBackButton } from "@/hooks/useBackButton";
 import { initialState } from "@/lib/chat-reducer";
 import { makeBody } from "@/stores/bootstrap-fixture";
 import { createChatActions } from "@/stores/chat-actions";
@@ -11,6 +11,9 @@ import { useChatStore } from "@/stores/chat-store";
 import { useChatPageLogic } from "../useChatPageLogic";
 
 // The router's own browser history, the back stack and the store run for real.
+
+// Before the router's, as in src/router.tsx.
+carryAddressOnOwnStep();
 
 type BrowserHistory = ReturnType<typeof createBrowserHistory>;
 const router = vi.hoisted(() => ({ history: null as unknown }));
@@ -176,6 +179,71 @@ describe("the address after Back", () => {
     expectAt(C);
     await go(1);
     expectAt(C);
+  });
+
+  it.each(["in the same tab", "after a reload"])(
+    "names the open chat when the page goes, and opens it again %s",
+    async (how) => {
+      const page = await openAt(pathOf(A));
+      await show(D);
+      // A session check or the signed-out screen takes the chat's place.
+      page.unmount();
+      await settle();
+      await settle();
+      expect(address()).toBe(pathOf(D));
+      if (how === "after a reload") {
+        const { getState, setState } = useChatStore;
+        setState({
+          ...initialState,
+          actions: createChatActions(getState, getState().dispatch),
+        });
+      }
+      renderHook(() => {
+        useBackButton(() => base());
+        return useChatPageLogic();
+      });
+      await waitFor(() =>
+        expect(useChatStore.getState().user?.id).toBe("user-1"),
+      );
+      await settle();
+      await settle();
+      expectAt(D);
+    },
+  );
+
+  it("is written once when the page also answers our own step back", async () => {
+    window.history.pushState(null, "", pathOf(A));
+    router.history = createBrowserHistory();
+    firstKey = window.history.state.__TSR_key;
+    // No base handler, so closing the panel takes the entry away.
+    const { rerender } = renderHook(
+      ({ panel }) => {
+        useBackButton(() => true, panel);
+        return useChatPageLogic();
+      },
+      { initialProps: { panel: true } },
+    );
+    await waitFor(() =>
+      expect(useChatStore.getState().user?.id).toBe("user-1"),
+    );
+    await settle();
+    await show(D);
+    const entries = window.history.length;
+    const replace = vi.spyOn(History.prototype, "replaceState");
+    rerender({ panel: false });
+    await settle();
+    await settle();
+    expectAt(D);
+    expect(window.history.state.__TSR_key).toBe(firstKey);
+    expect(window.history.length).toBe(entries);
+    // The open chat's address with the landed entry's own state, nothing else.
+    expect(
+      replace.mock.calls.map(([state, , url]) => [
+        (state as { __TSR_key?: string }).__TSR_key,
+        decodeURIComponent(String(url)),
+      ]),
+    ).toEqual([[firstKey, pathOf(D)]]);
+    replace.mockRestore();
   });
 
   it("leaves the chat with a second Back", async () => {

@@ -19,10 +19,38 @@ let ownsHistoryEntry = false;
 // the end, so a longer history means the app navigated on top of it.
 let ownedHistoryLength = 0;
 let ownedHistoryId = 0;
+/** The state of the entry below ours, to know it again. */
+let stateBelow = "";
+/** Our own step back on its way: where it lands, and the address for there. */
+let ownStep: { below: string; shown: string } | null = null;
 /** Browsers stop growing history.length here (Chromium and Firefox: 50). */
 const HISTORY_LENGTH_CAP = 50;
 let programmaticPopPending = false;
 let historyCleanupTimeout: ReturnType<typeof setTimeout> | null = null;
+
+const address = () =>
+  window.location.pathname + window.location.search + window.location.hash;
+
+let carriesAddress = false;
+/**
+ * Our entry may have been given another address (a chat switch, a redirect).
+ * The one below stands for the same place, so our own step back gives it that
+ * address too. Call it before the router is created.
+ */
+export function carryAddressOnOwnStep() {
+  if (typeof window === "undefined" || carriesAddress) return;
+  carriesAddress = true;
+  window.addEventListener("popstate", () => {
+    const step = ownStep;
+    ownStep = null;
+    const { state } = window.history;
+    if (!step || JSON.stringify(state) !== step.below) return;
+    if (address() === step.shown) return;
+    // Not the router's own replaceState: it hears of this step anyway, and
+    // would load the place twice.
+    History.prototype.replaceState.call(window.history, state, "", step.shown);
+  });
+}
 
 function ensureHistoryEntry() {
   if (typeof window === "undefined" || ownsHistoryEntry) {
@@ -30,6 +58,7 @@ function ensureHistoryEntry() {
   }
 
   ownedHistoryId += 1;
+  stateBelow = JSON.stringify(window.history.state);
   window.history.pushState(
     { backHandlerOpen: true, backHandlerId: ownedHistoryId },
     "",
@@ -63,11 +92,18 @@ function releaseHistoryEntry() {
       window.history.length === ownedHistoryLength &&
       ownedHistoryLength < HISTORY_LENGTH_CAP;
     if (!unchanged && !nothingPushed) return;
+    const step = { below: stateBelow, shown: address() };
+    ownStep = step;
+    // It arrives within milliseconds, or not at all.
+    setTimeout(() => {
+      if (ownStep === step) ownStep = null;
+    }, 1_000);
     programmaticPopPending = true;
     try {
       window.history.go(-1);
     } catch {
       programmaticPopPending = false;
+      ownStep = null;
     }
   }, 10);
 }
