@@ -20,7 +20,11 @@ const OPEN = "/chat/@me/open";
 const LIVE = "/live";
 const wait = (ms: number) =>
   act(() => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-const settle = () => wait(40);
+// In short steps: on a busy machine one long wait can end before the step back
+// that it waits for, because both timers are due in the same round.
+const settle = async () => {
+  for (let i = 0; i < 4; i++) await wait(10);
+};
 
 /** Every address the router loaded, and every one its history told it. */
 let loaded: string[] = [];
