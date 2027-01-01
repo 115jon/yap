@@ -855,6 +855,7 @@ describe("chat gateway frame decoding", () => {
         },
       },
     });
+    socket.message(emptyRoster);
     gateway.sendCallInitiate("user-c", "dm-2");
     socket.message({
       op: 19,
@@ -918,6 +919,12 @@ describe("chat gateway frame decoding", () => {
   });
 });
 
+/** The voice snapshot after Ready; the fixture keeps the rooms it was given. */
+const emptyRoster = {
+  op: 19,
+  d: { seq: 1, event: "VOICE_CHANNEL_STATES", data: { voice_states: {} } },
+};
+
 describe("chat gateway CALL_RING_STOP", () => {
   beforeEach(() => {
     FakeWebSocket.instances = [];
@@ -954,6 +961,7 @@ describe("chat gateway CALL_RING_STOP", () => {
     socket.open();
     socket.message({ op: 8, d: { heartbeat_interval: 45_000 } });
     socket.message({ op: 2, d: { participant_id: "session-1" } });
+    socket.message(emptyRoster);
     return { gateway, socket, endCall, acceptCall, setOutgoingCall };
   }
 
@@ -1348,33 +1356,26 @@ describe("chat gateway CALL_RING_STOP", () => {
     gateway.disconnectGateway();
   });
 
-  it("keeps a queued call start across a drop and takes up its ring", async () => {
-    const { gateway, socket, setOutgoingCall } = await connectWithCall({
+  it("does not keep a call start for later while the connection is away", async () => {
+    const { gateway, socket } = await connectWithCall({
       status: "idle",
       callId: null,
     });
     socket.disconnect();
 
-    // Offline: op 36 waits for the next Ready.
     gateway.sendCallInitiate("user-2", "dm-2");
+    expect(toast.error).toHaveBeenCalledWith(
+      "Not connected. Try calling again in a moment.",
+      { account: true },
+    );
     gateway.initGateway("user-1");
     await new Promise((resolve) => setTimeout(resolve, 0));
-    const second = FakeWebSocket.instances.at(-1)!;
-    second.open();
-    second.disconnect();
-    gateway.initGateway("user-1");
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    const third = FakeWebSocket.instances.at(-1)!;
-    third.open();
-    third.message({ op: 8, d: { heartbeat_interval: 45_000 } });
-    third.message({ op: 2, d: { participant_id: "session-2" } });
-    expect(sentMessages(third)).toContainEqual({
-      op: 36,
-      d: { target_user_id: "user-2", channel_id: "dm-2" },
-    });
-    ringing(third, "call-3", "dm-2");
+    const next = FakeWebSocket.instances.at(-1)!;
+    next.open();
+    next.message({ op: 8, d: { heartbeat_interval: 45_000 } });
+    next.message({ op: 2, d: { participant_id: "session-2" } });
 
-    expect(setOutgoingCall).toHaveBeenCalledTimes(1);
+    expect(sentMessages(next).map(({ op }) => op)).not.toContain(36);
     gateway.disconnectGateway();
   });
 
@@ -1432,8 +1433,8 @@ describe("chat gateway starting a call from another one", () => {
   });
 
   /** `members`: who is in the voice room of dm-1, once that is known. */
-  async function connect(members?: string[], state = {}) {
-    const { gateway } = createFixture({
+  async function connect(members?: string[], state = {}, roster = true) {
+    const { gateway, dispatch } = createFixture({
       overrides: {
         voiceChannelStates: members
           ? {
@@ -1456,9 +1457,10 @@ describe("chat gateway starting a call from another one", () => {
     socket.open();
     socket.message({ op: 8, d: { heartbeat_interval: 45_000 } });
     socket.message({ op: 2, d: { participant_id: "session-1" } });
+    if (roster) socket.message(emptyRoster);
     const event = (name: string, data: Record<string, string>) =>
       socket.message({ op: 19, d: { seq: 1, event: name, data } });
-    return { gateway, socket, event };
+    return { gateway, dispatch, socket, event };
   }
 
   function inCall(
@@ -1624,6 +1626,175 @@ describe("chat gateway starting a call from another one", () => {
       channelId: "dm-1",
     });
     gateway.disconnectGateway();
+  });
+
+  it.each([
+    ["no call", null],
+    ["another DM's call", "active"],
+    ["another DM's ring", "ringing_outgoing"],
+  ] as const)(
+    "joins the call the other person is in, coming from %s",
+    async (_, status) => {
+      const { gateway, socket, dispatch } = await connect(["user-9"]);
+      if (status) {
+        inCall("call-old", status);
+        calls.setState({ channelId: "dm-3", voiceRoomId: "room-3" });
+      }
+
+      gateway.sendCallInitiate("user-9", "dm-1");
+
+      expect(calls.getState()).toMatchObject({
+        status: "active",
+        callId: null,
+        channelId: "dm-1",
+        voiceRoomId: "dm-call-user-1-user-9",
+        remoteUser: { id: "user-9", username: "user-9" },
+        hasJoinedSFU: true,
+        endReason: null,
+      });
+      expect(callOps(socket)).toEqual(
+        status === "ringing_outgoing" ? [[39, "call-old"]] : [],
+      );
+      expect(playOutgoingRingStop).toHaveBeenCalledTimes(
+        status === "ringing_outgoing" ? 1 : 0,
+      );
+      expect(dispatch).toHaveBeenCalledWith({
+        type: "SWITCH_SERVER",
+        serverId: "@me",
+        channelId: "dm-1",
+      });
+      gateway.disconnectGateway();
+    },
+  );
+
+  it("rings from no call someone who lost their connection to the DM's call", async () => {
+    const { gateway, socket } = await connect(["user-9"], { connected: false });
+
+    gateway.sendCallInitiate("user-9", "dm-1");
+
+    expect(callOps(socket)).toEqual([[36, "dm-1"]]);
+    expect(calls.getState().status).toBe("idle");
+    gateway.disconnectGateway();
+  });
+
+  it("waits for the roster after a reload, then joins the call they are in", async () => {
+    const { gateway, socket } = await connect(["user-9"], {}, false);
+    const leaveVoice = vi.fn();
+
+    gateway.sendCallInitiate("user-9", "dm-1", leaveVoice);
+    expect(leaveVoice).not.toHaveBeenCalled();
+    expect(calls.getState().status).toBe("idle");
+    expect(toast.error).toHaveBeenCalledWith(
+      "Not connected. Try calling again in a moment.",
+      { account: true },
+    );
+    socket.message(emptyRoster);
+    gateway.sendCallInitiate("user-9", "dm-1", leaveVoice);
+    expect(leaveVoice).toHaveBeenCalledOnce();
+
+    expect(calls.getState()).toMatchObject({
+      status: "active",
+      channelId: "dm-1",
+    });
+    expect(callOps(socket)).toEqual([]);
+    gateway.disconnectGateway();
+  });
+
+  describe("pressed again before the ring is answered", () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    /** The page's clock, which `press` moves on. */
+    async function pressing(members?: string[]) {
+      let now = 1_000;
+      vi.spyOn(performance, "now").mockImplementation(() => now);
+      const connected = await connect(members);
+      const leaveVoice = vi.fn();
+      return {
+        ...connected,
+        leaveVoice,
+        press: (afterMs = 0, channelId = "dm-2", userId = "user-2") => {
+          now += afterMs;
+          connected.gateway.sendCallInitiate(userId, channelId, leaveVoice);
+        },
+      };
+    }
+
+    it("rings once, and takes up that ring", async () => {
+      const { gateway, socket, event, press, leaveVoice } = await pressing();
+      press();
+      press(300);
+      press(300, "dm-3");
+      expect(leaveVoice).toHaveBeenCalledOnce();
+      event("CALL_RINGING", newRing);
+
+      expect(callOps(socket)).toEqual([[36, "dm-2"]]);
+      expect(calls.getState()).toMatchObject({
+        status: "ringing_outgoing",
+        callId: "call-new",
+      });
+      gateway.disconnectGateway();
+    });
+
+    it("rings again when no answer came in 10 seconds", async () => {
+      const { gateway, socket, press } = await pressing();
+      press();
+      press(9_999);
+      expect(callOps(socket)).toHaveLength(1);
+      press(1);
+
+      expect(callOps(socket)).toHaveLength(2);
+      gateway.disconnectGateway();
+    });
+
+    it("rings again at once after a refusal", async () => {
+      const { gateway, socket, press } = await pressing();
+      press();
+      socket.message({
+        op: 19,
+        d: {
+          seq: 1,
+          event: "CALL_RING_STOP",
+          data: { call_id: null, reason: "unavailable" },
+        },
+      });
+      press(300);
+
+      expect(callOps(socket)).toHaveLength(2);
+      gateway.disconnectGateway();
+    });
+
+    it("ignores the late answer to a ring once it joined the call", async () => {
+      const { gateway, event, press } = await pressing(["user-9"]);
+      press();
+      press(10_000, "dm-1", "user-9");
+      expect(calls.getState()).toMatchObject({
+        status: "active",
+        channelId: "dm-1",
+      });
+      event("CALL_RINGING", newRing);
+
+      expect(playOutgoingRingStart).not.toHaveBeenCalled();
+      gateway.disconnectGateway();
+    });
+
+    it("says so when the server takes no more rings for now", async () => {
+      const { gateway, socket, press } = await pressing();
+      press();
+      const limited = { code: 4290, message: "Operation rate limit exceeded" };
+      socket.message({ op: 18, d: { ...limited, op: 7 } });
+      expect(toast.error).not.toHaveBeenCalled();
+      press(300);
+      expect(callOps(socket)).toHaveLength(1);
+      socket.message({ op: 18, d: { ...limited, op: 36 } });
+
+      expect(toast.error).toHaveBeenCalledWith(
+        "Too many calls in a row. Try again in a minute.",
+        { account: true },
+      );
+      press(300);
+      expect(callOps(socket)).toHaveLength(2);
+      gateway.disconnectGateway();
+    });
   });
 
   it("rings someone again whose connection to the call was lost", async () => {

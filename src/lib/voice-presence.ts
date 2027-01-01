@@ -29,6 +29,19 @@ export function isVoiceMemberReconnecting(
   );
 }
 
+/** Someone in a DM's voice room, as the call store shows them. */
+export function callUserOfVoiceMember(
+  member: VoiceMemberIdentityInfo & { user_id: string },
+) {
+  return {
+    id: member.user_id,
+    username: member.username ?? member.name,
+    display_name: member.display_name ?? member.name ?? member.username,
+    avatar_url: member.avatar_url ?? undefined,
+    avatar_display: member.avatar_display ?? null,
+  };
+}
+
 export function shouldShowVoiceMemberStreamState(
   member: VoiceMemberStreamDisplayInfo,
   options?: {

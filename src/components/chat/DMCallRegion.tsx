@@ -10,7 +10,10 @@ import { useUserResolution } from "@/hooks/useUserResolution";
 import { playCallEnd, playRingStop, resumeSoundContext } from "@/lib/sounds";
 import { cn } from "@/lib/utils";
 import type { AvatarDisplay } from "@/lib/avatar-display";
-import { isVoiceMemberReconnecting } from "@/lib/voice-presence";
+import {
+  callUserOfVoiceMember,
+  isVoiceMemberReconnecting,
+} from "@/lib/voice-presence";
 import {
   disposePrewarmedAudioContext,
   prewarmAudioContext,
@@ -277,17 +280,7 @@ export function DMCallRegion({ channelId }: { channelId: string }) {
           (m: any) => m.user_id !== currentUser?.id,
         );
         const remoteInfo = remoteMember
-          ? {
-              id: remoteMember.user_id,
-              username: remoteMember.username ?? remoteMember.name ?? "User",
-              display_name:
-                remoteMember.display_name ??
-                remoteMember.name ??
-                remoteMember.username ??
-                "User",
-              avatar_url: remoteMember.avatar_url ?? undefined,
-              avatar_display: remoteMember.avatar_display ?? null,
-            }
+          ? callUserOfVoiceMember(remoteMember)
           : otherUserId
             ? {
                 id: otherUserId,
@@ -299,16 +292,11 @@ export function DMCallRegion({ channelId }: { channelId: string }) {
             : null;
 
         // Set the store to active with all required metadata so CallVoiceManager renders
-        useCallStore.setState({
-          status: "active",
-          callId: null, // no call_id — this is a cold rejoin
+        store.joinRunningCall({
           remoteUser: remoteInfo,
           channelId,
           voiceRoomId: actualVoiceRoomId,
-          startedAt: joinedAt,
-          endReason: null,
-          hasConnected: true,
-          hasJoinedSFU: true,
+          joinedAt,
         });
       } else {
         // Already have call metadata, just flip SFU on

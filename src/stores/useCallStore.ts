@@ -59,6 +59,13 @@ interface CallActions {
     channelId: string;
     voiceRoomId: string;
   }) => void;
+  /** Join a call that runs without us ("Join voice"): there is no ring. */
+  joinRunningCall: (payload: {
+    remoteUser: CallState["remoteUser"];
+    channelId: string;
+    voiceRoomId: string;
+    joinedAt: number;
+  }) => void;
   /** Explicitly join the SFU room */
   joinSFU: () => void;
   /** Reset the startedAt timer when callee accepts the call */
@@ -116,6 +123,17 @@ export const useCallStore = create<CallState & CallActions>()((set, get) => ({
       hasJoinedSFU: false,
     });
   },
+
+  joinRunningCall: ({ joinedAt, ...payload }) =>
+    set({
+      ...payload,
+      status: "active",
+      callId: null, // the ring it came from is over, or was never ours
+      startedAt: joinedAt,
+      endReason: null,
+      hasConnected: true,
+      hasJoinedSFU: true,
+    }),
 
   joinSFU: () => set({ hasJoinedSFU: true }),
 

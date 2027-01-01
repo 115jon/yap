@@ -470,9 +470,10 @@ export class SocketRateLimiter {
   }
 }
 
-/** The Error frame for a rate-limited opcode. */
-export function rateLimitedError(): ServerFrame {
-  return frameError(CloseCode.RateLimited, "Operation rate limit exceeded");
+/** The Error frame for a rate-limited opcode; `op` lets the client say which. */
+export function rateLimitedError(op?: number): ServerFrame {
+  const message = "Operation rate limit exceeded";
+  return { op: Op.Error, d: { code: CloseCode.RateLimited, message, op } };
 }
 
 // ── Liveness ────────────────────────────────────────────────────────────────

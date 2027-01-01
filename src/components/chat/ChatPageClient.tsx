@@ -867,12 +867,11 @@ export default function ChatPage() {
       const doCall = () => {
         prewarmAudioContext();
         resumeSoundContext();
-        // Leave current voice channel if needed
-        if (voiceState.joined && localStreamState) {
-          localStreamState.handleLeave();
-        }
         const gateway = useChatStore.getState().gateway;
-        gateway?.sendCallInitiate(target.userId, target.channelId);
+        gateway?.sendCallInitiate(target.userId, target.channelId, () => {
+          // Leave current voice channel if needed
+          if (voiceState.joined) localStreamState?.handleLeave();
+        });
       };
 
       // If already in a voice session, use the switch guard. Ringing someone
@@ -1543,10 +1542,6 @@ export default function ChatPage() {
                         }
 
                         const doCall = () => {
-                          // Mutual exclusion: leave voice channel before calling
-                          if (voiceState.joined && localStreamState) {
-                            localStreamState.handleLeave();
-                          }
                           const gateway = useChatStore.getState().gateway;
                           if (
                             gateway &&
@@ -1556,6 +1551,11 @@ export default function ChatPage() {
                             gateway.sendCallInitiate(
                               activeDm.recipient.id,
                               activeChannelId,
+                              () => {
+                                // Mutual exclusion: leave voice channel before calling
+                                if (voiceState.joined)
+                                  localStreamState?.handleLeave();
+                              },
                             );
                           }
                         };
