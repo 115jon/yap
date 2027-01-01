@@ -23,12 +23,22 @@ vi.mock("@tanstack/react-router", () => ({
 }));
 vi.mock("@/components/CommandMenu", () => ({ default: () => null }));
 vi.mock("@/components/chat/ChatGateway", () => ({ ChatGateway: () => null }));
+// The hook of the build under test; each test loads the modules anew.
+const chat = vi.hoisted(() => ({
+  useBackButton: undefined as
+    | typeof import("@/hooks/useBackButton").useBackButton
+    | undefined,
+}));
 vi.mock("@/components/chat/ChatPageClient", () => ({
-  default: () => (
-    <ul aria-label="Messages">
-      <li>A message only the signed-in account may read</li>
-    </ul>
-  ),
+  default: function Chat() {
+    // As the real one: its history entry goes with the chat.
+    chat.useBackButton?.(() => false);
+    return (
+      <ul aria-label="Messages">
+        <li>A message only the signed-in account may read</li>
+      </ul>
+    );
+  },
 }));
 vi.mock("@/components/chat/ConnectionReturn", () => ({
   ConnectionReturn: () => null,
@@ -79,6 +89,7 @@ async function signedInAs(userId: string, token: string) {
   const desktop = await import("@/lib/desktop-auth");
   expect(await desktop.acceptExplicitSignIn(token, userId)).toBe(true);
   const recovery = await import("@/lib/app-session-recovery");
+  chat.useBackButton = (await import("@/hooks/useBackButton")).useBackButton;
   const { ChatLayout } = await import("../ChatLayout");
   return { state, recovery, ChatLayout };
 }
@@ -121,6 +132,21 @@ it("clears the chat and goes to the sign-in page when another tab signs out (see
   act(() => otherTabWrites({ state: "signed-out", cause: "signed-out" }));
   await waitFor(() => expect(replace).toHaveBeenCalledWith("/sign-in"));
   expect(messages()).toBeNull();
+});
+
+it("does not step back while the sign-in page loads, when the session was ended elsewhere", async () => {
+  const { ChatLayout } = await signedInAs("user-a", "tok_a");
+  render(<ChatLayout userId="user-a" />);
+  expect(window.history.state).toMatchObject({ backHandlerOpen: true });
+  const go = vi.spyOn(window.history, "go");
+  // No "signing-out" before it: the chat goes and the tab leaves at once.
+  act(() => otherTabWrites({ state: "signed-out", cause: "elsewhere" }));
+  await waitFor(() => expect(replace).toHaveBeenCalledWith("/sign-in"));
+  expect(messages()).toBeNull();
+  for (let i = 0; i < 4; i++)
+    await act(() => new Promise((resolve) => setTimeout(resolve, 10)));
+  expect(go).not.toHaveBeenCalled();
+  go.mockRestore();
 });
 
 it("clears the chat when an older build's tab signs out (see docs/auth.md I10)", async () => {

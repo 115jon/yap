@@ -1,3 +1,4 @@
+import { leaveForSignIn } from "@/hooks/useBackButton";
 import { loadChunk } from "@/lib/load-chunk";
 import { getStoredKovaAuthSessionToken } from "@/lib/desktop-auth";
 import { sayNotSignedOut } from "@/lib/sign-out-refused";
@@ -75,7 +76,7 @@ export function signOutToSignIn(
       typeof window !== "undefined" &&
       readAuthState()?.state === "signed-out"
     ) {
-      window.location.replace("/sign-in");
+      leaveForSignIn();
     }
   });
 }
