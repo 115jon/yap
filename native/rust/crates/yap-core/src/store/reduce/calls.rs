@@ -64,8 +64,8 @@ impl State {
     }
 
     /// The DM header's call key (ChatPageClient.tsx `onCall`): rejoin the
-    /// DM's active call, else ring its recipient (op 36). A voice channel
-    /// call is left first (mutual exclusion).
+    /// DM's active call, else ring its recipient (op 36). The call we are in
+    /// is left first (mutual exclusion).
     fn start_dm_call(&mut self, fx: &mut Effects, channel_id: &str) {
         let Some(dm) = self.dm(channel_id) else {
             return;
@@ -85,7 +85,20 @@ impl State {
             fx.view(ViewUpdate::Notice(c::CALL_OFFLINE.to_owned()));
             return;
         }
-        if self.voice.as_ref().is_some_and(|call| !call.dm) {
+        match self.calls.ring.as_ref() {
+            Some(ring) if ring.rings(RingStatus::RingingIncoming) => {
+                fx.view(ViewUpdate::Notice(c::INCOMING_CALL_FIRST.to_owned()));
+                return;
+            }
+            // It rings them already; the server would refuse another.
+            Some(ring)
+                if ring.channel_id == channel_id && ring.rings(RingStatus::RingingOutgoing) =>
+            {
+                return
+            }
+            _ => self.drop_call(fx),
+        }
+        if self.voice.is_some() {
             self.leave_voice(fx);
         }
         let initiate = CallInitiate {
@@ -94,6 +107,17 @@ impl State {
         };
         self.calls.initiating = Some(channel_id.to_owned());
         self.gateway_send(fx, frame(GatewayOp::CallInitiate, &initiate));
+    }
+
+    /// The current call makes room for a new one: our ring is cancelled, a
+    /// running call ends here (its room is left next).
+    fn drop_call(&mut self, fx: &mut Effects) {
+        match self.calls.ring.as_ref().map(|r| r.status) {
+            Some(RingStatus::RingingOutgoing) => self.cancel_ring(fx),
+            Some(RingStatus::RingingIncoming) => fx.view(ViewUpdate::StopSound(Sound::Ring)),
+            _ => {}
+        }
+        self.calls.ring = None;
     }
 
     fn send_call_ref(&self, fx: &mut Effects, op: GatewayOp, call_id: &str) {
@@ -170,6 +194,18 @@ impl State {
             ),
         };
         let room = dm_call_slug(&me, &peer.id);
+        if let Some(other) = self
+            .calls
+            .ring
+            .as_ref()
+            .filter(|r| r.channel_id != channel_id)
+        {
+            if other.rings(RingStatus::RingingIncoming) {
+                fx.view(ViewUpdate::Notice(c::INCOMING_CALL_FIRST.to_owned()));
+                return;
+            }
+            self.drop_call(fx);
+        }
         let ring = self.calls.ring.get_or_insert_with(|| Ring {
             status: RingStatus::Active,
             call_id: None,
@@ -179,6 +215,7 @@ impl State {
             joined_sfu: false,
             with_video: false,
             answered_here: true,
+            old_session: false,
         });
         ring.status = RingStatus::Active;
         ring.with_video = video;
@@ -286,6 +323,7 @@ impl State {
             joined_sfu: false,
             with_video: false,
             answered_here: false,
+            old_session: false,
         });
         self.sync_calls(fx);
     }
@@ -339,6 +377,7 @@ impl State {
             joined_sfu: false,
             with_video: false,
             answered_here: true,
+            old_session: false,
         });
         fx.view(ViewUpdate::Sound(Sound::OutgoingRing));
         if self.active_channel.as_deref() != Some(channel_id.as_str()) {

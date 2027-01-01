@@ -20,6 +20,8 @@ const SERVER: &str = "srv_fixture";
 const TEXT: &str = "chan_fixture_text";
 const DM: &str = "dm_fixture_alice";
 const ALICE: &str = "user_fixture_alice";
+const BOB_DM: &str = "dm_bob";
+const BOB: &str = "user_fixture_bob";
 
 fn fixture(name: &str) -> Value {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -91,7 +93,8 @@ impl Client {
         self.state.me().expect("me").id.clone()
     }
 
-    /// Signed in, the fixture server shown, Alice's DM loaded, gateway up.
+    /// Signed in, the fixture server shown, Alice's and Bob's DMs loaded,
+    /// gateway up.
     fn online() -> Self {
         let mut client = Self {
             state: State::new(BASE),
@@ -117,7 +120,9 @@ impl Client {
         client.respond(
             &ApiRequest::Dms,
             json!([{ "id": DM, "channel_type": "dm", "name": "x", "created_at": null,
-                     "recipient": user(ALICE, "alice", Some("Alice")) }]),
+                     "recipient": user(ALICE, "alice", Some("Alice")) },
+                   { "id": BOB_DM, "channel_type": "dm", "name": "y", "created_at": null,
+                     "recipient": user(BOB, "bob", Some("Bob")) }]),
         );
         let session = client.state.session().expect("session").id;
         client.input(Input::Gateway {
@@ -345,8 +350,8 @@ fn a_refused_start_while_a_ring_is_up_should_not_take_up_a_later_ring() {
     let mut c = Client::online();
     // Alice calls us as we call her: the server refuses our op 36, on this
     // socket only, while her ring is up here.
-    ring(&mut c);
     start(&mut c);
+    ring(&mut c);
     c.dispatch(
         "CALL_RING_STOP",
         json!({ "call_id": null, "reason": "busy" }),
@@ -693,6 +698,243 @@ fn accepting_another_dm_call_should_keep_the_new_one() {
     let (_, target) = voice_start(&fx).expect("joins");
     assert_eq!(target.channel_id, "dm_bob");
     assert_eq!(c.view.status, RingStatus::Active);
+}
+
+/// Bob's DM: its call key, and its lobby's Join voice.
+fn call_bob(c: &mut Client) -> Vec<Effect> {
+    c.calls(CallsCommand::Start {
+        channel_id: BOB_DM.into(),
+    })
+}
+
+fn join_bob(c: &mut Client) -> Vec<Effect> {
+    c.calls(CallsCommand::Join {
+        channel_id: BOB_DM.into(),
+        video: false,
+    })
+}
+
+/// A key that starts or joins a call.
+type Press = fn(&mut Client) -> Vec<Effect>;
+
+/// Our ring to Alice (call-1) is out.
+fn ringing_alice(c: &mut Client) {
+    start(c);
+    c.dispatch(
+        "CALL_RINGING",
+        json!({ "call_id": "call-1", "callee_id": ALICE, "channel_id": DM }),
+    );
+    assert_eq!(c.view.status, RingStatus::RingingOutgoing);
+}
+
+fn bobs_room(c: &Client) -> Option<String> {
+    let mut ids = [c.me(), BOB.to_owned()];
+    ids.sort();
+    Some(format!("dm-call-{}-{}", ids[0], ids[1]))
+}
+
+fn op_36_to_bob() -> Value {
+    json!({ "op": 36, "d": { "target_user_id": BOB, "channel_id": BOB_DM } })
+}
+
+const ANSWER_FIRST: &str = "Answer or decline the incoming call first.";
+
+#[test]
+fn calling_someone_else_should_leave_the_running_call() {
+    for reason in ["accepted", "declined"] {
+        let mut c = Client::online();
+        let call = in_dm_call(&mut c);
+        c.voice(call, VoiceUpdate::Connected);
+        let fx = call_bob(&mut c);
+        assert_eq!(leaves(&fx, call), 1, "{reason}");
+        // The old room is left before the new ring goes out.
+        assert_eq!(
+            gateway_frames(&fx),
+            [
+                json!({ "op": 34, "d": { "channel_id": DM } }),
+                op_36_to_bob()
+            ],
+            "{reason}"
+        );
+        assert!(sounds(&fx).is_empty(), "{reason}");
+        assert_eq!(c.view.status, RingStatus::Idle, "{reason}");
+        // The phone's call page reads a reason as the new call's refusal.
+        assert_eq!(c.view.end_reason, "", "{reason}");
+
+        c.dispatch(
+            "CALL_RINGING",
+            json!({ "call_id": "call-2", "callee_id": BOB, "channel_id": BOB_DM }),
+        );
+        assert_eq!(c.view.status, RingStatus::RingingOutgoing, "{reason}");
+        let fx = c.dispatch(
+            "CALL_RING_STOP",
+            json!({ "call_id": "call-2", "reason": reason }),
+        );
+        let (_, target) = voice_start(&fx).expect("joins");
+        assert_eq!(target.channel_id, BOB_DM, "{reason}");
+        assert_eq!(c.view.channel_id, BOB_DM, "{reason}");
+        assert_eq!(c.view.status, RingStatus::Active, "{reason}");
+    }
+}
+
+#[test]
+fn calling_someone_else_should_cancel_our_ring() {
+    for stop_first in [true, false] {
+        let mut c = Client::online();
+        ringing_alice(&mut c);
+        let fx = call_bob(&mut c);
+        assert_eq!(
+            gateway_frames(&fx),
+            [
+                json!({ "op": 39, "d": { "call_id": "call-1" } }),
+                op_36_to_bob()
+            ]
+        );
+        assert!(fx.contains(&Effect::View(ViewUpdate::StopSound(Sound::OutgoingRing))));
+        assert_eq!(c.view.status, RingStatus::Idle);
+
+        // The end of the old ring comes before or after the new one rings.
+        let stop = json!({ "call_id": "call-1", "reason": "cancelled" });
+        if stop_first {
+            c.dispatch("CALL_RING_STOP", stop.clone());
+        }
+        c.dispatch(
+            "CALL_RINGING",
+            json!({ "call_id": "call-2", "callee_id": BOB, "channel_id": BOB_DM }),
+        );
+        if !stop_first {
+            c.dispatch("CALL_RING_STOP", stop);
+        }
+        assert_eq!(c.view.status, RingStatus::RingingOutgoing);
+        assert_eq!(c.view.call_id, "call-2");
+    }
+}
+
+#[test]
+fn calling_someone_we_ring_already_should_do_nothing() {
+    let mut c = Client::online();
+    ringing_alice(&mut c);
+    let fx = start(&mut c);
+    assert!(gateway_frames(&fx).is_empty());
+    assert_eq!(c.view.status, RingStatus::RingingOutgoing);
+    assert_eq!(c.view.call_id, "call-1");
+}
+
+#[test]
+fn calling_or_joining_while_someone_rings_should_ask_to_answer_first() {
+    let ways: [(&str, Press); 3] = [
+        ("call in their DM", start),
+        ("call in another DM", call_bob),
+        ("join in another DM", join_bob),
+    ];
+    for (way, press) in ways {
+        let mut c = Client::online();
+        in_voice(&mut c);
+        ring(&mut c);
+        let fx = press(&mut c);
+        assert!(gateway_frames(&fx).is_empty(), "{way}");
+        assert!(voice_start(&fx).is_none(), "{way}");
+        assert!(
+            fx.contains(&Effect::View(ViewUpdate::Notice(ANSWER_FIRST.into()))),
+            "{way}"
+        );
+        assert_eq!(c.view.status, RingStatus::RingingIncoming, "{way}");
+        assert_eq!(c.view.call_id, "call-1", "{way}");
+        assert!(c.state.voice().is_some(), "{way}: the channel stays");
+    }
+}
+
+/// A fresh session: the end of a ring may have been missed meanwhile.
+fn fresh_session(c: &mut Client) {
+    for event in [GatewayEvent::Closed, reconnecting(), GatewayEvent::Ready] {
+        c.gateway(event);
+    }
+}
+
+#[test]
+fn a_ring_from_an_older_session_should_not_block_a_call() {
+    for (way, press) in [("call", call_bob as Press), ("join", join_bob)] {
+        let mut c = Client::online();
+        ring(&mut c);
+        fresh_session(&mut c);
+        assert_eq!(c.view.status, RingStatus::RingingIncoming, "{way}");
+        let fx = press(&mut c);
+        assert!(
+            fx.contains(&Effect::View(ViewUpdate::StopSound(Sound::Ring))),
+            "{way}"
+        );
+        assert_ne!(c.view.status, RingStatus::RingingIncoming, "{way}");
+        if way == "call" {
+            assert_eq!(gateway_frames(&fx), [op_36_to_bob()]);
+        } else {
+            assert_eq!(voice_start(&fx).expect("joins").1.channel_id, BOB_DM);
+        }
+    }
+}
+
+#[test]
+fn a_ring_the_new_session_repeats_should_still_ask_to_answer_first() {
+    let mut c = Client::online();
+    ring(&mut c);
+    fresh_session(&mut c);
+    // The server rings again on Identify while the call still waits.
+    ring(&mut c);
+    let fx = call_bob(&mut c);
+    assert!(gateway_frames(&fx).is_empty());
+    assert!(fx.contains(&Effect::View(ViewUpdate::Notice(ANSWER_FIRST.into()))));
+    assert_eq!(c.view.status, RingStatus::RingingIncoming);
+}
+
+#[test]
+fn our_ring_from_an_older_session_should_not_keep_us_from_calling_again() {
+    let mut c = Client::online();
+    ringing_alice(&mut c);
+    fresh_session(&mut c);
+    let fx = start(&mut c);
+    assert_eq!(
+        gateway_frames(&fx),
+        [
+            json!({ "op": 39, "d": { "call_id": "call-1" } }),
+            json!({ "op": 36, "d": { "target_user_id": ALICE, "channel_id": DM } })
+        ]
+    );
+}
+
+#[test]
+fn joining_another_dm_should_cancel_our_ring_and_join_that_room() {
+    let mut c = Client::online();
+    ringing_alice(&mut c);
+    let fx = join_bob(&mut c);
+    assert_eq!(
+        gateway_frames(&fx),
+        [json!({ "op": 39, "d": { "call_id": "call-1" } })]
+    );
+    assert!(fx.contains(&Effect::View(ViewUpdate::StopSound(Sound::OutgoingRing))));
+    let (_, target) = voice_start(&fx).expect("joins");
+    assert_eq!(target.channel_id, BOB_DM);
+    assert_eq!(target.room_slug, bobs_room(&c));
+    assert_eq!(c.view.remote.name, "Bob");
+
+    c.dispatch(
+        "CALL_RING_STOP",
+        json!({ "call_id": "call-1", "reason": "cancelled" }),
+    );
+    assert_eq!(c.view.status, RingStatus::Active);
+    assert!(c.state.voice().is_some());
+}
+
+#[test]
+fn joining_another_dm_should_leave_the_running_call_and_keep_the_new_one() {
+    let mut c = Client::online();
+    let call = in_dm_call(&mut c);
+    let fx = join_bob(&mut c);
+    assert_eq!(leaves(&fx, call), 1);
+    let (_, target) = voice_start(&fx).expect("joins");
+    assert_eq!(target.channel_id, BOB_DM);
+    assert_eq!(target.room_slug, bobs_room(&c));
+    assert_eq!(c.view.channel_id, BOB_DM);
+    assert_eq!(c.view.status, RingStatus::Active);
+    assert_eq!(c.view.end_reason, "");
 }
 
 #[test]
