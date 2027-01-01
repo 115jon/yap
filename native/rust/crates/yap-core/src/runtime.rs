@@ -237,6 +237,13 @@ impl GatewayEvents {
         self.send(GatewayEvent::PendingDeletion);
     }
 
+    /// Forwards an Error frame if the store handles it.
+    pub fn error(&self, data: &Value) {
+        if let Some(event) = GatewayEvent::of_error(data) {
+            self.send(event);
+        }
+    }
+
     /// Decodes a dispatch and forwards it if the store handles it.
     pub fn dispatch(&self, event: &str, data: Value) {
         if let Some(dispatch) = Dispatch::decode(event, data) {

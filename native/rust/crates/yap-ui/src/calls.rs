@@ -181,6 +181,7 @@ impl qobject::Calls {
     pub fn start(&self, channel_id: &QString) {
         send(CallsCommand::Start {
             channel_id: text(channel_id),
+            at_ms: yap_core::started_at().elapsed().as_millis() as u64,
         });
     }
 

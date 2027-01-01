@@ -1,6 +1,7 @@
 //! What changes the state: user intents, effect results, gateway and voice events.
 
 use serde_json::Value;
+use yap_protocol::opcode::{GatewayCloseCode, GatewayOp};
 use yap_protocol::payload::{
     CallRing, CallRingStop, CallRinging, ChannelDeleteEvent, ChannelUpdateEvent, GuildDelete,
     GuildMemberAdd, GuildMemberRemove, GuildMemberUpdate, MessageDeleteEvent, MessageUnpinEvent,
@@ -536,7 +537,19 @@ pub enum GatewayEvent {
     SessionExpired,
     /// A ticket fetch got 403 `ACCOUNT_PENDING_DELETION`.
     PendingDeletion,
+    /// The rate limit dropped our op 36 (CallInitiate).
+    CallRateLimited,
     Dispatch(Dispatch),
+}
+
+impl GatewayEvent {
+    /// What an Error frame (op 18) means to the store; most mean nothing.
+    pub fn of_error(data: &Value) -> Option<Self> {
+        let is = |key: &str, value: u16| data[key].as_u64() == Some(value.into());
+        (is("code", GatewayCloseCode::RateLimited.into())
+            && is("op", GatewayOp::CallInitiate.into()))
+        .then_some(Self::CallRateLimited)
+    }
 }
 
 /// The gateway dispatches the store handles, decoded.
