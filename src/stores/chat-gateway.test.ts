@@ -1890,6 +1890,76 @@ describe("chat gateway starting a call from another one", () => {
       connected.gateway.disconnectGateway();
     });
 
+    it("opens no empty call on a late accepted after Decline", async () => {
+      const connected = await ring("incoming");
+      connected.gateway.sendCallAccept("call-new");
+      connected.socket.disconnect();
+      // As the Decline buttons do.
+      connected.gateway.sendCallDecline("call-new");
+      calls.getState().endCall("declined");
+      const next = await reopen(connected, resumed);
+      stop(next, "accepted");
+      expect(calls.getState()).toMatchObject({
+        status: "idle",
+        endReason: "declined",
+      });
+      expect(playCallConnect).not.toHaveBeenCalled();
+
+      const sent = callOps(next);
+      const [event, data] = incoming("call-next", "user-3", "dm-3");
+      next.message({ op: 19, d: { seq: 3, event, data } });
+      expect(calls.getState()).toMatchObject({
+        status: "ringing_incoming",
+        callId: "call-next",
+      });
+      expect(callOps(next)).toEqual(sent);
+      connected.gateway.disconnectGateway();
+    });
+
+    it("opens no empty call when a fresh session ended the own ring first", async () => {
+      const connected = await ring("outgoing");
+      const next = await reopen(connected, {
+        op: 2,
+        d: { participant_id: "session-2" },
+      });
+      expect(calls.getState().status).toBe("idle");
+      stop(next, "accepted");
+      expect(calls.getState().status).toBe("idle");
+      expect(playCallConnect).not.toHaveBeenCalled();
+      connected.gateway.disconnectGateway();
+    });
+
+    it.each([
+      ["a declined ring", "incoming", "accepted"],
+      ["a declined ring", "incoming", "expired"],
+      ["a declined ring", "incoming", "declined"],
+      ["an own ring a fresh session ended", "outgoing", "accepted"],
+      ["an own ring a fresh session ended", "outgoing", "cancelled"],
+    ])(
+      "leaves a call joined since alone: %s (%s, %s)",
+      async (_, way, reason) => {
+        const connected = await ring(way);
+        connected.socket.disconnect();
+        if (way === "incoming") {
+          connected.gateway.sendCallAccept("call-new");
+          connected.gateway.sendCallDecline("call-new");
+          calls.getState().endCall("declined");
+        }
+        const next = await reopen(
+          connected,
+          way === "incoming"
+            ? resumed
+            : { op: 2, d: { participant_id: "session-2" } },
+        );
+        joinElsewhere();
+        const joined = calls.getState();
+        stop(next, reason);
+        expect(calls.getState()).toEqual(joined);
+        expect(playCallConnect).not.toHaveBeenCalled();
+        connected.gateway.disconnectGateway();
+      },
+    );
+
     // An answer pressed offline goes out on the way back; the server knows
     // no such ring any more and says "expired".
     it.each([
