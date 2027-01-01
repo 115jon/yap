@@ -585,9 +585,12 @@ export default function ChatPage() {
   // ── Moved by a moderator ──────────────────────────────────────────────────
   const channelIds = useMemo(() => channels.map((c) => c.id), [channels]);
   const switchServerForMove = useCallback(
-    (serverId: string, channelId: string) =>
-      dispatch({ type: "SWITCH_SERVER", serverId, channelId }),
-    [dispatch],
+    (serverId: string, channelId: string) => {
+      // An open voice chat belongs to the channel it was opened on.
+      uiDispatch({ type: "SET_VOICE_TEXT", show: false });
+      dispatch({ type: "SWITCH_SERVER", serverId, channelId });
+    },
+    [dispatch, uiDispatch],
   );
   // A voice-join card (lib/voice-join-notify.ts): its body opens the channel
   // (the view, no call), its Join does what clicking the channel in the tree

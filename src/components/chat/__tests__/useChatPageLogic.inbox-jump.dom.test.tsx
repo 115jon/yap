@@ -216,3 +216,14 @@ it("a search result without a server opens in the open one", async () => {
   expectJumpTo(["server-2", VOICE], "m-1");
   expect(page.result.current.ui.showVoiceTextChat).toBe(true);
 });
+
+it("the open chat of a voice channel stays when you join it, and closes when you pick another channel", async () => {
+  await openAt(`/chat/${THERE.join("/")}`);
+  await click({ channelId: VOICE, messageId: "m-1" });
+  act(() =>
+    page.result.current.handleSelectChannel(VOICE, { forceVoiceJoin: true }),
+  );
+  expect(page.result.current.ui.showVoiceTextChat).toBe(true);
+  act(() => page.result.current.handleSelectChannel(THERE[1]));
+  expect(page.result.current.ui.showVoiceTextChat).toBe(false);
+});
