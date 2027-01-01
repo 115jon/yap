@@ -55,6 +55,16 @@ pub struct Ring {
     /// and its stop to every session of both users, so a device that only
     /// saw the call ring must not join when it is accepted elsewhere.
     pub answered_here: bool,
+    /// The gateway began a fresh session since: the end of this ring may
+    /// have been missed, so it does not stand in the way of another call.
+    pub old_session: bool,
+}
+
+impl Ring {
+    /// Rings for sure, in the direction of `status`.
+    pub fn rings(&self, status: RingStatus) -> bool {
+        self.status == status && !self.old_session
+    }
 }
 
 /// What the UI asks for.
@@ -314,6 +324,10 @@ pub fn ring_toast_title(name: &str) -> String {
 /// The notice for a call started while the gateway is down: op 36 cannot
 /// be sent (the mobile app's `startDmCall`).
 pub const CALL_OFFLINE: &str = "You're offline. Try again in a moment.";
+
+/// The notice for a call started, or another DM's call joined, while
+/// someone rings: declining them is not ours to decide.
+pub const INCOMING_CALL_FIRST: &str = "Answer or decline the incoming call first.";
 
 /// Why a ring ended on this device when another device of ours answered
 /// it (the server's stop only says `accepted`).
