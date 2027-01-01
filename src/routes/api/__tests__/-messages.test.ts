@@ -31,6 +31,7 @@ const mocks = vi.hoisted(() => ({
   scheduleR2Cleanup: vi.fn(),
   scheduleSearchIndex: vi.fn(),
   scheduleMessageSent: vi.fn(),
+  unusableAttachments: vi.fn(),
 }));
 
 vi.mock("cloudflare:workers", () => ({ waitUntil: mocks.waitUntil }));
@@ -99,6 +100,7 @@ vi.mock("@/services/message.service", async (importOriginal) => {
     // The batched read is not under test here: the page comes from listMessages.
     readHistoryPage: async () => null,
     refreshMessageEmbeds: mocks.refreshMessageEmbeds,
+    unusableAttachments: mocks.unusableAttachments,
   };
 });
 
@@ -130,11 +132,11 @@ const sentMessage = {
   content_revision: 1,
 };
 
-function sendMessage() {
+function sendMessage(body: Record<string, unknown> = { content: "hello" }) {
   return POST({
     request: new Request("https://meet.test/api/channels/channel-1/messages", {
       method: "POST",
-      body: JSON.stringify({ content: "hello" }),
+      body: JSON.stringify(body),
     }),
     params: { id: "channel-1" },
   });
@@ -289,6 +291,76 @@ describe("message send round trips", () => {
       guarded: true,
     });
     expect(vi.mocked(createMessage).mock.calls[1]?.[5]).toBeUndefined();
+  });
+
+  describe("a send refused because of a file", () => {
+    const withFiles = { content: "hello", attachment_ids: ["good", "bad"] };
+    const refusal = {
+      error: "A file could not be attached. Add it again and resend.",
+      code: "ATTACHMENT_UNAVAILABLE",
+      attachment_ids: ["bad"],
+    };
+
+    beforeEach(() => {
+      mocks.unusableAttachments.mockReset();
+      mocks.broadcastToServerMembers.mockClear();
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+    });
+
+    it("names the file", async () => {
+      const { createMessage } = await import("@/services/message.service");
+      vi.mocked(createMessage).mockResolvedValue(null);
+      mocks.unusableAttachments.mockResolvedValue(["bad"]);
+
+      const response = await sendMessage(withFiles);
+
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual(refusal);
+      expect(mocks.unusableAttachments).toHaveBeenCalledExactlyOnceWith(
+        {},
+        "channel-1",
+        "user-1",
+        ["good", "bad"],
+      );
+      expect(mocks.broadcastToServerMembers).not.toHaveBeenCalled();
+    });
+
+    it("does not refuse a repeat whose files are on its own first message", async () => {
+      const { createMessage } = await import("@/services/message.service");
+      vi.mocked(createMessage)
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({
+          message: sentMessage,
+          serverId: "server-1",
+          duplicate: true,
+        });
+      mocks.unusableAttachments.mockResolvedValue(["good", "bad"]);
+
+      const response = await sendMessage({ ...withFiles, nonce: "n-1" });
+
+      expect(response.status).toBe(201);
+      expect(await response.json()).toMatchObject({ id: "message-1" });
+    });
+
+    it("keeps the 403 of a caller who may not send", async () => {
+      const { createMessage } = await import("@/services/message.service");
+      vi.mocked(createMessage).mockResolvedValue(null);
+      mocks.hasPermission.mockReturnValue(false);
+      mocks.unusableAttachments.mockResolvedValue(["bad"]);
+
+      const response = await sendMessage(withFiles);
+
+      expect(response.status).toBe(403);
+      expect(mocks.unusableAttachments).not.toHaveBeenCalled();
+    });
+
+    it("asks about files only when there are any", async () => {
+      const { createMessage } = await import("@/services/message.service");
+      vi.mocked(createMessage).mockResolvedValue(null);
+
+      expect((await sendMessage()).status).toBe(409);
+      expect(mocks.unusableAttachments).not.toHaveBeenCalled();
+    });
   });
 
   it("puts a 403 ahead of a 400 for a caller who may not send", async () => {

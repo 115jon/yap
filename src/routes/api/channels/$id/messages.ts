@@ -36,6 +36,7 @@ import {
   normalizeMessageLimit,
   readHistoryPage,
   refreshMessageEmbeds,
+  unusableAttachments,
 } from "@/services/message.service";
 import {
   scheduleMessagePostprocessing,
@@ -175,6 +176,38 @@ async function sendRefusal(
   });
 }
 
+/**
+ * The 400 for a send that stored nothing because of a file, naming the files
+ * among those the sender sent; null when the files are not the reason.
+ */
+async function attachmentRefusal(
+  userId: string,
+  channelId: string,
+  attachmentIds: string[] = [],
+): Promise<Response | null> {
+  if (attachmentIds.length === 0) return null;
+  const unusable = await unusableAttachments(
+    getDB(),
+    channelId,
+    userId,
+    attachmentIds,
+  );
+  if (unusable.length === 0) return null;
+  logger.warn("message.attachment_unavailable", {
+    channelId,
+    sent: attachmentIds.length,
+    unusable: unusable.length,
+  });
+  return Response.json(
+    {
+      error: "A file could not be attached. Add it again and resend.",
+      code: "ATTACHMENT_UNAVAILABLE",
+      attachment_ids: unusable,
+    },
+    { status: 400 },
+  );
+}
+
 // POST /api/channels/:id/messages — send a message
 //
 // One D1 round trip on the way in: the permission check and the INSERT are
@@ -222,11 +255,18 @@ export const POST = async ({ request, params }: any) => {
   if (!created) {
     const refusal = await sendRefusal(userId, channelId);
     if (refusal) return refusal;
-    // The checks above allow it though the guard did not (a role or override
-    // changed in between). They are the rules; send on their word.
-    logger.warn("message.send_guard_disagreed", { channelId });
+    // The checks above allow it, so what stopped it is a file, or the guard (a
+    // role or override changed in between). The checks are the rules: send on
+    // their word. A repeat must be tried before its files are asked about, which
+    // are on the message it stored the first time.
     created = await createMessage(db, channelId, userId, messageId, body);
-    if (!created) return apiError("Message could not be sent", 409);
+    if (!created) {
+      return (
+        (await attachmentRefusal(userId, channelId, body.attachment_ids)) ??
+        apiError("Message could not be sent", 409)
+      );
+    }
+    logger.warn("message.send_guard_disagreed", { channelId });
   }
   const { message, serverId } = created;
   // The same nonce already stored this message: answer as the first send did,
