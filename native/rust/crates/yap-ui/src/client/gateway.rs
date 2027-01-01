@@ -140,7 +140,10 @@ fn handle(
             let payload = d.get("data").cloned().unwrap_or(Value::Null);
             events.dispatch(event, payload);
         }
-        Event::Frame(GatewayOp::Error, d) => eprintln!("[gateway] error frame: {d}"),
+        Event::Frame(GatewayOp::Error, d) => {
+            eprintln!("[gateway] error frame: {d}");
+            events.error(&d);
+        }
         Event::Disconnected { .. } => events.closed(),
         Event::Reconnecting { attempt, .. } => {
             // The debug window (YAP_DEBUG_OFFLINE_SECS) fails a try before

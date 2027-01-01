@@ -30,7 +30,9 @@ pub(crate) fn dm_call_slug(me: &str, peer: &str) -> String {
 impl State {
     pub(super) fn on_calls(&mut self, fx: &mut Effects, command: CallsCommand) {
         match command {
-            CallsCommand::Start { channel_id } => self.start_dm_call(fx, &channel_id),
+            CallsCommand::Start { channel_id, at_ms } => {
+                self.start_dm_call(fx, &channel_id, at_ms);
+            }
             CallsCommand::Accept { video } => self.accept_ring(fx, video),
             CallsCommand::Decline => self.decline_ring(fx),
             CallsCommand::Cancel => self.cancel_ring(fx),
@@ -66,7 +68,7 @@ impl State {
     /// The DM header's call key (ChatPageClient.tsx `onCall`): rejoin the
     /// DM's active call, else ring its recipient (op 36). The call we are in
     /// is left first (mutual exclusion).
-    fn start_dm_call(&mut self, fx: &mut Effects, channel_id: &str) {
+    fn start_dm_call(&mut self, fx: &mut Effects, channel_id: &str, at_ms: u64) {
         let Some(dm) = self.dm(channel_id) else {
             return;
         };
@@ -96,6 +98,9 @@ impl State {
             {
                 return
             }
+            // The server has yet to answer the last press. It would refuse
+            // this one, and a first one to another DM would ring unseen.
+            _ if self.awaits_answer(at_ms) => return,
             _ => self.drop_call(fx),
         }
         if self.voice.is_some() {
@@ -106,9 +111,19 @@ impl State {
             channel_id: channel_id.to_owned(),
         };
         self.calls.initiating = Some(channel_id.to_owned());
+        self.calls.initiated_ms = at_ms;
         // So that the same reason shows again.
         self.calls.end_reason.clear();
         self.gateway_send(fx, frame(GatewayOp::CallInitiate, &initiate));
+    }
+
+    /// Our last op 36 is still unanswered, and not for too long. One sent
+    /// "later" than now (a clock set back) does not count.
+    fn awaits_answer(&self, now_ms: u64) -> bool {
+        self.calls.initiating.is_some()
+            && now_ms
+                .checked_sub(self.calls.initiated_ms)
+                .is_some_and(|waited| waited < c::CALL_ANSWER_WAIT_MS)
     }
 
     /// The current call makes room for a new one: our ring is cancelled, a
@@ -486,6 +501,17 @@ impl State {
         // The phone's call page says why.
         self.calls.end_reason = stop.reason;
         self.sync_calls(fx);
+    }
+
+    /// The rate limit dropped our op 36: no `CALL_RING_STOP` will come.
+    pub(super) fn on_call_rate_limited(&mut self, fx: &mut Effects) {
+        self.on_call_refused(
+            fx,
+            CallRingStop {
+                reason: c::RATE_LIMITED.to_owned(),
+                ..CallRingStop::default()
+            },
+        );
     }
 
     /// Our call to `channel_id` had not rung yet when another was answered

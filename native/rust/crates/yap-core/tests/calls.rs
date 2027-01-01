@@ -172,6 +172,7 @@ fn ring(client: &mut Client) -> Vec<Effect> {
 fn start(client: &mut Client) -> Vec<Effect> {
     client.calls(CallsCommand::Start {
         channel_id: DM.into(),
+        at_ms: 0,
     })
 }
 
@@ -463,6 +464,7 @@ fn start_should_ring_the_dm_recipient_with_op_36() {
     let mut c = Client::online();
     let fx = c.calls(CallsCommand::Start {
         channel_id: DM.into(),
+        at_ms: 0,
     });
     assert_eq!(
         gateway_frames(&fx)[0],
@@ -704,6 +706,7 @@ fn accepting_another_dm_call_should_keep_the_new_one() {
 fn call_bob(c: &mut Client) -> Vec<Effect> {
     c.calls(CallsCommand::Start {
         channel_id: BOB_DM.into(),
+        at_ms: 0,
     })
 }
 
@@ -1060,6 +1063,7 @@ fn a_stop_before_any_ring_should_still_say_why() {
     let mut c = Client::online();
     c.calls(CallsCommand::Start {
         channel_id: DM.into(),
+        at_ms: 0,
     });
     let fx = c.dispatch(
         "CALL_RING_STOP",
@@ -1222,6 +1226,148 @@ fn a_second_refused_call_should_say_why_again() {
             );
             assert_eq!(c.view.end_reason, reason, "{reasons:?}");
         }
+    }
+}
+
+/// The call key of `channel_id`, pressed at `at_ms`.
+fn press_at(c: &mut Client, channel_id: &str, at_ms: u64) -> Vec<Effect> {
+    c.calls(CallsCommand::Start {
+        channel_id: channel_id.into(),
+        at_ms,
+    })
+}
+
+#[test]
+fn a_press_while_the_last_call_waits_for_its_answer_should_do_nothing() {
+    for dm in [DM, BOB_DM] {
+        for at_ms in [5_000, 14_999] {
+            let mut c = Client::online();
+            press_at(&mut c, DM, 5_000);
+            let call = in_voice(&mut c);
+            let fx = press_at(&mut c, dm, at_ms);
+            assert!(gateway_frames(&fx).is_empty(), "{dm} {at_ms}");
+            assert_eq!(leaves(&fx, call), 0, "{dm} {at_ms}");
+            assert!(c.state.voice().is_some(), "{dm} {at_ms}: the channel stays");
+
+            // The first call is still the one that rings here.
+            c.dispatch(
+                "CALL_RINGING",
+                json!({ "call_id": "call-1", "callee_id": ALICE, "channel_id": DM }),
+            );
+            assert_eq!(c.view.status, RingStatus::RingingOutgoing, "{dm} {at_ms}");
+            assert_eq!(c.view.channel_id, DM, "{dm} {at_ms}");
+        }
+    }
+}
+
+#[test]
+fn a_press_while_the_last_call_waits_should_keep_the_dm_call_we_joined() {
+    let mut c = Client::online();
+    press_at(&mut c, DM, 0);
+    join_bob(&mut c);
+    let fx = press_at(&mut c, DM, 1);
+    assert!(gateway_frames(&fx).is_empty());
+    assert_eq!(c.view.status, RingStatus::Active);
+    assert_eq!(c.view.channel_id, BOB_DM);
+    assert!(c.state.voice().is_some());
+}
+
+#[test]
+fn an_answer_that_never_comes_should_not_hold_the_call_key_for_long() {
+    // Ten seconds on, or the clock went back.
+    for at_ms in [15_000, 4_999, 0] {
+        let mut c = Client::online();
+        press_at(&mut c, DM, 5_000);
+        let call = in_voice(&mut c);
+        let fx = press_at(&mut c, BOB_DM, at_ms);
+        assert!(gateway_frames(&fx).contains(&op_36_to_bob()), "{at_ms}");
+        assert_eq!(leaves(&fx, call), 1, "{at_ms}");
+
+        // The wait starts over with the new call.
+        let fx = press_at(&mut c, DM, at_ms + 9_999);
+        assert!(gateway_frames(&fx).is_empty(), "{at_ms}");
+    }
+}
+
+#[test]
+fn a_reconnect_should_free_the_call_key_at_once() {
+    for back in [GatewayEvent::Resumed, GatewayEvent::Ready] {
+        let mut c = Client::online();
+        press_at(&mut c, DM, 0);
+        c.gateway(GatewayEvent::Closed);
+        c.gateway(back.clone());
+        let fx = press_at(&mut c, BOB_DM, 1);
+        assert_eq!(gateway_frames(&fx), [op_36_to_bob()], "{back:?}");
+    }
+}
+
+#[test]
+fn a_held_back_press_should_still_say_offline_or_answer_first() {
+    let notice = |text: &str| Effect::View(ViewUpdate::Notice(text.into()));
+    let mut c = Client::online();
+    press_at(&mut c, DM, 0);
+    c.dispatch(
+        "CALL_RING",
+        json!({ "call_id": "call-2", "caller_id": BOB, "channel_id": BOB_DM }),
+    );
+    let fx = press_at(&mut c, DM, 1);
+    assert!(fx.contains(&notice(ANSWER_FIRST)));
+
+    c.gateway(GatewayEvent::Closed);
+    let fx = press_at(&mut c, DM, 2);
+    assert!(fx.contains(&notice("You're offline. Try again in a moment.")));
+}
+
+/// The Error frame for a rate-limited op 36.
+fn too_many_calls(c: &mut Client) -> Vec<Effect> {
+    let frame = json!({ "code": 4290, "message": "Rate limited", "op": 36 });
+    let event = GatewayEvent::of_error(&frame).expect("handled");
+    c.gateway(event)
+}
+
+#[test]
+fn a_rate_limited_call_should_say_so_and_free_the_call_key() {
+    let mut c = Client::online();
+    press_at(&mut c, DM, 0);
+    let fx = too_many_calls(&mut c);
+    assert_eq!(
+        refused(&fx),
+        ["Too many calls in a row. Try again in a minute."]
+    );
+    assert!(sounds(&fx).is_empty());
+    // The phone's call page stops waiting on a reason.
+    assert_eq!(c.view.end_reason, "rate_limited");
+    assert_eq!(c.view.status, RingStatus::Idle);
+
+    let fx = press_at(&mut c, BOB_DM, 1);
+    assert_eq!(gateway_frames(&fx), [op_36_to_bob()]);
+    assert_eq!(c.view.end_reason, "");
+}
+
+#[test]
+fn a_rate_limit_with_no_call_waiting_should_say_nothing() {
+    let mut c = Client::online();
+    assert!(refused(&too_many_calls(&mut c)).is_empty());
+    assert_eq!(c.view.end_reason, "");
+
+    // Ours gave way to a call joined meanwhile.
+    press_at(&mut c, DM, 0);
+    join_bob(&mut c);
+    assert!(refused(&too_many_calls(&mut c)).is_empty());
+    assert_eq!(c.view.end_reason, "");
+    assert_eq!(c.view.status, RingStatus::Active);
+}
+
+#[test]
+fn other_error_frames_should_leave_a_waiting_call_alone() {
+    for frame in [
+        json!({ "code": 4290, "message": "Rate limited", "op": 6 }),
+        json!({ "code": 4290, "message": "Rate limited" }),
+        json!({ "code": 4000, "message": "Unknown error", "op": 36 }),
+        json!({ "message": "?", "op": 36 }),
+        json!(null),
+    ] {
+        assert_eq!(GatewayEvent::of_error(&frame), None, "{frame}");
     }
 }
 

@@ -81,6 +81,7 @@ Rectangle {
     readonly property string who: peerName.length > 0 ? peerName : Nav.activeChannelName
     readonly property string unreachable: ringEnd === "busy" ? qsTr("One of you is already in a call. Try again in a moment.")
         : ringEnd === "unavailable" ? qsTr("They can't be reached right now. Try again later.")
+        : ringEnd === "rate_limited" ? qsTr("Too many calls in a row. Try again in a minute.")
         : ringEnd === "invalid" ? qsTr("That call can't be made")
         : ringEnd === "blocked" ? qsTr("You can't call this user")
         : ringEnd === "not_accepting" ? qsTr("%1 isn't accepting calls from you").arg(who) : ""

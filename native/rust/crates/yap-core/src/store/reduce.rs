@@ -4455,6 +4455,7 @@ impl State {
                 self.set_status(fx, SESSION_ENDED);
             }
             GatewayEvent::PendingDeletion => self.hold_for_deletion(fx),
+            GatewayEvent::CallRateLimited => self.on_call_rate_limited(fx),
             GatewayEvent::Dispatch(dispatch) => self.on_dispatch(fx, dispatch),
         }
     }

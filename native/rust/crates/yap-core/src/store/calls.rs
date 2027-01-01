@@ -71,7 +71,9 @@ impl Ring {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallsCommand {
     /// Ring the open DM's recipient (op 36), or rejoin its active call.
-    Start { channel_id: String },
+    /// `at_ms` is the press on a clock that only goes forward
+    /// ([`crate::started_at`]), for [`CALL_ANSWER_WAIT_MS`].
+    Start { channel_id: String, at_ms: u64 },
     /// Answer the incoming ring (op 37); `video` turns the camera on.
     Accept { video: bool },
     /// Decline the incoming ring (op 38).
@@ -286,6 +288,8 @@ pub struct CallsState {
     /// `CALL_RINGING`, a refusal, or a Resumed or Ready that came without
     /// that `CALL_RINGING`.
     pub initiating: Option<String>,
+    /// When that op 36 went out (`CallsCommand::Start`'s `at_ms`).
+    pub initiated_ms: u64,
     pub end_reason: String,
     pub details_open: bool,
     pub stats: Option<CallStats>,
@@ -321,6 +325,15 @@ pub fn ring_toast_title(name: &str) -> String {
     format!("Incoming call from {name}")
 }
 
+/// How long a sent op 36 holds back another press while its answer is out.
+/// An answer that never comes must not disable the call key
+/// (chat-gateway.ts).
+pub const CALL_ANSWER_WAIT_MS: u64 = 10_000;
+
+/// Why a call the gateway's rate limit dropped (an Error frame, no
+/// `CALL_RING_STOP`) did not ring.
+pub const RATE_LIMITED: &str = "rate_limited";
+
 /// The notice for a call started while the gateway is down: op 36 cannot
 /// be sent (the mobile app's `startDmCall`).
 pub const CALL_OFFLINE: &str = "You're offline. Try again in a moment.";
@@ -336,6 +349,7 @@ pub fn refusal(reason: &str) -> Option<&'static str> {
     match reason {
         "busy" => Some("One of you is already in a call. Try again in a moment."),
         "unavailable" => Some("They can't be reached right now. Try again later."),
+        RATE_LIMITED => Some("Too many calls in a row. Try again in a minute."),
         _ => None,
     }
 }

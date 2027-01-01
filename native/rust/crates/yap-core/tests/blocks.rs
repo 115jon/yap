@@ -344,6 +344,7 @@ fn a_ring_refused_over_a_block_should_say_why() {
     let mut client = Client::online();
     client.command(Command::Calls(CallsCommand::Start {
         channel_id: DM.into(),
+        at_ms: 0,
     }));
     let fx = client.dispatch(
         "CALL_RING_STOP",
