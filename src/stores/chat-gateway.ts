@@ -78,7 +78,10 @@ import type {
 import type { ChatRestActions } from "./chat-actions";
 import { historyToRefresh } from "./chat-history";
 import { toast } from "@/components/ui/toast";
-import { isVoiceMemberReconnecting } from "@/lib/voice-presence";
+import {
+  callUserOfVoiceMember,
+  isVoiceMemberReconnecting,
+} from "@/lib/voice-presence";
 import { applyVoiceJoinAction } from "@/components/chat/voice-join-toast";
 import { CALL_BLOCKED_COPY, blockedUserIds, hasBlocked } from "@/lib/blocks";
 import {
@@ -99,6 +102,12 @@ import { useCallStore } from "./useCallStore";
 import { useDmBlockStore } from "./useDmBlockStore";
 
 const chatLog = clog("ChatGW");
+
+/**
+ * How long a sent op 36 may hold back another press while its answer is
+ * out. An answer that never comes must not disable the call button.
+ */
+const CALL_ANSWER_WAIT_MS = 10_000;
 
 /** A DM call's voice room: both user ids, sorted, as the server builds it. */
 function dmCallRoomSlug(userId: string, peerId: string): string {
@@ -139,7 +148,12 @@ export interface ChatGatewayActions {
     spatial_audio_state?: import("@/lib/voice/spatial-audio").SharedSpatialAudioState;
   }) => void;
   sendGateway: (msg: OutboundFrame) => void;
-  sendCallInitiate: (targetUserId: string, channelId: string) => void;
+  /** Rings, or joins their running call. `leaveVoice` runs only if it does. */
+  sendCallInitiate: (
+    targetUserId: string,
+    channelId: string,
+    leaveVoice?: () => void,
+  ) => void;
   sendCallAccept: (callId: string) => void;
   sendCallDecline: (callId: string) => void;
   sendCallEnd: (callId: string) => void;
@@ -197,8 +211,8 @@ export function createChatGateway(
    * Resumed or Ready that came without that CALL_RINGING.
    */
   let initiatingChannelId: string | null = null;
-  /** That op 36 still waits in the socket's queue for the next Ready. */
-  let initiateQueued = false;
+  /** When that op 36 went out (monotonic). */
+  let initiateSentAt = 0;
   /** The call this tab started or answered. */
   let ownCallId: string | null = null;
 
@@ -290,6 +304,12 @@ export function createChatGateway(
         op === GatewayOp.ChannelUnsubscribe ||
         op === GatewayOp.ServerSubscribe,
     );
+  };
+
+  const openDm = (channelId: string) => {
+    const { activeServerId, activeChannelId } = get();
+    if (activeServerId === "@me" && activeChannelId === channelId) return;
+    dispatch({ type: "SWITCH_SERVER", serverId: "@me", channelId });
   };
 
   const sendGateway = (msg: OutboundFrame) => {
@@ -971,17 +991,7 @@ export function createChatGateway(
         playOutgoingRingStart();
 
         // Navigate caller to the DM channel (replaces the old OutgoingCallModal overlay)
-        const state = get();
-        if (
-          state.activeServerId !== "@me" ||
-          state.activeChannelId !== channel_id
-        ) {
-          dispatch({
-            type: "SWITCH_SERVER",
-            serverId: "@me",
-            channelId: channel_id,
-          });
-        }
+        openDm(channel_id);
         break;
       }
       case "CALL_RING_STOP": {
@@ -1120,16 +1130,13 @@ export function createChatGateway(
         d: { game_activity: gameActivity },
       });
     }
-    const initiateWentOut = initiateQueued;
     socket.markReady();
-    // The queue went out on this socket.
-    initiateQueued = false;
     // A Resumed comes after the replayed frames, so the CALL_RINGING of an
     // op 36 the server took has been taken up by now; a Ready starts a
     // session it never reaches. One still awaited was lost with the old
     // socket, and waiting on would take up a later call another session of
-    // ours places in that DM. An op 36 the queue just sent waits on.
-    if (!initiateWentOut) initiatingChannelId = null;
+    // ours places in that DM.
+    initiatingChannelId = null;
 
     const servers = get().servers;
     for (const server of servers) {
@@ -1195,8 +1202,16 @@ export function createChatGateway(
         handleGatewayReady();
         break;
       case GatewayOp.Error: {
-        const { code } = msg.d;
-        if (resumeInFlight && code === GatewayCloseCode.SessionInvalid) {
+        const { code, op } = msg.d;
+        if (
+          code === GatewayCloseCode.RateLimited &&
+          op === GatewayOp.CallInitiate
+        ) {
+          initiatingChannelId = null;
+          toast.error("Too many calls in a row. Try again in a minute.", {
+            account: true,
+          });
+        } else if (resumeInFlight && code === GatewayCloseCode.SessionInvalid) {
           // Unknown session or continuity lost: Identify and reconcile.
           resumeInFlight = false;
           gatewaySessionId = null;
@@ -1248,10 +1263,8 @@ export function createChatGateway(
   };
 
   const disconnectGateway = () => {
-    // stop() clears the send queue, a queued op 36 included.
     socket.stop();
     initiatingChannelId = null;
-    initiateQueued = false;
     clearVoiceSnapshotTimer();
     releaseReconnectSoundSuppression?.();
     releaseReconnectSoundSuppression = null;
@@ -1441,30 +1454,37 @@ export function createChatGateway(
     sendGateway,
     // Every way to start a call comes through here. The call this tab is in
     // makes room for the new one, as the switch dialog says.
-    sendCallInitiate: (targetUserId: string, channelId: string) => {
-      const current = useCallStore.getState();
-      const ringingOut = current.status === "ringing_outgoing";
-      const inCall = ringingOut || current.status === "active";
-      if (inCall && current.channelId === channelId) {
-        if (ringingOut) return;
-        // Both are in it. Alone in it (a ring they declined or missed), this
-        // is the way to ring them again.
-        const bothIn =
-          current.hasJoinedSFU &&
-          get().voiceChannelStates[channelId]?.some(
-            (member) =>
-              member.user_id === targetUserId &&
-              !isVoiceMemberReconnecting(member),
-          );
-        if (bothIn) return;
-      }
-      // The ring could not go out now, so the call stays.
-      if (inCall && !socket.isReady) {
+    sendCallInitiate: (targetUserId, channelId, leaveVoice) => {
+      // Without a fresh roster nobody knows whether they are in the call.
+      if (!socket.isReady || !voiceSnapshotSeen) {
         toast.error("Not connected. Try calling again in a moment.", {
           account: true,
         });
         return;
       }
+      // A second press while the first ring waits for its answer: the server
+      // would refuse it ("busy"), and that would end the first one here.
+      if (
+        initiatingChannelId !== null &&
+        performance.now() - initiateSentAt < CALL_ANSWER_WAIT_MS
+      ) {
+        return;
+      }
+      const current = useCallStore.getState();
+      const ringingOut = current.status === "ringing_outgoing";
+      const inCall = ringingOut || current.status === "active";
+      // The other person, if they are in the DM's call now.
+      const there = get().voiceChannelStates[channelId]?.find(
+        (member) =>
+          member.user_id === targetUserId && !isVoiceMemberReconnecting(member),
+      );
+      if (inCall && current.channelId === channelId) {
+        if (ringingOut) return;
+        // Both are in it. Alone in it (a ring they declined or missed), this
+        // is the way to ring them again.
+        if (current.hasJoinedSFU && there) return;
+      }
+      leaveVoice?.();
       // The server refuses a second ring ("busy") while the first one is up.
       if (ringingOut && current.callId) {
         sendWhenReady({
@@ -1472,23 +1492,40 @@ export function createChatGateway(
           d: { call_id: current.callId },
         });
       }
+      const leaveCurrent = () => {
+        if (!inCall) return;
+        if (ringingOut) playOutgoingRingStop();
+        // They may have answered the old ring just now.
+        ownCallId = null;
+        current.endCall("switched");
+      };
+      // They are in the call already: join it, as "Join voice" does. Their
+      // app declines a ring for it, which would read as a declined call.
+      const myId = appUserId || get().user?.id;
+      if (there && myId && current.status !== "ringing_incoming") {
+        // An answer to an earlier ring that comes this late is not ours.
+        initiatingChannelId = null;
+        leaveCurrent();
+        current.joinRunningCall({
+          remoteUser: callUserOfVoiceMember(there),
+          channelId,
+          voiceRoomId: dmCallRoomSlug(myId, targetUserId),
+          joinedAt: Date.now(),
+        });
+        openDm(channelId);
+        return;
+      }
       initiatingChannelId = channelId;
-      initiateQueued = !socket.isReady;
+      initiateSentAt = performance.now();
       const sent = sendWhenReady({
         op: GatewayOp.CallInitiate,
         d: { target_user_id: targetUserId, channel_id: channelId },
       });
       if (!sent) {
         initiatingChannelId = null;
-        initiateQueued = false;
         return;
       }
-      if (inCall) {
-        if (ringingOut) playOutgoingRingStop();
-        // They may have answered the old ring just now.
-        ownCallId = null;
-        current.endCall("switched");
-      }
+      leaveCurrent();
     },
     sendCallAccept: (callId: string) => {
       ownCallId = callId;

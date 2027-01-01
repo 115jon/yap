@@ -523,7 +523,8 @@ describe("MeetingRoom game activity", () => {
       client,
       (frame) => frame.op === GatewayOp.Error && frame.d?.code === 4290,
     );
-    expect(limited).toBeDefined();
+    // The client learns which opcode it was.
+    expect(limited.d).toMatchObject({ op: GatewayOp.ActivityUpdate });
     expect(
       client.frames.filter(
         (frame) => frame.op === GatewayOp.Error && frame.d?.code === 4290,

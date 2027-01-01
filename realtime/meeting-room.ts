@@ -1875,7 +1875,7 @@ export class MeetingRoom extends DurableObject<Env> {
     }
 
     if (this.isRateLimited(ws, frame.op)) {
-      this.sendTo(ws, rateLimitedError());
+      this.sendTo(ws, rateLimitedError(frame.op));
       return;
     }
 

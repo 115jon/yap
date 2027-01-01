@@ -29,6 +29,8 @@ export const HelloPayload = Schema.Struct({
 export const ErrorPayload = Schema.Struct({
   code: Schema.Number,
   message: Schema.String,
+  /** The opcode a RateLimited answer of the main gateway is about. */
+  op: Schema.optional(Schema.Number),
   /** Native screen-share errors only. */
   request_id: Schema.optional(Schema.String),
   operation: Schema.optional(Schema.Literal("push")),
