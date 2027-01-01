@@ -110,6 +110,9 @@ const chatLog = clog("ChatGW");
  */
 const CALL_ANSWER_WAIT_MS = 10_000;
 
+/** The server ends every ring after 30 s: one still up past this is stuck. */
+const RING_LIMIT_MS = 40_000;
+
 /** "busy": either person, this one on another device perhaps, is in a ring. */
 const CALL_BUSY_COPY =
   "One of you is already in a call. Try again in a moment.";
@@ -224,8 +227,52 @@ export function createChatGateway(
   let initiatingLeft = false;
   /** When that op 36 went out (monotonic). */
   let initiateSentAt = 0;
+  /** The same on the wall clock, which goes on while the computer sleeps. */
+  let initiateSentDate = 0;
   /** The call this tab started or answered. */
   let ownCallId: string | null = null;
+  /** The ring on screen and when it is over without a stop (wall clock). */
+  let ringDeadline = { callId: "", at: 0 };
+  let ringTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const endRing = () => {
+    playRingStop();
+    playOutgoingRingStop();
+    useCallStore.getState().endCall("disconnected");
+  };
+
+  /** Ends the ring on screen once its time is up; true if it did. */
+  const endOverdueRing = () => {
+    const { status, callId } = useCallStore.getState();
+    if (status !== "ringing_incoming" && status !== "ringing_outgoing") {
+      return false;
+    }
+    if (callId !== ringDeadline.callId || Date.now() < ringDeadline.at) {
+      return false;
+    }
+    // A late "accepted" must not open the microphone long after the ring.
+    ownCallId = null;
+    // Should it still ring over there (the press got through late), it ends.
+    if (status === "ringing_outgoing" && callId) {
+      sendWhenReady({ op: GatewayOp.CallEnd, d: { call_id: callId } });
+    }
+    endRing();
+    return true;
+  };
+
+  // Left running when the gateway stops: no stop can come after that.
+  const startRingDeadline = (callId: string, since: number) => {
+    if (ringTimer !== null) clearTimeout(ringTimer);
+    ringDeadline = { callId, at: since + RING_LIMIT_MS };
+    ringTimer = setTimeout(
+      () => {
+        // It may fire a moment early, or the clock was set back meanwhile.
+        ringDeadline.at = 0;
+        endOverdueRing();
+      },
+      Math.min(ringDeadline.at - Date.now(), RING_LIMIT_MS),
+    );
+  };
 
   // The socket's lifecycle (tickets, reconnects, heartbeat, wake); this
   // store keeps the protocol.
@@ -945,6 +992,7 @@ export function createChatGateway(
           channelId: channel_id,
           voiceRoomId,
         });
+        startRingDeadline(call_id, Date.now());
 
         break;
       }
@@ -992,6 +1040,8 @@ export function createChatGateway(
           voiceRoomId,
         });
         playOutgoingRingStart();
+        // From the op 36: this frame may be a replay from long ago.
+        startRingDeadline(call_id, initiateSentDate);
 
         // Navigate caller to the DM channel (replaces the old OutgoingCallModal overlay)
         openDm(channel_id);
@@ -1006,6 +1056,9 @@ export function createChatGateway(
         if (callState.callId && call_id && callState.callId !== call_id) {
           break;
         }
+
+        // Timers stand still while the computer sleeps, so look here too.
+        if (call_id && endOverdueRing()) break;
 
         // A call joined again after a reload has no id, so a stop that names
         // one is about another ring, unless this tab started that ring.
@@ -1153,15 +1206,16 @@ export function createChatGateway(
     initiatingChannelId = null;
     // The stop of a ring from the old session may be lost with it. One that
     // still rings us comes again after this Ready.
-    const { status, callId, endCall } = useCallStore.getState();
+    const { status, callId } = useCallStore.getState();
     const ringingOut = status === "ringing_outgoing";
     if (sessionId && (ringingOut || status === "ringing_incoming")) {
       if (ringingOut && callId) {
+        // They may have answered it just now. An answer of ours to a ring
+        // that comes again still counts.
+        ownCallId = null;
         sendGateway({ op: GatewayOp.CallEnd, d: { call_id: callId } });
       }
-      playRingStop();
-      playOutgoingRingStop();
-      endCall("disconnected");
+      endRing();
     }
 
     const servers = get().servers;
@@ -1550,6 +1604,7 @@ export function createChatGateway(
       initiatingChannelId = channelId;
       initiatingLeft = false;
       initiateSentAt = performance.now();
+      initiateSentDate = Date.now();
       const sent = sendWhenReady({
         op: GatewayOp.CallInitiate,
         d: { target_user_id: targetUserId, channel_id: channelId },
@@ -1566,8 +1621,11 @@ export function createChatGateway(
       ownCallId = callId;
       sendWhenReady({ op: GatewayOp.CallAccept, d: { call_id: callId } });
     },
-    sendCallDecline: (callId: string) =>
-      sendWhenReady({ op: GatewayOp.CallDecline, d: { call_id: callId } }),
+    sendCallDecline: (callId: string) => {
+      // Accepted before, perhaps: that reply is nothing to us any more.
+      if (ownCallId === callId) ownCallId = null;
+      sendWhenReady({ op: GatewayOp.CallDecline, d: { call_id: callId } });
+    },
     sendCallEnd: (callId: string) =>
       sendWhenReady({ op: GatewayOp.CallEnd, d: { call_id: callId } }),
     leaveOwnRing: () => {

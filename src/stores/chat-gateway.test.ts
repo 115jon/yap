@@ -1684,6 +1684,324 @@ describe("chat gateway starting a call from another one", () => {
     },
   );
 
+  describe("a ring whose stop got lost", () => {
+    afterEach(() => vi.useRealTimers());
+
+    const wait = (seconds: number) =>
+      vi.advanceTimersByTimeAsync(seconds * 1000);
+    /** Sleep: the clock goes on, no timer fires. */
+    const sleep = (seconds: number) =>
+      vi.setSystemTime(Date.now() + seconds * 1000);
+    const incoming = (call_id: string, from = "user-2", channel_id = "dm-2") =>
+      [
+        "CALL_RING",
+        { call_id, caller_id: from, caller_name: from, channel_id },
+      ] as const;
+
+    type Connected = Awaited<ReturnType<typeof connect>>;
+    async function ring(way: string): Promise<Connected> {
+      const connected = await connect();
+      vi.useFakeTimers();
+      if (way === "outgoing") {
+        connected.gateway.sendCallInitiate("user-2", "dm-2");
+        connected.event("CALL_RINGING", newRing);
+      } else {
+        connected.event(...incoming("call-new"));
+      }
+      expect(calls.getState()).toMatchObject({
+        status: `ringing_${way}`,
+        callId: "call-new",
+      });
+      vi.mocked(playRingStop).mockClear();
+      vi.mocked(playOutgoingRingStop).mockClear();
+      return connected;
+    }
+
+    /** The connection comes back; `frame` is the server's first answer. */
+    async function reopen(
+      { gateway, socket }: Connected,
+      frame: { op: number; d?: unknown },
+    ) {
+      socket.disconnect();
+      gateway.initGateway("user-1");
+      await vi.advanceTimersByTimeAsync(0);
+      const next = FakeWebSocket.instances.at(-1)!;
+      expect(next).not.toBe(socket);
+      next.open();
+      next.message({ op: 8, d: { heartbeat_interval: 45_000 } });
+      next.message(frame);
+      return next;
+    }
+    const resumed = { op: 9, d: {} };
+    const stop = (
+      socket: FakeWebSocket,
+      reason: string,
+      call_id = "call-new",
+    ) =>
+      socket.message({
+        op: 19,
+        d: { seq: 2, event: "CALL_RING_STOP", data: { call_id, reason } },
+      });
+
+    it.each(["incoming", "outgoing"])(
+      "ends by itself after 40 seconds (%s), cancelling only an own ring",
+      async (way) => {
+        const { gateway, socket } = await ring(way);
+        const sent = callOps(socket);
+        await wait(39);
+        expect(calls.getState().status).toBe(`ringing_${way}`);
+        expect(playRingStop).not.toHaveBeenCalled();
+        expect(playOutgoingRingStop).not.toHaveBeenCalled();
+
+        await wait(2);
+        expect(calls.getState()).toMatchObject({
+          status: "idle",
+          endReason: "disconnected",
+        });
+        expect(playRingStop).toHaveBeenCalledOnce();
+        expect(playOutgoingRingStop).toHaveBeenCalledOnce();
+        expect(playCallEnd).not.toHaveBeenCalled();
+        expect(callOps(socket)).toEqual(
+          way === "outgoing" ? [...sent, [39, "call-new"]] : sent,
+        );
+        gateway.disconnectGateway();
+      },
+    );
+
+    it("ends also once the gateway has stopped for good", async () => {
+      const { gateway } = await ring("incoming");
+      gateway.disconnectGateway();
+      await wait(41);
+      expect(calls.getState().status).toBe("idle");
+      expect(playRingStop).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      ["incoming", "after its time"],
+      ["outgoing", "after its time"],
+      ["incoming", "on waking, before any timer"],
+      ["outgoing", "on waking, before any timer"],
+    ])(
+      "joins nothing on an accepted that comes late (%s, %s)",
+      async (way, when) => {
+        const connected = await ring(way);
+        if (way === "incoming") connected.gateway.sendCallAccept("call-new");
+        if (when === "after its time") await wait(41);
+        else sleep(3600);
+        stop(connected.socket, "accepted");
+        expect(calls.getState()).toMatchObject({
+          status: "idle",
+          hasJoinedSFU: false,
+          endReason: "disconnected",
+        });
+        expect(playCallConnect).not.toHaveBeenCalled();
+        expect(playRingStop).toHaveBeenCalled();
+        expect(playOutgoingRingStop).toHaveBeenCalled();
+        connected.gateway.disconnectGateway();
+      },
+    );
+
+    it.each(["incoming", "outgoing"])(
+      "still joins on an accepted after 35 seconds (%s)",
+      async (way) => {
+        const { gateway, socket } = await ring(way);
+        if (way === "incoming") gateway.sendCallAccept("call-new");
+        await wait(35);
+        stop(socket, "accepted");
+        const joined = calls.getState();
+        expect(joined).toMatchObject({ status: "active", hasJoinedSFU: true });
+        // The ring's time running out later is nothing to the call.
+        await wait(60);
+        expect(calls.getState()).toEqual(joined);
+        stop(socket, "accepted");
+        expect(calls.getState().status).toBe("active");
+        gateway.disconnectGateway();
+      },
+    );
+
+    it("counts an own ring from the press, not from a replay long after", async () => {
+      const connected = await connect();
+      vi.useFakeTimers();
+      connected.gateway.sendCallInitiate("user-2", "dm-2");
+      sleep(60);
+      connected.event("CALL_RINGING", newRing);
+      stop(connected.socket, "accepted");
+      expect(calls.getState()).toMatchObject({
+        status: "idle",
+        hasJoinedSFU: false,
+      });
+      connected.gateway.disconnectGateway();
+    });
+
+    it("lasts no longer when the clock is set back after the press", async () => {
+      const connected = await connect();
+      vi.useFakeTimers();
+      connected.gateway.sendCallInitiate("user-2", "dm-2");
+      sleep(-3600);
+      connected.event("CALL_RINGING", newRing);
+      await wait(41);
+      expect(calls.getState().status).toBe("idle");
+      connected.gateway.disconnectGateway();
+    });
+
+    it("gets its full time again when the server sends it again", async () => {
+      const { gateway, event } = await ring("incoming");
+      await wait(30);
+      event(...incoming("call-new"));
+      await wait(35);
+      expect(calls.getState().status).toBe("ringing_incoming");
+      await wait(6);
+      expect(calls.getState().status).toBe("idle");
+      gateway.disconnectGateway();
+    });
+
+    it("leaves the next ring its own time", async () => {
+      const { gateway, socket, event } = await ring("incoming");
+      await wait(20);
+      stop(socket, "cancelled");
+      event(...incoming("call-next", "user-3", "dm-3"));
+      await wait(35);
+      expect(calls.getState()).toMatchObject({
+        status: "ringing_incoming",
+        callId: "call-next",
+      });
+      await wait(6);
+      expect(calls.getState().status).toBe("idle");
+      gateway.disconnectGateway();
+    });
+
+    it("joins when it was answered offline and is rung again in time", async () => {
+      const connected = await ring("incoming");
+      connected.socket.disconnect();
+      connected.gateway.sendCallAccept("call-new");
+      await wait(1);
+      const next = await reopen(connected, {
+        op: 2,
+        d: { participant_id: "session-2" },
+      });
+      expect(callOps(next)).toEqual([[37, "call-new"]]);
+      const [event, data] = incoming("call-new");
+      next.message({ op: 19, d: { seq: 1, event, data } });
+      stop(next, "accepted");
+      expect(calls.getState()).toMatchObject({
+        status: "active",
+        callId: "call-new",
+      });
+      connected.gateway.disconnectGateway();
+    });
+
+    it("opens no empty call on a late accepted after Decline", async () => {
+      const connected = await ring("incoming");
+      connected.gateway.sendCallAccept("call-new");
+      connected.socket.disconnect();
+      // As the Decline buttons do.
+      connected.gateway.sendCallDecline("call-new");
+      calls.getState().endCall("declined");
+      const next = await reopen(connected, resumed);
+      stop(next, "accepted");
+      expect(calls.getState()).toMatchObject({
+        status: "idle",
+        endReason: "declined",
+      });
+      expect(playCallConnect).not.toHaveBeenCalled();
+
+      const sent = callOps(next);
+      const [event, data] = incoming("call-next", "user-3", "dm-3");
+      next.message({ op: 19, d: { seq: 3, event, data } });
+      expect(calls.getState()).toMatchObject({
+        status: "ringing_incoming",
+        callId: "call-next",
+      });
+      expect(callOps(next)).toEqual(sent);
+      connected.gateway.disconnectGateway();
+    });
+
+    it("opens no empty call when a fresh session ended the own ring first", async () => {
+      const connected = await ring("outgoing");
+      const next = await reopen(connected, {
+        op: 2,
+        d: { participant_id: "session-2" },
+      });
+      expect(calls.getState().status).toBe("idle");
+      stop(next, "accepted");
+      expect(calls.getState().status).toBe("idle");
+      expect(playCallConnect).not.toHaveBeenCalled();
+      connected.gateway.disconnectGateway();
+    });
+
+    it.each([
+      ["a declined ring", "incoming", "accepted"],
+      ["a declined ring", "incoming", "expired"],
+      ["a declined ring", "incoming", "declined"],
+      ["an own ring a fresh session ended", "outgoing", "accepted"],
+      ["an own ring a fresh session ended", "outgoing", "cancelled"],
+    ])(
+      "leaves a call joined since alone: %s (%s, %s)",
+      async (_, way, reason) => {
+        const connected = await ring(way);
+        connected.socket.disconnect();
+        if (way === "incoming") {
+          connected.gateway.sendCallAccept("call-new");
+          connected.gateway.sendCallDecline("call-new");
+          calls.getState().endCall("declined");
+        }
+        const next = await reopen(
+          connected,
+          way === "incoming"
+            ? resumed
+            : { op: 2, d: { participant_id: "session-2" } },
+        );
+        joinElsewhere();
+        const joined = calls.getState();
+        stop(next, reason);
+        expect(calls.getState()).toEqual(joined);
+        expect(playCallConnect).not.toHaveBeenCalled();
+        connected.gateway.disconnectGateway();
+      },
+    );
+
+    // An answer pressed offline goes out on the way back; the server knows
+    // no such ring any more and says "expired".
+    it.each([
+      ["nothing else", () => {}],
+      [
+        "another ring",
+        (next: FakeWebSocket) => {
+          const [event, data] = incoming("call-next", "user-3", "dm-3");
+          next.message({ op: 19, d: { seq: 1, event, data } });
+        },
+      ],
+      ["a call joined by its DM", () => joinElsewhere()],
+      [
+        "a call answered since",
+        (next: FakeWebSocket, gateway: Connected["gateway"]) => {
+          const [event, data] = incoming("call-next", "user-3", "dm-3");
+          next.message({ op: 19, d: { seq: 1, event, data } });
+          gateway.sendCallAccept("call-next");
+          stop(next, "accepted", "call-next");
+        },
+      ],
+    ])(
+      "is not touched by the reply to a late answer, with %s going on",
+      async (_, goOn) => {
+        const connected = await ring("incoming");
+        connected.socket.disconnect();
+        connected.gateway.sendCallAccept("call-new");
+        await wait(41);
+        expect(calls.getState().status).toBe("idle");
+        const next = await reopen(connected, resumed);
+        expect(callOps(next)).toEqual([[37, "call-new"]]);
+        goOn(next, connected.gateway);
+        const before = calls.getState();
+        vi.mocked(playCallEnd).mockClear();
+        stop(next, "expired");
+        expect(calls.getState()).toEqual(before);
+        expect(playCallEnd).not.toHaveBeenCalled();
+        connected.gateway.disconnectGateway();
+      },
+    );
+  });
+
   it("keeps a call it answered when its own call is refused after that", async () => {
     const { gateway, event } = await connect();
     gateway.sendCallInitiate("user-2", "dm-2");
