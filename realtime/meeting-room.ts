@@ -7489,15 +7489,6 @@ export class MeetingRoom extends DurableObject<Env> {
       return;
     }
 
-    // Check if callee is already being rung by someone else
-    if (this.pendingCalls.has(calleeId)) {
-      this.sendTo(ws, {
-        op: Op.Dispatch,
-        d: { event: "CALL_RING_STOP", data: { call_id: null, reason: "busy" } },
-      });
-      return;
-    }
-
     // A block either way: no ring (the callee hears nothing), and the
     // caller's client says why ("blocked").
     try {
@@ -7596,11 +7587,15 @@ export class MeetingRoom extends DurableObject<Env> {
       calleeAvatar = callee?.avatar_url ?? null;
     }
 
-    // A caller who is in another call's ring (or had one between the awaits
-    // above) cannot start a second one.
+    // The caller is gone: nobody is left to end this ring.
+    if (!this.getSessionSocket(session.id)) return;
+
+    // One ring per person, or their apps would lose the first one. Only here:
+    // a blocked caller must not learn that they are in a call, and either
+    // one may have got into a ring between the awaits above.
     if (
       this.findPendingCallForUser(callerId) ||
-      this.pendingCalls.has(calleeId)
+      this.findPendingCallForUser(calleeId)
     ) {
       this.sendTo(ws, {
         op: Op.Dispatch,
@@ -7914,7 +7909,7 @@ export class MeetingRoom extends DurableObject<Env> {
     return between.length;
   }
 
-  /** Find a pending call where the user is the caller */
+  /** The ring this user is in, as the caller or the callee. */
   private findPendingCallForUser(userId: string): PendingCall | null {
     for (const [, call] of this.pendingCalls) {
       if (call.callerId === userId || call.calleeId === userId) {

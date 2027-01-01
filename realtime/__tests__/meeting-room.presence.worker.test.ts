@@ -1614,6 +1614,7 @@ describe("MeetingRoom sessions that change during a lookup", () => {
     handleChannelSubscribe: (...args: unknown[]) => Promise<void>;
     handleServerSubscribe: (...args: unknown[]) => Promise<void>;
     handleLeave: (...args: unknown[]) => Promise<void>;
+    handleCallInitiate: (...args: unknown[]) => Promise<void>;
     handleActivityUpdate: (...args: unknown[]) => Promise<void>;
     gameActivity: {
       size: number;
@@ -1622,7 +1623,12 @@ describe("MeetingRoom sessions that change during a lookup", () => {
     };
     pendingCalls: Map<
       string,
-      { callId: string; callerSessionId?: string; pushed: boolean }
+      {
+        callId: string;
+        callerSessionId?: string;
+        pushed: boolean;
+        expiresAt: number;
+      }
     >;
     resumableSessionExpiry: Map<string, number>;
     canUserAccessVoiceChannel: (
@@ -2466,6 +2472,212 @@ describe("MeetingRoom sessions that change during a lookup", () => {
       await waitForFrame(callee, isStop(callId));
       expect(await stops(name, callee, callId)).toBe(1);
       expect(await ringing(name)).toEqual([]);
+    });
+
+    describe("and someone else who calls", () => {
+      const isRefusal = (frame: Frame) =>
+        frame.d?.event === "CALL_RING_STOP" && frame.d.data.call_id === null;
+
+      /** `client` rings `callee` while `friend` is about to ring `user`. */
+      async function ringAndFriend() {
+        const rung = await ring();
+        const friendId = await person("online");
+        const friendDm = await dm(friendId, rung.user);
+        const friend = await connect(rung.name, friendId);
+        return { ...rung, friendId, friendDm, friend };
+      }
+
+      async function refusal(from: Client, target: string, channelId: string) {
+        const seen = from.frames.length;
+        send(from, GatewayOp.CallInitiate, {
+          target_user_id: target,
+          channel_id: channelId,
+        });
+        const stop = await waitForFrame(from, isRefusal, seen);
+        return stop.d.data.reason as string;
+      }
+
+      /** The one open ring: the room's own record and a copy of it. */
+      const openRing = (name: string) =>
+        inRoom(name, (room) => {
+          expect(room.pendingCalls.size).toBe(1);
+          const [record] = room.pendingCalls.values();
+          return { record, copy: { ...record } };
+        });
+
+      async function runOut(name: string) {
+        await inRoom(name, (room) => {
+          for (const pending of room.pendingCalls.values())
+            pending.expiresAt = Date.now() - 1;
+        });
+        expect(await runDurableObjectAlarm(roomOf(name))).toBe(true);
+      }
+
+      it.each([
+        ["answered", GatewayOp.CallAccept, "accepted"],
+        ["cancelled", GatewayOp.CallEnd, "cancelled"],
+      ] as const)(
+        "tells them the ringing person is busy, and the ring can still be %s",
+        async (how, op, reason) => {
+          const { name, user, client, other, callee, callId, ...rest } =
+            await ringAndFriend();
+          await inRoom(name, (room) => {
+            for (const pending of room.pendingCalls.values())
+              pending.pushed = true;
+          });
+          const before = await openRing(name);
+
+          expect(await refusal(rest.friend, user, rest.friendDm)).toBe("busy");
+
+          const after = await openRing(name);
+          expect(after.record).toBe(before.record);
+          expect(after.copy).toEqual(before.copy);
+          for (const mine of [client, other]) {
+            expect(await stops(name, mine, callId)).toBe(0);
+            expect(mine.frames.some((f) => f.d?.event === "CALL_RING")).toBe(
+              false,
+            );
+          }
+
+          send(how === "answered" ? callee : client, op, { call_id: callId });
+          const stop = await waitForFrame(client, isStop(callId));
+          expect(stop.d.data.reason).toBe(reason);
+          expect(await ringing(name)).toEqual([]);
+        },
+      );
+
+      it.each(["is cancelled", "times out", "loses its caller's connection"])(
+        "lets them through once the ring %s",
+        async (how) => {
+          const { name, user, client, other, callId, friend, friendDm } =
+            await ringAndFriend();
+          expect(await refusal(friend, user, friendDm)).toBe("busy");
+
+          if (how === "is cancelled") {
+            send(client, GatewayOp.CallEnd, { call_id: callId });
+          } else if (how === "times out") {
+            await runOut(name);
+          } else {
+            await lose(name, client);
+          }
+          await waitForFrame(other, isStop(callId));
+
+          const next = await call(friend, other, user, friendDm);
+          expect(await ringing(name)).toEqual([next]);
+        },
+      );
+
+      it("counts a ring restored after a restart, until it times out", async () => {
+        const { name, user, friendId, friendDm, callId } =
+          await ringAndFriend();
+        await vi.waitFor(async () => {
+          const kept = await runInDurableObject(roomOf(name), (_, state) =>
+            state.storage.get<Record<string, unknown>>("pendingCalls"),
+          );
+          expect(Object.keys(kept ?? {})).toHaveLength(1);
+        }, SETTLE);
+        await runInDurableObject(roomOf(name), (_, state) => {
+          state.abort("reset");
+        }).catch(() => {});
+        const back = await connect(name, user);
+        const friend = await connect(name, friendId);
+        expect(await ringing(name)).toEqual([callId]);
+
+        expect(await refusal(friend, user, friendDm)).toBe("busy");
+        await runOut(name);
+        const next = await call(friend, back, user, friendDm);
+        expect(await ringing(name)).toEqual([next]);
+      });
+
+      it("refuses a ring that began before the other one got out", async () => {
+        const name = crypto.randomUUID();
+        const [user, calleeId, friendId] = [
+          await person("online"),
+          await person("online"),
+          await person("online"),
+        ];
+        const own = await dm(user, calleeId);
+        const theirs = await dm(friendId, user);
+        const client = await connect(name, user);
+        const callee = await connect(name, calleeId);
+        const friend = await connect(name, friendId);
+        const hold = await holdLookup(name, "answer", friendId);
+        const refused = refusal(friend, user, theirs);
+        await hold.reached();
+        const callId = await call(client, callee, calleeId, own);
+        hold.release();
+        expect(await refused).toBe("busy");
+        expect(await ringing(name)).toEqual([callId]);
+      });
+
+      it("tells someone they blocked so, not that they are busy", async () => {
+        const { name, user, calleeId, friendId, friend, friendDm } =
+          await ringAndFriend();
+        const toCallee = await dm(friendId, calleeId);
+        for (const [who, channelId] of [
+          [user, friendDm],
+          [calleeId, toCallee],
+        ] as const) {
+          await env.DB.prepare(
+            "INSERT INTO relationships (user_id, target_user_id, type) VALUES (?, ?, 1)",
+          )
+            .bind(who, friendId)
+            .run();
+          expect(await refusal(friend, who, channelId)).toBe("blocked");
+        }
+        expect(await ringing(name)).toHaveLength(1);
+      });
+
+      it("rings nobody for a caller who is gone before it got out", async () => {
+        const name = crypto.randomUUID();
+        const [user, calleeId] = [
+          await person("online"),
+          await person("online"),
+        ];
+        const own = await dm(user, calleeId);
+        const client = await connect(name, user);
+        const callee = await connect(name, calleeId);
+        const hold = await holdLookup(name, "answer", user);
+        let done = false;
+        await inRoom(name, (room) => {
+          const original = room.handleCallInitiate;
+          room.handleCallInitiate = async (...args) => {
+            await original.apply(room, args);
+            done = true;
+          };
+        });
+        send(client, GatewayOp.CallInitiate, {
+          target_user_id: calleeId,
+          channel_id: own,
+        });
+        await hold.reached();
+        await lose(name, client);
+        hold.release();
+        await vi.waitFor(() => expect(done).toBe(true), SETTLE);
+        expect(await ringing(name)).toEqual([]);
+        await everyone(name, callee, "after");
+        expect(callee.frames.some((f) => f.d?.event === "CALL_RING")).toBe(
+          false,
+        );
+      });
+
+      it("refuses a ring to someone being rung, as before", async () => {
+        const { name, calleeId, friendId, friend, callId } =
+          await ringAndFriend();
+        const toCallee = await dm(friendId, calleeId);
+        expect(await refusal(friend, calleeId, toCallee)).toBe("busy");
+        expect(await ringing(name)).toEqual([callId]);
+      });
+
+      it("rings the next person right after the caller left the ring", async () => {
+        const { name, user, client, callee, callId, friendId, friend } =
+          await ringAndFriend();
+        const toFriend = await dm(user, friendId);
+        send(client, GatewayOp.CallEnd, { call_id: callId });
+        const next = await call(client, friend, friendId, toFriend);
+        expect(await ringing(name)).toEqual([next]);
+        await waitForFrame(callee, isStop(callId));
+      });
     });
   });
 
