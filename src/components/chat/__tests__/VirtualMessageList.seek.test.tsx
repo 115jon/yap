@@ -593,10 +593,18 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
         held.push(run);
         return 0;
       });
-      const lapse = () =>
-        act(async () => {
+      /**
+       * Gives what virtua was told and said by then. Read later, it can hold
+       * more: on a busy machine virtua's own 150 ms are over when `act` is.
+       */
+      const lapse = async () => {
+        let then: string[] = [];
+        await act(async () => {
           for (const run of held) run();
+          then = [...told];
         });
+        return then;
+      };
       return { held, lapse };
     }
     /** The hold's second ask for a scroll that has not started, kept back. */
@@ -960,9 +968,7 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
       expect(smooths()).toBe(0);
       // virtua has a scroll it has not ended as they pass.
       fireEvent.scroll(list);
-      await lapse();
-      expect(smooths()).toBe(1);
-      expect(told).not.toContain("end");
+      expect(await lapse()).toEqual(["asked", "smooth"]);
       // Ending `shift` mode is then a write to where the list is: the hold
       // notes the position, and the jump goes on.
       expect(writes).toContainEqual({ jumping: true, known: true });
@@ -1256,6 +1262,70 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
       expect(stood).toBeLessThan(1);
       await arrives("j200");
       expect(smooths()).toBe(2);
+    });
+
+    /**
+     * A jump asked for at the end whose rows are measured only once virtua has
+     * dropped it, and the one more ask too.
+     */
+    async function droppedTwice(remove = false) {
+      const rows = await atEnd(401);
+      if (remove) {
+        view.rerender(listOf(without(rows, "j375")));
+        await frames(1);
+      }
+      quickFrames();
+      told.length = 0;
+      measuring = () => 0;
+      await jump("j200");
+      await until(() => smooths() === 2);
+      // virtua's 150 ms.
+      await pause(200);
+      return rows;
+    }
+
+    it.each([
+      ["with no delete", false],
+      ["after a delete", true],
+    ])(
+      "jump: its rows measured too late for both asks, %s, arrives",
+      async (_, remove) => {
+        const rows = await droppedTwice(remove);
+        measure();
+        await arrives("j200");
+        expect(smooths()).toBe(2);
+
+        // The reader is not at the end: what is sent now leaves them there.
+        const more = channel("j", 402).slice(401);
+        const now = remove ? without(rows, "j375") : rows;
+        view.rerender(listOf([...now, ...more]));
+        await settle(400);
+        expect(off("j200")).toBe(0);
+
+        await act(async () => handle.current?.scrollToBottom("smooth"));
+        await settle(400);
+        expect(fromEnd()).toBeLessThan(1);
+      },
+    );
+
+    it("jump: its rows measured too late for both asks, ends at the reader's wheel", async () => {
+      await atEnd(401);
+      quickFrames();
+      told.length = 0;
+      measuring = () => 0;
+      onAsk.run = () => {
+        if (smooths() < 2) return;
+        onAsk.run = null;
+        fireEvent.wheel(list, { deltaY: -100 });
+        list.scrollTop -= 100;
+      };
+      await jump("j200");
+      await until(() => smooths() === 2);
+      await pause(200);
+      measure();
+      await settle(700);
+      expect(fromEnd()).toBeGreaterThan(50);
+      expect(fromEnd()).toBeLessThan(VIEW);
     });
 
     it("jump: asked a frame after a delete arrives", async () => {
