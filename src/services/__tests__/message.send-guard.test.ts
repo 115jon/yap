@@ -37,7 +37,7 @@ import { resolveChannelAccess } from "@/lib/channel-access";
 import { hasPermission, PERMISSIONS } from "@/lib/permissions";
 import { dmContactRefusal } from "@/services/dm-permission.service";
 import { embedCacheKey } from "@/services/embed-fetcher";
-import { createMessage } from "@/services/message.service";
+import { createMessage, unusableAttachments } from "@/services/message.service";
 import type { D1Database } from "@cloudflare/workers-types";
 import schema from "../../../d1_schema.sql?raw";
 
@@ -806,45 +806,216 @@ describe("createMessage", () => {
     }
   });
 
-  it("does not claim an attachment that belongs to someone else or is linked", async () => {
-    const { user, server } = seedServerSend();
-    const other = addUser();
-    run(
-      "INSERT INTO attachments (id, channel_id, filename, file_key, size_bytes, user_id) VALUES ('theirs', ?, 't.png', 'k1', 1, ?)",
-      server.channel,
-      other,
-    );
-    run(
-      "INSERT INTO messages (id, channel_id, author_id, content, created_at, content_revision) VALUES ('old', ?, ?, 'x', '2026-01-01', 1)",
-      server.channel,
-      user,
-    );
-    run(
-      "INSERT INTO attachments (id, message_id, channel_id, filename, file_key, size_bytes, user_id) VALUES ('linked', 'old', ?, 'l.png', 'k2', 1, ?)",
-      server.channel,
-      user,
-    );
+  describe("a file that cannot be attached", () => {
+    function addFile(
+      id: string,
+      channel: string,
+      owner: string,
+      extra: { message?: string; soundboard?: string } = {},
+    ) {
+      run(
+        "INSERT INTO attachments (id, message_id, channel_id, soundboard_server_id, filename, file_key, size_bytes, user_id) VALUES (?, ?, ?, ?, 'f.png', ?, 1, ?)",
+        id,
+        extra.message ?? null,
+        channel,
+        extra.soundboard ?? null,
+        `uploads/${id}`,
+        owner,
+      );
+    }
+    const linkOf = (id: string) =>
+      (
+        sqlite
+          .prepare("SELECT message_id FROM attachments WHERE id = ?")
+          .get(id) as { message_id: string | null }
+      ).message_id;
+    const count = (table: string) =>
+      (
+        sqlite.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as {
+          n: number;
+        }
+      ).n;
 
-    const sent = await createMessage(
-      d1(),
-      server.channel,
-      user,
-      "message-4",
-      { content: "hi", attachment_ids: ["theirs", "linked"] },
-      { guarded: true },
-    );
+    /** One usable file, and one of every kind that is not. */
+    function seedFiles() {
+      const { user, server } = seedServerSend();
+      const other = addUser();
+      const elsewhere = uid("channel");
+      run(
+        "INSERT INTO channels (id, server_id, name, channel_type, created_at) VALUES (?, ?, 'other', 'text', '2026-01-01')",
+        elsewhere,
+        server.id,
+      );
+      run(
+        "INSERT INTO messages (id, channel_id, author_id, content, created_at, content_revision) VALUES ('old', ?, ?, 'x', '2026-01-01', 1)",
+        server.channel,
+        user,
+      );
+      addFile("good", server.channel, user);
+      addFile("theirs", server.channel, other);
+      addFile("linked", server.channel, user, { message: "old" });
+      addFile("elsewhere", elsewhere, user);
+      addFile("sound", server.channel, user, { soundboard: server.id });
+      return { user, server };
+    }
 
-    expect(sent?.message.attachments).toEqual([]);
-    expect(
-      sqlite
-        .prepare("SELECT message_id FROM attachments WHERE id = 'theirs'")
-        .get(),
-    ).toEqual({ message_id: null });
-    expect(
-      sqlite
-        .prepare("SELECT message_id FROM attachments WHERE id = 'linked'")
-        .get(),
-    ).toEqual({ message_id: "old" });
+    for (const guarded of [true, false]) {
+      const how = guarded ? "guarded" : "unguarded";
+      const options = guarded ? { guarded } : {};
+
+      it.each(["theirs", "linked", "elsewhere", "sound", "unknown", ""])(
+        `refuses the whole send (${how}): %j`,
+        async (bad) => {
+          const { user, server } = seedFiles();
+          const before = linkOf("linked");
+          roundTrips = 0;
+
+          const sent = await createMessage(
+            d1(),
+            server.channel,
+            user,
+            "new",
+            { content: "hi", attachment_ids: ["good", bad] },
+            options,
+          );
+
+          expect(sent).toBeNull();
+          expect(roundTrips).toBe(1);
+          expect(count("messages")).toBe(1);
+          expect(count("message_postprocessing_jobs")).toBe(0);
+          // The usable file can still go out with the next send.
+          expect(linkOf("good")).toBeNull();
+          expect(linkOf("theirs")).toBeNull();
+          expect(linkOf("linked")).toBe(before);
+          expect(
+            await unusableAttachments(d1(), server.channel, user, [
+              "good",
+              bad,
+              bad,
+            ]),
+          ).toEqual([bad]);
+        },
+      );
+
+      it(`takes the same file named twice (${how})`, async () => {
+        const { user, server } = seedFiles();
+        const sent = await createMessage(
+          d1(),
+          server.channel,
+          user,
+          "new",
+          { content: "hi", attachment_ids: ["good", "good"] },
+          options,
+        );
+        expect(sent?.message.attachments.map((a) => a.id)).toEqual(["good"]);
+        expect(linkOf("good")).toBe("new");
+      });
+
+      it(`answers a repeated nonce with the first message and its file (${how})`, async () => {
+        const { user, server } = seedFiles();
+        const input = {
+          content: "hi",
+          nonce: "n-file",
+          attachment_ids: ["good"],
+        };
+        await createMessage(
+          d1(),
+          server.channel,
+          user,
+          "first",
+          input,
+          options,
+        );
+
+        const again = await createMessage(
+          d1(),
+          server.channel,
+          user,
+          "second",
+          input,
+          options,
+        );
+
+        expect(again?.duplicate).toBe(true);
+        expect(again?.message.id).toBe("first");
+        expect(again?.message.attachments.map((a) => a.id)).toEqual(["good"]);
+        expect(linkOf("good")).toBe("first");
+        expect(count("messages")).toBe(2);
+      });
+
+      it(`stores nothing for a repeat of a deleted message and its file (${how})`, async () => {
+        const { user, server } = seedFiles();
+        const input = {
+          content: "hi",
+          nonce: "n-gone",
+          attachment_ids: ["good"],
+        };
+        const send = (id: string) =>
+          createMessage(d1(), server.channel, user, id, input, options);
+        await send("first");
+        run("DELETE FROM attachments WHERE message_id = 'first'");
+        run("DELETE FROM messages WHERE id = 'first'");
+
+        expect(await send("second")).toBeNull();
+        expect(count("messages")).toBe(1);
+      });
+
+      it(`lets one of two sends have the file (${how})`, async () => {
+        const { user, server } = seedFiles();
+        const sent = await Promise.all(
+          ["one", "two"].map((id) =>
+            createMessage(
+              d1(),
+              server.channel,
+              user,
+              id,
+              { content: id, attachment_ids: ["good"] },
+              options,
+            ),
+          ),
+        );
+        const stored = sent.filter((one) => one !== null);
+        expect(stored).toHaveLength(1);
+        expect(linkOf("good")).toBe(stored[0]?.message.id);
+        expect(count("messages")).toBe(2);
+      });
+    }
+
+    it("looks each file up by its id, never through the whole table", async () => {
+      const { user, server } = seedFiles();
+      const prepared: { sql: string; args: unknown[] }[] = [];
+      const db = d1();
+      const prepare = db.prepare.bind(db);
+      db.prepare = ((sql: string) => {
+        const statement = prepare(sql);
+        const bind = statement.bind.bind(statement);
+        statement.bind = ((...args: unknown[]) => {
+          prepared.push({ sql, args });
+          return bind(...args);
+        }) as typeof statement.bind;
+        return statement;
+      }) as typeof db.prepare;
+      const input = { content: "hi", attachment_ids: ["good", "unknown"] };
+      await createMessage(db, server.channel, user, "a", input, {
+        guarded: true,
+      });
+      await createMessage(db, server.channel, user, "b", input);
+      await unusableAttachments(db, server.channel, user, ["unknown"]);
+
+      const checks = prepared.filter(({ sql }) => sql.includes("AS wanted"));
+      expect(checks).toHaveLength(3);
+      for (const { sql, args } of checks) {
+        const plan = (
+          sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args) as {
+            detail: string;
+          }[]
+        ).map((step) => step.detail);
+        const onFiles = plan.filter((step) => /^(SEARCH|SCAN) a\b/.test(step));
+        expect(onFiles).toEqual([
+          expect.stringMatching(/^SEARCH a USING INDEX \S+ \(id=\?\)$/),
+        ]);
+      }
+    });
   });
 
   it("sends unguarded when the caller has already checked", async () => {

@@ -1453,6 +1453,34 @@ export interface CreatedMessage {
   serverId: string | null;
 }
 
+/**
+ * SELECT of the files in `ids` (a JSON array) that `user` may not put on a new
+ * message in `channel`: unknown, someone else's, uploaded to another channel,
+ * already on a message, or a soundboard sound. Each is looked up by its id.
+ */
+function unusableFilesSql(ids: string, user: string, channel: string): string {
+  return `SELECT wanted.value AS id FROM json_each(${ids}) AS wanted
+           WHERE NOT EXISTS (
+             SELECT 1 FROM attachments a
+              WHERE a.id = wanted.value AND a.user_id = ${user}
+                AND a.channel_id = ${channel} AND a.message_id IS NULL
+                AND a.soundboard_server_id IS NULL)`;
+}
+
+/** Which of these files kept a send from being stored, as the sender named them. */
+export async function unusableAttachments(
+  db: D1Database,
+  channelId: string,
+  userId: string,
+  attachmentIds: string[],
+): Promise<string[]> {
+  const { results } = await db
+    .prepare(unusableFilesSql("?1", "?2", "?3"))
+    .bind(JSON.stringify([...new Set(attachmentIds)]), userId, channelId)
+    .all<{ id: string }>();
+  return results.map((row) => row.id);
+}
+
 interface InsertedRow {
   id: string;
   channel_id: string;
@@ -1485,7 +1513,12 @@ interface ContextRow {
  * (lib/channel-send-guard): a user who may not send here stores nothing, every
  * other statement of the batch finds no message and does nothing, and this
  * returns null. The caller works out which refusal it was, off the hot path.
- * Without `guarded` the caller has already checked and the INSERT is plain.
+ * Without `guarded` the caller has already checked who may send.
+ *
+ * Either way a send naming a file that cannot be attached stores nothing
+ * (`unusableAttachments` names the files): a message is never stored without a
+ * file its author put on it. It returns null too, unless its nonce has already
+ * stored a message.
  *
  * A send with a `nonce` is stored at most once per author: the INSERT does
  * nothing on a repeat, and the same batch reads the earlier row, so a retried
@@ -1506,6 +1539,7 @@ export async function createMessage(
   const cachedEmbeds = await lookupCachedEmbeds(content);
   const embedsJson = JSON.stringify(cachedEmbeds);
   const nonce = input.nonce ? input.nonce : null;
+  const attIds = [...new Set(input.attachment_ids ?? [])];
 
   const insert = options.guarded
     ? db
@@ -1513,7 +1547,8 @@ export async function createMessage(
           `${SEND_GUARD_WITH}
          INSERT INTO messages
            (id, channel_id, author_id, content, reply_to_id, created_at, content_revision, embeds, nonce)
-         SELECT ?3, ?1, ?2, ?4, ?5, ?6, 1, ?7, ?8 FROM guard WHERE 1
+         SELECT ?3, ?1, ?2, ?4, ?5, ?6, 1, ?7, ?8 FROM guard
+          WHERE NOT EXISTS (${unusableFilesSql("?9", "?2", "?1")})
          ON CONFLICT DO NOTHING
          RETURNING id, channel_id, author_id, content, reply_to_id, created_at, content_revision`,
         )
@@ -1526,12 +1561,14 @@ export async function createMessage(
           now,
           embedsJson,
           nonce,
+          JSON.stringify(attIds),
         )
     : db
         .prepare(
           `INSERT INTO messages
            (id, channel_id, author_id, content, reply_to_id, created_at, content_revision, embeds, nonce)
-         VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8
+          WHERE NOT EXISTS (${unusableFilesSql("?9", "?3", "?2")})
          ON CONFLICT DO NOTHING
          RETURNING id, channel_id, author_id, content, reply_to_id, created_at, content_revision`,
         )
@@ -1544,6 +1581,7 @@ export async function createMessage(
           now,
           embedsJson,
           nonce,
+          JSON.stringify(attIds),
         );
 
   // Everything after the INSERT is conditional on the message existing, so a
@@ -1599,7 +1637,6 @@ export async function createMessage(
   }
 
   let attachmentsAt = -1;
-  const attIds = [...new Set(input.attachment_ids ?? [])];
   if (attIds.length > 0) {
     const sensitiveIds = [...new Set(input.nsfw_attachment_ids ?? [])].filter(
       (attachmentId) => attIds.includes(attachmentId),
