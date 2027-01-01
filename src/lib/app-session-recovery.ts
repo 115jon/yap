@@ -24,7 +24,7 @@ export type AppSessionState =
   | "storage-unavailable";
 /**
  * Why the record left signed-in. "signed-out": a person signed out in this
- * browser (any tab, an older build's included). "elsewhere": the server says
+ * browser (any tab). "elsewhere": the server says
  * another device signed this one out. "expired": the known expiry passed.
  * "ended": the server refused the session for no reason it named.
  */

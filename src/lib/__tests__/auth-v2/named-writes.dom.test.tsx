@@ -2,8 +2,8 @@
 
 /**
  * Every signed-in record names its account, so a view can always tell whose
- * it is without asking the server. The one exception is an older build's
- * bearer taken over at start, while no record exists.
+ * it is without asking the server. The one exception is a bearer an earlier
+ * release stored unnamed: an attempt may be recorded over it.
  */
 
 import { render, waitFor } from "@testing-library/react";
@@ -38,7 +38,6 @@ import {
 import {
   acceptExplicitSignIn,
   getStoredKovaAuthSessionToken,
-  initializeDesktopAuth,
 } from "@/lib/desktop-auth";
 
 /** What the SDK's mint and code exchange answer with. */
@@ -181,28 +180,19 @@ describe("a signed-in write", () => {
       }),
     );
   });
-
-  it("takes an older build's bearer over at start without a name, only while no record exists", async () => {
-    localStorage.setItem(`kova-auth:${PK}:session-token`, "tok_legacy");
-
-    initializeDesktopAuth();
-
-    await waitFor(() =>
-      expect(readAuthState()).toMatchObject({
-        state: "signed-in",
-        token: "tok_legacy",
-      }),
-    );
-    expect(readAuthState()?.userId).toBeUndefined();
-  });
 });
 
-describe("a sign-in sent out over an older build's bearer", () => {
-  it("is recorded over a bearer taken over at start and not named yet", async () => {
-    localStorage.setItem(`kova-auth:${PK}:session-token`, "tok_legacy");
-    initializeDesktopAuth();
-    await waitFor(() =>
-      expect(readAuthState()).toMatchObject({ token: "tok_legacy" }),
+describe("a sign-in sent out over an unnamed bearer", () => {
+  it("is recorded over a bearer an earlier release stored unnamed", async () => {
+    localStorage.setItem(
+      "yap:auth",
+      JSON.stringify({
+        rev: 1,
+        nonce: "unnamed",
+        epoch: 1,
+        state: "signed-in",
+        token: "tok_unnamed",
+      }),
     );
 
     expect(await beginKovaAttempt("outbound", "st1")).toBeInstanceOf(
@@ -210,35 +200,24 @@ describe("a sign-in sent out over an older build's bearer", () => {
     );
     expect(readAuthState()).toMatchObject({
       state: "signed-in",
-      token: "tok_legacy",
+      token: "tok_unnamed",
       attempt: { state: "st1" },
     });
     expect(readAuthState()?.userId).toBeUndefined();
   });
 
-  it("is recorded while only an older build's slot holds the bearer", async () => {
-    localStorage.setItem(`kova-auth:${PK}:session-token`, "tok_legacy");
-
-    expect(await beginKovaAttempt("outbound", "st1")).toBeInstanceOf(
-      AbortSignal,
-    );
-    expect(readAuthState()).toMatchObject({
-      state: "signed-in",
-      token: "tok_legacy",
-      attempt: { state: "st1" },
-    });
-  });
-
-  it("can't bring in another unnamed bearer once a record exists", async () => {
+  it("can't bring in an unnamed bearer", async () => {
+    expect(
+      (await transition(0, { state: "signed-in", token: "tok_x" })).ok,
+    ).toBe(false);
     expect(await acceptExplicitSignIn("tok_a", "user-1")).toBe(true);
 
-    const adopted = await transition(
-      readAuthState()!.rev,
-      { state: "signed-in", token: "tok_other" },
-      { legacyAdoption: true },
-    );
+    const unnamed = await transition(readAuthState()!.rev, {
+      state: "signed-in",
+      token: "tok_other",
+    });
 
-    expect(adopted.ok).toBe(false);
+    expect(unnamed.ok).toBe(false);
     expect(readAuthState()).toMatchObject({ token: "tok_a", userId: "user-1" });
   });
 });
@@ -277,21 +256,5 @@ describe("the same account", () => {
     expect(renewed.ok).toBe(true);
     expect(readAuthState()?.epoch).toBe(epoch);
     expect(owner.aborted).toBe(false);
-  });
-
-  it("signing in again starts the sign-in time again", async () => {
-    vi.useFakeTimers({ now: 1_000_000, toFake: ["Date"] });
-    try {
-      expect(await acceptExplicitSignIn("tok_a", "user-1")).toBe(true);
-      const first = readAuthState()!.at;
-      vi.setSystemTime(1_060_000);
-
-      expect(await acceptExplicitSignIn("tok_a2", "user-1")).toBe(true);
-
-      expect(first).toBe(1_000_000);
-      expect(readAuthState()?.at).toBe(1_060_000);
-    } finally {
-      vi.useRealTimers();
-    }
   });
 });

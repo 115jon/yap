@@ -43,18 +43,6 @@ describe("auth code on the /chat boot path", () => {
       'import("@/components/chat/PendingDeletionScreen")',
     );
   });
-
-  it("keeps the mixed-build code in one module off the boot path", () => {
-    expect(staticImports("lib/desktop-auth.ts")).not.toContain(
-      "@/lib/legacy-auth-compat",
-    );
-    expect(source("lib/desktop-auth.ts")).toContain(
-      'import("@/lib/legacy-auth-compat")',
-    );
-    expect(source("lib/legacy-auth-compat.ts")).toMatch(
-      /REMOVE ON \d{4}-\d{2}-\d{2}, 14 days after/,
-    );
-  });
 });
 
 const CARDS = /^(?:SignIn|SignUp|UserSecurity)$/;

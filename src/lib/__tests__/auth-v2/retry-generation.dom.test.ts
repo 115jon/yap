@@ -53,7 +53,6 @@ function sameUserSignsInAgainElsewhere(token: string) {
       rev: current.rev + 2,
       nonce: crypto.randomUUID(),
       epoch: current.rev + 2,
-      at: Date.now(),
     }),
   );
   return readAuthState();

@@ -25,8 +25,8 @@ import {
 
 const CURRENT = "kova-auth:pk_live_new:session-token";
 const OLD = "kova-auth:pk_dev_old:session-token";
-const LEGACY_CURRENT = "ralph-auth:pk_live_new:session-token";
-const LEGACY_OLD = "ralph-auth:pk_dev_old:session-token";
+const RALPH_CURRENT = "ralph-auth:pk_live_new:session-token";
+const RALPH_OLD = "ralph-auth:pk_dev_old:session-token";
 
 const stops: Array<() => void> = [];
 function initializeDesktopAuth() {
@@ -43,93 +43,26 @@ beforeEach(() => {
   resetAuthStateForTests();
 });
 
-// Until the first v2 record exists, a token an older build left under a
-// publishable-key slot is read as the bearer; initializeDesktopAuth moves it
-// into the record once. While the record is signed in, every slot holds its
-// token, so older builds follow it.
+// The record is the only place a bearer is read from. Slots that builds from
+// before it left are dropped on start, so no bearer outlives its sign-out.
 describe("stored Kova session token", () => {
-  it("prefers the current publishable key's token", () => {
+  it("reads no bearer from slots left by builds before the record, and drops them", () => {
     localStorage.setItem(CURRENT, "tok_current");
     localStorage.setItem(OLD, "tok_old");
-    expect(getStoredKovaAuthSessionToken()).toBe("tok_current");
-  });
-
-  it("adopts a token left under another publishable key and announces it", async () => {
-    localStorage.setItem(OLD, "tok_old");
-    const listener = vi.fn();
-    const unsubscribe = subscribeDesktopTokenChanges(listener);
-
-    expect(getStoredKovaAuthSessionToken()).toBe("tok_old");
-    initializeDesktopAuth();
-
-    await vi.waitFor(() => expect(listener).toHaveBeenCalledWith("tok_old"));
-    expect(readAuthState()).toMatchObject({
-      state: "signed-in",
-      token: "tok_old",
-    });
-    expect(getStoredKovaAuthSessionToken()).toBe("tok_old");
-    unsubscribe();
-  });
-
-  it("adopts ralph-auth keys, the current pk's first", async () => {
-    localStorage.setItem(LEGACY_OLD, "tok_legacy_old");
-    localStorage.setItem(LEGACY_CURRENT, "tok_legacy_current");
-    expect(getStoredKovaAuthSessionToken()).toBe("tok_legacy_current");
-
-    initializeDesktopAuth();
-
-    await vi.waitFor(() => expect(readAuthState()).not.toBeNull());
-    expect(readAuthState()).toMatchObject({
-      state: "signed-in",
-      token: "tok_legacy_current",
-    });
-  });
-
-  it("ignores keys that aren't session tokens", () => {
+    localStorage.setItem(RALPH_CURRENT, "tok_ralph");
+    localStorage.setItem("yap:logout-broadcast", String(Date.now()));
     localStorage.setItem("kova-auth:pk_dev_old:pending-state", "x");
-    localStorage.setItem("session_token_backup", "x");
     expect(getStoredKovaAuthSessionToken()).toBeNull();
+    expect(getDesktopAuthHandoffToken()).toBeNull();
+
     initializeDesktopAuth();
+
     expect(readAuthState()).toBeNull();
-    expect(localStorage.getItem(CURRENT)).toBeNull();
-  });
-
-  it("reaches the handoff token through adoption", () => {
-    localStorage.setItem(OLD, "tok_old");
-    expect(getDesktopAuthHandoffToken()).toBe("tok_old");
-  });
-
-  it("clears every publishable key's token on sign-out, so none is re-adopted", async () => {
-    localStorage.setItem(CURRENT, "tok_current");
-    localStorage.setItem(OLD, "tok_old");
-    localStorage.setItem(LEGACY_OLD, "tok_legacy");
-    initializeDesktopAuth();
-    await vi.waitFor(() => expect(readAuthState()?.state).toBe("signed-in"));
-
-    await clearDesktopAuthSession();
-
-    expect(getDesktopAuthHandoffToken()).toBeNull();
-    // The signed-out record decides: a later start adopts nothing.
-    initializeDesktopAuth();
-    expect(readAuthState()?.state).toBe("signed-out");
-    expect(getDesktopAuthHandoffToken()).toBeNull();
-  });
-
-  it("points every slot at the record's token", async () => {
-    localStorage.setItem(CURRENT, "tok_current");
-    localStorage.setItem(OLD, "tok_old");
-    localStorage.setItem(LEGACY_OLD, "tok_legacy");
-
-    initializeDesktopAuth();
-
-    await vi.waitFor(() =>
-      expect(readAuthState()).toMatchObject({
-        state: "signed-in",
-        token: "tok_current",
-      }),
+    for (const key of [CURRENT, OLD, RALPH_CURRENT, "yap:logout-broadcast"])
+      expect(localStorage.getItem(key)).toBeNull();
+    expect(localStorage.getItem("kova-auth:pk_dev_old:pending-state")).toBe(
+      "x",
     );
-    for (const key of [CURRENT, OLD, LEGACY_OLD])
-      expect(localStorage.getItem(key)).toBe("tok_current");
   });
 
   it("forgets the voice channels this browser last joined on sign-out", async () => {
@@ -160,26 +93,11 @@ describe("stored Kova session token", () => {
     expect(selectStandbyChannelIds(standby)).toEqual(["a"]);
   });
 
-  it("points slots left beside a record that already exists at its token", async () => {
+  it("leaves no token anywhere in storage after a session with old slots beside it signs out", async () => {
     await setStoredKovaAuthSessionToken("tok_record", "user-1");
-    localStorage.setItem(OLD, "tok_old");
-    localStorage.setItem(LEGACY_CURRENT, "tok_legacy");
-
+    localStorage.setItem(CURRENT, "tok_record");
+    localStorage.setItem(RALPH_OLD, "tok_ralph");
     initializeDesktopAuth();
-
-    // The mixed-build code loads off the boot path, then answers at once.
-    await vi.waitFor(() =>
-      expect(localStorage.getItem(OLD)).toBe("tok_record"),
-    );
-    expect(localStorage.getItem(LEGACY_CURRENT)).toBe("tok_record");
-    expect(getStoredKovaAuthSessionToken()).toBe("tok_record");
-  });
-
-  it("leaves no token anywhere in storage after a migrated session signs out", async () => {
-    localStorage.setItem(CURRENT, "tok_current");
-    localStorage.setItem(LEGACY_OLD, "tok_legacy");
-    initializeDesktopAuth();
-    await vi.waitFor(() => expect(readAuthState()?.state).toBe("signed-in"));
 
     await clearDesktopAuthSession();
 
@@ -251,8 +169,7 @@ describe("token change announcements", () => {
     unsubscribe();
   });
 
-  it("announces a stored token even when the slot already holds it", async () => {
-    localStorage.setItem(CURRENT, "tok_same");
+  it("announces a stored token, and again when the same token is stored again", async () => {
     const listener = vi.fn();
     const unsubscribe = subscribeDesktopTokenChanges(listener);
 
@@ -261,7 +178,6 @@ describe("token change announcements", () => {
     expect(listener).toHaveBeenCalledWith("tok_same");
     expect(getStoredKovaAuthSessionToken()).toBe("tok_same");
 
-    // And again once the record itself holds it.
     listener.mockClear();
     await setStoredKovaAuthSessionToken("tok_same", "user-1");
     expect(listener).toHaveBeenCalledWith("tok_same");

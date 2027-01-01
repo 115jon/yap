@@ -310,8 +310,7 @@ describe("connection strip (after the first connection)", () => {
         }),
       );
       dropSignedOut();
-      // The bare broadcast writes no record here (the older-build adapter
-      // does, see ChatLayout.sign-out.dom.test.tsx): the refusal that follows
+      // The bare broadcast writes no record here: the refusal that follows
       // is unexplained, so the strip stays neutral.
       expect(strip()).toHaveTextContent("Your session ended.");
       expect(strip()).not.toHaveTextContent("another device");

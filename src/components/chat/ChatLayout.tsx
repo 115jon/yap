@@ -177,7 +177,7 @@ function ChatSessionView({ userId }: { userId: string }) {
   const reloadable =
     session === "storage-unavailable" || accountChanged || suspended;
   // While the account behind the record is checked (a new generation not
-  // named yet, which every write but an older build's bearer names, or a
+  // named yet, as a record an earlier release stored unnamed is, or a
   // session restored after the page came back), the chat goes entirely: no
   // view, no dialog in the body, no call, no socket. The same account gets a
   // fresh chat back; another one gets only Reload.

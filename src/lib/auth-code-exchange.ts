@@ -97,21 +97,14 @@ export async function beginKovaAttempt(
   if (kind === "outbound") {
     // A sign-out in progress finishes first: recording over it would strand it.
     if (current?.state === "signing-out") return false;
-    const recorded = await transition(
-      rev,
-      {
-        state:
-          current?.state ??
-          (getStoredKovaAuthSessionToken() ? "signed-in" : "signed-out"),
-        token: current?.token ?? getStoredKovaAuthSessionToken() ?? undefined,
-        userId: current?.userId,
-        expiresAt: current?.expiresAt,
-        cause: current?.cause,
-        attempt: { rev: rev + 1, startedAt: Date.now(), state },
-      },
-      // With no record yet, an older build's bearer is taken over as it is.
-      { legacyAdoption: !current },
-    );
+    const recorded = await transition(rev, {
+      state: current?.state ?? "signed-out",
+      token: current?.token,
+      userId: current?.userId,
+      expiresAt: current?.expiresAt,
+      cause: current?.cause,
+      attempt: { rev: rev + 1, startedAt: Date.now(), state },
+    });
     return recorded.ok && readAuthState()?.nonce === recorded.current.nonce
       ? accountSignal()
       : false;
@@ -139,11 +132,7 @@ export async function beginKovaAttempt(
     exchangeAccepted();
     return signal;
   }
-  if (
-    kind === "mint" &&
-    (current || getStoredKovaAuthSessionToken() || returnedFromSignIn())
-  )
-    return false;
+  if (kind === "mint" && (current || returnedFromSignIn())) return false;
   // A sign-out in progress finishes first: the cookie sign-out already sent
   // would end a password sign-in made over it.
   if (kind === "credentials" && current?.state === "signing-out") return false;
@@ -215,12 +204,9 @@ export async function persistKovaToken(
     userId: source.userId,
     expiresAt: Number.isFinite(expiry) ? expiry : undefined,
   };
-  // A person signing in (not a renewal from the cookie) starts the sign-in
-  // time again.
-  const how = { signIn: source.kind !== "mint" };
   let accepted;
   try {
-    accepted = await transition(current?.rev ?? 0, next, how);
+    accepted = await transition(current?.rev ?? 0, next);
     // A renewed expiry that landed between the read and the lock keeps the
     // account: take the answer over it, once.
     if (
@@ -229,7 +215,7 @@ export async function persistKovaToken(
       accepted.current &&
       epochOf(accepted.current) === exchangeEpoch
     )
-      accepted = await transition(accepted.current.rev, next, how);
+      accepted = await transition(accepted.current.rev, next);
   } finally {
     accepting = false;
   }

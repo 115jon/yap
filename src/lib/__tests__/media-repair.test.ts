@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { signInForTests, signOutForTests } from "@/test/auth-record";
 
 const mocks = vi.hoisted(() => ({ apiPost: vi.fn() }));
 
@@ -9,10 +10,6 @@ vi.mock("@/lib/api-client", () => ({ apiPost: mocks.apiPost }));
 import { issueMediaGrant, verifyMediaCap } from "../media-capability";
 import { resetMediaGrantForTests } from "../media-grant";
 import { installMediaCapRepair } from "../media-repair";
-import { KOVA_AUTH_PUBLISHABLE_KEY } from "@/lib/kova-auth-config";
-
-/** Where the signed-in session's token lives (lib/desktop-auth). */
-const SESSION_KEY = `kova-auth:${KOVA_AUTH_PUBLISHABLE_KEY}:session-token`;
 
 const SECRET = "test-secret";
 let uninstall: () => void = () => undefined;
@@ -29,7 +26,7 @@ function image(src: string) {
 
 beforeEach(() => {
   mocks.apiPost.mockReset();
-  window.localStorage.setItem(SESSION_KEY, "session-a");
+  signInForTests("session-a");
   uninstall = installMediaCapRepair();
 });
 
@@ -37,6 +34,7 @@ afterEach(() => {
   uninstall();
   document.body.innerHTML = "";
   window.localStorage.clear();
+  signOutForTests();
   resetMediaGrantForTests();
 });
 

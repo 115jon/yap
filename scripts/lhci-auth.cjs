@@ -5,12 +5,10 @@
 //
 //   LHCI_KOVA_SESSION_TOKEN=<token> pnpm run perf
 //
-// How the web client reads a session (src/lib/desktop-auth.ts): the token lives
-// in localStorage under `kova-auth:<publishable key>:session-token`. The key
-// is the build's VITE_KOVA_AUTH_PUBLISHABLE_KEY; set LHCI_KOVA_PUBLISHABLE_KEY
-// (or VITE_KOVA_AUTH_PUBLISHABLE_KEY) to write that exact key. Without either,
-// the token goes under `kova-auth:lhci:session-token`, which the app adopts
-// and moves under its own key on first read (getStoredKovaAuthSessionToken).
+// How the web client reads a session (src/lib/auth-state.ts): the auth record
+// in localStorage under `yap:auth`. The record written here names no account;
+// the app checks whose it is with its first request, as it does for a record
+// an earlier release stored unnamed.
 //
 // Known limit: /chat is guarded on the server by the session cookie, which a
 // localStorage token cannot satisfy, so the document request redirects to
@@ -36,11 +34,13 @@ module.exports = async (browser, context) => {
   // Public pages are scored signed out.
   if (!isSignedInPath(pathname)) return;
 
-  const publishableKey =
-    process.env.LHCI_KOVA_PUBLISHABLE_KEY ??
-    process.env.VITE_KOVA_AUTH_PUBLISHABLE_KEY ??
-    "lhci";
-  const storageKey = `kova-auth:${publishableKey}:session-token`;
+  const record = JSON.stringify({
+    rev: 1,
+    nonce: "lhci",
+    epoch: 1,
+    state: "signed-in",
+    token,
+  });
 
   const page = await browser.newPage();
   try {
@@ -48,8 +48,8 @@ module.exports = async (browser, context) => {
     await page.goto(`${origin}/activate`, { waitUntil: "domcontentloaded" });
     await page.evaluate(
       (key, value) => window.localStorage.setItem(key, value),
-      storageKey,
-      token,
+      "yap:auth",
+      record,
     );
   } finally {
     await page.close();

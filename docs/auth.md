@@ -8,9 +8,7 @@ to it gets a higher revision. An **account generation** starts with each
 accepted sign-in and lasts while the same account stays signed in: a renewed
 expiry, a verified user id or a new bearer the server confirmed for the same
 user keep it, and anything else (a sign-out, a sign-in as anyone, even the
-same user) starts a new one. Before the first record exists, a tab may already
-be using an older build's bearer: a first record that takes over that same
-bearer keeps the work started with it.
+same user) starts a new one.
 
 ## I1. Sign-out is final
 
@@ -80,8 +78,6 @@ write is checked against the revision it read.
   event that may not have arrived yet.
 - A changed generation means the work is stale: it is dropped, and whoever
   waits on it gets a failure or nothing.
-- A sign-out from an older build that was sent before the current sign-in is
-  ignored.
 
 ## I9. No extra round trips
 
@@ -92,9 +88,8 @@ already returns is the proof of identity. A server error or network failure is
 
 ## I10. A deliberate sign-out clears every tab
 
-When a person signs out in any tab of this browser, or in an older build's
-tab, every tab drops the chat as soon as the sign-out starts and loads the
-sign-in page once it lands. Another device signing this one out is just as
+When a person signs out in any tab of this browser, every tab drops the chat
+as soon as the sign-out starts and loads the sign-in page once it lands. Another device signing this one out is just as
 deliberate and clears every tab the same way. The record says why it left
 signed-in, so every tab reads the same reason. Only a session that expired,
 or that the server refused without saying why, keeps what is on screen
@@ -114,7 +109,3 @@ one finishes it at once.
 - **A server refusal recorded by the previous release.** It recorded a
   session the server refused as a sign-out, so a tab of this release reads
   that one as a sign-out here and clears too.
-- **An older build's bearer with its sign-out also stored.** With no record
-  yet, a bearer that an older build left in its own storage is taken over even
-  when that build's sign-out notice is stored too. Older builds remove the
-  bearer when they sign out, so this needs the two to be out of step.

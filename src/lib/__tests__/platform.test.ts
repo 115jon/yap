@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { signInForTests, signOutForTests } from "@/test/auth-record";
 
 import {
   getApiBaseUrl,
@@ -9,7 +10,6 @@ import {
   getPublicApiUrl,
   getWsBaseUrl,
 } from "../platform";
-import { KOVA_AUTH_PUBLISHABLE_KEY } from "../kova-auth-config";
 import { issueMediaGrant, verifyMediaCap } from "../media-capability";
 import {
   resetMediaGrantForTests,
@@ -24,16 +24,15 @@ import {
 afterEach(() => {
   vi.unstubAllGlobals();
   window.localStorage.clear();
+  signOutForTests();
   resetMediaGrantForTests();
 });
 
 const SECRET = "test-secret";
-/** Where the signed-in session's token lives (lib/desktop-auth). */
-const SESSION_KEY = `kova-auth:${KOVA_AUTH_PUBLISHABLE_KEY}:session-token`;
 
 /** A signed-in session with a media grant for it. */
 function signInWithGrant(token = "session-token") {
-  window.localStorage.setItem(SESSION_KEY, token);
+  signInForTests(token);
   seedMediaGrantForTests(issueMediaGrant(SECRET, "user-1", Date.now()), token);
 }
 
@@ -79,7 +78,7 @@ describe("platform asset urls", () => {
   });
 
   it("adds nothing to private media while there is no grant", () => {
-    window.localStorage.setItem(SESSION_KEY, "session-token");
+    signInForTests("session-token");
     vi.stubGlobal(
       "fetch",
       vi.fn(() => new Promise<Response>(() => undefined)),
@@ -95,7 +94,7 @@ describe("platform asset urls", () => {
 
   it("does not use a grant issued for another session", () => {
     signInWithGrant("first-session");
-    window.localStorage.setItem(SESSION_KEY, "second-session");
+    signInForTests("second-session");
     vi.stubGlobal(
       "fetch",
       vi.fn(() => new Promise<Response>(() => undefined)),
@@ -109,7 +108,7 @@ describe("platform asset urls", () => {
   });
 
   it("does not append a session token to capability media URLs", () => {
-    window.localStorage.setItem(SESSION_KEY, "session-token");
+    signInForTests("session-token");
 
     const url = new URL(
       getMediaUrl(
@@ -123,7 +122,7 @@ describe("platform asset urls", () => {
   });
 
   it("removes a stale session token from capability media URLs", () => {
-    window.localStorage.setItem(SESSION_KEY, "session-token");
+    signInForTests("session-token");
 
     const url = new URL(
       getMediaUrl(
@@ -147,14 +146,14 @@ describe("platform asset urls", () => {
   });
 
   it("leaves other external asset urls unchanged without a session", () => {
-    window.localStorage.removeItem(SESSION_KEY);
+    signOutForTests();
     expect(getAuthAssetUrl("https://example.com/image.png")).toBe(
       "https://example.com/image.png",
     );
   });
 
   it("routes external media through the proxy for a signed-in session", () => {
-    window.localStorage.setItem(SESSION_KEY, "session-token");
+    signInForTests("session-token");
 
     const url = new URL(
       getAuthAssetUrl("https://tracker.example/pixel.png?id=1"),
@@ -166,7 +165,7 @@ describe("platform asset urls", () => {
     );
     // The media pass cookie authorizes it: no session token in the URL.
     expect(url.searchParams.has("token")).toBe(false);
-    window.localStorage.removeItem(SESSION_KEY);
+    signOutForTests();
   });
 
   it("never puts the session on another host's URL", () => {
@@ -196,7 +195,7 @@ describe("platform asset urls", () => {
       expect(target.host, JSON.stringify(input)).toBe("evil.example");
       expect(target.pathname).toBe("/api/attachments/x.png");
     }
-    window.localStorage.removeItem(SESSION_KEY);
+    signOutForTests();
   });
 
   it("reads a scheme-relative URL as the page does", () => {
@@ -208,7 +207,7 @@ describe("platform asset urls", () => {
     );
     expect(out.pathname).toBe("/api/proxy-media");
     expect(new URL(out.searchParams.get("url")!).host).toBe("evil.example");
-    window.localStorage.removeItem(SESSION_KEY);
+    signOutForTests();
   });
 
   it("loads absolute URLs of this page's origin and our zones directly", () => {
@@ -224,7 +223,7 @@ describe("platform asset urls", () => {
     ]) {
       expect(getAuthAssetUrl(input), input).not.toContain("/api/proxy-media");
     }
-    window.localStorage.removeItem(SESSION_KEY);
+    signOutForTests();
   });
 
   it("loads the public API's own absolute URLs directly", () => {
@@ -233,7 +232,7 @@ describe("platform asset urls", () => {
     const out = getAuthAssetUrl(`${api}/api/emojis/assets/e1.png`);
     expect(out.startsWith(`${api}/api/emojis/assets/e1.png`)).toBe(true);
     expect(out).not.toContain("/api/proxy-media");
-    window.localStorage.removeItem(SESSION_KEY);
+    signOutForTests();
   });
 
   it("leaves data and blob URLs alone", () => {
@@ -259,7 +258,7 @@ describe("platform asset urls", () => {
   });
 
   it("loads an unwrapped original with the server's signature", () => {
-    window.localStorage.removeItem(SESSION_KEY);
+    signOutForTests();
     const signed =
       "https://yap.example/api/proxy-media?url=https%3A%2F%2Fcdn.example%2Fog.png&sig=abc123";
     expect(unwrapProxyMediaUrl(signed)).toBe("https://cdn.example/og.png");

@@ -144,7 +144,6 @@ function writeFromAnotherTab(
     rev,
     nonce: crypto.randomUUID(),
     epoch: rev,
-    at: Date.now(),
   });
   localStorage.setItem(AUTH_STORAGE_KEY, newValue);
   return () =>

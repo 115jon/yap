@@ -291,13 +291,18 @@ it("ends the chat socket at once when a record not named yet is named as someone
   vi.resetModules();
   const state = await import("@/lib/auth-state");
   state.resetAuthStateForTests();
-  // An older build's bearer, adopted before any account was named.
-  const adopted = await state.transition(
-    0,
-    { state: "signed-in", token: "tok_a" },
-    { legacyAdoption: true },
+  // A bearer an earlier release stored without naming its account.
+  localStorage.setItem(
+    "yap:auth",
+    JSON.stringify({
+      rev: 1,
+      nonce: "unnamed",
+      epoch: 1,
+      state: "signed-in",
+      token: "tok_a",
+    }),
   );
-  expect(adopted.ok).toBe(true);
+  expect(state.readAuthState()).toMatchObject({ token: "tok_a" });
   const { ChatLayout } = await import("../ChatLayout");
   render(<ChatLayout userId="user-a" />);
   const { gateway: chat } = (

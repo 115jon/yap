@@ -123,33 +123,6 @@ it("clears the chat and goes to the sign-in page when another tab signs out (see
   expect(messages()).toBeNull();
 });
 
-it("clears the chat when an older build's tab signs out (see docs/auth.md I10)", async () => {
-  const { ChatLayout } = await signedInAs("user-a", "tok_a");
-  const { startLegacyCompat } = await import("@/lib/legacy-auth-compat");
-  const { LEGACY_LOGOUT_BROADCAST_KEY } = await import("@/lib/desktop-auth");
-  const stop = startLegacyCompat();
-  try {
-    render(<ChatLayout userId="user-a" />);
-    expect(messages()).toBeInTheDocument();
-    // An older build broadcasts the time of its sign-out.
-    const sent = String(Date.now() + 1);
-    localStorage.setItem(LEGACY_LOGOUT_BROADCAST_KEY, sent);
-    act(() => {
-      window.dispatchEvent(
-        new StorageEvent("storage", {
-          key: LEGACY_LOGOUT_BROADCAST_KEY,
-          newValue: sent,
-          storageArea: localStorage,
-        }),
-      );
-    });
-    await waitFor(() => expect(replace).toHaveBeenCalledWith("/sign-in"));
-    expect(messages()).toBeNull();
-  } finally {
-    stop();
-  }
-});
-
 it("keeps the chat behind the notice when the session expired (see docs/auth.md I10)", async () => {
   const { recovery, ChatLayout } = await signedInAs("user-a", "tok_a");
   render(<ChatLayout userId="user-a" />);

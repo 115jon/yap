@@ -121,3 +121,50 @@ it("keeps the account signal through a rotation confirmed for the same user (see
   harness.run("first", () => state.readAuthState());
   expect(owner.aborted).toBe(true);
 });
+
+it("logs a request dropped by an account change as dropped, not as a network failure", async () => {
+  const harness = installTwoTabs();
+  const first = await loadAuthTab(
+    harness,
+    "first",
+    () => import("../../api-client"),
+  );
+  const second = await loadAuthTab(harness, "second");
+  expect(
+    await harness.run("first", () => first.signIn(firstToken, "user-first")),
+  ).toBe(true);
+  harness.deliverStorage("second");
+  const sent = deferred<void>();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn<typeof fetch>((input, init) => {
+      inspectFetch(input, init);
+      sent.resolve();
+      return new Promise((_, reject) =>
+        init?.signal?.addEventListener("abort", () =>
+          reject(new DOMException("aborted", "AbortError")),
+        ),
+      );
+    }),
+  );
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  const infos = vi.spyOn(console, "log").mockImplementation(() => {});
+  const request = harness.run("first", () =>
+    first.features!.apiPost("/api/media/grant", {}),
+  );
+  await sent.promise;
+
+  // Another tab signs this browser in as someone else: a new account.
+  expect(
+    await harness.run("second", () =>
+      second.signIn(secondToken, "user-second"),
+    ),
+  ).toBe(true);
+  harness.deliverStorage("first");
+
+  await expect(request).rejects.toThrow();
+  const text = (spy: typeof errors) =>
+    spy.mock.calls.map((call) => call.join(" ")).join("\n");
+  expect(text(errors)).not.toContain("Network request failed");
+  expect(text(infos)).toContain("Request dropped");
+});
