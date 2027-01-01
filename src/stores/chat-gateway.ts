@@ -110,6 +110,10 @@ const chatLog = clog("ChatGW");
  */
 const CALL_ANSWER_WAIT_MS = 10_000;
 
+/** "busy": either person, this one on another device perhaps, is in a ring. */
+const CALL_BUSY_COPY =
+  "One of you is already in a call. Try again in a moment.";
+
 /** A DM call's voice room: both user ids, sorted, as the server builds it. */
 function dmCallRoomSlug(userId: string, peerId: string): string {
   const [a, b] = [userId, peerId].sort();
@@ -548,20 +552,8 @@ export function createChatGateway(
         });
         if (d.data.status === "offline") {
           dispatch({ type: "USER_OFFLINE", userId: d.data.user_id });
-
-          // Real-time call disconnect detection: if our call partner goes offline while ringing, end the call
-          const callState = useCallStore.getState();
-          if (
-            callState.remoteUser?.id === d.data.user_id &&
-            (callState.status === "ringing_outgoing" ||
-              callState.status === "ringing_incoming")
-          ) {
-            chatLog.info("Remote user went offline, cancelling ringing call.");
-            callState.endCall("disconnected");
-            playRingStop();
-            playOutgoingRingStop();
-            playCallEnd();
-          }
+          // A ring goes on: they may only be invisible, and the server ends
+          // it (CALL_RING_STOP) once nobody is left to answer or cancel it.
         } else {
           dispatch({ type: "USER_ONLINE", userId: d.data.user_id });
         }
@@ -1008,9 +1000,7 @@ export function createChatGateway(
         const callState = useCallStore.getState();
 
         // A stop for a different call (e.g. the ring we auto-declined while
-        // busy) must not touch the call we are in. A missing id on either
-        // side keeps the legacy behaviour, except in a rejoined call (below):
-        // the server sends a null call_id for busy/invalid rejections.
+        // busy) must not touch the call we are in.
         if (callState.callId && call_id && callState.callId !== call_id) {
           break;
         }
@@ -1030,22 +1020,25 @@ export function createChatGateway(
 
         // A null id is our op 36 being refused (busy, unavailable, blocked,
         // or the callee's "who can DM you" setting, which sends its sentence).
+        // It never rang, so whatever is on screen is another ring or call.
         if (call_id === null) {
           const left = initiatingChannelId !== null && initiatingLeft;
           initiatingChannelId = null;
           if (left) break;
-        }
-        if (call_id === null && reason === "blocked") {
-          toast.error(CALL_BLOCKED_COPY, { account: true });
-        }
-        if (call_id === null && reason === RING_NOT_ACCEPTING_REASON) {
-          const message = (d.data as { message?: unknown }).message;
-          toast.error(
-            typeof message === "string" && message.trim()
-              ? message
-              : dmNotAcceptingCall(null),
-            { account: true },
-          );
+          if (reason === "busy") {
+            toast.error(CALL_BUSY_COPY, { account: true });
+          } else if (reason === "blocked") {
+            toast.error(CALL_BLOCKED_COPY, { account: true });
+          } else if (reason === RING_NOT_ACCEPTING_REASON) {
+            const message = (d.data as { message?: unknown }).message;
+            toast.error(
+              typeof message === "string" && message.trim()
+                ? message
+                : dmNotAcceptingCall(null),
+              { account: true },
+            );
+          }
+          break;
         }
 
         playRingStop();
@@ -1154,6 +1147,18 @@ export function createChatGateway(
     // socket, and waiting on would take up a later call another session of
     // ours places in that DM.
     initiatingChannelId = null;
+    // The stop of a ring from the old session may be lost with it. One that
+    // still rings us comes again after this Ready.
+    const { status, callId, endCall } = useCallStore.getState();
+    const ringingOut = status === "ringing_outgoing";
+    if (sessionId && (ringingOut || status === "ringing_incoming")) {
+      if (ringingOut && callId) {
+        sendGateway({ op: GatewayOp.CallEnd, d: { call_id: callId } });
+      }
+      playRingStop();
+      playOutgoingRingStop();
+      endCall("disconnected");
+    }
 
     const servers = get().servers;
     for (const server of servers) {
@@ -1552,6 +1557,8 @@ export function createChatGateway(
       leaveCurrent();
     },
     sendCallAccept: (callId: string) => {
+      // An own call that has not rung yet gives way to this one.
+      initiatingLeft = true;
       ownCallId = callId;
       sendWhenReady({ op: GatewayOp.CallAccept, d: { call_id: callId } });
     },

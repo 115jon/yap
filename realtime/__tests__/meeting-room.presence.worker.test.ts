@@ -2333,6 +2333,26 @@ describe("MeetingRoom sessions that change during a lookup", () => {
       expect(callee.frames.some(isStop(callId))).toBe(false);
     });
 
+    it.each(["caller", "callee"])(
+      "goes on when the %s switches to offline, which the other one sees",
+      async (who) => {
+        const { name, user, calleeId, client, callee, callId } = await ring();
+        const [switchedId, switched, there] =
+          who === "caller"
+            ? [user, client, callee]
+            : [calleeId, callee, client];
+        const from = there.frames.length;
+        setStatus(switched, "offline");
+        await waitForFrame(there, isUpdate(switchedId, "offline"), from);
+        expect(await stops(name, there, callId)).toBe(0);
+        expect(await ringing(name)).toEqual([callId]);
+
+        await lose(name, switched);
+        expect(await stops(name, there, callId)).toBe(1);
+        expect(await ringing(name)).toEqual([]);
+      },
+    );
+
     it("stops when the connection that called closes, whoever else is there", async () => {
       const { name, client, callee, callId } = await ring();
       await lose(name, client);

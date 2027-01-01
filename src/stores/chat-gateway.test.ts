@@ -949,13 +949,6 @@ describe("chat gateway CALL_RING_STOP", () => {
     const endCall = vi.fn();
     const acceptCall = vi.fn();
     const setOutgoingCall = vi.fn();
-    mocks.callState = {
-      hasJoinedSFU: false,
-      ...callState,
-      endCall,
-      acceptCall,
-      setOutgoingCall,
-    };
     const { gateway } = createFixture();
     gateway.initGateway("user-1");
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -964,6 +957,13 @@ describe("chat gateway CALL_RING_STOP", () => {
     socket.message({ op: 8, d: { heartbeat_interval: 45_000 } });
     socket.message({ op: 2, d: { participant_id: "session-1" } });
     socket.message(emptyRoster);
+    mocks.callState = {
+      hasJoinedSFU: false,
+      ...callState,
+      endCall,
+      acceptCall,
+      setOutgoingCall,
+    };
     return { gateway, socket, endCall, acceptCall, setOutgoingCall };
   }
 
@@ -1065,7 +1065,7 @@ describe("chat gateway CALL_RING_STOP", () => {
     gateway.disconnectGateway();
   });
 
-  it("still ends a rejoined call when the stop has no call id", async () => {
+  it("keeps a rejoined call when the stop has no call id", async () => {
     const { gateway, socket, endCall } = await connectWithCall({
       status: "active",
       callId: null,
@@ -1076,7 +1076,7 @@ describe("chat gateway CALL_RING_STOP", () => {
     gateway.sendCallAccept("call-earlier");
     ringStop(socket, { call_id: null, reason: "busy" });
 
-    expect(endCall).toHaveBeenCalledWith("busy");
+    expect(endCall).not.toHaveBeenCalled();
     gateway.disconnectGateway();
   });
 
@@ -1121,14 +1121,13 @@ describe("chat gateway CALL_RING_STOP", () => {
   });
 
   it("says why when a ring is refused over a block, without the end tone", async () => {
-    const { gateway, socket, endCall } = await connectWithCall({
-      status: "ringing_outgoing",
+    const { gateway, socket } = await connectWithCall({
+      status: "idle",
       callId: null,
     });
 
     ringStop(socket, { call_id: null, reason: "blocked" });
 
-    expect(endCall).toHaveBeenCalledWith("blocked");
     expect(playCallEnd).not.toHaveBeenCalled();
     expect(toast.error).toHaveBeenCalledWith("You can't call this user.", {
       account: true,
@@ -1137,8 +1136,8 @@ describe("chat gateway CALL_RING_STOP", () => {
   });
 
   it("names the callee when their DM setting refuses the ring", async () => {
-    const { gateway, socket, endCall } = await connectWithCall({
-      status: "ringing_outgoing",
+    const { gateway, socket } = await connectWithCall({
+      status: "idle",
       callId: null,
     });
 
@@ -1155,7 +1154,6 @@ describe("chat gateway CALL_RING_STOP", () => {
       },
     });
 
-    expect(endCall).toHaveBeenCalledWith("not_accepting");
     expect(playCallEnd).not.toHaveBeenCalled();
     expect(toast.error).toHaveBeenCalledWith(
       "Alex isn't accepting calls from you.",
@@ -1196,7 +1194,7 @@ describe("chat gateway CALL_RING_STOP", () => {
     gateway.disconnectGateway();
   });
 
-  it("keeps the existing behaviour when the stop has no call id", async () => {
+  it("keeps a running call and its tones when the stop has no call id", async () => {
     const { gateway, socket, endCall } = await connectWithCall({
       status: "active",
       callId: "call-mine",
@@ -1204,9 +1202,9 @@ describe("chat gateway CALL_RING_STOP", () => {
 
     ringStop(socket, { call_id: null, reason: "busy" });
 
-    expect(endCall).toHaveBeenCalledWith("busy");
-    expect(playRingStop).toHaveBeenCalledTimes(1);
-    expect(playOutgoingRingStop).toHaveBeenCalledTimes(1);
+    expect(endCall).not.toHaveBeenCalled();
+    expect(playRingStop).not.toHaveBeenCalled();
+    expect(playOutgoingRingStop).not.toHaveBeenCalled();
     gateway.disconnectGateway();
   });
 
@@ -1567,6 +1565,199 @@ describe("chat gateway starting a call from another one", () => {
     });
     gateway.disconnectGateway();
   });
+
+  it.each(["busy", "unavailable", "blocked", "not_accepting"])(
+    "keeps an incoming ring when its own call is refused (%s)",
+    async (reason) => {
+      const { gateway, event } = await connect();
+      gateway.sendCallInitiate("user-2", "dm-2");
+      event("CALL_RING", {
+        call_id: "call-in",
+        caller_id: "user-3",
+        caller_name: "three",
+        channel_id: "dm-3",
+      });
+      const rung = calls.getState();
+      expect(rung).toMatchObject({
+        status: "ringing_incoming",
+        callId: "call-in",
+      });
+      vi.mocked(playRingStop).mockClear();
+
+      event("CALL_RING_STOP", { call_id: null, reason });
+      expect(calls.getState()).toEqual(rung);
+      expect(playRingStop).not.toHaveBeenCalled();
+      // The own call is over: what comes for it later is not ours.
+      event("CALL_RINGING", newRing);
+      expect(calls.getState()).toEqual(rung);
+
+      event("CALL_RING_STOP", { call_id: "call-in", reason: "cancelled" });
+      expect(calls.getState().status).toBe("idle");
+      expect(playRingStop).toHaveBeenCalledOnce();
+      gateway.disconnectGateway();
+    },
+  );
+
+  it("ends no incoming ring with a stop that names none", async () => {
+    const { gateway, event } = await connect();
+    event("CALL_RING", {
+      call_id: "call-in",
+      caller_id: "user-3",
+      caller_name: "three",
+      channel_id: "dm-3",
+    });
+    const rung = calls.getState();
+    vi.mocked(playRingStop).mockClear();
+    event("CALL_RING_STOP", { call_id: null, reason: "busy" });
+    expect(calls.getState()).toEqual(rung);
+    expect(playRingStop).not.toHaveBeenCalled();
+    gateway.disconnectGateway();
+  });
+
+  it("cancels an own call that starts to ring once another is answered", async () => {
+    const { gateway, socket, event } = await connect();
+    gateway.sendCallInitiate("user-2", "dm-2");
+    event("CALL_RING", {
+      call_id: "call-in",
+      caller_id: "user-3",
+      caller_name: "three",
+      channel_id: "dm-3",
+    });
+    gateway.sendCallAccept("call-in");
+    event("CALL_RING_STOP", { call_id: "call-in", reason: "accepted" });
+    const answered = calls.getState();
+    expect(answered.status).toBe("active");
+
+    event("CALL_RINGING", newRing);
+    expect(calls.getState()).toEqual(answered);
+    expect(playOutgoingRingStart).not.toHaveBeenCalled();
+    expect(callOps(socket)).toEqual([
+      [36, "dm-2"],
+      [37, "call-in"],
+      [39, "call-new"],
+    ]);
+    gateway.disconnectGateway();
+  });
+
+  it.each(["ringing_outgoing", "ringing_incoming"])(
+    "keeps a ring (%s) over a Resume and ends it with a fresh session",
+    async (status) => {
+      const { gateway, socket, event } = await connect();
+      if (status === "ringing_outgoing") {
+        gateway.sendCallInitiate("user-2", "dm-2");
+        event("CALL_RINGING", newRing);
+      } else {
+        event("CALL_RING", {
+          call_id: "call-new",
+          caller_id: "user-2",
+          caller_name: "two",
+          channel_id: "dm-2",
+        });
+      }
+      const rung = calls.getState();
+      expect(rung).toMatchObject({ status, callId: "call-new" });
+      async function reopen(old: FakeWebSocket) {
+        old.disconnect();
+        gateway.initGateway("user-1");
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        const next = FakeWebSocket.instances.at(-1)!;
+        next.open();
+        next.message({ op: 8, d: { heartbeat_interval: 45_000 } });
+        return next;
+      }
+
+      const resumed = await reopen(socket);
+      resumed.message({ op: 9, d: {} });
+      expect(calls.getState()).toEqual(rung);
+
+      vi.mocked(playRingStop).mockClear();
+      vi.mocked(playOutgoingRingStop).mockClear();
+      const fresh = await reopen(resumed);
+      fresh.message({ op: 2, d: { participant_id: "session-2" } });
+      expect(calls.getState().status).toBe("idle");
+      expect(playRingStop).toHaveBeenCalledOnce();
+      expect(playOutgoingRingStop).toHaveBeenCalledOnce();
+      expect(callOps(fresh)).toEqual(
+        status === "ringing_outgoing" ? [[39, "call-new"]] : [],
+      );
+      gateway.disconnectGateway();
+    },
+  );
+
+  it("keeps a call it answered when its own call is refused after that", async () => {
+    const { gateway, event } = await connect();
+    gateway.sendCallInitiate("user-2", "dm-2");
+    event("CALL_RING", {
+      call_id: "call-in",
+      caller_id: "user-3",
+      caller_name: "three",
+      channel_id: "dm-3",
+    });
+    gateway.sendCallAccept("call-in");
+    event("CALL_RING_STOP", { call_id: "call-in", reason: "accepted" });
+    const answered = calls.getState();
+    expect(answered.status).toBe("active");
+
+    event("CALL_RING_STOP", { call_id: null, reason: "unavailable" });
+    expect(calls.getState()).toEqual(answered);
+    gateway.disconnectGateway();
+  });
+
+  it("says why a call is refused as busy, but not for a ring it left", async () => {
+    const { gateway, event } = await connect();
+    gateway.sendCallInitiate("user-2", "dm-2");
+    event("CALL_RING_STOP", { call_id: null, reason: "busy" });
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+      "One of you is already in a call. Try again in a moment.",
+      { account: true },
+    );
+
+    gateway.sendCallInitiate("user-2", "dm-2");
+    gateway.leaveOwnRing();
+    event("CALL_RING_STOP", { call_id: null, reason: "busy" });
+    expect(toast.error).toHaveBeenCalledOnce();
+    gateway.disconnectGateway();
+  });
+
+  it.each(["ringing_outgoing", "ringing_incoming"])(
+    "keeps a ring (%s) when the other person shows as offline, until its stop",
+    async (status) => {
+      const { gateway, dispatch, event } = await connect();
+      if (status === "ringing_outgoing") {
+        gateway.sendCallInitiate("user-2", "dm-2");
+        event("CALL_RINGING", newRing);
+      } else {
+        event("CALL_RING", {
+          call_id: "call-new",
+          caller_id: "user-2",
+          caller_name: "two",
+          channel_id: "dm-2",
+        });
+      }
+      const rung = calls.getState();
+      expect(rung).toMatchObject({ status, callId: "call-new" });
+      vi.mocked(playRingStop).mockClear();
+      vi.mocked(playOutgoingRingStop).mockClear();
+
+      // Someone who switches to invisible looks the same.
+      event("PRESENCE_UPDATE", { user_id: "user-2", status: "offline" });
+      expect(dispatch).toHaveBeenCalledWith({
+        type: "USER_OFFLINE",
+        userId: "user-2",
+      });
+      expect(calls.getState()).toEqual(rung);
+      expect(playRingStop).not.toHaveBeenCalled();
+      expect(playOutgoingRingStop).not.toHaveBeenCalled();
+      expect(playCallEnd).not.toHaveBeenCalled();
+
+      event("CALL_RING_STOP", { call_id: "call-new", reason: "disconnected" });
+      expect(calls.getState().status).toBe("idle");
+      expect(playRingStop).toHaveBeenCalledOnce();
+      expect(playOutgoingRingStop).toHaveBeenCalledOnce();
+      expect(playCallEnd).toHaveBeenCalledOnce();
+      gateway.disconnectGateway();
+    },
+  );
 
   it("leaves a call and another's ring alone where it has none of its own", async () => {
     const { gateway, socket } = await connect();
