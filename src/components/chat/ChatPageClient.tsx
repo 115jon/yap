@@ -1126,6 +1126,38 @@ export default function ChatPage() {
     true, // Always register this base handler
   );
 
+  // A voice channel that is open while you are in another one or in a call.
+  const showVoiceLanding =
+    !showVoiceAsMain && isVoiceChannel && !!activeChannelId && !!activeServerId;
+  // The open voice channel's text chat, beside its stage or its landing. One
+  // element for both, so it stays as it is when one becomes the other.
+  const voiceTextChat = activeChannelId ? (
+    <SidePanel
+      open={voiceTextChatVisible}
+      onOpenChange={(next) => {
+        if (!next) handleToggleVoiceTextChat();
+      }}
+      title="Voice chat"
+      hideHeader
+      dockClassName="flex-none"
+    >
+      <ChatArea
+        channelId={activeChannelId}
+        channelName={channelDisplayName}
+        onMenuClick={() => uiDispatch({ type: "SET_SIDEBAR", open: true })}
+        showMembers={false}
+        isDM={isDmMode}
+        jumpToMessageId={
+          pendingJump?.channelId === activeChannelId
+            ? pendingJump.messageId
+            : null
+        }
+        onJumped={() => uiDispatch({ type: "SET_PENDING_JUMP", jump: null })}
+        onClose={handleToggleVoiceTextChat}
+      />
+    </SidePanel>
+  ) : null;
+
   return (
     <div
       className="flex h-full flex-col overflow-hidden bg-ply-0"
@@ -1378,80 +1410,83 @@ export default function ChatPage() {
             }}
           />
           {/* Unified Voice Session: survives navigation by staying mounted (hidden when not active) */}
-          {(voiceState.joined || showVoiceAsMain) && (
+          {(voiceState.joined || showVoiceAsMain || showVoiceLanding) && (
             <div
               className={cn(
                 "relative flex min-h-0 flex-1 min-w-0",
-                !showVoiceAsMain && "hidden",
+                !showVoiceAsMain && !showVoiceLanding && "hidden",
               )}
             >
-              <Suspense fallback={null}>
-                <VoiceChannelView
-                  key={persistentVoiceViewIdentity.key}
-                  channelId={persistentVoiceViewIdentity.channelId!}
-                  channelName={
-                    showVoiceAsMain ? channelDisplayName : voiceChannelName
-                  }
-                  serverId={persistentVoiceViewIdentity.serverId!}
-                  standby={{
-                    serverId: activeServerId,
-                    joinedChannelId: voiceState.joined
-                      ? voiceState.channelId
-                      : null,
-                    activeChannelId,
-                    channels,
-                    voiceChannelStates,
-                    user,
-                  }}
-                  onToggleTextChat={handleToggleVoiceTextChat}
-                  showTextChat={showVoiceTextChat}
-                  onOpenActivities={() => setVoiceAppsModal("activities")}
-                  onJoined={onVoiceJoin}
-                  onLeft={onVoiceLeave}
-                  onStreamStateUpdate={setLocalStreamState}
-                  autoJoin={shouldAutoJoinVoice}
-                  onOpenProfileUser={handleOpenVoiceProfile}
-                  onOpenMessageUser={handleOpenVoiceMessage}
-                  onMenuClick={() =>
-                    uiDispatch({ type: "SET_SIDEBAR", open: true })
-                  }
-                />
-              </Suspense>
-              {showVoiceAsMain && activeChannelId ? (
-                <SidePanel
-                  open={voiceTextChatVisible}
-                  onOpenChange={(next) => {
-                    if (!next) handleToggleVoiceTextChat();
-                  }}
-                  title="Voice chat"
-                  hideHeader
-                  dockClassName="flex-none"
-                >
-                  <ChatArea
-                    channelId={activeChannelId!}
+              {(voiceState.joined || showVoiceAsMain) && (
+                <div className={showVoiceAsMain ? "contents" : "hidden"}>
+                  <Suspense fallback={null}>
+                    <VoiceChannelView
+                      key={persistentVoiceViewIdentity.key}
+                      channelId={persistentVoiceViewIdentity.channelId!}
+                      channelName={
+                        showVoiceAsMain ? channelDisplayName : voiceChannelName
+                      }
+                      serverId={persistentVoiceViewIdentity.serverId!}
+                      standby={{
+                        serverId: activeServerId,
+                        joinedChannelId: voiceState.joined
+                          ? voiceState.channelId
+                          : null,
+                        activeChannelId,
+                        channels,
+                        voiceChannelStates,
+                        user,
+                      }}
+                      onToggleTextChat={handleToggleVoiceTextChat}
+                      showTextChat={showVoiceTextChat}
+                      onOpenActivities={() => setVoiceAppsModal("activities")}
+                      onJoined={onVoiceJoin}
+                      onLeft={onVoiceLeave}
+                      onStreamStateUpdate={setLocalStreamState}
+                      autoJoin={shouldAutoJoinVoice}
+                      onOpenProfileUser={handleOpenVoiceProfile}
+                      onOpenMessageUser={handleOpenVoiceMessage}
+                      onMenuClick={() =>
+                        uiDispatch({ type: "SET_SIDEBAR", open: true })
+                      }
+                    />
+                  </Suspense>
+                </div>
+              )}
+              {showVoiceLanding && (
+                <Suspense fallback={null}>
+                  <VoiceChannelView
+                    key={`ephemeral-vc-${activeChannelId}`}
+                    channelId={activeChannelId}
                     channelName={channelDisplayName}
+                    serverId={activeServerId}
+                    onToggleTextChat={handleToggleVoiceTextChat}
+                    showTextChat={showVoiceTextChat}
+                    onOpenActivities={() => setVoiceAppsModal("activities")}
+                    onJoined={onVoiceJoin}
+                    onLeft={onVoiceLeave}
+                    onStreamStateUpdate={setLocalStreamState}
+                    autoJoin={false}
+                    onOpenProfileUser={handleOpenVoiceProfile}
+                    onOpenMessageUser={handleOpenVoiceMessage}
                     onMenuClick={() =>
                       uiDispatch({ type: "SET_SIDEBAR", open: true })
                     }
-                    showMembers={false}
-                    isDM={isDmMode}
-                    jumpToMessageId={
-                      pendingJump?.channelId === activeChannelId
-                        ? pendingJump.messageId
-                        : null
+                    onBeforeJoin={
+                      isInVoiceSession
+                        ? handleEphemeralVoiceBeforeJoin
+                        : undefined
                     }
-                    onJumped={() =>
-                      uiDispatch({ type: "SET_PENDING_JUMP", jump: null })
-                    }
-                    onClose={handleToggleVoiceTextChat}
                   />
-                </SidePanel>
-              ) : null}
+                </Suspense>
+              )}
+              {(showVoiceAsMain || showVoiceLanding) && voiceTextChat}
             </div>
           )}
 
           {/* Regular Chat/Friends Area: shown when not in full-screen voice */}
           {!showVoiceAsMain &&
+            !showVoiceLanding &&
             (isDmMode && !activeChannelId ? (
               dmHomeView === "shop" ? (
                 <Suspense fallback={null}>
@@ -1469,33 +1504,6 @@ export default function ChatPage() {
                   onSelectDm={onSelectDm}
                 />
               )
-            ) : isVoiceChannel && activeChannelId && activeServerId ? (
-              /* Voice channel selected but not the "main" view (e.g. already in another VC or in a call) */
-              <Suspense fallback={null}>
-                <VoiceChannelView
-                  key={`ephemeral-vc-${activeChannelId}`}
-                  channelId={activeChannelId}
-                  channelName={channelDisplayName}
-                  serverId={activeServerId}
-                  onToggleTextChat={handleToggleVoiceTextChat}
-                  showTextChat={showVoiceTextChat}
-                  onOpenActivities={() => setVoiceAppsModal("activities")}
-                  onJoined={onVoiceJoin}
-                  onLeft={onVoiceLeave}
-                  onStreamStateUpdate={setLocalStreamState}
-                  autoJoin={false}
-                  onOpenProfileUser={handleOpenVoiceProfile}
-                  onOpenMessageUser={handleOpenVoiceMessage}
-                  onMenuClick={() =>
-                    uiDispatch({ type: "SET_SIDEBAR", open: true })
-                  }
-                  onBeforeJoin={
-                    isInVoiceSession
-                      ? handleEphemeralVoiceBeforeJoin
-                      : undefined
-                  }
-                />
-              </Suspense>
             ) : (
               <ChatArea
                 channelId={activeChannelId}
