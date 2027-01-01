@@ -254,3 +254,177 @@ it("the chat button ends closed when it is pressed twice at once", async () => {
   });
   expect(page.result.current.ui.showVoiceTextChat).toBe(false);
 });
+
+describe("a copied link to a message in a voice channel", () => {
+  const LINK = `/chat/server-2/${VOICE}?message=m-1`;
+  const ui = () => page.result.current.ui;
+  const channelsArrive = async () => {
+    await act(async () => listServer2());
+    await settle();
+    expect(useChatStore.getState().channels.length).toBeGreaterThan(0);
+  };
+  const go = (serverId: string, channelId: string) =>
+    act(() =>
+      useChatStore
+        .getState()
+        .dispatch({ type: "SWITCH_SERVER", serverId, channelId }),
+    );
+  /** What the store holds before the page opens: this place, with channels. */
+  const startAt = ([activeServerId, activeChannelId]: Place) =>
+    useChatStore.setState({
+      servers: body.servers as never,
+      activeServerId,
+      activeChannelId,
+      channels: body.channelsByServer[activeServerId]!.channels as never,
+      channelsByServerId: {
+        [activeServerId]: body.channelsByServer[activeServerId]!.channels,
+      } as never,
+    });
+  const expectChatWithJump = () => {
+    expect(active()).toEqual(["server-2", VOICE]);
+    expect(ui().showVoiceTextChat).toBe(true);
+    expect(ui().pendingJump).toEqual({ channelId: VOICE, messageId: "m-1" });
+    expect(ui().voiceJoinOnSelectChannelId).toBeNull();
+  };
+
+  // A list still asked for would be shared with the next test.
+  afterEach(async () => {
+    await act(async () => listServer2());
+    await settle();
+  });
+
+  it("opens its chat and jumps", async () => {
+    await openAt(LINK);
+    expectChatWithJump();
+  });
+
+  it("opens its chat once the channels are there", async () => {
+    await openAt(LINK, false);
+    expect(ui().showVoiceTextChat).toBe(false);
+    await channelsArrive();
+    expectChatWithJump();
+  });
+
+  it("waits for its own server while another one's channels are there", async () => {
+    startAt(HERE);
+    await openAt(LINK, false);
+    expect(ui().showVoiceTextChat).toBe(false);
+    await channelsArrive();
+    expectChatWithJump();
+  });
+
+  it("opens its chat when the channel is open from the start", async () => {
+    startAt(["server-2", VOICE]);
+    await openAt(LINK, false);
+    expectChatWithJump();
+    await channelsArrive();
+    expectChatWithJump();
+  });
+
+  it.each([
+    ["a text channel's message", `/chat/${THERE.join("/")}?message=m-1`],
+    ["a voice channel without a message", `/chat/server-2/${VOICE}`],
+  ])("opens no voice chat for %s", async (_, path) => {
+    await openAt(path);
+    expect(window.location.pathname).toBe(path.split("?")[0]);
+    expect(ui().showVoiceTextChat).toBe(false);
+    expect(ui().voiceJoinOnSelectChannelId).toBeNull();
+  });
+
+  it("shows the chat on that channel only", async () => {
+    await openAt(LINK);
+    expectChatWithJump();
+    go("server-2", "ch-server-2-9");
+    expect(ui().showVoiceTextChat).toBe(false);
+  });
+
+  it.each<[string, Place]>([
+    ["another server", HERE],
+    ["a direct message", ["@me", DM]],
+  ])(
+    "is over when %s opens before the channels are there",
+    async (_, place) => {
+      await openAt(LINK, false);
+      go(...place);
+      go("server-2", VOICE);
+      await channelsArrive();
+      expect(active()).toEqual(["server-2", VOICE]);
+      expect(ui().showVoiceTextChat).toBe(false);
+      expect(ui().pendingJump).toBeNull();
+    },
+  );
+
+  it("is over when another channel opens just as the channels come", async () => {
+    await openAt(LINK, false);
+    act(() => {
+      const { dispatch } = useChatStore.getState();
+      dispatch({
+        type: "SET_CHANNELS",
+        serverId: "server-2",
+        channels: body.channelsByServer["server-2"]!.channels as never,
+      });
+      dispatch({ type: "SET_ACTIVE_CHANNEL", channelId: THERE[1] });
+    });
+    await channelsArrive();
+    go("server-2", VOICE);
+    expect(ui().showVoiceTextChat).toBe(false);
+    expect(ui().pendingJump).toBeNull();
+  });
+
+  it("is over when the server has no channels to show", async () => {
+    await openAt(LINK, false);
+    const arrive = (channels: unknown[]) =>
+      act(() =>
+        useChatStore.getState().dispatch({
+          type: "SET_CHANNELS",
+          serverId: "server-2",
+          channels: channels as never,
+        }),
+      );
+    arrive([]);
+    arrive(body.channelsByServer["server-2"]!.channels);
+    expect(active()).toEqual(["server-2", VOICE]);
+    expect(ui().showVoiceTextChat).toBe(false);
+    expect(ui().pendingJump).toBeNull();
+  });
+
+  it.each([
+    ["at once", true],
+    ["later", false],
+  ])(
+    "is over when the channel is not among those that come %s",
+    async (_, loaded) => {
+      await openAt("/chat/server-2/ch-gone?message=m-1", loaded);
+      await channelsArrive();
+      expect(active()).toEqual(["server-2", "ch-server-2-0"]);
+      const { dispatch } = useChatStore.getState();
+      act(() =>
+        dispatch({
+          type: "UPSERT_CHANNEL",
+          channel: {
+            ...body.channelsByServer["server-2"]!.channels[4]!,
+            id: "ch-gone",
+          } as never,
+        }),
+      );
+      go("server-2", "ch-gone");
+      expect(active()).toEqual(["server-2", "ch-gone"]);
+      expect(ui().showVoiceTextChat).toBe(false);
+      expect(ui().pendingJump).toBeNull();
+    },
+  );
+
+  it("leaves a chat closed by hand closed when a channel is renamed", async () => {
+    await openAt(LINK);
+    act(() => page.result.current.handleToggleVoiceTextChat());
+    const { channels, dispatch } = useChatStore.getState();
+    act(() =>
+      dispatch({
+        type: "UPSERT_CHANNEL",
+        channel: { ...channels[4]!, name: "renamed" },
+      }),
+    );
+    expect(useChatStore.getState().channels[4]!.name).toBe("renamed");
+    expect(ui().showVoiceTextChat).toBe(false);
+  });
+});
