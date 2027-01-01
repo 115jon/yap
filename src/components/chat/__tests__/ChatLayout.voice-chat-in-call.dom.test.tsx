@@ -224,6 +224,8 @@ const cleanUp: (() => void)[] = [];
 
 beforeAll(async () => {
   await import("../ChatLayout");
+  await import("../VoiceDashboard");
+  await vi.importActual("@/components/CommandMenu");
 }, 60_000);
 
 beforeEach(() => {
@@ -523,4 +525,139 @@ it("still opens the chat of the voice channel you are in beside its stage", asyn
   expect(chat.querySelector("output")?.textContent).toBe("m1");
   expect(screen.getAllByTestId("chat")).toHaveLength(1);
   untouched();
+});
+
+describe("the chat you opened on a voice channel, on another server's voice channel", () => {
+  /** In "Lounge" on "Home", with "Away" and its "Porch" to go to. */
+  async function withAnotherServer() {
+    dockPanels();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    Element.prototype.scrollIntoView ??= () => {};
+    const page = await inVoice("channel");
+    const { useChatStore } = await import("@/stores/chat-store");
+    const { servers, channelsByServerId } = useChatStore.getState();
+    // The page waits for the voice panel's code before it shows the rest.
+    await import("../VoiceDashboard");
+    const porch = { ...channel("voice-9", "Porch"), server_id: "server-2" };
+    act(() =>
+      useChatStore.setState({
+        // Whose panel the call is shown in.
+        user: { id: "user-a", username: "a", display_name: "A" } as never,
+        servers: [...servers, { id: "server-2", name: "Away" }] as never,
+        channelsByServerId: {
+          ...channelsByServerId,
+          "server-2": [porch],
+        } as never,
+      }),
+    );
+    await screen.findByRole("button", { name: /Open the call$/ });
+    return {
+      ...page,
+      toLounge: () => page.go({ serverId: "server-1", channelId: "voice-1" }),
+      toPorch: () => page.go({ serverId: "server-2", channelId: "voice-9" }),
+      channelOfChat: () =>
+        screen.queryByTestId("chat")?.dataset.channel ?? "no chat",
+      at: () => useChatStore.getState().activeChannelId,
+    };
+  }
+
+  const openPorchChat = async () =>
+    userEvent.click(await screen.findByRole("button", { name: "Show chat" }));
+
+  it("is not there when the voice panel takes you back to your call", async () => {
+    const { toPorch, channelOfChat, at } = await withAnotherServer();
+    toPorch();
+    await openPorchChat();
+    expect(channelOfChat()).toBe("voice-9");
+
+    await userEvent.click(
+      screen.getByRole("button", { name: /Open the call$/ }),
+    );
+
+    expect(at()).toBe("voice-1");
+    expect(channelOfChat()).toBe("no chat");
+  });
+
+  it("is not there when the command menu takes you to it", async () => {
+    const { toLounge, toPorch, go, channelOfChat, at } =
+      await withAnotherServer();
+    const { default: CommandMenu } = await vi.importActual<
+      typeof import("@/components/CommandMenu")
+    >("@/components/CommandMenu");
+    render(<CommandMenu />);
+    toPorch();
+    toLounge();
+    go({ serverId: "server-1", channelId: "voice-1", messageId: "m1" });
+    await screen.findByTestId("chat");
+
+    await userEvent.keyboard("{Control>}k{/Control}");
+    await userEvent.click(await screen.findByRole("option", { name: /Porch/ }));
+
+    expect(at()).toBe("voice-9");
+    expect(channelOfChat()).toBe("no chat");
+    expect(
+      await screen.findByRole("button", { name: "Show chat" }),
+    ).toBeVisible();
+  });
+
+  it("is there again when you come back, unless you opened the other one's", async () => {
+    const { toLounge, toPorch, go, channelOfChat } = await withAnotherServer();
+    go({ serverId: "server-1", channelId: "voice-1", messageId: "m1" });
+    await screen.findByTestId("chat");
+
+    toPorch();
+    expect(channelOfChat()).toBe("no chat");
+    toLounge();
+    expect(channelOfChat()).toBe("voice-1");
+
+    toPorch();
+    await openPorchChat();
+    expect(channelOfChat()).toBe("voice-9");
+    toLounge();
+    expect(channelOfChat()).toBe("no chat");
+  });
+
+  it("is there again when the voice panel takes you back on the same server", async () => {
+    const { go, channelOfChat, at } = await withAnotherServer();
+    const { useChatStore } = await import("@/stores/chat-store");
+    go({ serverId: "server-1", channelId: "voice-1", messageId: "m1" });
+    await screen.findByTestId("chat");
+    act(() =>
+      useChatStore.getState().dispatch({
+        type: "SWITCH_SERVER",
+        serverId: "server-1",
+        channelId: "voice-2",
+      }),
+    );
+    expect(channelOfChat()).toBe("no chat");
+
+    await userEvent.click(
+      screen.getByRole("button", { name: /Open the call$/ }),
+    );
+
+    expect(at()).toBe("voice-1");
+    expect(channelOfChat()).toBe("voice-1");
+  });
+});
+
+it("stays hidden when you press Hide chat twice", async () => {
+  const { go } = await inVoice("channel");
+  go({ serverId: "server-1", channelId: "voice-2", messageId: "m1" });
+  const hide = await screen.findByText("Hide chat");
+
+  // Both before the page has shown the first.
+  act(() => {
+    hide.click();
+    hide.click();
+  });
+
+  await waitFor(() => expect(screen.queryByTestId("chat")).toBeNull());
+  expect(screen.getByRole("button", { name: "Show chat" })).toBeVisible();
 });
