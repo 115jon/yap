@@ -120,8 +120,11 @@ vi.mock("@/components/chat/VoiceMediaManager", () => ({
 }));
 
 vi.mock("@/stores/chat-store", () => ({
-  useChatStore: (selector: (state: typeof mocks.chatState) => unknown) =>
-    selector(mocks.chatState),
+  useChatStore: Object.assign(
+    (selector: (state: typeof mocks.chatState) => unknown) =>
+      selector(mocks.chatState),
+    { getState: () => mocks.chatState },
+  ),
 }));
 
 vi.mock("@/stores/useVoiceSettingsStore", () => ({
