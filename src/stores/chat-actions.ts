@@ -195,6 +195,8 @@ export interface ChatRestActions extends NotificationSettingsActions {
     status: "online" | "idle" | "dnd" | "offline",
     custom_status?: string | null,
   ) => void;
+  /** A status save is under way or the last one failed: save even no change. */
+  statusUnsettled: () => boolean;
   loadProfile: () => Promise<void>;
   loadCurrentUser: (expectedUserId?: string) => Promise<boolean>;
   loadReadStates: () => Promise<void>;
@@ -1165,19 +1167,73 @@ export function createChatActions(
     dispatch({ type: "REMOVE_SERVER", serverId });
   };
 
-  type StatusWrite = { status: string; custom_status: string | null };
-  let statusQueue: { owner: AbortSignal; next?: StatusWrite } | undefined;
+  const shownStatus = () => ({
+    status: get().user?.status ?? "online",
+    custom_status: get().user?.custom_status ?? null,
+  });
+  type StatusWrite = ReturnType<typeof shownStatus>;
+  const sameStatus = (a: StatusWrite, b?: StatusWrite) =>
+    a.status === b?.status && a.custom_status === b.custom_status;
+  let latestStatus: StatusWrite | undefined;
+  /** `saved`: what a failure goes back to, the last status the server took. */
+  let statusQueue:
+    | { owner: AbortSignal; saved: StatusWrite; next?: StatusWrite }
+    | undefined;
+  /** The account whose last status save failed: the server may have either. */
+  let statusFailedFor: AbortSignal | undefined;
+  const statusUnsettled = () => {
+    const owner = accountSignal();
+    return statusQueue?.owner === owner || statusFailedFor === owner;
+  };
+  const showStatus = (
+    status: StatusWrite["status"],
+    customStatus?: string | null,
+  ) => {
+    dispatch({ type: "SET_STATUS", status, customStatus });
+    if (typeof window !== "undefined") {
+      localStorage.setItem("user-status", status);
+    }
+  };
+  /**
+   * After a save without an answer: show what the server has, unless the
+   * screen or the choice moved on since it went back to `shown`.
+   */
+  const readStatusBack = async (
+    owner: AbortSignal,
+    sent: StatusWrite,
+    shown: StatusWrite,
+  ) => {
+    try {
+      const read = await withAuthDeadline(DEFAULT_FETCH_TIMEOUT_MS, (signal) =>
+        apiGet<StatusWrite>("/api/presence", { signal }),
+      );
+      if (
+        latestStatus !== sent ||
+        !accountIsCurrent(owner) ||
+        !sameStatus(shownStatus(), shown)
+      )
+        return;
+      showStatus(read.status, read.custom_status);
+      if (sameStatus(read, sent)) toast.dismiss("status");
+    } catch (error) {
+      console.error(error);
+    }
+  };
   /**
    * One write at a time: two at once can arrive in either order, and the last
    * choice has to win. Choices made meanwhile replace each other.
    */
-  const saveStatus = async (write: StatusWrite) => {
+  const saveStatus = async (write: StatusWrite, before: StatusWrite) => {
     const owner = accountSignal();
+    const latest = latestStatus;
+    latestStatus = write;
     if (statusQueue?.owner === owner) {
+      // Another device changed it since our last choice.
+      if (!sameStatus(before, latest)) statusQueue.saved = before;
       statusQueue.next = write;
       return;
     }
-    const queue: typeof statusQueue = { owner, next: write };
+    const queue: typeof statusQueue = { owner, saved: before, next: write };
     statusQueue = queue;
     while (queue.next && accountIsCurrent(owner)) {
       const sent = queue.next;
@@ -1186,14 +1242,26 @@ export function createChatActions(
         await withAuthDeadline(DEFAULT_FETCH_TIMEOUT_MS, (signal) =>
           apiPost("/api/presence", sent, { signal }),
         );
+        queue.saved = sent;
+        if (statusFailedFor === owner) statusFailedFor = undefined;
         toast.dismiss("status");
       } catch (error) {
         console.error(error);
-        if (!queue.next && accountIsCurrent(owner))
-          toast.error(describeApiError(error, "update your status"), {
-            id: "status",
-            account: true,
-          });
+        if (!accountIsCurrent(owner)) break;
+        statusFailedFor = owner;
+        // This one is saved; only others may still see the old status.
+        if ((error as { code?: unknown } | null)?.code === "STATUS_NOT_APPLIED")
+          queue.saved = sent;
+        if (queue.next) continue;
+        toast.error(describeApiError(error, "update your status"), {
+          id: "status",
+          account: true,
+        });
+        // Unless something else changed it meanwhile.
+        if (!sameStatus(shownStatus(), sent)) continue;
+        showStatus(queue.saved.status, queue.saved.custom_status);
+        if ((error as { status?: unknown } | null)?.status === undefined)
+          void readStatusBack(owner, sent, queue.saved);
       }
     }
     if (statusQueue === queue) statusQueue = undefined;
@@ -1203,17 +1271,10 @@ export function createChatActions(
     status: "online" | "idle" | "dnd" | "offline",
     custom_status?: string | null,
   ) => {
-    dispatch({ type: "SET_STATUS", status, customStatus: custom_status });
-
-    if (typeof window !== "undefined") {
-      localStorage.setItem("user-status", status);
-    }
-
+    const before = shownStatus();
+    showStatus(status, custom_status);
     // The server clears a custom status the write leaves out.
-    void saveStatus({
-      status,
-      custom_status: get().user?.custom_status ?? null,
-    });
+    void saveStatus({ ...shownStatus(), status }, before);
   };
 
   const loadProfileFrom = async (
@@ -2231,6 +2292,7 @@ export function createChatActions(
     deleteCategory,
     leaveServer,
     updateStatus,
+    statusUnsettled,
     loadProfile,
     loadCurrentUser,
     loadReadStates,

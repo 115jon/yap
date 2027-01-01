@@ -27,18 +27,24 @@ vi.mock("@/lib/api-client", () => ({
   apiUpload: vi.fn(),
 }));
 
-vi.mock("@/stores/chat-store", () => ({
-  useChatStore: (selector: (state: unknown) => unknown) =>
-    selector({
-      user: mocks.state.user,
-      members: [],
-      activeServerId: "@me",
-      actions: {
-        loadCurrentUser: mocks.loadCurrentUser,
-        updateStatus: mocks.updateStatus,
-      },
-    }),
-}));
+vi.mock("@/stores/chat-store", () => {
+  const getState = () => ({
+    user: mocks.state.user,
+    members: [],
+    activeServerId: "@me",
+    actions: {
+      loadCurrentUser: mocks.loadCurrentUser,
+      updateStatus: mocks.updateStatus,
+      statusUnsettled: () => false,
+    },
+  });
+  return {
+    useChatStore: Object.assign(
+      (selector: (state: unknown) => unknown) => selector(getState()),
+      { getState },
+    ),
+  };
+});
 
 vi.mock("../AvatarPickerModal", () => ({ AvatarPickerModal: () => null }));
 vi.mock("../AvatarFrameEditor", () => ({ AvatarFrameEditor: () => null }));
