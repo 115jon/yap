@@ -227,3 +227,30 @@ it("the open chat of a voice channel stays when you join it, and closes when you
   act(() => page.result.current.handleSelectChannel(THERE[1]));
   expect(page.result.current.ui.showVoiceTextChat).toBe(false);
 });
+
+it("picking another channel closes the chat for good, the chat button opens it again", async () => {
+  await openAt(`/chat/${THERE.join("/")}`);
+  await click({ channelId: VOICE, messageId: "m-1" });
+  act(() => page.result.current.handleSelectChannel(THERE[1]));
+  // As the command menu does.
+  act(() =>
+    useChatStore.getState().dispatch({
+      type: "SWITCH_SERVER",
+      serverId: THERE[0],
+      channelId: VOICE,
+    }),
+  );
+  expect(page.result.current.ui.showVoiceTextChat).toBe(false);
+  act(() => page.result.current.handleToggleVoiceTextChat());
+  expect(page.result.current.ui.showVoiceTextChat).toBe(true);
+});
+
+it("the chat button ends closed when it is pressed twice at once", async () => {
+  await openAt(`/chat/${THERE.join("/")}`);
+  await click({ channelId: VOICE, messageId: "m-1" });
+  act(() => {
+    page.result.current.handleToggleVoiceTextChat();
+    page.result.current.handleToggleVoiceTextChat();
+  });
+  expect(page.result.current.ui.showVoiceTextChat).toBe(false);
+});

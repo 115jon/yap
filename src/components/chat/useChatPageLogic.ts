@@ -118,7 +118,8 @@ interface UIState {
   sidebarOpen: boolean;
   activeModal: "none" | "invite" | "settings";
   showMembers: boolean;
-  showVoiceTextChat: boolean;
+  /** The voice channel whose text chat was opened; see `showVoiceTextChat`. */
+  voiceTextChannelId: string | null;
   voiceJoinOnSelectChannelId: string | null;
   pendingJump: { channelId: string; messageId: string } | null;
 }
@@ -129,8 +130,7 @@ type UIAction =
   | { type: "CLOSE_MODAL" }
   | { type: "TOGGLE_MEMBERS" }
   | { type: "SET_MEMBERS"; show: boolean }
-  | { type: "TOGGLE_VOICE_TEXT" }
-  | { type: "SET_VOICE_TEXT"; show: boolean }
+  | { type: "SET_VOICE_TEXT"; channelId: string | null }
   | { type: "SET_VOICE_JOIN_ON_SELECT"; channelId: string | null }
   | {
       type: "SET_PENDING_JUMP";
@@ -149,10 +149,8 @@ function uiReducer(state: UIState, action: UIAction): UIState {
       return { ...state, showMembers: !state.showMembers };
     case "SET_MEMBERS":
       return { ...state, showMembers: action.show };
-    case "TOGGLE_VOICE_TEXT":
-      return { ...state, showVoiceTextChat: !state.showVoiceTextChat };
     case "SET_VOICE_TEXT":
-      return { ...state, showVoiceTextChat: action.show };
+      return { ...state, voiceTextChannelId: action.channelId };
     case "SET_VOICE_JOIN_ON_SELECT":
       return { ...state, voiceJoinOnSelectChannelId: action.channelId };
     case "SET_PENDING_JUMP":
@@ -203,14 +201,19 @@ export function useChatPageLogic() {
   } = useChatActions();
   const { user } = useUser();
 
-  const [ui, uiDispatch] = useReducer(uiReducer, {
+  const [uiState, uiDispatch] = useReducer(uiReducer, {
     sidebarOpen: false,
     activeModal: "none",
     showMembers: true,
-    showVoiceTextChat: false,
+    voiceTextChannelId: null,
     voiceJoinOnSelectChannelId: null,
     pendingJump: null,
   });
+  // An opened chat belongs to its channel: it shows only while that is open.
+  const { voiceTextChannelId, ...shownUi } = uiState;
+  const showVoiceTextChat =
+    voiceTextChannelId !== null && voiceTextChannelId === activeChannelId;
+  const ui = { ...shownUi, showVoiceTextChat };
 
   const [voiceState, setVoiceState] = useState({
     channelId: null as string | null,
@@ -271,11 +274,6 @@ export function useChatPageLogic() {
     // Remove the pre-auth-migration global cache once we have a known user.
     localStorage.removeItem(LEGACY_LAST_ACTIVE_CHANNELS_KEY);
   }, [chatUser?.id]);
-
-  const uiRef = useRef(ui);
-  useEffect(() => {
-    uiRef.current = ui;
-  }, [ui]);
 
   const [authToken, setAuthToken] = useState(getDesktopAuthHandoffToken);
   const authReady = !!authToken;
@@ -711,7 +709,7 @@ export function useChatPageLogic() {
       });
 
       if (!options?.isJump) {
-        uiDispatch({ type: "SET_VOICE_TEXT", show: false });
+        uiDispatch({ type: "SET_VOICE_TEXT", channelId: null });
         uiDispatch({ type: "SET_PENDING_JUMP", jump: null });
       }
     },
@@ -729,7 +727,7 @@ export function useChatPageLogic() {
     if (channel?.id !== jump.channelId || channel.channel_type !== "voice")
       return;
     uiDispatch({ type: "SET_PENDING_JUMP", jump });
-    uiDispatch({ type: "SET_VOICE_TEXT", show: true });
+    uiDispatch({ type: "SET_VOICE_TEXT", channelId: jump.channelId });
   }, [stateChannels, activeChannelId]);
 
   useEffect(() => {
@@ -761,7 +759,7 @@ export function useChatPageLogic() {
             jump: { channelId, messageId },
           });
           if (isTargetVoice) {
-            uiDispatch({ type: "SET_VOICE_TEXT", show: true });
+            uiDispatch({ type: "SET_VOICE_TEXT", channelId });
           }
           jumpToUnknownChannel.current = targetChannels
             ? null
@@ -795,9 +793,17 @@ export function useChatPageLogic() {
     dispatch,
   ]);
 
-  const handleToggleVoiceTextChat = useCallback(
-    () => uiDispatch({ type: "TOGGLE_VOICE_TEXT" }),
+  const closeVoiceTextChat = useCallback(
+    () => uiDispatch({ type: "SET_VOICE_TEXT", channelId: null }),
     [],
+  );
+  const handleToggleVoiceTextChat = useCallback(
+    () =>
+      uiDispatch({
+        type: "SET_VOICE_TEXT",
+        channelId: showVoiceTextChat ? null : activeChannelId,
+      }),
+    [showVoiceTextChat, activeChannelId],
   );
 
   const onVoiceJoin = useCallback(() => {
@@ -837,6 +843,7 @@ export function useChatPageLogic() {
     setLocalStreamState: handleLocalStreamStateUpdate,
     handleSelectServer,
     handleSelectChannel,
+    closeVoiceTextChat,
     handleToggleVoiceTextChat,
     onVoiceJoin,
     onVoiceLeave,

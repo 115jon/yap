@@ -210,6 +210,7 @@ export default function ChatPage() {
     setLocalStreamState,
     handleSelectServer,
     handleSelectChannel,
+    closeVoiceTextChat,
     handleToggleVoiceTextChat,
     onVoiceJoin,
     onVoiceLeave,
@@ -251,8 +252,6 @@ export default function ChatPage() {
     voiceJoinOnSelectChannelId,
     pendingJump,
   } = ui;
-
-  const voiceTextChatVisible = showVoiceTextChat;
 
   const activeServer = useMemo(
     () => servers.find((s) => s.id === activeServerId),
@@ -586,11 +585,9 @@ export default function ChatPage() {
   const channelIds = useMemo(() => channels.map((c) => c.id), [channels]);
   const switchServerForMove = useCallback(
     (serverId: string, channelId: string) => {
-      // An open voice chat belongs to the channel it was opened on.
-      uiDispatch({ type: "SET_VOICE_TEXT", show: false });
       dispatch({ type: "SWITCH_SERVER", serverId, channelId });
     },
-    [dispatch, uiDispatch],
+    [dispatch],
   );
   // A voice-join card (lib/voice-join-notify.ts): its body opens the channel
   // (the view, no call), its Join does what clicking the channel in the tree
@@ -638,7 +635,8 @@ export default function ChatPage() {
           channelId: voiceState.channelId,
         });
       } else {
-        handleSelectChannel(voiceState.channelId);
+        // Back to the call, not a pick: a chat opened there is still open.
+        handleSelectChannel(voiceState.channelId, { isJump: true });
       }
     }
   }, [
@@ -1136,9 +1134,9 @@ export default function ChatPage() {
   // element for both, so it stays as it is when one becomes the other.
   const voiceTextChat = activeChannelId ? (
     <SidePanel
-      open={voiceTextChatVisible}
+      open={showVoiceTextChat}
       onOpenChange={(next) => {
-        if (!next) handleToggleVoiceTextChat();
+        if (!next) closeVoiceTextChat();
       }}
       title="Voice chat"
       hideHeader
@@ -1156,7 +1154,7 @@ export default function ChatPage() {
             : null
         }
         onJumped={() => uiDispatch({ type: "SET_PENDING_JUMP", jump: null })}
-        onClose={handleToggleVoiceTextChat}
+        onClose={closeVoiceTextChat}
       />
     </SidePanel>
   ) : null;
