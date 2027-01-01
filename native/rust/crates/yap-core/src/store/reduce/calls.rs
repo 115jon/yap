@@ -106,6 +106,8 @@ impl State {
             channel_id: channel_id.to_owned(),
         };
         self.calls.initiating = Some(channel_id.to_owned());
+        // So that the same reason shows again.
+        self.calls.end_reason.clear();
         self.gateway_send(fx, frame(GatewayOp::CallInitiate, &initiate));
     }
 
@@ -336,6 +338,10 @@ impl State {
             return;
         }
         self.calls.initiating = None;
+        if self.gave_way(&ringing.channel_id) {
+            self.send_call_ref(fx, GatewayOp::CallEnd, &ringing.call_id);
+            return;
+        }
         if self
             .calls
             .ring
@@ -393,28 +399,7 @@ impl State {
     /// quietly ("answered_elsewhere").
     pub(super) fn on_call_ring_stop(&mut self, fx: &mut Effects, stop: CallRingStop) {
         if stop.call_id.is_none() {
-            // Our op 36 was refused (busy, unavailable, invalid, blocked).
-            // The server sends it to this socket only, also while a ring is
-            // up here; a stop for a known call says nothing about our op 36.
-            self.calls.initiating = None;
-            if stop.reason == "blocked" {
-                fx.view(ViewUpdate::Notice(
-                    crate::store::blocks::CALL_BLOCKED.to_owned(),
-                ));
-            }
-            // The callee's "who can DM you" setting: the server names them.
-            if stop.reason == crate::dm_permission::RING_NOT_ACCEPTING {
-                let message = stop
-                    .message
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|message| !message.is_empty())
-                    .map_or_else(
-                        || crate::dm_permission::not_accepting_call(""),
-                        str::to_owned,
-                    );
-                fx.view(ViewUpdate::Notice(message));
-            }
+            return self.on_call_refused(fx, stop);
         }
         // A stop for another call (a ring we declined while busy) is not ours.
         // Neither is one that names a ring while a call joined from the lobby
@@ -464,13 +449,68 @@ impl State {
             if was && self.voice.as_ref().is_some_and(|call| call.dm) {
                 self.leave_voice(fx);
             }
-            // Refused before it rang (busy, unavailable, invalid): no ring
-            // to end, but the reason still says why (the phone's call page).
-            if !was && stop.call_id.is_none() {
-                self.calls.end_reason.clone_from(&stop.reason);
-            }
         }
         self.sync_calls(fx);
+    }
+
+    /// Our op 36 was refused (busy, unavailable, invalid, blocked, or the
+    /// callee's "who can DM you" setting). It never rang, and the server
+    /// tells this socket only: a ring or call that is up here is another.
+    fn on_call_refused(&mut self, fx: &mut Effects, stop: CallRingStop) {
+        // None: a second press, and the answer to the first came already.
+        let Some(asked) = self.calls.initiating.take() else {
+            return;
+        };
+        if self.gave_way(&asked) {
+            return;
+        }
+        if stop.reason == "blocked" {
+            fx.view(ViewUpdate::Notice(
+                crate::store::blocks::CALL_BLOCKED.to_owned(),
+            ));
+        } else if stop.reason == crate::dm_permission::RING_NOT_ACCEPTING {
+            // The server names them.
+            let message = stop
+                .message
+                .as_deref()
+                .map(str::trim)
+                .filter(|message| !message.is_empty())
+                .map_or_else(
+                    || crate::dm_permission::not_accepting_call(""),
+                    str::to_owned,
+                );
+            fx.view(ViewUpdate::Notice(message));
+        } else if let Some(text) = c::refusal(&stop.reason) {
+            fx.view(ViewUpdate::CallRefused(text.to_owned()));
+        }
+        // The phone's call page says why.
+        self.calls.end_reason = stop.reason;
+        self.sync_calls(fx);
+    }
+
+    /// Our call to `channel_id` had not rung yet when another was answered
+    /// or joined here.
+    fn gave_way(&self, channel_id: &str) -> bool {
+        self.calls.ring.as_ref().is_some_and(|r| {
+            r.channel_id != channel_id
+                && (r.status == RingStatus::Active
+                    || (r.status == RingStatus::RingingIncoming && r.answered_here))
+        })
+    }
+
+    /// The gateway began a fresh session: the stop of a ring from before it
+    /// may be lost. Ours ended with its session; one that still rings us is
+    /// sent again.
+    pub(super) fn calls_of_old_session(&mut self, fx: &mut Effects) {
+        let Some(ring) = self.calls.ring.as_mut() else {
+            return;
+        };
+        ring.old_session = true;
+        if ring.status == RingStatus::RingingOutgoing {
+            self.cancel_ring(fx);
+            self.end_ring(fx, "disconnected");
+            self.sync_calls(fx);
+        }
     }
 
     /// `acceptCall`: active, and into the room.
@@ -482,14 +522,12 @@ impl State {
         self.join_ring_room(fx);
     }
 
-    /// The other side went offline while it rang.
+    /// The caller shows as offline. They may only be invisible, and the
+    /// server ends their ring once they are gone; that stop may be lost for
+    /// a ring from an older session.
     pub(super) fn on_call_peer_offline(&mut self, fx: &mut Effects, user_id: &str) {
         let ringing = self.calls.ring.as_ref().is_some_and(|r| {
-            r.remote.id == user_id
-                && matches!(
-                    r.status,
-                    RingStatus::RingingIncoming | RingStatus::RingingOutgoing
-                )
+            r.remote.id == user_id && r.old_session && r.status == RingStatus::RingingIncoming
         });
         if ringing {
             fx.view(ViewUpdate::Sound(Sound::CallEnd));

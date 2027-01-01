@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use serde_json::{json, Value};
 use yap_core::store::blocks::{DmBlock, CALL_BLOCKED, DM_BLOCKED_YOU, DM_YOU_BLOCKED};
+use yap_core::store::calls::CallsCommand;
 use yap_core::store::view::{DmView, MessageRow};
 use yap_core::store::{
     reduce, ApiRequest, Command, Dispatch, Effect, GatewayEvent, Input, RequestId, State, ViewDiff,
@@ -341,6 +342,9 @@ fn another_send_failure_should_keep_the_row_for_retry() {
 #[test]
 fn a_ring_refused_over_a_block_should_say_why() {
     let mut client = Client::online();
+    client.command(Command::Calls(CallsCommand::Start {
+        channel_id: DM.into(),
+    }));
     let fx = client.dispatch(
         "CALL_RING_STOP",
         json!({ "call_id": null, "reason": "blocked" }),

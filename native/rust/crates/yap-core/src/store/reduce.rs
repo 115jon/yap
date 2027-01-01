@@ -4378,11 +4378,8 @@ impl State {
                 current.gateway.ready = true;
                 // A fresh session: an op 36 of the old one is lost.
                 self.calls.initiating = None;
-                // A ring still up is sent again, as a new one.
-                if let Some(ring) = self.calls.ring.as_mut() {
-                    ring.old_session = true;
-                }
                 let reconnect = std::mem::replace(&mut current.gateway.was_ready, true);
+                self.calls_of_old_session(fx);
                 self.set_connected(fx, true);
                 self.set_link(fx, 0, false);
                 // A fresh gateway session starts online: say otherwise.

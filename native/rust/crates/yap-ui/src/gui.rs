@@ -650,6 +650,12 @@ fn apply_one(mut session: Pin<&mut Session>, update: ViewUpdate) {
             scalars(|s| s.unread = view);
         }
         ViewUpdate::Notice(text) => with::<Chat>(|chat| chat.notice(q(&text))),
+        ViewUpdate::CallRefused(text) => {
+            let phone = ["android", "ios"];
+            if !phone.contains(&yap_core::config::get().platform.as_str()) {
+                with::<Chat>(|chat| chat.notice(q(&text)));
+            }
+        }
         ViewUpdate::Reland => with::<Chat>(|chat| chat.reland()),
         ViewUpdate::History { loading, more } => {
             with::<Chat>(|mut chat| {

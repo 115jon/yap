@@ -1228,8 +1228,8 @@ Ana?`, a sheet; it says so when it leaves a voice channel's call), then
   the microphone, then rings and opens the call page: their avatar with the
   ringing ring and Cancel until they answer; answered, the page is the
   call's, under their name. Leave hangs up (`Calls.leave`). A ring refused
-  before it rang says why (`Ana is in another call`, `Ana can't take calls
-right now`).
+  before it rang says why (`One of you is already in a call. Try again in a
+moment.`, `They can't be reached right now. Try again later.`).
 - **The DM's strip.** Under the chat's header while the DM's call rings or
   has someone in it (`DmCallStrip`): who, what the call is doing, and its
   keys: Cancel while ours rings, Decline and Answer while it rings for us,

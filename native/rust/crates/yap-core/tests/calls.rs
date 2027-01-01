@@ -356,8 +356,8 @@ fn a_refused_start_while_a_ring_is_up_should_not_take_up_a_later_ring() {
         "CALL_RING_STOP",
         json!({ "call_id": null, "reason": "busy" }),
     );
-    // The refusal ends her ring here too (chat-gateway.ts does the same).
-    assert_eq!(c.view.status, RingStatus::Idle);
+    assert_eq!(c.view.status, RingStatus::RingingIncoming);
+    c.calls(CallsCommand::Decline);
     assert_ignores_a_call_from_another_device(&mut c, "call-3");
 }
 
@@ -893,10 +893,7 @@ fn our_ring_from_an_older_session_should_not_keep_us_from_calling_again() {
     let fx = start(&mut c);
     assert_eq!(
         gateway_frames(&fx),
-        [
-            json!({ "op": 39, "d": { "call_id": "call-1" } }),
-            json!({ "op": 36, "d": { "target_user_id": ALICE, "channel_id": DM } })
-        ]
+        [json!({ "op": 36, "d": { "target_user_id": ALICE, "channel_id": DM } })]
     );
 }
 
@@ -982,8 +979,9 @@ fn the_stop_of_our_earlier_ring_should_only_end_its_tone_in_a_rejoined_call() {
 }
 
 #[test]
-fn a_refused_start_should_still_end_a_rejoined_call() {
+fn a_refused_start_should_leave_a_rejoined_call() {
     let mut c = Client::online();
+    start(&mut c);
     c.calls(CallsCommand::Join {
         channel_id: DM.into(),
         video: false,
@@ -992,8 +990,8 @@ fn a_refused_start_should_still_end_a_rejoined_call() {
         "CALL_RING_STOP",
         json!({ "call_id": null, "reason": "unavailable" }),
     );
-    assert_eq!(c.view.status, RingStatus::Idle);
-    assert!(c.state.voice().is_none());
+    assert_eq!(c.view.status, RingStatus::Active);
+    assert!(c.state.voice().is_some());
 }
 
 #[test]
@@ -1073,7 +1071,7 @@ fn a_stop_before_any_ring_should_still_say_why() {
 }
 
 #[test]
-fn a_busy_stop_should_end_the_ring_silently() {
+fn a_busy_stop_should_be_silent_and_leave_a_ring_it_does_not_name() {
     let mut c = Client::online();
     start(&mut c);
     c.dispatch(
@@ -1086,17 +1084,216 @@ fn a_busy_stop_should_end_the_ring_silently() {
         json!({ "call_id": null, "reason": "busy" }),
     );
     assert!(!sounds(&fx).contains(&Sound::CallEnd));
-    assert_eq!(c.view.end_reason, "busy");
+    // A second press: the first one rings, so nothing is said.
+    assert!(refused(&fx).is_empty());
+    assert_eq!(c.view.end_reason, "");
+    // It names no ring: ours ends with its own stop.
+    assert_eq!(c.view.status, RingStatus::RingingOutgoing);
+    c.dispatch(
+        "CALL_RING_STOP",
+        json!({ "call_id": "call-2", "reason": "cancelled" }),
+    );
+    assert_eq!(c.view.status, RingStatus::Idle);
 }
 
-#[test]
-fn the_peer_going_offline_should_end_a_ring() {
-    let mut c = Client::online();
-    ring(&mut c);
+fn alice_shows_as_offline(c: &mut Client) -> Vec<Effect> {
     c.dispatch(
         "PRESENCE_UPDATE",
         json!({ "user_id": ALICE, "status": "offline", "custom_status": null }),
+    )
+}
+
+fn stops_a_tone(fx: &[Effect]) -> bool {
+    fx.iter()
+        .any(|e| matches!(e, Effect::View(ViewUpdate::StopSound(_))))
+}
+
+#[test]
+fn a_ring_should_go_on_when_they_show_as_offline_and_end_with_its_stop() {
+    for outgoing in [true, false] {
+        let mut c = Client::online();
+        if outgoing {
+            ringing_alice(&mut c);
+        } else {
+            ring(&mut c);
+        }
+        let status = c.view.status;
+        // Someone who switches to invisible looks the same.
+        let fx = alice_shows_as_offline(&mut c);
+        assert!(!stops_a_tone(&fx), "{outgoing}");
+        assert!(sounds(&fx).is_empty(), "{outgoing}");
+        assert_eq!(c.view.status, status, "{outgoing}");
+
+        let fx = c.dispatch(
+            "CALL_RING_STOP",
+            json!({ "call_id": "call-1", "reason": "disconnected" }),
+        );
+        for tone in [Sound::Ring, Sound::OutgoingRing] {
+            assert!(fx.contains(&Effect::View(ViewUpdate::StopSound(tone))));
+        }
+        assert_eq!(c.view.status, RingStatus::Idle, "{outgoing}");
+    }
+}
+
+#[test]
+fn a_ring_from_an_older_session_should_end_when_they_show_as_offline() {
+    let mut c = Client::online();
+    ring(&mut c);
+    // Its stop may have been missed. One that goes on is sent again.
+    fresh_session(&mut c);
+    let fx = alice_shows_as_offline(&mut c);
+    assert!(fx.contains(&Effect::View(ViewUpdate::StopSound(Sound::Ring))));
+    assert_eq!(c.view.status, RingStatus::Idle);
+
+    ring(&mut c);
+    fresh_session(&mut c);
+    ring(&mut c);
+    alice_shows_as_offline(&mut c);
+    assert_eq!(c.view.status, RingStatus::RingingIncoming);
+}
+
+#[test]
+fn a_refused_call_should_leave_an_incoming_ring_and_its_tone() {
+    for reason in ["busy", "unavailable", "blocked", "not_accepting", "invalid"] {
+        let mut c = Client::online();
+        call_bob(&mut c);
+        ring(&mut c);
+        let fx = c.dispatch(
+            "CALL_RING_STOP",
+            json!({ "call_id": null, "reason": reason }),
+        );
+        assert!(!stops_a_tone(&fx), "{reason}");
+        assert!(sounds(&fx).is_empty(), "{reason}");
+        assert_eq!(c.view.status, RingStatus::RingingIncoming, "{reason}");
+        assert_eq!(c.view.call_id, "call-1", "{reason}");
+        c.dispatch(
+            "CALL_RING_STOP",
+            json!({ "call_id": "call-1", "reason": "cancelled" }),
+        );
+        assert_eq!(c.view.status, RingStatus::Idle, "{reason}");
+    }
+}
+
+fn refused(fx: &[Effect]) -> Vec<&str> {
+    fx.iter()
+        .filter_map(|e| match e {
+            Effect::View(ViewUpdate::CallRefused(text)) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_refused_call_should_say_why_once() {
+    for (reason, text) in [
+        (
+            "busy",
+            &["One of you is already in a call. Try again in a moment."][..],
+        ),
+        (
+            "unavailable",
+            &["They can't be reached right now. Try again later."],
+        ),
+        ("invalid", &[]),
+        // These two have their own notice.
+        ("blocked", &[]),
+        ("not_accepting", &[]),
+    ] {
+        let mut c = Client::online();
+        start(&mut c);
+        let fx = c.dispatch(
+            "CALL_RING_STOP",
+            json!({ "call_id": null, "reason": reason }),
+        );
+        assert_eq!(refused(&fx), text, "{reason}");
+    }
+}
+
+#[test]
+fn a_second_refused_call_should_say_why_again() {
+    for reasons in [["busy", "busy"], ["busy", "unavailable"]] {
+        let mut c = Client::online();
+        for reason in reasons {
+            start(&mut c);
+            assert_eq!(c.view.end_reason, "", "{reasons:?}");
+            c.dispatch(
+                "CALL_RING_STOP",
+                json!({ "call_id": null, "reason": reason }),
+            );
+            assert_eq!(c.view.end_reason, reason, "{reasons:?}");
+        }
+    }
+}
+
+#[test]
+fn a_call_that_gave_way_to_an_answered_one_should_not_ring_or_say_why() {
+    for confirmed in [true, false] {
+        for rings in [true, false] {
+            let mut c = Client::online();
+            call_bob(&mut c);
+            ring(&mut c);
+            c.calls(CallsCommand::Accept { video: false });
+            if confirmed {
+                c.dispatch(
+                    "CALL_RING_STOP",
+                    json!({ "call_id": "call-1", "reason": "accepted" }),
+                );
+            }
+            let status = c.view.status;
+            if rings {
+                let fx = c.dispatch(
+                    "CALL_RINGING",
+                    json!({ "call_id": "call-2", "callee_id": BOB, "channel_id": BOB_DM }),
+                );
+                assert_eq!(
+                    gateway_frames(&fx),
+                    [json!({ "op": 39, "d": { "call_id": "call-2" } })]
+                );
+                assert!(sounds(&fx).is_empty());
+            } else {
+                let fx = c.dispatch(
+                    "CALL_RING_STOP",
+                    json!({ "call_id": null, "reason": "unavailable" }),
+                );
+                assert!(refused(&fx).is_empty());
+                assert!(!stops_a_tone(&fx));
+            }
+            assert_eq!(c.view.status, status, "{confirmed} {rings}");
+            assert_eq!(c.view.call_id, "call-1", "{confirmed} {rings}");
+            assert_eq!(c.view.end_reason, "", "{confirmed} {rings}");
+        }
+    }
+}
+
+#[test]
+fn our_call_should_not_be_cancelled_when_we_join_its_room_before_it_rings() {
+    let mut c = Client::online();
+    start(&mut c);
+    c.calls(CallsCommand::Join {
+        channel_id: DM.into(),
+        video: false,
+    });
+    let fx = c.dispatch(
+        "CALL_RINGING",
+        json!({ "call_id": "call-1", "callee_id": ALICE, "channel_id": DM }),
     );
+    assert!(gateway_frames(&fx).is_empty());
+    assert_eq!(c.view.status, RingStatus::Active);
+}
+
+#[test]
+fn our_ring_should_end_with_its_session_but_outlast_a_resume() {
+    let mut c = Client::online();
+    ringing_alice(&mut c);
+    c.gateway(GatewayEvent::Closed);
+    c.gateway(GatewayEvent::Resumed);
+    assert_eq!(c.view.status, RingStatus::RingingOutgoing);
+
+    c.gateway(GatewayEvent::Closed);
+    c.gateway(reconnecting());
+    let fx = c.gateway(GatewayEvent::Ready);
+    assert!(gateway_frames(&fx).contains(&json!({ "op": 39, "d": { "call_id": "call-1" } })));
+    assert!(fx.contains(&Effect::View(ViewUpdate::StopSound(Sound::OutgoingRing))));
     assert_eq!(c.view.status, RingStatus::Idle);
     assert_eq!(c.view.end_reason, "disconnected");
 }
