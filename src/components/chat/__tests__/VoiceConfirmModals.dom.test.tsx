@@ -1,7 +1,15 @@
 // @vitest-environment jsdom
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import { StartCallModal } from "@/components/chat/StartCallModal";
 import { VoiceSwitchModal } from "@/components/chat/VoiceSwitchModal";
@@ -17,10 +25,15 @@ const cases = [
     title: "Call Ralph?",
     body: "This rings Ralph right away.",
     confirm: "Start call",
-    render: (onConfirm: () => void, onCancel: () => void) => (
+    render: (
+      onConfirm: () => void,
+      onCancel: () => void,
+      open = true,
+      name = "Ralph",
+    ) => (
       <StartCallModal
-        open
-        targetName="Ralph"
+        open={open}
+        targetName={name}
         onConfirm={onConfirm}
         onCancel={onCancel}
       />
@@ -32,10 +45,15 @@ const cases = [
     title: "Switch to General?",
     body: "You'll leave Standup.",
     confirm: "Switch",
-    render: (onConfirm: () => void, onCancel: () => void) => (
+    render: (
+      onConfirm: () => void,
+      onCancel: () => void,
+      open = true,
+      name = "General",
+    ) => (
       <VoiceSwitchModal
-        open
-        targetName="General"
+        open={open}
+        targetName={name}
         currentType="voice"
         currentName="Standup"
         onConfirm={onConfirm}
@@ -110,5 +128,100 @@ describe.each(cases)("$name", (c) => {
     render(c.render(vi.fn(), onCancel));
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     await waitFor(() => expect(onCancel).toHaveBeenCalledTimes(2));
+  });
+
+  const tick = () =>
+    screen.getByRole<HTMLInputElement>("checkbox", { name: "Don't ask again" });
+  const press = (name: string) =>
+    fireEvent.click(screen.getByRole("button", { name }));
+  const closings = [
+    { way: "Cancel", saves: null, close: () => press("Cancel") },
+    { way: "the close button", saves: null, close: () => press("Close") },
+    {
+      way: "Escape",
+      saves: null,
+      close: () =>
+        fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" }),
+    },
+    {
+      way: "a press outside",
+      saves: null,
+      close: () =>
+        fireEvent.pointerDown(
+          document.querySelector('[data-slot="dialog-overlay"]')!,
+        ),
+    },
+    { way: "a confirm", saves: "true", close: () => press(c.confirm) },
+  ];
+
+  it.each(closings)(
+    "asks again unticked after $way",
+    async ({ saves, close }) => {
+      const answered = vi.fn();
+      const question = (open: boolean) => c.render(answered, answered, open);
+      const { rerender } = render(question(true));
+      fireEvent.click(tick());
+      expect(tick()).toBeChecked();
+
+      // A dialog hears a press outside from its next task on.
+      await waitFor(() => {
+        close();
+        expect(answered).toHaveBeenCalledTimes(1);
+      });
+      rerender(question(false));
+      await waitFor(() =>
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+      );
+      expect(localStorage.getItem(c.key)).toBe(saves);
+      rerender(question(true));
+
+      expect(tick()).not.toBeChecked();
+    },
+  );
+
+  it("keeps the tick while it closes by itself, then asks again unticked", () => {
+    // On a phone the question is a drawer, which stays while it slides away.
+    // jsdom has no getAnimations; without it the drawer is gone at once.
+    let phone = true;
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      get matches() {
+        return phone && query.includes("max-width");
+      },
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    Object.defineProperty(Element.prototype, "getAnimations", {
+      configurable: true,
+      value: () => [],
+    });
+    onTestFinished(() => {
+      phone = false;
+      vi.unstubAllGlobals();
+      Reflect.deleteProperty(Element.prototype, "getAnimations");
+    });
+    const answered = vi.fn();
+    const question = (open: boolean) => c.render(answered, answered, open);
+    const { rerender } = render(question(true));
+    const closing = tick();
+    fireEvent.click(closing);
+
+    rerender(question(false));
+    expect(closing).toBeInTheDocument();
+    expect(closing).toBeChecked();
+    rerender(question(true));
+
+    expect(tick()).not.toBeChecked();
+    press(c.confirm);
+    expect(localStorage.getItem(c.key)).toBeNull();
+  });
+
+  it("is unticked when another question takes its place", () => {
+    const { rerender } = render(c.render(vi.fn(), vi.fn()));
+    fireEvent.click(tick());
+
+    rerender(c.render(vi.fn(), vi.fn(), true, "Someone else"));
+
+    expect(screen.getByRole("dialog")).toHaveAccessibleName(/Someone else/);
+    expect(tick()).not.toBeChecked();
   });
 });

@@ -912,6 +912,12 @@ export default function ChatPage() {
   };
   const [pendingCallTarget, setPendingCallTarget] =
     useState<PendingCallTarget | null>(null);
+  // Keep the name through the exit animation, as for the switch question.
+  const pendingCallName = pendingCallTarget?.displayName;
+  const [callName, setCallName] = useState("");
+  if (pendingCallName !== undefined && pendingCallName !== callName) {
+    setCallName(pendingCallName);
+  }
 
   const executeStartCall = useCallback(
     (target: PendingCallTarget) => {
@@ -1804,7 +1810,7 @@ export default function ChatPage() {
         <VoiceSurface open={pendingCallTarget != null}>
           <StartCallModal
             open={pendingCallTarget != null}
-            targetName={pendingCallTarget?.displayName ?? ""}
+            targetName={callName}
             onConfirm={handleCallConfirm}
             onCancel={handleCallCancel}
           />
