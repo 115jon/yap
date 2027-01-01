@@ -31,6 +31,8 @@ const EMPTY: ComposerDraft = {
 const drafts = new Map<string, ComposerDraft>();
 /** Aborted when a channel's draft goes: its uploads stop with it. */
 const lives = new Map<string, AbortController>();
+/** Unfinished edits by the row they are typed in (the list's, a thread's). */
+const edits = new Map<string, { messageId: string; text: string }>();
 const listeners = new Set<() => void>();
 let account: AbortSignal | undefined;
 
@@ -71,6 +73,21 @@ export function draftSignal(channelId: string): AbortSignal {
   return life.signal;
 }
 
+export function readEdit(row: string | undefined): string | undefined {
+  return row ? edits.get(row)?.text : undefined;
+}
+
+/** `null`: nothing unfinished is left in this row. */
+export function keepEdit(
+  row: string | undefined,
+  messageId: string,
+  text: string | null,
+) {
+  if (!followAccount() || !row) return;
+  if (text === null) edits.delete(row);
+  else edits.set(row, { messageId, text });
+}
+
 function dropDrafts(channelIds: string[]) {
   for (const id of channelIds) {
     const { uploadedFiles, pendingUploads } = readDraft(id);
@@ -86,10 +103,11 @@ function dropDrafts(channelIds: string[]) {
 
 export function clearDrafts() {
   account = undefined;
+  edits.clear();
   dropDrafts([...new Set([...drafts.keys(), ...lives.keys()])]);
 }
 
-/** Drafts go with their channel or server, a reply with its message. */
+/** Drafts go with their channel or server, a reply or edit with its message. */
 export function draftsFollow(action: ChatAction, before: ChatState) {
   const dropServer = (id: string) =>
     dropDrafts((before.channelsByServerId[id] ?? []).map(({ id }) => id));
@@ -111,6 +129,9 @@ export function draftsFollow(action: ChatAction, before: ChatState) {
       return;
     }
     case "DELETE_MESSAGE":
+      for (const [row, { messageId }] of edits) {
+        if (messageId === action.id) edits.delete(row);
+      }
       for (const [id, { replyTo }] of drafts) {
         if (replyTo?.id === action.id) updateDraft(id, { replyTo: null });
       }

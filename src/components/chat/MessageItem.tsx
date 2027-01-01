@@ -42,6 +42,7 @@ import { cn } from "@/lib/utils";
 import { useChatActions, useChatStore } from "@/stores/chat-store";
 import { hasLegacyTombstone, requestEmbedHeal } from "@/lib/embed-heal";
 import { COMPOSER_RESTORE_EVENT, useFailedSend } from "@/stores/chat-actions";
+import { keepEdit, readEdit } from "@/stores/composer-drafts";
 import { useMediaSafetySettingsStore } from "@/stores/useMediaSafetySettingsStore";
 import { useExternalLinkConfirmation } from "@/hooks/useExternalLinkConfirmation";
 import {
@@ -394,6 +395,12 @@ function ReactionStrip({
 
 // ── Row ─────────────────────────────────────────────────────────────────────
 
+function focusAtEnd(el: HTMLTextAreaElement | null) {
+  if (!el || el === document.activeElement) return;
+  el.focus();
+  el.setSelectionRange(el.value.length, el.value.length);
+}
+
 const MessageItem = memo(
   ({
     id,
@@ -454,13 +461,18 @@ const MessageItem = memo(
       string | null
     >(null);
     const [showProfile, setShowProfile] = useState(false);
-    const [editing, setEditing] = useState(false);
+    // An edit left unfinished, by a channel switch or a scroll, opens again.
+    const editRow = previewOnly ? undefined : id;
+    const [keptEdit] = useState(() => readEdit(editRow));
+    const [editing, setEditing] = useState(keptEdit !== undefined);
+    // Only an edit the reader opens takes the focus, one that is back does not.
+    const focusEditRef = useRef(false);
     const [showShareModal, setShowShareModal] = useState(false);
     const [showDeleteModal, setShowDeleteModal] = useState(false);
     // Touch has no hover: a tap on a grouped row (one without its own header)
     // reveals its time in the gutter until the next tap.
     const [timeRevealed, setTimeRevealed] = useState(false);
-    const [editInput, setEditInput] = useState("");
+    const [editInput, setEditInput] = useState(keptEdit ?? "");
     // Optimistic edit: the saved text shows at once; `(edited)` stays dim
     // until the server echo carries the same content.
     const [savingContent, setSavingContent] = useState<string | null>(null);
@@ -552,26 +564,28 @@ const MessageItem = memo(
     const handleTextareaRef = useCallback(
       (el: HTMLTextAreaElement | null) => {
         editTextAreaRef.current = el;
-        if (el && editing) {
-          el.focus();
-          const length = el.value.length;
-          el.setSelectionRange(length, length);
-        }
+        if (editing && focusEditRef.current) focusAtEnd(el);
       },
       [editing],
     );
 
+    const startEditing = useCallback(() => {
+      focusEditRef.current = true;
+      // Already open: go to it, and leave what is typed there.
+      if (editing) return focusAtEnd(editTextAreaRef.current);
+      setEditing(true);
+      setEditInput(savingContent ?? message.content);
+    }, [editing, message.content, savingContent]);
+
     // Listen for external edit trigger (↑ arrow key in MessageInput)
     useEffect(() => {
       const handler = () => {
-        if (previewOnly) return;
-        setEditing(true);
-        setEditInput(message.content);
+        if (!previewOnly) startEditing();
       };
       window.addEventListener(`edit-message-${message.id}`, handler);
       return () =>
         window.removeEventListener(`edit-message-${message.id}`, handler);
-    }, [message.id, message.content, previewOnly]);
+    }, [message.id, previewOnly, startEditing]);
 
     useEffect(() => {
       if (!onVisible || visibilityReportedRef.current) return;
@@ -730,15 +744,17 @@ const MessageItem = memo(
       [message, onPin, onUnpin],
     );
 
-    const startEditing = useCallback(() => {
-      setEditing(true);
-      setEditInput(savingContent ?? message.content);
-    }, [message.content, savingContent]);
+    const typeEdit = (text: string) => {
+      setEditInput(text);
+      const unchanged = text === (savingContent ?? message.content);
+      keepEdit(editRow, message.id, unchanged ? null : text);
+    };
 
     const cancelEditing = useCallback(() => {
       setEditing(false);
       setEditInput("");
-    }, []);
+      keepEdit(editRow, message.id, null);
+    }, [editRow, message.id]);
 
     const performDelete = useCallback(() => {
       if (!message.channel_id) return;
@@ -774,8 +790,7 @@ const MessageItem = memo(
 
     const handleEditSubmit = useCallback(() => {
       const next = editInput.trim();
-      setEditing(false);
-      setEditInput("");
+      cancelEditing();
       if (!next) {
         // Discord habit: saving an empty edit asks to delete the message.
         handleDelete(false);
@@ -792,6 +807,7 @@ const MessageItem = memo(
         });
       });
     }, [
+      cancelEditing,
       editInput,
       editMessage,
       handleDelete,
@@ -1446,7 +1462,7 @@ const MessageItem = memo(
                 <textarea
                   ref={handleTextareaRef}
                   value={editInput}
-                  onChange={(e) => setEditInput(e.target.value)}
+                  onChange={(e) => typeEdit(e.target.value)}
                   onKeyDown={handleEditKeyDown}
                   aria-label="Edit message"
                   rows={Math.min(8, Math.max(1, editInput.split("\n").length))}
