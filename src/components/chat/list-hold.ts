@@ -570,9 +570,13 @@ export class ListHold<Options = unknown> {
   }
 
   /** True for a rendered target already in place, including at a clamped end. */
-  atAim(jump: Jump<Options>, aim = this.aimOf(jump.options)) {
+  atAim(
+    jump: Jump<Options>,
+    aim = this.aimOf(jump.options),
+    slack = AIM_SLACK_PX,
+  ) {
     const row = this.scroller && findRow(this.scroller, jump.id);
-    return !!(row && aim && Math.abs(this.shortBy(row, aim)) <= AIM_SLACK_PX);
+    return !!(row && aim && Math.abs(this.shortBy(row, aim)) <= slack);
   }
 
   /** The last scroll of the jump has been asked for. */
@@ -859,9 +863,19 @@ export class ListHold<Options = unknown> {
     if (jump?.aimed && this.goOn(jump)) return;
     this.glide = null;
     if (jump?.aimed) {
+      const aim = this.aimOf(jump.options);
+      // virtua dropped both asks, so the list is still where the jump began. At
+      // the end that is no arrival: the target is yet to be put in place. One
+      // that belongs at the end is in place as near to it as counts as there.
+      const dropped =
+        this.unstarted &&
+        !!aim &&
+        !this.atAim(jump, aim, BOTTOM_LOCK_THRESHOLD_PX);
       this.jump = null;
+      // A smooth write that comes after all is not to take it away from there.
+      if (dropped) this.callOff(true, 0);
       // A jump that lands at the end leaves the reader at the end.
-      this.atEnd.current = this.atTheEnd();
+      this.atEnd.current = !dropped && this.atTheEnd();
       // At the end of only what is loaded nothing else holds the place, and
       // what loads late above it would push it out of the reader's view.
       if (jump.saved && !this.follow) this.keepRow(jump.id);

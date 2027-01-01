@@ -1690,6 +1690,128 @@ describe("a jump's target and what loads above it", () => {
     expect(list.at()).toBe(4800);
   });
 
+  /** A smooth jump begun at the end, neither ask for which moves the list. */
+  function dropped(rowAt?: number) {
+    const list = aiming({ rowAt });
+    list.scroller.scrollTo({ top: 4600, behavior: "instant" });
+    list.atEnd.current = true;
+    const ask = vi.fn();
+    list.hold.onAskAgain = ask;
+    list.hold.startJump("a", {}, true);
+    list.hold.aimed();
+    vi.advanceTimersByTime(300);
+    expect(ask).toHaveBeenCalledTimes(1);
+    return list;
+  }
+
+  it("is put in place where the scroll never started, and held there", async () => {
+    const list = dropped();
+    expect(list.at()).toBe(4600);
+    vi.advanceTimersByTime(300);
+    expect(list.y()).toBe(150);
+    expect(list.atEnd.current).toBe(false);
+
+    await list.grow(300);
+    expect(list.y()).toBe(150);
+    await list.append(200);
+    expect(list.y()).toBe(150);
+  });
+
+  it("is sought where the scroll never started and it is not rendered", async () => {
+    const list = dropped();
+    await list.render(false);
+    const seek = vi.fn(() => undefined);
+    list.hold.seekRow = seek;
+    vi.advanceTimersByTime(300);
+    expect(seek).toHaveBeenCalledExactlyOnceWith("a");
+
+    await list.render(true);
+    expect(list.y()).toBe(150);
+    await list.grow(300);
+    expect(list.y()).toBe(150);
+  });
+
+  it("at the end, where the scroll never started, leaves the reader following", async () => {
+    const list = dropped(4900);
+    vi.advanceTimersByTime(300);
+    expect(list.atEnd.current).toBe(true);
+
+    await list.append(200);
+    expect(list.at()).toBe(4800);
+  });
+
+  it("moved away by what loads after an instant jump to the end, leaves the reader there", async () => {
+    const list = aiming({ smooth: false, rowAt: 4900 });
+    list.jump();
+    expect(list.at()).toBe(4600);
+    // A row above gets smaller and one below taller, before the jump is over.
+    await list.grow(-300);
+    await list.append(300);
+    vi.advanceTimersByTime(1000);
+
+    expect(list.hold.jump).toBeNull();
+    expect(list.atEnd.current).toBe(true);
+    expect(list.at()).toBe(4600);
+  });
+
+  it("is not put in place after the reader's input", () => {
+    const list = dropped();
+    list.scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -10 }));
+    vi.advanceTimersByTime(1000);
+    expect(list.at()).toBe(4600);
+    expect(list.writes).toEqual([]);
+  });
+
+  it("a few pixels short of the end, where the scroll never started, leaves the reader following", async () => {
+    const list = dropped(4900);
+    await list.append(10);
+    vi.advanceTimersByTime(300);
+    expect(list.atEnd.current).toBe(true);
+
+    await list.append(200);
+    expect(list.at()).toBe(4810);
+  });
+
+  it("is not put in place where the reader has moved, with no input to tell of it", () => {
+    const list = dropped();
+    list.scroller.scrollTop = 4500;
+    vi.advanceTimersByTime(1000);
+    expect(list.at()).toBe(4500);
+    expect(list.hold.place).toBeNull();
+  });
+
+  it("once in place, lets the next jump's scroll start at once", () => {
+    const list = dropped();
+    vi.advanceTimersByTime(300);
+    list.hold.startJump("a", {}, true);
+    list.scroller.scrollTo({ top: 100, behavior: "smooth" });
+    expect(list.hold.jump?.glided).toBe(true);
+  });
+
+  it("once in place, lets a glide to the newest message start at once", () => {
+    const list = dropped();
+    vi.advanceTimersByTime(300);
+    // As the list does before each scroll to the end.
+    list.hold.forget();
+    list.scroller.scrollTo({ top: 4600, behavior: "smooth" });
+    expect(list.hold.place).toBeNull();
+  });
+
+  it("is not glided to by a scroll that starts only once it is in place", () => {
+    const list = dropped();
+    vi.advanceTimersByTime(300);
+    const place = list.hold.place;
+    expect(place?.jumped).toBe(true);
+
+    list.scroller.scrollTo({ top: 1850, behavior: "smooth" });
+    expect(list.hold.place).toBe(place);
+
+    // Only that one: virtua has given it up by then.
+    vi.advanceTimersByTime(300);
+    list.scroller.scrollTo({ top: 1850, behavior: "smooth" });
+    expect(list.hold.place).toBeNull();
+  });
+
   it("is glided on to, in the first frame after a glide that ends short, once", async () => {
     const list = aiming();
     list.jump();
