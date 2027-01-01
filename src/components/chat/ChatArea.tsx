@@ -96,7 +96,8 @@ export function DMCallRegionHost({ channelId }: { channelId: string }) {
 
   return (
     <Suspense fallback={null}>
-      <DMCallRegion channelId={channelId} />
+      {/* A hidden chat or full screen belongs to one DM's call. */}
+      <DMCallRegion key={channelId} channelId={channelId} />
     </Suspense>
   );
 }

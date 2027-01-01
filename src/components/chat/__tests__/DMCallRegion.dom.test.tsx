@@ -144,7 +144,15 @@ vi.mock("@/components/voice/VoiceGrid", () => ({
 }));
 
 vi.mock("@/components/voice/VoiceControls", () => ({
-  VoiceControls: () => null,
+  VoiceControls: (props: {
+    toggleChatHidden: () => void;
+    toggleFs: () => void;
+  }) => (
+    <>
+      <button onClick={props.toggleChatHidden}>Hide chat</button>
+      <button onClick={props.toggleFs}>Full screen</button>
+    </>
+  ),
 }));
 
 vi.mock("@/components/UnifiedScreenShareModal", () => ({
@@ -198,6 +206,34 @@ describe("DMCallRegion preview actions", () => {
     view.unmount();
     expect(callControlElements()).not.toContain(dock);
   });
+
+  it.each(["Hide chat", "Full screen"])(
+    "%s in one DM's call does not cover the chat of another DM",
+    async (name) => {
+      const states: Record<string, { user_id: string }[]> =
+        mocks.chatState.voiceChannelStates;
+      states["channel-2"] = [{ user_id: "user-3" }];
+      onTestFinished(() => {
+        delete states["channel-2"];
+      });
+      const host = (channelId: string) => (
+        <TooltipProvider>
+          <DMCallRegionHost channelId={channelId} />
+        </TooltipProvider>
+      );
+      const view = render(host("channel-1"));
+      const shown = () =>
+        view.container
+          .querySelector("[data-call-region]")
+          ?.getAttribute("data-call-region");
+      fireEvent.click(await screen.findByRole("button", { name }));
+      expect(shown()).not.toBe("inline");
+
+      view.rerender(host("channel-2"));
+      expect(screen.getByRole("button", { name: "Join voice" })).toBeVisible();
+      expect(shown()).toBe("inline");
+    },
+  );
 
   it("forwards the preview state and toggle callback to VoiceGrid", async () => {
     render(<DMCallRegion channelId="channel-1" />);
@@ -303,6 +339,44 @@ describe("DMCallRegion video joins", () => {
         "Answer or decline the incoming call first.",
         { id: "start-call", account: true },
       );
+    },
+  );
+
+  it.each([
+    ["Join voice", "ringing_outgoing"],
+    ["Join with video", "ringing_outgoing"],
+    ["Join voice", "active"],
+    ["Join with video", "active"],
+  ] as const)(
+    "%s in another DM joins this call, not the one that is %s there",
+    (name, status) => {
+      const leaveOwnRing = vi.fn();
+      Object.assign(mocks.chatState, { gateway: { leaveOwnRing } });
+      onTestFinished(() => {
+        getCallVideoJoin()?.cancel();
+        Object.assign(mocks.chatState, { gateway: null });
+      });
+      useCallStore.setState({
+        status,
+        callId: "call-there",
+        channelId: "channel-there",
+        voiceRoomId: "room-there",
+        remoteUser: { id: "user-9", username: "nine" },
+        hasJoinedSFU: status === "active",
+      });
+      renderCall();
+      fireEvent.click(screen.getByRole("button", { name }));
+
+      expect(leaveOwnRing).toHaveBeenCalledOnce();
+      expect(useCallStore.getState()).toMatchObject({
+        status: "active",
+        callId: null,
+        channelId,
+        voiceRoomId: roomSlug,
+        remoteUser: { id: "user-2" },
+        hasJoinedSFU: true,
+      });
+      expect(getCallVideoJoin() !== undefined).toBe(name === "Join with video");
     },
   );
 

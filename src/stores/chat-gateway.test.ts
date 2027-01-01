@@ -1460,7 +1460,7 @@ describe("chat gateway starting a call from another one", () => {
     socket.message({ op: 8, d: { heartbeat_interval: 45_000 } });
     socket.message({ op: 2, d: { participant_id: "session-1" } });
     if (roster) socket.message(emptyRoster);
-    const event = (name: string, data: Record<string, string>) =>
+    const event = (name: string, data: Record<string, string | null>) =>
       socket.message({ op: 19, d: { seq: 1, event: name, data } });
     return { gateway, dispatch, socket, event };
   }
@@ -1491,6 +1491,95 @@ describe("chat gateway starting a call from another one", () => {
       .map(({ op, d }) => [op, d?.call_id ?? d?.channel_id]);
   const last = (mock: unknown) =>
     vi.mocked(mock as () => void).mock.invocationCallOrder.at(-1) ?? 0;
+
+  /** As "Join voice" in another DM does, once the own ring is left. */
+  const joinElsewhere = () =>
+    calls.getState().joinRunningCall({
+      remoteUser: { id: "user-5", username: "five" },
+      channelId: "dm-5",
+      voiceRoomId: "room-5",
+      joinedAt: 1,
+    });
+
+  it.each(["cancelled", "accepted", "declined", "timeout"])(
+    "ends its own ring for a call joined elsewhere, which its %s stop leaves alone",
+    async (reason) => {
+      const { gateway, socket, event } = await connect();
+      gateway.sendCallInitiate("user-2", "dm-2");
+      event("CALL_RINGING", newRing);
+
+      gateway.leaveOwnRing();
+      expect(calls.getState()).toMatchObject({
+        status: "idle",
+        endReason: "switched",
+      });
+      expect(callOps(socket)).toEqual([
+        [36, "dm-2"],
+        [39, "call-new"],
+      ]);
+      expect(last(playOutgoingRingStop)).toBeGreaterThan(
+        last(playOutgoingRingStart),
+      );
+      joinElsewhere();
+      const joined = calls.getState();
+      event("CALL_RING_STOP", { call_id: "call-new", reason });
+      expect(calls.getState()).toEqual(joined);
+      gateway.disconnectGateway();
+    },
+  );
+
+  it("ends a ring it left before the answer, once the answer names it", async () => {
+    const { gateway, socket, event } = await connect();
+    gateway.sendCallInitiate("user-2", "dm-2");
+
+    gateway.leaveOwnRing();
+    joinElsewhere();
+    const joined = calls.getState();
+    vi.mocked(playOutgoingRingStart).mockClear();
+    event("CALL_RINGING", newRing);
+
+    expect(callOps(socket)).toEqual([
+      [36, "dm-2"],
+      [39, "call-new"],
+    ]);
+    event("CALL_RING_STOP", { call_id: "call-new", reason: "cancelled" });
+    expect(calls.getState()).toEqual(joined);
+    expect(playOutgoingRingStart).not.toHaveBeenCalled();
+    gateway.disconnectGateway();
+  });
+
+  it("keeps the call joined elsewhere when the ring it left is refused", async () => {
+    const { gateway, event } = await connect();
+    gateway.sendCallInitiate("user-2", "dm-2");
+
+    gateway.leaveOwnRing();
+    joinElsewhere();
+    const joined = calls.getState();
+    event("CALL_RING_STOP", { call_id: null, reason: "busy" });
+    expect(calls.getState()).toEqual(joined);
+
+    // Only that one: the next ring is this tab's own again.
+    gateway.sendCallInitiate("user-2", "dm-2");
+    event("CALL_RINGING", newRing);
+    expect(calls.getState()).toMatchObject({
+      status: "ringing_outgoing",
+      callId: "call-new",
+    });
+    gateway.disconnectGateway();
+  });
+
+  it("leaves a call and another's ring alone where it has none of its own", async () => {
+    const { gateway, socket } = await connect();
+    for (const status of ["active", "ringing_incoming"] as const) {
+      inCall("call-old");
+      calls.setState({ status });
+      const before = calls.getState();
+      gateway.leaveOwnRing();
+      expect(calls.getState()).toEqual(before);
+    }
+    expect(callOps(socket)).toEqual([]);
+    gateway.disconnectGateway();
+  });
 
   it.each(
     ["call-old", null].flatMap((callId) =>
