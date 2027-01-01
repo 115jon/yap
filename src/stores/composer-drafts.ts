@@ -28,11 +28,20 @@ const EMPTY: ComposerDraft = {
   replyTo: null,
 };
 
+interface Edit {
+  messageId: string;
+  text: string;
+}
+
 const drafts = new Map<string, ComposerDraft>();
 /** Aborted when a channel's draft goes: its uploads stop with it. */
 const lives = new Map<string, AbortController>();
 /** Unfinished edits by the row they are typed in (the list's, a thread's). */
-const edits = new Map<string, { messageId: string; text: string }>();
+const edits = new Map<string, Edit>();
+/** Edits on their way to the server, the newest of each row. */
+const savingEdits = new Map<string, Edit>();
+/** The rows on screen: they open a refused edit, or say no. */
+const editRows = new Map<string, (text: string) => boolean>();
 const listeners = new Set<() => void>();
 let account: AbortSignal | undefined;
 
@@ -88,6 +97,42 @@ export function keepEdit(
   else edits.set(row, { messageId, text });
 }
 
+/**
+ * The edit in this row is being saved. Call the result if the server refuses:
+ * the row gets its text back, now or when it is next on screen. True if so,
+ * false if a newer edit is there, and undefined if this save no longer counts:
+ * after a newer one, for a deleted message or another account.
+ */
+export function saveEdit(
+  row: string | undefined,
+  messageId: string,
+  text: string,
+): () => boolean | undefined {
+  if (!followAccount() || !row) return () => false;
+  const edit = { messageId, text };
+  savingEdits.set(row, edit);
+  return () => {
+    followAccount();
+    if (savingEdits.get(row) !== edit) return undefined;
+    savingEdits.delete(row);
+    if (edits.has(row) || editRows.get(row)?.(text) === false) return false;
+    edits.set(row, edit);
+    return true;
+  };
+}
+
+/** `open` takes a refused edit's text, or returns false if another is open. */
+export function onEditRefused(
+  row: string | undefined,
+  open: (text: string) => boolean,
+) {
+  if (!row) return;
+  editRows.set(row, open);
+  return () => {
+    if (editRows.get(row) === open) editRows.delete(row);
+  };
+}
+
 function dropDrafts(channelIds: string[]) {
   for (const id of channelIds) {
     const { uploadedFiles, pendingUploads } = readDraft(id);
@@ -104,6 +149,7 @@ function dropDrafts(channelIds: string[]) {
 export function clearDrafts() {
   account = undefined;
   edits.clear();
+  savingEdits.clear();
   dropDrafts([...new Set([...drafts.keys(), ...lives.keys()])]);
 }
 
@@ -129,8 +175,10 @@ export function draftsFollow(action: ChatAction, before: ChatState) {
       return;
     }
     case "DELETE_MESSAGE":
-      for (const [row, { messageId }] of edits) {
-        if (messageId === action.id) edits.delete(row);
+      for (const kept of [edits, savingEdits]) {
+        for (const [row, { messageId }] of kept) {
+          if (messageId === action.id) kept.delete(row);
+        }
       }
       for (const [id, { replyTo }] of drafts) {
         if (replyTo?.id === action.id) updateDraft(id, { replyTo: null });
