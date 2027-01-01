@@ -16,10 +16,22 @@ import {
 import type { ChatAction } from "@/lib/chat-reducer";
 import type { Message } from "@/lib/types";
 import { useChatStore } from "@/stores/chat-store";
-import { clearDrafts, readDraft, updateDraft } from "@/stores/composer-drafts";
+import {
+  clearDrafts,
+  keepEdit,
+  readDraft,
+  updateDraft,
+} from "@/stores/composer-drafts";
 import MessageItem from "../MessageItem";
 
-const { apiPatch } = vi.hoisted(() => ({ apiPatch: vi.fn() }));
+const { apiPatch, toastError } = vi.hoisted(() => ({
+  apiPatch: vi.fn(),
+  toastError: vi.fn(),
+}));
+vi.mock("@/components/ui/toast", async (original) => {
+  const real = await original<typeof import("@/components/ui/toast")>();
+  return { ...real, toast: Object.assign(vi.fn(), { error: toastError }) };
+});
 vi.mock("@/lib/api-client", () => ({
   apiGet: vi.fn(() => new Promise(() => {})),
   apiPost: vi.fn(() => new Promise(() => {})),
@@ -103,6 +115,7 @@ const awayAndBack = async (messages?: Message[]) => {
 
 beforeEach(async () => {
   apiPatch.mockReset().mockResolvedValue({});
+  toastError.mockReset();
   await show("c-1");
 });
 afterEach(() => {
@@ -314,4 +327,230 @@ describe("an edit does not come back", () => {
     await show("c-1");
     expect(editor()).toBeNull();
   });
+});
+
+describe("a save the server refuses gives the text back", () => {
+  /** Saves `text` in the open editor; the answer comes when the test says so. */
+  const save = (text: string) => {
+    const answer = Promise.withResolvers<object>();
+    apiPatch.mockReturnValueOnce(answer.promise);
+    type(text);
+    fireEvent.keyDown(editor()!, { key: "Enter" });
+    expect(editor()).toBeNull();
+    return {
+      refuse: () => act(async () => answer.reject(new Error("refused"))),
+      accept: () => act(async () => answer.resolve({})),
+    };
+  };
+  const told = (description: string) =>
+    expect(toastError).toHaveBeenCalledExactlyOnceWith(
+      "Couldn't save your edit",
+      expect.objectContaining({ description }),
+    );
+  const messageBox = () => screen.getByRole("textbox", { name: "Message box" });
+
+  it("in the row, ready to send again", async () => {
+    render(<Chat />);
+    openEdit("First");
+    const { refuse } = save("First, and more");
+    await refuse();
+    expect(editor()).toHaveValue("First, and more");
+    expect(editor()).toHaveFocus();
+    expect(editor()!.selectionStart).toBe("First, and more".length);
+    told("Your message is unchanged. What you typed is still in the edit box.");
+
+    fireEvent.keyDown(editor()!, { key: "Enter" });
+    expect(apiPatch).toHaveBeenCalledTimes(2);
+    expect(apiPatch).toHaveBeenLastCalledWith("/api/channels/c-1/messages", {
+      message_id: "m-1",
+      content: "First, and more",
+    });
+  });
+
+  it("without the focus when the reader has gone elsewhere", async () => {
+    render(<Chat />);
+    openEdit("First");
+    const { refuse } = save("First, and more");
+    messageBox().focus();
+    await refuse();
+    expect(editor()).toHaveValue("First, and more");
+    expect(messageBox()).toHaveFocus();
+  });
+
+  it("without the focus when the reader has scrolled it off screen", async () => {
+    render(<Chat />);
+    openEdit("First");
+    const { refuse } = save("First, and more");
+    vi.spyOn(
+      document.getElementById("message-m-1")!,
+      "getBoundingClientRect",
+    ).mockReturnValue(new DOMRect(0, window.innerHeight + 50, 300, 40));
+    await refuse();
+    expect(editor()).toHaveValue("First, and more");
+    expect(editor()).not.toHaveFocus();
+  });
+
+  it("to a row that is gone at that moment", async () => {
+    render(<Chat />);
+    openEdit("First");
+    const { refuse } = save("First, and more");
+    await show("c-2");
+    await refuse();
+    expect(editor()).toBeNull();
+    await show("c-1");
+    expect(editor()).toHaveValue("First, and more");
+    expect(editor()).not.toHaveFocus();
+  });
+
+  it("to a row that went and came back before the answer", async () => {
+    render(<Chat />);
+    openEdit("First");
+    const { refuse } = save("First, and more");
+    await awayAndBack();
+    expect(editor()).toBeNull();
+    await refuse();
+    expect(editor()).toHaveValue("First, and more");
+    expect(editor()).not.toHaveFocus();
+    await awayAndBack();
+    expect(editor()).toHaveValue("First, and more");
+  });
+
+  it("still after a channel switch, and not again after Escape", async () => {
+    render(<Chat />);
+    openEdit("First");
+    await save("First, and more").refuse();
+    await awayAndBack();
+    expect(editor()).toHaveValue("First, and more");
+    fireEvent.keyDown(editor()!, { key: "Escape" });
+    await awayAndBack();
+    expect(editor()).toBeNull();
+  });
+
+  it("only in the place it was typed", async () => {
+    render(<Chat thread="m-1" />);
+    openEditIn(1);
+    await save("in the thread").refuse();
+    expect(
+      screen.getAllByRole("textbox", { name: "Edit message" }),
+    ).toHaveLength(1);
+    expect(editor()!.closest("#thread-root-m-1")).not.toBeNull();
+  });
+
+  it("to the editor opened on it again", async () => {
+    render(<Chat />);
+    openEdit("First");
+    const { refuse } = save("First, and more");
+    openEdit("First, and more");
+    editor()!.setSelectionRange(2, 2);
+    await refuse();
+    expect(editor()).toHaveValue("First, and more");
+    expect(editor()!.selectionStart).toBe(2);
+    await awayAndBack();
+    expect(editor()).toHaveValue("First, and more");
+  });
+
+  it("but not over a newer edit that is open", async () => {
+    render(<Chat />);
+    openEdit("First");
+    const { refuse } = save("older");
+    await awayAndBack();
+    openEdit("First");
+    await refuse();
+    expect(editor()).toHaveValue("First");
+    told("Your message is unchanged. Try editing it again.");
+    await awayAndBack();
+    expect(editor()).toBeNull();
+  });
+
+  it("nor over one that is kept", async () => {
+    render(<Chat />);
+    openEdit("First");
+    const { refuse } = save("older");
+    openEdit("older");
+    type("newer");
+    await show("c-2");
+    await refuse();
+    await show("c-1");
+    expect(editor()).toHaveValue("newer");
+  });
+
+  it("nor over a newer save", async () => {
+    render(<Chat />);
+    openEdit("First");
+    const first = save("older");
+    openEdit("older");
+    const second = save("newer");
+    await first.refuse();
+    expect(editor()).toBeNull();
+    expect(screen.getByText("newer")).toBeInTheDocument();
+    expect(toastError).not.toHaveBeenCalled();
+    await second.accept();
+    await awayAndBack();
+    expect(editor()).toBeNull();
+  });
+
+  it("after a newer edit was given up", async () => {
+    render(<Chat />);
+    openEdit("First");
+    const { refuse } = save("First, and more");
+    openEdit("First, and more");
+    fireEvent.keyDown(editor()!, { key: "Escape" });
+    await refuse();
+    expect(editor()).toHaveValue("First, and more");
+  });
+
+  it("not when the message was deleted meanwhile", async () => {
+    render(<Chat />);
+    openEdit("First");
+    const { refuse } = save("too late");
+    await show("c-2");
+    await dispatch({ type: "DELETE_MESSAGE", id: "m-1" } as ChatAction);
+    await refuse();
+    expect(toastError).not.toHaveBeenCalled();
+    await show("c-1");
+    expect(editor()).toBeNull();
+  });
+
+  it("also when another message was deleted meanwhile", async () => {
+    render(<Chat />);
+    openEdit("First");
+    const { refuse } = save("First, and more");
+    await show("c-2");
+    await dispatch({ type: "DELETE_MESSAGE", id: "m-3" } as ChatAction);
+    await refuse();
+    await show("c-1");
+    expect(editor()).toHaveValue("First, and more");
+  });
+
+  it("not when nothing has noticed yet that the account changed", async () => {
+    render(<Chat />);
+    openEdit("First");
+    const { refuse } = save("private");
+    localStorage.setItem(AUTH_STORAGE_KEY, "not a record");
+    await refuse();
+    expect(editor()).toBeNull();
+  });
+
+  it.each(["open", "gone"])(
+    "not to another account, with the row %s",
+    async (place) => {
+      render(<Chat />);
+      openEdit("First");
+      const { refuse } = save("private");
+      if (place === "gone") await show("c-2");
+      await act(async () => {
+        localStorage.setItem(AUTH_STORAGE_KEY, "not a record");
+        accountSignal();
+      });
+      // The new account has an unfinished edit of its own elsewhere.
+      keepEdit("message-m-2", "m-2", "theirs");
+      await refuse();
+      await show("c-1");
+      await awayAndBack();
+      expect(editor()).toHaveValue("theirs");
+      expect(
+        screen.getAllByRole("textbox", { name: "Edit message" }),
+      ).toHaveLength(1);
+    },
+  );
 });

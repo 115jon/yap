@@ -42,7 +42,12 @@ import { cn } from "@/lib/utils";
 import { useChatActions, useChatStore } from "@/stores/chat-store";
 import { hasLegacyTombstone, requestEmbedHeal } from "@/lib/embed-heal";
 import { COMPOSER_RESTORE_EVENT, useFailedSend } from "@/stores/chat-actions";
-import { keepEdit, readEdit } from "@/stores/composer-drafts";
+import {
+  keepEdit,
+  onEditRefused,
+  readEdit,
+  saveEdit,
+} from "@/stores/composer-drafts";
 import { useMediaSafetySettingsStore } from "@/stores/useMediaSafetySettingsStore";
 import { useExternalLinkConfirmation } from "@/hooks/useExternalLinkConfirmation";
 import {
@@ -395,6 +400,12 @@ function ReactionStrip({
 
 // ── Row ─────────────────────────────────────────────────────────────────────
 
+function isOnScreen(el: HTMLElement | null) {
+  if (!el) return false;
+  const { top, bottom } = el.getBoundingClientRect();
+  return bottom >= 0 && top <= window.innerHeight;
+}
+
 function focusAtEnd(el: HTMLTextAreaElement | null) {
   if (!el || el === document.activeElement) return;
   el.focus();
@@ -467,6 +478,7 @@ const MessageItem = memo(
     const [editing, setEditing] = useState(keptEdit !== undefined);
     // Only an edit the reader opens takes the focus, one that is back does not.
     const focusEditRef = useRef(false);
+    const savedHereRef = useRef(false);
     const [showShareModal, setShowShareModal] = useState(false);
     const [showDeleteModal, setShowDeleteModal] = useState(false);
     // Touch has no hover: a tap on a grouped row (one without its own header)
@@ -756,6 +768,23 @@ const MessageItem = memo(
       keepEdit(editRow, message.id, null);
     }, [editRow, message.id]);
 
+    // A refused save opens its edit again. The focus comes along only if the
+    // reader is still where the save left them.
+    useEffect(
+      () =>
+        onEditRefused(editRow, (text) => {
+          if (editing) return editInput === text;
+          focusEditRef.current =
+            savedHereRef.current &&
+            document.activeElement === document.body &&
+            isOnScreen(rootRef.current);
+          setEditInput(text);
+          setEditing(true);
+          return true;
+        }),
+      [editInput, editRow, editing],
+    );
+
     const performDelete = useCallback(() => {
       if (!message.channel_id) return;
       const channelId = message.channel_id;
@@ -798,11 +827,18 @@ const MessageItem = memo(
       }
       if (next === (savingContent ?? message.content)) return;
       setSavingContent(next);
+      savedHereRef.current = true;
+      const giveBack = saveEdit(editRow, message.id, next);
       editMessage(message.id, next).catch(() => {
-        setSavingContent(null);
+        // A newer save keeps its text and brings its own answer.
+        setSavingContent((saving) => (saving === next ? null : saving));
+        const back = giveBack();
+        if (back === undefined) return;
         toast.error("Couldn't save your edit", {
           id: `edit-${message.id}`,
-          description: "Your message is unchanged. Try editing it again.",
+          description: back
+            ? "Your message is unchanged. What you typed is still in the edit box."
+            : "Your message is unchanged. Try editing it again.",
           account: true,
         });
       });
@@ -810,6 +846,7 @@ const MessageItem = memo(
       cancelEditing,
       editInput,
       editMessage,
+      editRow,
       handleDelete,
       message.content,
       message.id,

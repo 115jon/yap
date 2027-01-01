@@ -115,6 +115,10 @@ it("puts the latest confirmed edit back after removing a preview and failing to 
   );
   expect(screen.getByText("My edit")).toBeTruthy();
   await act(async () => refuse());
+  // The edit is open again with what was typed; closed, the row has the latest.
+  const reopened = screen.getByRole("textbox", { name: "Edit message" });
+  expect(reopened).toHaveValue("My edit");
+  fireEvent.keyDown(reopened, { key: "Escape" });
   expect(screen.getByText("Confirmed elsewhere")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Remove embeds" })).toBeNull();
 });
