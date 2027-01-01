@@ -13,6 +13,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import {
   afterEach,
   beforeAll,
@@ -23,7 +24,9 @@ import {
   vi,
 } from "vitest";
 
+import { WIDE_QUERY } from "@/hooks/useMediaQuery";
 import { GatewayOp } from "@/lib/gateway-protocol";
+import { VOICE_MOVE_EVENT } from "@/lib/voice/voice-move-client";
 
 const voice = vi.hoisted(() => ({
   sessions: [] as {
@@ -31,6 +34,7 @@ const voice = vi.hoisted(() => ({
     state: "lobby" | "connecting" | "joined" | "left";
     join: () => void;
     connect: () => void;
+    leave: () => void;
   }[],
 }));
 
@@ -66,25 +70,32 @@ vi.mock("@/hooks/useVoiceChannel", async () => {
             setJoined(true);
             latest.current.onJoined?.();
           },
+          leave: () => {
+            if (session.state === "left" || session.state === "lobby") return;
+            session.state = "left";
+            setJoined(false);
+            latest.current.onLeft?.();
+          },
         };
         voice.sessions.push(session);
-        const disconnect = () => {
-          if (session.state === "left" || session.state === "lobby") return;
-          session.state = "left";
-          setJoined(false);
-          latest.current.onLeft?.();
-        };
-        window.addEventListener("force-voice-disconnect", disconnect);
+        window.addEventListener("force-voice-disconnect", session.leave);
         return () => {
           session.state = "left";
-          window.removeEventListener("force-voice-disconnect", disconnect);
+          window.removeEventListener("force-voice-disconnect", session.leave);
         };
       }, [room]);
+      // The real hook also joins when it is asked to after it was mounted.
+      const { autoJoin } = options;
+      React.useEffect(() => {
+        if (!autoJoin) return;
+        voice.sessions.findLast((s) => s.room === room)?.join();
+      }, [autoJoin, room]);
       return { sfu: null, joined, connectionState: "connected" };
     },
   };
 });
 vi.mock("@/components/chat/voice-channel-view-chunk", async () => {
+  const { useEffect } = await import("react");
   const { useVoiceChannel } = await import("@/hooks/useVoiceChannel");
   const { VoiceLanding } = await import("@/components/voice/VoiceLanding");
   const VoiceStage = (
@@ -92,16 +103,30 @@ vi.mock("@/components/chat/voice-channel-view-chunk", async () => {
       channelName: string;
       showTextChat: boolean;
       onToggleTextChat: () => void;
+      onStreamStateUpdate: (state: {
+        joined: true;
+        handleLeave: () => void;
+      }) => void;
+      onBeforeJoin?: (join: () => void) => void;
     },
   ) => {
     const { joined } = useVoiceChannel(props);
+    const { onStreamStateUpdate } = props;
+    useEffect(() => {
+      if (!joined) return;
+      onStreamStateUpdate({
+        joined: true,
+        handleLeave: () =>
+          voice.sessions.find((s) => s.state === "joined")?.leave(),
+      });
+    }, [joined, onStreamStateUpdate]);
     return joined ? (
       <p>Stage</p>
     ) : (
       <VoiceLanding
         channelName={props.channelName}
         vcMembers={[]}
-        handleJoin={() => {}}
+        handleJoin={() => props.onBeforeJoin?.(() => {})}
         showTextChat={props.showTextChat}
         onToggleTextChat={props.onToggleTextChat}
       />
@@ -118,6 +143,7 @@ vi.mock("@/components/chat/ChatArea", () => ({
   }) => (
     <div data-testid="chat" data-channel={props.channelId}>
       <output>{props.jumpToMessageId ?? "no jump"}</output>
+      <textarea aria-label="Message" />
       <button onClick={props.onJumped}>Jump done</button>
       <button onClick={props.onClose}>Hide chat</button>
     </div>
@@ -226,6 +252,24 @@ const channel = (id: string, name: string) => ({
   channel_type: "voice",
   position: 0,
 });
+
+/** A window wide enough for the chat to sit beside the page. */
+const dockPanels = () =>
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query === WIDE_QUERY,
+    media: query,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }));
+
+const connecting = (room: string) =>
+  waitFor(() => {
+    const found = voice.sessions.find(
+      (s) => s.room === room && s.state === "connecting",
+    );
+    expect(found).toBeDefined();
+    return found!;
+  });
 
 /** The chat page, in the voice channel "voice-1" or in a call with B. */
 async function inVoice(where: "channel" | "call") {
@@ -412,6 +456,61 @@ describe.each(["channel", "call"] as const)("in a voice %s", (where) => {
     );
     expect(screen.getByTestId("chat")).toBe(chat);
   });
+
+  it("keeps that chat, with what is typed, when you join its channel", async () => {
+    dockPanels();
+    const { go } = await inVoice(where);
+    localStorage.setItem("rm-voice-switch-skip-confirm", "true");
+    go({ serverId: "server-1", channelId: "voice-2", messageId: "m1" });
+    const box = await screen.findByLabelText("Message");
+    await userEvent.type(box, "On my way");
+
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Join voice" }),
+    );
+    const next = await connecting("voice-2");
+    act(() => next.connect());
+
+    expect(next.state).toBe("joined");
+    expect(screen.getByLabelText("Message")).toBe(box);
+    expect(box).toHaveValue("On my way");
+  });
+});
+
+it("opens no chat when a moderator moves you while you look at another server", async () => {
+  dockPanels();
+  const { go } = await inVoice("channel");
+  const { useChatStore } = await import("@/stores/chat-store");
+  const { servers, channelsByServerId } = useChatStore.getState();
+  act(() =>
+    useChatStore.setState({
+      servers: [...servers, { id: "server-2", name: "Away" }] as never,
+      channelsByServerId: { ...channelsByServerId, "server-2": [] },
+    }),
+  );
+  go({ serverId: "server-1", channelId: "voice-1", messageId: "m1" });
+  await screen.findByTestId("chat");
+  act(() =>
+    useChatStore.getState().dispatch({
+      type: "SWITCH_SERVER",
+      serverId: "server-2",
+      channelId: null,
+    }),
+  );
+
+  act(() => {
+    window.dispatchEvent(
+      new CustomEvent(VOICE_MOVE_EVENT, {
+        cancelable: true,
+        detail: { serverId: "server-1", channelId: "voice-2" },
+      }),
+    );
+  });
+  const next = await connecting("voice-2");
+  act(() => next.connect());
+
+  expect(await screen.findByText("Stage")).toBeVisible();
+  expect(screen.queryByTestId("chat")).toBeNull();
 });
 
 it("still opens the chat of the voice channel you are in beside its stage", async () => {

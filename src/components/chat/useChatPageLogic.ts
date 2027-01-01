@@ -693,7 +693,6 @@ export function useChatPageLogic() {
           uiDispatch({ type: "SET_VOICE_JOIN_ON_SELECT", channelId });
 
           if (!options.isJump) {
-            uiDispatch({ type: "SET_VOICE_TEXT", show: false });
             uiDispatch({ type: "SET_PENDING_JUMP", jump: null });
           }
         }
