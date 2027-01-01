@@ -179,6 +179,7 @@ export default function UserAccountPopover({
         badges: currentUser.badges ?? user.badges,
       }
     : user;
+  const statusUnsettled = useChatStore((s) => s.actions.statusUnsettled);
   const [showStatusMenu, setShowStatusMenu] = useState(
     initialView === "status",
   );
@@ -235,7 +236,7 @@ export default function UserAccountPopover({
   const handleCustomStatusSave = () => {
     const value = customStatusInput.trim();
 
-    if (value !== (user.custom_status || "")) {
+    if (value !== (user.custom_status || "") || statusUnsettled()) {
       updateStatus(currentStatus, value || null);
     }
 

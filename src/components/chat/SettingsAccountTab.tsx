@@ -1135,6 +1135,7 @@ function ProfileEditor({
   const entitlement = useMyEntitlement();
   const loadCurrentUser = useChatStore((s) => s.actions.loadCurrentUser);
   const updateStatus = useChatStore((s) => s.actions.updateStatus);
+  const statusUnsettled = useChatStore((s) => s.actions.statusUnsettled);
   const activeServerId = useChatStore((s) => s.activeServerId);
   const previewMemberRecord = useChatStore(
     (state) =>
@@ -1551,8 +1552,10 @@ function ProfileEditor({
             : {}),
       });
 
-      if (trimmedStatus !== savedCustomStatus) {
-        updateStatus(chatUser.status ?? "online", trimmedStatus || null);
+      if (trimmedStatus !== savedCustomStatus || statusUnsettled()) {
+        // Another device may have changed it since the click.
+        const { user: current } = useChatStore.getState();
+        updateStatus(current?.status ?? "online", trimmedStatus || null);
       }
 
       if (removeAvatar) {
@@ -1663,7 +1666,6 @@ function ProfileEditor({
     bannerFile,
     chatUser.banner_url,
     chatUser.nameplate_url,
-    chatUser.status,
     currentAvatarDisplay,
     displayNameStyle,
     loadCurrentUser,
@@ -1677,6 +1679,7 @@ function ProfileEditor({
     trimmedBio,
     trimmedPronouns,
     trimmedStatus,
+    statusUnsettled,
     updateStatus,
     user,
   ]);
