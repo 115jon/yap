@@ -1,6 +1,7 @@
 import { clog } from "@/lib/console-logger";
 import { startMediaPass } from "@/lib/media-pass";
 import { readMap, readStoredJson, readString } from "@/lib/persisted-guard";
+import type { Channel } from "@/lib/types";
 import type { VoiceSessionStreamState } from "@/components/chat/VoiceChannelView";
 import {
   getDesktopAuthHandoffToken,
@@ -718,14 +719,41 @@ export function useChatPageLogic() {
     [activeChannelId, dispatch, stateChannels],
   );
 
+  // A jump into a server whose channels were not loaded yet: once they are, a
+  // voice channel shows its text chat, which starts the jump over.
+  const jumpToUnknownChannel = useRef<UIState["pendingJump"]>(null);
+  useEffect(() => {
+    const jump = jumpToUnknownChannel.current;
+    if (!jump || stateChannels.length === 0) return;
+    jumpToUnknownChannel.current = null;
+    const channel = stateChannels.find((c) => c.id === activeChannelId);
+    if (channel?.id !== jump.channelId || channel.channel_type !== "voice")
+      return;
+    uiDispatch({ type: "SET_PENDING_JUMP", jump });
+    uiDispatch({ type: "SET_VOICE_TEXT", show: true });
+  }, [stateChannels, activeChannelId]);
+
   useEffect(() => {
     const handler = (e: Event) => {
       const detail = (e as CustomEvent).detail;
       const channelId = typeof detail === "string" ? detail : detail.channelId;
       const messageId = typeof detail === "object" ? detail.messageId : null;
+      // null: a direct message. Left out: a channel of the open server.
+      const serverId = detail.serverId === null ? "@me" : detail.serverId;
+      const switches = !!serverId && serverId !== activeServerId;
+      // A server we are no longer in has nothing to open.
+      if (
+        switches &&
+        serverId !== "@me" &&
+        !servers.some((s) => s.id === serverId)
+      )
+        return;
 
       if (channelId) {
-        const targetChannel = stateChannels.find((c) => c.id === channelId);
+        const targetChannels: Channel[] | undefined = switches
+          ? useChatStore.getState().channelsByServerId[serverId]
+          : stateChannels;
+        const targetChannel = targetChannels?.find((c) => c.id === channelId);
         const isTargetVoice = targetChannel?.channel_type === "voice";
 
         if (messageId) {
@@ -736,9 +764,18 @@ export function useChatPageLogic() {
           if (isTargetVoice) {
             uiDispatch({ type: "SET_VOICE_TEXT", show: true });
           }
+          jumpToUnknownChannel.current = targetChannels
+            ? null
+            : { channelId, messageId };
         }
 
-        handleSelectChannel(channelId, { isJump: !!messageId });
+        if (switches) {
+          dispatch({ type: "SWITCH_SERVER", serverId, channelId });
+          uiDispatch({ type: "SET_SIDEBAR", open: false });
+          uiDispatch({ type: "SET_VOICE_JOIN_ON_SELECT", channelId: null });
+        } else {
+          handleSelectChannel(channelId, { isJump: !!messageId });
+        }
 
         if (messageId && channelId === activeChannelId) {
           const event = new CustomEvent("jump-to-message", {
@@ -750,7 +787,14 @@ export function useChatPageLogic() {
     };
     window.addEventListener("navigate-channel", handler);
     return () => window.removeEventListener("navigate-channel", handler);
-  }, [handleSelectChannel, stateChannels, activeChannelId]);
+  }, [
+    handleSelectChannel,
+    stateChannels,
+    servers,
+    activeServerId,
+    activeChannelId,
+    dispatch,
+  ]);
 
   const handleToggleVoiceTextChat = useCallback(
     () => uiDispatch({ type: "TOGGLE_VOICE_TEXT" }),
