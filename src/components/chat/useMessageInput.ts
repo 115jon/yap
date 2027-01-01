@@ -915,17 +915,22 @@ export function useMessageInput({
 
   // A failed send was deleted (`COMPOSER_RESTORE_EVENT`, detail
   // `{ channelId, content }`): put its text back in its own channel, but only
-  // if nothing is typed there, so nothing is overwritten.
+  // if nothing is typed there, so nothing is overwritten. `placed`: it is there
+  // already, with its files and reply.
   useEffect(() => {
     const handler = (e: Event) => {
       const detail = (
-        e as CustomEvent<{ channelId?: string; content?: string } | undefined>
+        e as CustomEvent<
+          { channelId?: string; content?: string; placed?: boolean } | undefined
+        >
       ).detail;
       if (!detail?.content || !detail.channelId) return;
-      if (readDraft(detail.channelId).value.trim().length > 0) return;
-      e.preventDefault();
       const content = detail.content;
-      updateDraft(detail.channelId, { value: content });
+      if (!detail.placed) {
+        if (readDraft(detail.channelId).value.trim().length > 0) return;
+        updateDraft(detail.channelId, { value: content });
+      }
+      e.preventDefault();
       if (detail.channelId !== channelId) return;
       setLocalState({ mentionQuery: null });
       const ta = textareaRef.current;
