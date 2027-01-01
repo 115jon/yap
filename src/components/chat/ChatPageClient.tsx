@@ -449,7 +449,12 @@ export default function ChatPage() {
         /** Opens the channel now (a sidebar click). */
         select?: () => void;
       }
-    | { type: "call"; action: () => void };
+    | {
+        type: "call";
+        /** Who is called, whichever chat is open. */
+        targetName: string;
+        action: () => void;
+      };
   const [pendingSwitch, setPendingSwitch] = useState<PendingSwitch | null>(
     null,
   );
@@ -557,14 +562,24 @@ export default function ChatPage() {
     ],
   );
 
+  const pendingSwitchName =
+    pendingSwitch?.type === "call"
+      ? pendingSwitch.targetName || "call"
+      : pendingSwitch?.channelName;
+  // Keep the name through the exit animation, after `pendingSwitch` clears.
+  const [switchName, setSwitchName] = useState("");
+  if (pendingSwitchName !== undefined && pendingSwitchName !== switchName) {
+    setSwitchName(pendingSwitchName);
+  }
+
   /**
    * Wraps the call initiation — if the user is in a voice session, shows
    * a confirmation modal first.
    */
   const guardedCallInitiate = useCallback(
-    (action: () => void) => {
+    (targetName: string, action: () => void) => {
       if (isInVoiceSession && shouldShowVoiceSwitchModal()) {
-        setPendingSwitch({ type: "call", action });
+        setPendingSwitch({ type: "call", targetName, action });
         return;
       }
       action();
@@ -879,7 +894,11 @@ export default function ChatPage() {
       // again from their own call leaves nothing behind.
       const sameCall = callActive && callChannelId === target.channelId;
       if (isInVoiceSession && !sameCall && shouldShowVoiceSwitchModal()) {
-        setPendingSwitch({ type: "call", action: doCall });
+        setPendingSwitch({
+          type: "call",
+          targetName: target.displayName,
+          action: doCall,
+        });
       } else {
         doCall();
       }
@@ -1570,7 +1589,7 @@ export default function ChatPage() {
                         };
 
                         // Guard with confirmation if already in a voice session
-                        guardedCallInitiate(doCall);
+                        guardedCallInitiate(channelDisplayName, doCall);
                       }
                     : undefined
                 }
@@ -1730,13 +1749,7 @@ export default function ChatPage() {
         <VoiceSurface open={pendingSwitch != null}>
           <VoiceSwitchModal
             open={pendingSwitch != null}
-            targetName={
-              pendingSwitch?.type === "voice"
-                ? pendingSwitch.channelName
-                : (activeDm?.recipient?.display_name ??
-                  activeDm?.recipient?.username ??
-                  "call")
-            }
+            targetName={switchName}
             currentType={callActive ? "call" : "voice"}
             currentName={
               callActive

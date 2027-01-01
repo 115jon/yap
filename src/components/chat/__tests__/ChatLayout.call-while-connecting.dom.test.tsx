@@ -7,8 +7,22 @@
  * `force-voice-disconnect`; see useVoiceChannel.lifecycle.test.ts).
  */
 
-import { act, render, waitFor } from "@testing-library/react";
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 const voice = vi.hoisted(() => ({
   sessions: [] as {
@@ -151,6 +165,7 @@ let endChat: (() => void) | undefined;
 
 beforeAll(async () => {
   await import("../ChatLayout");
+  await import("../VoiceSwitchModal");
 }, 60_000);
 
 beforeEach(() => {
@@ -314,4 +329,77 @@ it("keeps the channel while the ring is refused", async () => {
   event("CALL_RING_STOP", { call_id: null, reason: "busy" });
 
   expect(rooms()).toEqual(["voice-1"]);
+});
+
+describe("the question before a call, in a voice channel", () => {
+  const dms = [
+    {
+      id: "dm-b",
+      recipient: { id: "user-b", username: "b", display_name: "B" },
+    },
+    {
+      id: "dm-c",
+      recipient: { id: "user-c", username: "c", display_name: "C" },
+    },
+  ];
+
+  async function inAChannel() {
+    const { channel, callB } = await connectingToAChannel([]);
+    act(() => channel.connect());
+    const { useChatStore } = await import("@/stores/chat-store");
+    const open = (activeChannelId: string) =>
+      act(() =>
+        useChatStore.setState({
+          activeServerId: "@me",
+          activeChannelId,
+          dmChannels: dms as never,
+        }),
+      );
+    return { callB, open };
+  }
+
+  it("names who you call while the chat with someone else is open", async () => {
+    const { callB, open } = await inAChannel();
+    open("dm-c");
+
+    callB();
+
+    expect(
+      await screen.findByRole("dialog", { name: "Switch to B?" }),
+    ).toBeVisible();
+  });
+
+  it("names who you call while a server channel is open", async () => {
+    const { callB } = await inAChannel();
+
+    callB();
+
+    expect(
+      await screen.findByRole("dialog", { name: "Switch to B?" }),
+    ).toBeVisible();
+  });
+
+  it("still names who you call when another chat opens behind it", async () => {
+    const { callB, open } = await inAChannel();
+    open("dm-b");
+    callB();
+    const dialog = await screen.findByRole("dialog", { name: "Switch to B?" });
+
+    open("dm-c");
+
+    expect(dialog).toHaveAccessibleName("Switch to B?");
+  });
+
+  it("names the person whose chat is open for its call button", async () => {
+    const { open } = await inAChannel();
+    open("dm-b");
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Start voice call" }),
+    );
+
+    expect(
+      await screen.findByRole("dialog", { name: "Switch to B?" }),
+    ).toBeVisible();
+  });
 });
