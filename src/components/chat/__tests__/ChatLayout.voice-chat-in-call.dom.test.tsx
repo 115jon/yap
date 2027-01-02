@@ -431,6 +431,19 @@ describe.each(["channel", "call"] as const)("in a voice %s", (where) => {
     untouched();
   });
 
+  it("stays in it when a jump finds no chat to open", async () => {
+    const { go, untouched } = await inVoice(where);
+    const before = [window.location.href, document.body.innerHTML];
+    const { toast } = await import("@/components/ui/toast");
+    const say = vi.spyOn(toast, "error");
+
+    go({ serverId: "server-gone", channelId: "voice-9", messageId: "m1" });
+
+    expect(say).toHaveBeenCalledWith("That chat isn't available.");
+    expect([window.location.href, document.body.innerHTML]).toEqual(before);
+    untouched();
+  });
+
   it("shows and hides that chat with its buttons", async () => {
     const { go, untouched } = await inVoice(where);
     go({ serverId: "server-1", channelId: "voice-2" });

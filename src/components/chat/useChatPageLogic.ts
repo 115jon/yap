@@ -8,6 +8,7 @@ import {
   subscribeDesktopTokenChanges,
 } from "@/lib/desktop-auth";
 import { prewarmAudioContext } from "@/lib/voice/prewarm-audio-context";
+import { sayJumpFailed } from "./jumpToast";
 import type { StartupPlace } from "@/stores/chat-actions";
 import { useChatActions, useChatStore } from "@/stores/chat-store";
 import { useCallStore } from "@/stores/useCallStore";
@@ -113,6 +114,10 @@ function deriveUsername(user: any) {
     normalized || (user?.id ? `user_${String(user.id).slice(-6)}` : "user")
   );
 }
+
+/** Says nothing about whether the chat, or a message in it, exists. */
+const CHAT_NOT_AVAILABLE = "That chat isn't available.";
+const COULD_NOT_JUMP = "Couldn't jump to that message.";
 
 interface UIState {
   sidebarOpen: boolean;
@@ -750,7 +755,31 @@ export function useChatPageLogic() {
     [activeChannelId, dispatch, stateChannels],
   );
 
+  /** The newest jump: an older one still looking for its channel is over. */
+  const lastJump = useRef<unknown>(null);
   useEffect(() => {
+    // Our list can miss a channel, as one a changed role has opened to us, or
+    // not be here yet. If it cannot be read then, the jump tries without it.
+    const lookForChannel = async (
+      detail: unknown,
+      serverId: string,
+      channelId: string,
+    ) => {
+      const listOf = () => useChatStore.getState().channelsByServerId[serverId];
+      const before = listOf();
+      await loadChannels(serverId, { force: true });
+      const open = useChatStore.getState();
+      if (
+        lastJump.current !== detail ||
+        open.activeServerId !== activeServerId ||
+        open.activeChannelId !== activeChannelId
+      )
+        return;
+      const list = listOf();
+      if (!list || list.some((c) => c.id === channelId))
+        window.dispatchEvent(new CustomEvent("navigate-channel", { detail }));
+      else sayJumpFailed(list === before ? COULD_NOT_JUMP : CHAT_NOT_AVAILABLE);
+    };
     const handler = (e: Event) => {
       const detail = (e as CustomEvent).detail;
       const channelId = typeof detail === "string" ? detail : detail.channelId;
@@ -758,13 +787,32 @@ export function useChatPageLogic() {
       // null: a direct message. Left out: a channel of the open server.
       const serverId = detail.serverId === null ? "@me" : detail.serverId;
       const switches = !!serverId && serverId !== activeServerId;
-      // A server we are no longer in has nothing to open.
+      // A server we are no longer in has nothing to open. An empty list may
+      // just not be here yet.
       if (
         switches &&
         serverId !== "@me" &&
         !servers.some((s) => s.id === serverId)
-      )
-        return;
+      ) {
+        return sayJumpFailed(
+          servers.length > 0 ? CHAT_NOT_AVAILABLE : COULD_NOT_JUMP,
+        );
+      }
+      // Nor has a chat missing from its list. Until we know, nothing changes.
+      const place = serverId ?? activeServerId;
+      const lists = useChatStore.getState().channelsByServerId;
+      const list =
+        place !== "@me" ? lists[place] : dmChannelsLoaded ? dmChannels : null;
+      const isMissing = list
+        ? (switches || channelId !== activeChannelId) &&
+          list.every((c) => c.id !== channelId)
+        : switches && place !== "@me" && !!activeServerId;
+      if (isMissing && place === "@me")
+        return sayJumpFailed(CHAT_NOT_AVAILABLE);
+      const hasLooked = lastJump.current === detail;
+      lastJump.current = detail;
+      if (isMissing && !hasLooked)
+        return void lookForChannel(detail, place, channelId);
 
       if (channelId) {
         const targetChannels: Channel[] | undefined = switches
@@ -808,6 +856,9 @@ export function useChatPageLogic() {
     handleSelectChannel,
     stateChannels,
     servers,
+    dmChannels,
+    dmChannelsLoaded,
+    loadChannels,
     activeServerId,
     activeChannelId,
     dispatch,

@@ -3,7 +3,11 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Icon } from "@/components/ui/icon";
 import { Num } from "@/components/ui/num";
 import { describeApiError } from "@/lib/api-errors";
-import { SidePanel, type SidePanelMode } from "@/components/ui/side-panel";
+import {
+  SidePanel,
+  useSidePanelLayout,
+  type SidePanelMode,
+} from "@/components/ui/side-panel";
 import { apiGet, apiPost } from "@/lib/api-client";
 import { changeMessage, changeMessages } from "@/lib/chat-reducer";
 import {
@@ -342,6 +346,14 @@ function ThreadContent({
       setSending(false);
     }
   };
+
+  // Over the list, the panel would hide the message a link in it jumps to.
+  const coversList = useSidePanelLayout(true, forceMode) !== "dock";
+  useEffect(() => {
+    if (!open || !coversList) return;
+    window.addEventListener("jump-to-message", onClose);
+    return () => window.removeEventListener("jump-to-message", onClose);
+  }, [open, coversList, onClose]);
 
   return (
     <SidePanel

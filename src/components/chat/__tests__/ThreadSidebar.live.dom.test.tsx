@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useChatStore } from "@/stores/chat-store";
+import { buildMessageLink } from "@/lib/message-link";
 import type { Message } from "@/lib/types";
 import ThreadSidebar from "../ThreadSidebar";
 
@@ -549,5 +550,41 @@ it.each(["echo", "HTTP", "failure"])(
     if (first === "echo") await post.answer(sent);
     if (first === "HTTP") live("MESSAGE_CREATE", sent);
     expect(screen.getAllByText("Writing")).toHaveLength(1);
+  },
+);
+
+it.each([
+  ["drawer", 1],
+  ["sheet", 1],
+  ["dock", 0],
+] as const)(
+  "a message link in a %s jumps, and uncovers the list",
+  async (mode, closed) => {
+    const link = buildMessageLink(
+      "0f8fad5b-d9cb-469f-a165-70867728950e",
+      "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+      "3d6f0a52-9c1e-4b7a-8f2d-5e4c3b2a1908",
+    );
+    apiGet.mockResolvedValueOnce({
+      root: row("root", { content: link }),
+      replies: [],
+    });
+    const onClose = vi.fn();
+    render(
+      <ThreadSidebar {...thread().props} forceMode={mode} onClose={onClose} />,
+    );
+    const jumps = vi.fn();
+    window.addEventListener("navigate-channel", jumps);
+    fireEvent.click(await screen.findByText(link));
+    window.removeEventListener("navigate-channel", jumps);
+    expect(jumps).toHaveBeenCalledTimes(1);
+    // Not by the click: a chat that is not available leaves the panel open.
+    expect(onClose).not.toHaveBeenCalled();
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent("jump-to-message", { detail: { messageId: "m" } }),
+      );
+    });
+    expect(onClose).toHaveBeenCalledTimes(closed);
   },
 );
