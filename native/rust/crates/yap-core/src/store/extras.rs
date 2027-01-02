@@ -5,7 +5,7 @@
 //! (VoiceChannelTextStatusModal.tsx, VoiceChannelMediaStatusModal.tsx), the
 //! recent avatars (AvatarPickerModal.tsx), AI emoji (EmojiPicker.tsx), the
 //! Mark unread, shared message links
-//! (MessageShareModal.tsx), the account's username, claims and sessions
+//! (MessageShareModal.tsx), the account's username and sessions
 //! (AccountPanel.tsx, SessionsPanel.tsx) and the channel's quick invite
 //! (ChannelInviteModal.tsx).
 //!
@@ -147,9 +147,6 @@ pub enum ExtrasCommand {
     CheckUsername(String),
     SaveUsername(String),
     CancelUsername,
-    /// Settings → Account: legacy accounts that may be this person's.
-    LoadClaims,
-    Claim(String),
     /// Settings → Sessions: revoke another device's session.
     RevokeSession(String),
     /// Settings → Sessions: sign out every other device. While it runs,
@@ -221,10 +218,6 @@ pub enum ExtrasRequest {
     SaveUsername {
         username: String,
     },
-    Claims,
-    Claim {
-        legacy_user_id: String,
-    },
     RevokeSession {
         session_id: String,
     },
@@ -243,8 +236,7 @@ impl ExtrasRequest {
             | Self::VoiceMedia { .. }
             | Self::AvatarHistory
             | Self::Emojis
-            | Self::CheckUsername { .. }
-            | Self::Claims => Method::Get,
+            | Self::CheckUsername { .. } => Method::Get,
             Self::ReadNotifications { .. }
             | Self::VoiceStatus { .. }
             | Self::MarkUnread { .. }
@@ -257,7 +249,6 @@ impl ExtrasRequest {
             Self::AddVoiceMedia { .. }
             | Self::GenerateEmoji { .. }
             | Self::Share { .. }
-            | Self::Claim { .. }
             | Self::ChannelInvite { .. } => Method::Post,
         }
     }
@@ -288,7 +279,6 @@ impl ExtrasRequest {
                 format!("/api/check-username?username={}", query_value(username))
             }
             Self::SaveUsername { .. } => "/api/update-profile".into(),
-            Self::Claims | Self::Claim { .. } => "/api/account-claims".into(),
             Self::RevokeSession { .. } | Self::RevokeOtherSessions => "/api/sessions".into(),
             Self::ChannelInvite { server_id, .. } => format!("/api/servers/{server_id}/invites"),
         }
@@ -320,7 +310,6 @@ impl ExtrasRequest {
             Self::MarkUnread { message_id, .. } => json!({ "message_id": message_id }),
             Self::Share { expires, .. } => json!({ "expires": expires }),
             Self::SaveUsername { username } => json!({ "username": username }),
-            Self::Claim { legacy_user_id } => json!({ "legacyUserId": legacy_user_id }),
             Self::RevokeSession { session_id } => json!({ "sessionId": session_id }),
             Self::RevokeOtherSessions => json!({ "allOthers": true }),
             Self::ChannelInvite { channel_id, .. } => {
@@ -332,8 +321,7 @@ impl ExtrasRequest {
             | Self::VoiceMedia { .. }
             | Self::AvatarHistory
             | Self::Emojis
-            | Self::CheckUsername { .. }
-            | Self::Claims => Value::Null,
+            | Self::CheckUsername { .. } => Value::Null,
         }
     }
 
@@ -385,17 +373,6 @@ impl ExtrasRequest {
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
             ),
-            Self::Claims => {
-                let claimed = body
-                    .get("claimed")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                ExtrasResponse::Claims(if claimed {
-                    Vec::new()
-                } else {
-                    lenient(take(&mut body, "candidates"))
-                })
-            }
             Self::ChannelInvite { .. } => ExtrasResponse::Invite(
                 body.get("code")
                     .and_then(Value::as_str)
@@ -408,7 +385,6 @@ impl ExtrasRequest {
             | Self::RemoveReaction { .. }
             | Self::DeleteAvatar { .. }
             | Self::SaveUsername { .. }
-            | Self::Claim { .. }
             | Self::RevokeSession { .. }
             | Self::RevokeOtherSessions => ExtrasResponse::Done,
         })
@@ -447,7 +423,6 @@ pub enum ExtrasResponse {
     /// The public link.
     Shared(String),
     UsernameAvailable(bool),
-    Claims(Vec<ClaimCandidate>),
     /// The invite's code.
     Invite(String),
     Done,
@@ -525,16 +500,6 @@ pub struct GeneratedEmoji {
     pub created_at: String,
 }
 
-/// A legacy account that may be this person's (`GET /api/account-claims`).
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct ClaimCandidate {
-    pub id: String,
-    pub username: String,
-    pub display_name: Option<String>,
-    pub avatar_url: Option<String>,
-}
-
 /// What a request was for.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExtrasOp {
@@ -564,8 +529,6 @@ pub enum ExtrasOp {
     Share,
     CheckUsername(String),
     SaveUsername(String),
-    Claims,
-    Claim,
     RevokeSession(String),
     RevokeOtherSessions,
     Invite,
@@ -655,9 +618,6 @@ pub struct ExtrasState {
     pub(super) username_saving: Option<RequestId>,
     pub(super) username_error: String,
     pub(super) username_saved: u32,
-    pub(super) claims: Vec<ClaimCandidate>,
-    pub(super) claiming: Option<RequestId>,
-    pub(super) claim_error: String,
     /// The session being signed out, or [`ALL_OTHER_SESSIONS`].
     pub(super) revoking: Option<String>,
     pub(super) revoke_error: Option<(String, String)>,
@@ -852,16 +812,6 @@ pub struct ShareView {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ClaimRow {
-    pub id: String,
-    pub name: String,
-    pub username: String,
-    pub avatar: String,
-    pub initials: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct AccountView {
     pub username_draft: String,
     /// `idle`, `checking`, `available`, `unavailable`, `invalid`, `error`.
@@ -870,9 +820,6 @@ pub struct AccountView {
     pub username_saving: bool,
     pub username_error: String,
     pub username_saved: u32,
-    pub claims: Vec<ClaimRow>,
-    pub claiming: bool,
-    pub claim_error: String,
     pub revoking: String,
     pub revoke_error_id: String,
     pub revoke_error: String,
@@ -1139,22 +1086,6 @@ pub(super) fn created_ms(at: &str) -> i64 {
     parse_rfc3339(at).unwrap_or(0)
 }
 
-/// The user a claim offers, as the row shows them.
-pub(super) fn claim_row(candidate: &ClaimCandidate, api_base: &str) -> ClaimRow {
-    let name = candidate
-        .display_name
-        .as_deref()
-        .filter(|n| !n.trim().is_empty())
-        .unwrap_or(&candidate.username);
-    ClaimRow {
-        id: candidate.id.clone(),
-        name: name.to_owned(),
-        username: candidate.username.clone(),
-        avatar: super::view::absolute_url(api_base, candidate.avatar_url.as_deref()),
-        initials: super::view::initials(name),
-    }
-}
-
 /// A reactor as the dialog shows them; unknown people show their id.
 pub(super) fn person(user_id: &str, user: Option<&User>, api_base: &str) -> ReactionPerson {
     let name = user.map_or(user_id, User::label);
@@ -1341,13 +1272,6 @@ mod tests {
             request.body(),
             json!({ "channel_id": "c", "max_age": 604_800 })
         );
-    }
-
-    #[test]
-    fn a_claimed_account_should_offer_no_candidates() {
-        let body = json!({ "claimed": true, "candidates": [{ "id": "x", "username": "y" }] });
-        let got = ExtrasRequest::Claims.decode(body);
-        assert_eq!(got, Ok(ExtrasResponse::Claims(Vec::new())));
     }
 
     #[test]

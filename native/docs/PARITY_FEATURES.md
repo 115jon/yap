@@ -239,7 +239,6 @@ Patch/Delete/Upload`). DELETE usually carries a JSON **body**.
 | GET `/api/notifications`        | `?limit=50&unread=` → notifications                                                       | `:1241`                                                                         |
 | POST `/api/voice/socket-ticket` | `{audience: global/room/voice, ...}` → `{ticket, media_bootstrap?}`                       | `src/lib/voice/socket-ticket-client.ts`                                         |
 | GET/DELETE `/api/sessions`      | list / revoke sign-in sessions                                                            | `src/components/chat/settings/SessionsPanel.tsx:159,175`                        |
-| GET/POST `/api/account-claims`  | account linking/claims (UNVERIFIED purpose)                                               | `settings/AccountPanel.tsx:344,371`                                             |
 | GET `/api/check-username`       | availability                                                                              | `AccountPanel.tsx:96`                                                           |
 
 Bootstrap order: `users/me`, then `servers` + `read-states`, then
@@ -547,19 +546,19 @@ handed over; that hand-off is itself a Tier 1 item).
 
 ### Tier 3: rare or admin
 
-| #    | item                                                           | effort | depends on | WV2?       |
-| ---- | -------------------------------------------------------------- | ------ | ---------- | ---------- |
-| 3.1  | Server create, settings, icon, delete                          | M      | -          | yes        |
-| 3.2  | Channel/category create, edit, delete, reorder (drag)          | M      | -          | yes        |
-| 3.3  | Roles and permissions (bitmask, channel overwrites)            | L      | -          | yes        |
-| 3.4  | Members: kick, ban/unban, role assign                          | M      | -          | yes        |
-| 3.5  | Invites management (create with expiry/uses, pause, revoke)    | S      | -          | yes        |
-| 3.6  | Audit log                                                      | S      | -          | yes        |
-| 3.7  | Server soundboard management (upload, edit, delete)            | S      | -          | yes        |
-| 3.8  | Camera background effects (MediaPipe segmentation)             | XL     | 1.4        | done (N6b) |
-| 3.9  | Account: email, sign-in methods, account claims, sessions list | S      | -          | yes (Kova) |
-| 3.10 | Anonymous rooms (`/room/$slug`), public demo rooms             | M      | voice      | yes        |
-| 3.11 | Legacy migration (Ralph Meet data, `Update.exe` launcher)      | S      | installer  | n/a        |
+| #    | item                                                        | effort | depends on | WV2?       |
+| ---- | ----------------------------------------------------------- | ------ | ---------- | ---------- |
+| 3.1  | Server create, settings, icon, delete                       | M      | -          | yes        |
+| 3.2  | Channel/category create, edit, delete, reorder (drag)       | M      | -          | yes        |
+| 3.3  | Roles and permissions (bitmask, channel overwrites)         | L      | -          | yes        |
+| 3.4  | Members: kick, ban/unban, role assign                       | M      | -          | yes        |
+| 3.5  | Invites management (create with expiry/uses, pause, revoke) | S      | -          | yes        |
+| 3.6  | Audit log                                                   | S      | -          | yes        |
+| 3.7  | Server soundboard management (upload, edit, delete)         | S      | -          | yes        |
+| 3.8  | Camera background effects (MediaPipe segmentation)          | XL     | 1.4        | done (N6b) |
+| 3.9  | Account: email, sign-in methods, sessions list              | S      | -          | yes (Kova) |
+| 3.10 | Anonymous rooms (`/room/$slug`), public demo rooms          | M      | voice      | yes        |
+| 3.11 | Legacy migration (Ralph Meet data, `Update.exe` launcher)   | S      | installer  | n/a        |
 
 ### Suggested order
 
@@ -660,24 +659,24 @@ to draw: the web shows none for the soundboard or Listen Together.
 
 ## Phase 5 N3: chat, REST and settings extras
 
-| Feature                                  | Native                                                                               | Wire                                                                                                             | Status                                                                               |
-| ---------------------------------------- | ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| Notification inbox                       | `store/reduce/extras.rs` inbox, `NotificationInbox.qml`, header bell and badge       | GET `/api/notifications?limit=`, PATCH `{ids}` or `{all}`, DELETE; `NOTIFICATION_*` events                       | live (list, arrival, open and jump, mark all read); Clear all tests only             |
-| Quick switcher (Ctrl+K)                  | `command_menu.rs` (cmdk score, prefixes, recents), `QuickSwitcher.qml`               | none                                                                                                             | live                                                                                 |
-| Reaction details                         | `ReactionDetailsDialog.qml`, `reactions_view`, moderator remove                      | the message's reactions; DELETE `/api/channels/{id}/reactions` `{message_id, emoji, target_user_id}`             | live (both accounts, remove as moderator)                                            |
-| Drop overlay                             | ChatView DropArea overlay, `YAP_TEST_DROP` hook                                      | the existing upload path                                                                                         | live through the hook                                                                |
-| Media, Links, Files tabs                 | `load_media`, `MediaTabs.qml`, gallery into the image viewer                         | GET `/api/channels/{id}/media?type=`                                                                             | live                                                                                 |
-| Voice channel status                     | `VoiceStatusDialog.qml`, `VoiceStatusLine.qml`, `normalize_voice_status`             | PATCH `/api/channels/{id}/voice-status` (`X-Voice-Session-Id`), `.../voice-status-media`                         | tests only (needs a voice session; no calls)                                         |
-| Avatar history                           | `AvatarPicker.qml`                                                                   | GET / DELETE `/api/avatars/history`, the profile save `{avatarUrl}`                                              | live (load, delete, restore); reuse save tests only                                  |
-| AI emoji                                 | EmojiPicker creations and composer, 4 s poll                                         | GET / POST `/api/emojis`                                                                                         | UI live; not generated (the API has no DELETE, so a test emoji could not be removed) |
-| Platform icons                           | `PlatformIcons.qml`, `Presence.platforms`                                            | `PRESENCE_UPDATE.platforms`, `User.presence_platforms`                                                           | live                                                                                 |
-| Mark unread                              | `mark_unread`, read hold until the next seen                                         | PATCH `/api/channels/{id}/read-state`                                                                            | live (server confirmed, restored)                                                    |
-| Share links                              | `MessageShareDialog.qml`, Manage shares                                              | POST `/api/messages/{id}/share`                                                                                  | live (made, 7-day expiry, revoked)                                                   |
-| Sensitive media blur                     | `SensitiveMediaFrame.qml` under media filter "high"                                  | `attachment.sensitive`                                                                                           | live (blurred, revealed)                                                             |
-| Account and sessions                     | AccountPanel username check and claims, SessionsPanel Sign out                       | GET `/api/check-username`, PATCH `/api/update-profile`, GET / POST `/api/account-claims`, DELETE `/api/sessions` | live; DELETE answers 501 (revocation is Ralph Auth's), the row shows it              |
-| Channel quick invite                     | `ChannelInviteDialog.qml`, tree row key and menu                                     | POST `/api/servers/{id}/invites` (7 days)                                                                        | live (made, revoked)                                                                 |
-| Custom UI sounds                         | `custom_sounds.rs`, `CustomSoundsCard.qml`, `%LOCALAPPDATA%\YapNative\custom-sounds` | none (local)                                                                                                     | live (import, refusal, preview, reset)                                               |
-| LT result menu, switch confirm, watchers | ListenPanel result menu, `VoiceSwitchDialog.qml`, `StreamWatcherList.qml`            | op 106 `listen_together.*`; `stream.watch.snapshot`                                                              | tests only (voice calls off limits)                                                  |
+| Feature                                  | Native                                                                               | Wire                                                                                                 | Status                                                                               |
+| ---------------------------------------- | ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| Notification inbox                       | `store/reduce/extras.rs` inbox, `NotificationInbox.qml`, header bell and badge       | GET `/api/notifications?limit=`, PATCH `{ids}` or `{all}`, DELETE; `NOTIFICATION_*` events           | live (list, arrival, open and jump, mark all read); Clear all tests only             |
+| Quick switcher (Ctrl+K)                  | `command_menu.rs` (cmdk score, prefixes, recents), `QuickSwitcher.qml`               | none                                                                                                 | live                                                                                 |
+| Reaction details                         | `ReactionDetailsDialog.qml`, `reactions_view`, moderator remove                      | the message's reactions; DELETE `/api/channels/{id}/reactions` `{message_id, emoji, target_user_id}` | live (both accounts, remove as moderator)                                            |
+| Drop overlay                             | ChatView DropArea overlay, `YAP_TEST_DROP` hook                                      | the existing upload path                                                                             | live through the hook                                                                |
+| Media, Links, Files tabs                 | `load_media`, `MediaTabs.qml`, gallery into the image viewer                         | GET `/api/channels/{id}/media?type=`                                                                 | live                                                                                 |
+| Voice channel status                     | `VoiceStatusDialog.qml`, `VoiceStatusLine.qml`, `normalize_voice_status`             | PATCH `/api/channels/{id}/voice-status` (`X-Voice-Session-Id`), `.../voice-status-media`             | tests only (needs a voice session; no calls)                                         |
+| Avatar history                           | `AvatarPicker.qml`                                                                   | GET / DELETE `/api/avatars/history`, the profile save `{avatarUrl}`                                  | live (load, delete, restore); reuse save tests only                                  |
+| AI emoji                                 | EmojiPicker creations and composer, 4 s poll                                         | GET / POST `/api/emojis`                                                                             | UI live; not generated (the API has no DELETE, so a test emoji could not be removed) |
+| Platform icons                           | `PlatformIcons.qml`, `Presence.platforms`                                            | `PRESENCE_UPDATE.platforms`, `User.presence_platforms`                                               | live                                                                                 |
+| Mark unread                              | `mark_unread`, read hold until the next seen                                         | PATCH `/api/channels/{id}/read-state`                                                                | live (server confirmed, restored)                                                    |
+| Share links                              | `MessageShareDialog.qml`, Manage shares                                              | POST `/api/messages/{id}/share`                                                                      | live (made, 7-day expiry, revoked)                                                   |
+| Sensitive media blur                     | `SensitiveMediaFrame.qml` under media filter "high"                                  | `attachment.sensitive`                                                                               | live (blurred, revealed)                                                             |
+| Account and sessions                     | AccountPanel username check, SessionsPanel Sign out                                  | GET `/api/check-username`, PATCH `/api/update-profile`, DELETE `/api/sessions`                       | live; DELETE answers 501 (revocation is Ralph Auth's), the row shows it              |
+| Channel quick invite                     | `ChannelInviteDialog.qml`, tree row key and menu                                     | POST `/api/servers/{id}/invites` (7 days)                                                            | live (made, revoked)                                                                 |
+| Custom UI sounds                         | `custom_sounds.rs`, `CustomSoundsCard.qml`, `%LOCALAPPDATA%\YapNative\custom-sounds` | none (local)                                                                                         | live (import, refusal, preview, reset)                                               |
+| LT result menu, switch confirm, watchers | ListenPanel result menu, `VoiceSwitchDialog.qml`, `StreamWatcherList.qml`            | op 106 `listen_together.*`; `stream.watch.snapshot`                                                  | tests only (voice calls off limits)                                                  |
 
 ## Phase 5 N6a: the audio engine (RNNoise, spatial audio, audio settings)
 

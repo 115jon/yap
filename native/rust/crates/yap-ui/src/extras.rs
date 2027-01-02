@@ -1,6 +1,6 @@
 //! `Extras`: the inbox, who reacted, the channel details' Media, Links and
 //! Files tabs, voice channel status, recent avatars, AI emoji, share
-//! links, the account's username, claims and sessions, and the
+//! links, the account's username and sessions, and the
 //! channel's quick invite ([`yap_core::store::extras`]). Each surface is
 //! one JSON property, set only when it changed.
 
@@ -40,8 +40,7 @@ pub mod qobject {
         /// `{messageId, busy, url, error}`.
         #[qproperty(QString, share)]
         /// `{usernameDraft, usernameCheck, usernameMessage, usernameSaving,
-        /// usernameError, usernameSaved, claims: [...], claiming,
-        /// claimError, revoking, revokeErrorId, revokeError}`.
+        /// usernameError, usernameSaved, revoking, revokeErrorId, revokeError}`.
         #[qproperty(QString, account)]
         /// `{channelId, loading, code, url, error}`.
         #[qproperty(QString, invite)]
@@ -171,13 +170,6 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "cancelUsername"]
         fn cancel_username(self: &Extras);
-
-        #[qinvokable]
-        #[cxx_name = "loadClaims"]
-        fn load_claims(self: &Extras);
-
-        #[qinvokable]
-        fn claim(self: &Extras, legacy_user_id: &QString);
 
         #[qinvokable]
         #[cxx_name = "revokeSession"]
@@ -470,14 +462,6 @@ impl qobject::Extras {
 
     pub fn cancel_username(&self) {
         send(ExtrasCommand::CancelUsername);
-    }
-
-    pub fn load_claims(&self) {
-        send(ExtrasCommand::LoadClaims);
-    }
-
-    pub fn claim(&self, legacy_user_id: &QString) {
-        send(ExtrasCommand::Claim(text(legacy_user_id)));
     }
 
     pub fn revoke_session(&self, session_id: &QString) {

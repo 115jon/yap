@@ -1,6 +1,6 @@
 //! The extras ([`crate::store::extras`]): the inbox, who reacted, the
 //! details tabs, voice channel status, recent avatars, AI emoji, the
-//! Mark unread, share links, the account's username, claims
+//! Mark unread, share links, the account's username
 //! and sessions, and the channel's quick invite.
 
 use serde_json::Value;
@@ -224,16 +224,6 @@ impl State {
                 self.extras.username_check = UsernameCheck::Idle;
                 self.extras.username_checked.clear();
                 self.extras.username_error.clear();
-            }
-            ExtrasCommand::LoadClaims => {
-                self.extras_http(fx, ExtrasRequest::Claims, ExtrasOp::Claims);
-            }
-            ExtrasCommand::Claim(legacy_user_id) => {
-                if self.extras.claiming.is_none() {
-                    let request = ExtrasRequest::Claim { legacy_user_id };
-                    self.extras.claim_error.clear();
-                    self.extras.claiming = self.extras_http(fx, request, ExtrasOp::Claim);
-                }
             }
             ExtrasCommand::RevokeSession(session_id) => {
                 if self.extras.revoking.is_none() {
@@ -1076,28 +1066,6 @@ impl State {
                     }
                 }
             }
-            (ExtrasOp::Claims, result) => {
-                // Optional discovery: a failed check shows nothing.
-                self.extras.claims = match result {
-                    Ok(ExtrasResponse::Claims(list)) => list,
-                    _ => Vec::new(),
-                };
-            }
-            (ExtrasOp::Claim, result) => {
-                self.extras.claiming = None;
-                match result {
-                    Ok(_) => {
-                        // The web reloads the app; the account and its
-                        // servers load again instead.
-                        self.extras.claims.clear();
-                        self.pending.me = self.http(fx, ApiRequest::Me);
-                        self.pending.servers = self.http(fx, ApiRequest::Servers);
-                    }
-                    Err(error) => {
-                        self.extras.claim_error = describe_api_error(&error, "claim that account");
-                    }
-                }
-            }
             (ExtrasOp::RevokeSession(session), result) => {
                 self.extras.revoking = None;
                 match result {
@@ -1281,9 +1249,6 @@ impl State {
                 username_saving: e.username_saving.is_some(),
                 username_error: e.username_error.clone(),
                 username_saved: e.username_saved,
-                claims: e.claims.iter().map(|c| x::claim_row(c, base)).collect(),
-                claiming: e.claiming.is_some(),
-                claim_error: e.claim_error.clone(),
                 revoking: e.revoking.clone().unwrap_or_default(),
                 revoke_error_id: e
                     .revoke_error
