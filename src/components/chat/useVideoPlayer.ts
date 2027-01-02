@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useReducer, useRef } from "react";
 import { useMediaPlaybackSettingsStore } from "@/stores/useMediaPlaybackSettingsStore";
+import { isViewerKey } from "./viewer-keys";
 
 export interface VideoPlayerState {
   playing: boolean;
@@ -318,7 +319,7 @@ export function useVideoPlayer(
     if (!isViewer) return;
     const handleKey = (e: KeyboardEvent) => {
       const v = videoRef.current;
-      if (!v) return;
+      if (!v || !isViewerKey(e, v)) return;
       if (e.key === " " || e.key === "k") {
         e.preventDefault();
         e.stopPropagation();
