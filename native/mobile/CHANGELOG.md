@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.18.2](https://github.com/115jon/yap/compare/qt-android-v0.18.1...qt-android-v0.18.2) (2027-01-02)
+
+
+### Bug Fixes
+
+* **native:** 🐛 a refused call no longer hides an incoming one ([#684](https://github.com/115jon/yap/issues/684)) ([48527e0](https://github.com/115jon/yap/commit/48527e01dd614e522dae89e3e7dc2eb9f6d86376))
+* **native:** 🐛 a tap as a call arrives no longer answers it ([#652](https://github.com/115jon/yap/issues/652)) ([34997cf](https://github.com/115jon/yap/commit/34997cf5de2a45cb93cfe67693aa8747b2fae147))
+* **native:** 🐛 one call at a time while the server answers ([#685](https://github.com/115jon/yap/issues/685)) ([7490030](https://github.com/115jon/yap/commit/7490030c79a683ce2d97ed3d8c1164adaa0b7870))
+
 ## [0.18.1](https://github.com/115jon/yap/compare/qt-android-v0.18.0...qt-android-v0.18.1) (2026-12-23)
 
 
