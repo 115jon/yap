@@ -765,9 +765,8 @@ export function useChatArea({
       if (isUnmountingRef.current) return;
       if (!channelId) return;
       // Only lock in detached mode with a jump anchor
-      const hasJumpAnchor = !!(
-        channelId && useChatStore.getState().jumpAnchors[channelId]
-      );
+      const live = useChatStore.getState();
+      const hasJumpAnchor = !!live.jumpAnchors[channelId];
       if (byReader) placeHoldRef.current = false;
 
       debugChatScroll("handleScrollRangeChange", {
@@ -778,17 +777,26 @@ export function useChatArea({
         isAtBottom: isAtBottomRef.current,
       });
 
-      // The reader has gone on from the message they jumped to. In one step: with
-      // the anchor gone and no new place, a return would show the old target.
-      if (
-        byReader &&
-        hasJumpAnchor &&
-        isAtBottomRef.current === false &&
-        isStored(messageId)
-      ) {
+      // The end of a loaded part is a place like any other. But a failed refresh
+      // detaches a list at the real end too, with nothing stored, "BOTTOM", or
+      // the last row without an offset.
+      const place = live.scrollPositions[channelId];
+      const canSave =
+        isAtBottomRef.current === false ||
+        (isAtBottomRef.current &&
+          isDetached &&
+          place &&
+          (live.jumpAnchors[channelId] === place ||
+            live.scrollOffsets[channelId] !== undefined));
+
+      // At once: the reader may leave now. In one step: with the anchor gone
+      // and no new place, a return would show the old target.
+      if (byReader && canSave && isStored(messageId)) {
+        clearTimeout(scrollPersistTimerRef.current ?? undefined);
+        scrollPersistTimerRef.current = null;
         lastPersistedRef.current = lastTopRef.current;
         dispatch({ type: "SET_SCROLL_POSITION", channelId, messageId, offset });
-        dispatch({ type: "CLEAR_JUMP_ANCHOR", channelId });
+        if (hasJumpAnchor) dispatch({ type: "CLEAR_JUMP_ANCHOR", channelId });
         return;
       }
 
