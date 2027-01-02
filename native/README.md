@@ -488,9 +488,9 @@ the decisions.
     reactions on the message menu;
   - sensitive media blurred under the high media filter only, behind the
     SensitiveMediaFrame float;
-  - Account: username edits with the availability check, and legacy
-    account claims; Sessions: Sign out on another device (the route
-    answers 501 today, which the row shows);
+  - Account: username edits with the availability check; Sessions: Sign
+    out on another device (the route answers 501 today, which the row
+    shows);
   - Invite to channel (ChannelInviteModal.tsx): a fresh 7-day link to the
     channel, from the row's key or its menu;
   - custom UI sounds (CustomSoundsCard.tsx): import one or several files,

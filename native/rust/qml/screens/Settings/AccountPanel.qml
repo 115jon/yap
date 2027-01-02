@@ -7,8 +7,7 @@ import Yap.Ui
 // editors (the username's availability is checked 400 ms after typing
 // stops), and server profiles. Sign-in: the email and sign-in methods from
 // Kova, shown as the web shows them (Kova owns them), and Sign out behind
-// its confirm. Then, when the server
-// offers any, the legacy accounts this sign-in may claim.
+// its confirm.
 Column {
     id: root
 
@@ -22,10 +21,7 @@ Column {
     readonly property AccountCore core: AccountCore {
         onUsernameDone: userRow.cancel()
     }
-    Component.onCompleted: {
-        core.load()
-        Extras.loadClaims()
-    }
+    Component.onCompleted: core.load()
 
     SettingsCard {
         width: parent.width
@@ -318,57 +314,6 @@ Column {
                     confirmLabel: qsTr("Sign out")
                     onCancelled: signOutRow.armed = false
                     onConfirmed: Session.signOut()
-                }
-            }
-        }
-    }
-
-    // Legacy accounts that match this sign-in (ClaimAccountCard): shown
-    // only when the server offers one; claiming merges it, then the
-    // account and servers load again.
-    SettingsCard {
-        id: claims
-        visible: root.account.claims.length > 0
-        width: parent.width
-        title: qsTr("Claim an existing account")
-        description: qsTr("We found a Yap account that may be yours. Claim it to bring its servers, messages and profile into this sign-in.")
-        property string armed: ""
-
-        Repeater {
-            model: root.account.claims
-            SettingsRow {
-                id: claimRow
-                required property var modelData
-                rowId: "claim-" + modelData.id
-                custom: true
-                label: modelData.name
-                description: "@" + modelData.username
-                layout: "inline"
-                leading: Component {
-                    Avatar {
-                        size: 40
-                        initials: claimRow.modelData.initials
-                        source: claimRow.modelData.avatar
-                    }
-                }
-                KitButton {
-                    text: qsTr("Claim")
-                    enabled: !root.account.claiming
-                    Accessible.name: qsTr("Claim @%1").arg(claimRow.modelData.username)
-                    onClicked: claims.armed = claimRow.modelData.id
-                }
-                footer: Loader {
-                    width: claimRow.width
-                    active: claims.armed === claimRow.modelData.id
-                    sourceComponent: ConfirmStrip {
-                        consequence: qsTr("@%1 will be merged into this sign-in and the app will reload. You can't undo this.").arg(claimRow.modelData.username)
-                        confirmLabel: qsTr("Claim account")
-                        irreversible: true
-                        busy: root.account.claiming
-                        error: root.account.claimError
-                        onCancelled: claims.armed = ""
-                        onConfirmed: Extras.claim(claimRow.modelData.id)
-                    }
                 }
             }
         }
