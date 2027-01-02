@@ -2299,6 +2299,143 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
         },
       );
     });
+    describe("the place at the end of a loaded part", () => {
+      const kept = () => {
+        const { scrollPositions, scrollOffsets, jumpAnchors } =
+          useChatStore.getState();
+        return [scrollPositions[id], scrollOffsets[id], jumpAnchors[id]];
+      };
+      /** The row at the top edge, how far it is cut off, and no mark. */
+      const shown = () => {
+        const row = [...list.querySelectorAll("[data-row-id]")].find(
+          (row) => row.getBoundingClientRect().bottom > 0,
+        );
+        const top = row?.getAttribute("data-row-id");
+        return [top, Math.round(-(yOf(top ?? "") ?? NaN)) || 0, undefined];
+      };
+      const rest = async () => {
+        await act(async () => void fireEvent.scroll(list));
+        await settle(400);
+      };
+      /** One fling from a fetched target to the end of the part around it. */
+      async function flung() {
+        await openHistory(50, false, true);
+        wire.get.mockResolvedValueOnce(page(50, 100));
+        await act(async () => chat.handleJumpToMessage("j70"));
+        await settle(400);
+        let answer!: (next?: ReturnType<typeof page>) => Promise<void>;
+        wire.get.mockReturnValueOnce(
+          new Promise((resolve, reject) => {
+            answer = (next) =>
+              act(async () => (next ? resolve(next) : reject({ status: 500 })));
+          }),
+        );
+        await wheel(fromEnd());
+        await settle(400);
+        expect(fromEnd()).toBeLessThan(1);
+        expect(chat.isDetached).toBe(true);
+        return answer;
+      }
+
+      it.each(["arrives", "fails"])(
+        "is where one fling has ended, when the next page %s",
+        async (next) => {
+          const answer = await flung();
+          const place = shown();
+          expect(kept()).toEqual(place);
+
+          await answer(next === "arrives" ? page(100, 150) : undefined);
+          await settle(400);
+          expect(shown()).toEqual(place);
+          expect(kept()).toEqual(place);
+        },
+      );
+
+      it("gives way to the present, pressed while the next page loads", async () => {
+        await flung();
+        wire.get.mockResolvedValueOnce(page(101, 151, false));
+        await act(async () => chat.handleJumpToPresent());
+        list = view.container.querySelector<HTMLElement>(
+          "[data-message-scroller]",
+        )!;
+        await settle(400);
+        await rest();
+        expect(chat.isDetached).toBe(false);
+        expect(fromEnd()).toBe(0);
+        expect(["BOTTOM", "j150"]).toContain(kept()[0]);
+        expect(kept().slice(1)).toEqual([undefined, undefined]);
+      });
+
+      it.each(["nothing stored", "Jump to present after a jump"])(
+        "is not stored for a reader at the real end: %s",
+        async (kind) => {
+          await openHistory(50, false, true);
+          // As a channel that opened at its end and was not scrolled since.
+          act(() => useChatStore.setState({ scrollPositions: {} }));
+          if (kind !== "nothing stored") {
+            wire.get.mockResolvedValueOnce(page(50, 100));
+            await act(async () => chat.handleJumpToMessage("j70"));
+            await settle(400);
+            wire.get.mockResolvedValueOnce(page(101, 151, false));
+            await act(async () => chat.handleJumpToPresent());
+            list = view.container.querySelector<HTMLElement>(
+              "[data-message-scroller]",
+            )!;
+            await settle(400);
+          }
+          const place = kept();
+          expect(fromEnd()).toBe(0);
+          // Too little to leave the end, but a move of the reader's.
+          await wheel(-8);
+          await settle(400);
+          expect(kept()).toEqual(place);
+
+          wire.get.mockRejectedValueOnce({ status: 500 });
+          wire.get.mockRejectedValueOnce({ status: 500 });
+          act(ready);
+          await settle(1900);
+          expect(chat.isDetached).toBe(true);
+          await rest();
+          expect(kept()).toEqual(place);
+        },
+      );
+
+      it.each(["BOTTOM", "j49"])(
+        "stays the real end, stored as %s, when a refresh cuts the list off",
+        async (stored) => {
+          await openHistory(50, false, true);
+          await wheel(-300);
+          await settle(400);
+          expect(kept()).toEqual(shown());
+          await wheel(fromEnd());
+          await settle(400);
+          expect(kept()[0]).toBe("BOTTOM");
+          // As "Jump to present" leaves it.
+          act(() =>
+            before.dispatch({
+              type: "SET_SCROLL_POSITION",
+              channelId: id,
+              messageId: stored,
+            }),
+          );
+          wire.get.mockRejectedValueOnce({ status: 500 });
+          wire.get.mockRejectedValueOnce({ status: 500 });
+          act(ready);
+          await settle(1900);
+          expect(chat.isDetached).toBe(true);
+          expect(chat.localState.newerLoad).toBe("failed");
+          await rest();
+          expect(kept()).toEqual([stored, undefined, undefined]);
+
+          await wheel(-300);
+          await settle(400);
+          expect(kept()).toEqual(shown());
+          await wheel(fromEnd());
+          await settle(400);
+          expect(kept()).toEqual(shown());
+        },
+      );
+    });
     describe("Jump to present across Ready", () => {
       function nextPage() {
         let resolve!: (value: ReturnType<typeof page>) => void;

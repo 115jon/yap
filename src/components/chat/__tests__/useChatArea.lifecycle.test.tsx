@@ -355,17 +355,109 @@ describe("useChatArea lifecycle", () => {
       );
     });
 
-    it("is never lost at the end of the loaded part", async () => {
+    /** At the end of the part around the target, with newer rows not loaded. */
+    async function atLoadedEnd() {
       const hook = await jumped();
       act(() => hook.result.current.handleAtBottom(true));
+      expect(hook.result.current.localState.isDetached).toBe(true);
+      return hook;
+    }
+
+    it("is kept at the end of the loaded part too, at once", async () => {
+      const hook = await atLoadedEnd();
       report(hook, "msg-3", 10);
+      const end = { place: "msg-3", offset: 10, mark: undefined };
+      expect(kept()).toEqual(end);
+
+      // The next page moves the end away: that is no move of the reader's.
+      act(() => hook.result.current.handleAtBottom(false, "last-page"));
+      expect(kept()).toEqual(end);
+      act(() => hook.result.current.handleAtBottom(true));
+      report(hook, "msg-3", 20);
+      hook.unmount();
+      expect(kept()).toEqual({ ...end, offset: 20 });
+    });
+
+    it.each([
+      ["nothing", undefined, undefined],
+      ["BOTTOM", "BOTTOM", undefined],
+      ["the last row", "msg-3", undefined],
+      ["the last row, with an old mark", "msg-3", "msg-1"],
+    ])(
+      "does not replace the end, stored as %s, at a loaded end",
+      async (_, place, mark) => {
+        const hook = await atLoadedEnd();
+        // A list at the real end is cut off from it by a failed refresh.
+        mocks.state.scrollPositions = place ? { "channel-1": place } : {};
+        mocks.state.jumpAnchors = mark ? { "channel-1": mark } : {};
+        report(hook, "msg-2", 10);
+        expect(kept()).toEqual({ place, offset: undefined, mark });
+
+        act(() => hook.result.current.handleAtBottom(false));
+        report(hook, "msg-1", 10);
+        act(() => hook.result.current.handleAtBottom(true));
+        report(hook, "msg-2", 20);
+        expect(kept()).toEqual({ place: "msg-2", offset: 20, mark: undefined });
+      },
+    );
+
+    it("is not replaced at a loaded end without a move by the reader", async () => {
+      vi.useFakeTimers();
+      onTestFinished(() => void vi.useRealTimers());
+      const hook = await atLoadedEnd();
+      report(hook, "msg-3", 10, false);
+      act(() => void vi.advanceTimersByTime(500));
       expect(kept()).toEqual(hit);
 
-      // The next page has moved the end away.
-      act(() => hook.result.current.handleAtBottom(false, "last-page"));
-      expect(kept()).toEqual(hit);
-      report(hook, "msg-3", 20);
-      expect(kept()).toEqual({ place: "msg-3", offset: 20, mark: undefined });
+      // Nor once the reader has gone on from the target.
+      report(hook, "msg-2", 30);
+      report(hook, "msg-3", 10, false);
+      act(() => void vi.advanceTimersByTime(500));
+      expect(kept()).toEqual({ place: "msg-2", offset: 30, mark: undefined });
+    });
+
+    it("is the end after Jump to present, not a place still waiting", async () => {
+      vi.useFakeTimers();
+      onTestFinished(() => void vi.useRealTimers());
+      const hook = await jumped();
+      report(hook, "msg-2", 30);
+      report(hook, "msg-2", 40, false);
+      act(() => hook.result.current.handleAtBottom(true));
+      mocks.loadMessages.mockImplementationOnce(async () => {
+        // The old rows too, so that only the end keeps the waiting one out.
+        mocks.state.messages = [...rows, newest] as never[];
+        return { messages: [], hasMoreBefore: true, hasMoreAfter: false };
+      });
+      await act(() => hook.result.current.handleJumpToPresent());
+      expect(hook.result.current.localState.isDetached).toBe(false);
+      act(() => void vi.advanceTimersByTime(500));
+      report(hook, "msg-3", 10);
+      const end = { place: "msg-9", offset: undefined, mark: undefined };
+      expect(kept()).toEqual(end);
+    });
+
+    it("is stored at once without a jump, once, and never at the real end", () => {
+      vi.useFakeTimers();
+      onTestFinished(() => void vi.useRealTimers());
+      const hook = opened();
+      report(hook, "msg-9", 5, false);
+      report(hook, "msg-9", 12);
+      const place = { place: "msg-9", offset: 12, mark: undefined };
+      expect(kept()).toEqual(place);
+      mocks.actions.dispatch.mockClear();
+      act(() => void vi.advanceTimersByTime(500));
+      expect(mocks.actions.dispatch).not.toHaveBeenCalled();
+
+      // An equal report changes nothing in the store, not even its objects.
+      const { scrollPositions, scrollOffsets, jumpAnchors } = mocks.state;
+      report(hook, "msg-9", 12);
+      expect(mocks.state.scrollPositions).toBe(scrollPositions);
+      expect(mocks.state.scrollOffsets).toBe(scrollOffsets);
+      expect(mocks.state.jumpAnchors).toBe(jumpAnchors);
+
+      act(() => hook.result.current.handleAtBottom(true));
+      report(hook, "msg-9", 30);
+      expect(kept()).toEqual({ ...place, place: "BOTTOM", offset: undefined });
     });
 
     it("is the new target, not a place still waiting to be saved", async () => {
@@ -1471,6 +1563,8 @@ describe("useChatArea lifecycle", () => {
           action.offset,
         ]),
       ).toEqual([
+        ["msg-1", 120],
+        // The store drops an equal one.
         ["msg-1", 120],
         ["msg-1", 60],
         ["msg-1", 0],
