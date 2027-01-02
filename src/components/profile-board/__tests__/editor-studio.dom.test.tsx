@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/profile-board-api", async (importActual) => {
@@ -14,7 +20,9 @@ vi.mock("@/lib/profile-board-api", async (importActual) => {
   };
 });
 
+import { buildMessageLink } from "@/lib/message-link";
 import type { AnyProfileWidget } from "@/lib/profile-board";
+import * as api from "@/lib/profile-board-api";
 import type { Entitlement } from "@/lib/entitlements";
 
 import ProfileStudio from "../ProfileStudio";
@@ -81,6 +89,56 @@ describe("Profile studio", () => {
     expect(date).toHaveAttribute("type", "datetime-local");
     // Every theme sets color-scheme on the page, and the field inherits it.
     expect(date.className).not.toContain("color-scheme");
+  });
+
+  const SERVER = "11111111-1111-4111-8111-111111111111";
+  const CHANNEL = "22222222-2222-4222-8222-222222222222";
+  const MESSAGE = "33333333-3333-4333-8333-333333333333";
+  const renderQuote = () => {
+    const quote: AnyProfileWidget = {
+      id: "w-quote",
+      type: "quote",
+      size: "M",
+      cfg: { message_id: null, snapshot: null },
+    };
+    render(
+      <ProfileStudio
+        fixture={boardOf([quote])}
+        entitlementOverride={LOUD}
+        owner={OWNER}
+        now={NOW}
+        onClose={() => {}}
+        initialSelectedId="w-quote"
+      />,
+      { wrapper: Providers },
+    );
+  };
+  it.each([
+    ["a server's message link", buildMessageLink(SERVER, CHANNEL, MESSAGE)],
+    ["a bare id", MESSAGE],
+  ])("pins the quote from %s", async (_, pasted) => {
+    const save = vi.mocked(api.saveProfileBoard).mockReset();
+    renderQuote();
+    const field = within(inspector()).getByLabelText("Message link or ID");
+    fireEvent.change(field, { target: { value: pasted } });
+    expect(field).toHaveValue(pasted);
+    fireEvent.click(screen.getByRole("button", { name: "Save board" }));
+    await waitFor(() => expect(save).toHaveBeenCalled());
+    expect(save.mock.lastCall![0].widgets[0]!.cfg).toMatchObject({
+      message_id: MESSAGE,
+    });
+  });
+
+  it("offers no save for a direct message's link, which cannot be pinned", () => {
+    renderQuote();
+    const link = buildMessageLink(null, CHANNEL, MESSAGE);
+    const field = within(inspector()).getByLabelText("Message link or ID");
+    fireEvent.change(field, { target: { value: link } });
+    expect(field).toHaveValue(link);
+    expect(field).toHaveAccessibleDescription(
+      /direct messages can't be pinned/,
+    );
+    expect(screen.getByRole("button", { name: "Save board" })).toBeDisabled();
   });
 
   it("resizes from the inspector within the allowed sizes", () => {
