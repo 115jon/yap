@@ -140,6 +140,8 @@ export interface ChatState {
   channelMentionCounts: Record<string, number>;
   /** Scroll position per channel: channelId → messageId */
   scrollPositions: Record<string, string>;
+  /** How far the list's top edge is below that message's top, in px. */
+  scrollOffsets: Record<string, number>;
   /** Jump anchor per channel: channelId → messageId (set when position was from a manual jump) */
   jumpAnchors: Record<string, string>;
   /** Notification levels and mutes: `server:<id>` / `channel:<id>` → setting */
@@ -236,6 +238,7 @@ export const initialState: ChatState = {
   serverMentionCounts: {},
   channelMentionCounts: {},
   scrollPositions: {},
+  scrollOffsets: {},
   jumpAnchors: {},
   notificationSettings: {},
   notificationSettingsNow: 0,
@@ -497,7 +500,12 @@ export type ChatAction =
   | { type: "ADD_NOTIFICATION"; notification: Notification }
   | { type: "MARK_NOTIFICATIONS_READ"; ids?: string[]; all?: boolean }
   | { type: "CLEAR_NOTIFICATIONS"; clearedAt?: string }
-  | { type: "SET_SCROLL_POSITION"; channelId: string; messageId: string }
+  | {
+      type: "SET_SCROLL_POSITION";
+      channelId: string;
+      messageId: string;
+      offset?: number;
+    }
   | { type: "SET_JUMP_ANCHOR"; channelId: string; messageId: string }
   | { type: "CLEAR_JUMP_ANCHOR"; channelId: string }
   | {
@@ -2612,11 +2620,19 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     }
 
     case "SET_SCROLL_POSITION": {
-      if (state.scrollPositions[action.channelId] === action.messageId) {
+      const { [action.channelId]: offset, ...scrollOffsets } =
+        state.scrollOffsets;
+      if (
+        state.scrollPositions[action.channelId] === action.messageId &&
+        offset === action.offset
+      ) {
         return state;
       }
+      if (action.offset !== undefined)
+        scrollOffsets[action.channelId] = action.offset;
       return {
         ...state,
+        scrollOffsets,
         scrollPositions: {
           ...state.scrollPositions,
           [action.channelId]: action.messageId,

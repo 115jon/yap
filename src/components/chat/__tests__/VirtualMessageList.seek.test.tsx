@@ -38,6 +38,8 @@ const realItems = vi.hoisted(() => ({ on: false }));
 
 // The list and virtua are real. A row's inside is mostly not what is tested
 // here, and drawing it makes these tests many times slower.
+/** Media drawn in each stand-in message. */
+const inItems = vi.hoisted(() => ({ media: null as React.ReactNode }));
 vi.mock("../MessageItem", async (original) => {
   const { default: Real } = await original<typeof import("../MessageItem")>();
   return {
@@ -45,7 +47,7 @@ vi.mock("../MessageItem", async (original) => {
       realItems.on ? (
         <Real {...props} />
       ) : (
-        <div id={`message-${props.message.id}`} />
+        <div id={`message-${props.message.id}`}>{inItems.media}</div>
       ),
   };
 });
@@ -4124,6 +4126,78 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
         },
       );
 
+      describe("with a tall message cut off at the top", () => {
+        const tall = { ...saved, isDetached: false } as const;
+        const cut = { ...tall, initialScrollMessageId: "s10" } as const;
+        beforeEach(() => {
+          heightFor = (n) => (n === 10 ? 1000 : 40);
+        });
+
+        it.each([
+          ["as it was left", {}, 300, -300],
+          // The line and the header's gap it brings: 1.5 and 1 rem.
+          ["under a new line", { unreadSeparatorId: "s10" }, 300, -340],
+          [
+            "with half of that line left",
+            { unreadSeparatorId: "s10" },
+            -28,
+            -12,
+          ],
+          ["with that line gone again", {}, -28, -1],
+          ["now shorter than that", {}, 5000, -976],
+        ])("opens it %s", async (_, more, savedOffset, y) => {
+          await openSaved({ ...cut, ...more, savedOffset });
+          expect(yOf("s10")).toBeCloseTo(y, 0);
+        });
+
+        const unloaded = (img: HTMLImageElement | null) => {
+          if (img) Object.defineProperty(img, "complete", { value: false });
+        };
+        afterEach(() => void (inItems.media = null));
+        it.each([
+          ["a video without a size yet", <video key="v" muted />, -1200],
+          [
+            "a picture still loading",
+            <img key="p" alt="" ref={unloaded} />,
+            -1200,
+          ],
+          [
+            "only an avatar still loading",
+            <img
+              key="a"
+              alt=""
+              ref={unloaded}
+              style={{ position: "absolute" }}
+            />,
+            -976,
+          ],
+        ])("takes it for shorter or not with %s", async (_, media, y) => {
+          inItems.media = media;
+          await openSaved({ ...cut, savedOffset: 1200 });
+          expect(yOf("s10")).toBeCloseTo(y, 0);
+        });
+
+        it("reports how much is cut off, and whose move it was", async () => {
+          const reported = vi.fn();
+          await openSaved({
+            ...cut,
+            savedOffset: 300,
+            onScrollRangeChange: reported,
+          });
+          await act(async () => void fireEvent.scroll(list));
+          await settle(400);
+          expect(reported.mock.calls).not.toContainEqual([
+            expect.anything(),
+            expect.anything(),
+            true,
+          ]);
+
+          await wheel(50);
+          await settle(400);
+          expect(reported.mock.lastCall).toEqual(["s10", 350, true]);
+        });
+      });
+
       it("keeps the row through late loads", async () => {
         const reported = vi.fn();
         const more = { onScrollRangeChange: reported };
@@ -4172,7 +4246,7 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
         for (let i = 0; i < 100 && !reported.mock.calls.length; i++) {
           await frames(1);
         }
-        expect(reported.mock.lastCall).toEqual([top]);
+        expect(reported.mock.lastCall?.[0]).toBe(top);
       });
 
       it("does not save the row that late loads brought to the top, when a press ends the hold before the rest", async () => {
@@ -4205,7 +4279,9 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
 
         expect(list.classList).not.toContain("is-scrolling");
         expect(topRow()).toBe("s24");
-        expect(reported.mock.calls.slice(reports)).not.toContainEqual(["s24"]);
+        expect(
+          reported.mock.calls.slice(reports).map(([id]) => id),
+        ).not.toContain("s24");
       });
 
       it("follows again when nothing newer turns up", async () => {
@@ -4270,7 +4346,7 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
       await settle(400);
 
       expect(topRow()).toBe(top);
-      expect(reported.mock.lastCall).toEqual([top]);
+      expect(reported.mock.lastCall?.[0]).toBe(top);
     });
   });
 

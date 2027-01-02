@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => {
     activeChannelId: "channel-1",
     onlineUsers: new Set<string>(),
     scrollPositions: {},
+    scrollOffsets: {} as Record<string, number>,
     jumpAnchors: {},
     readStates: {},
     lastMessageAt: {},
@@ -106,6 +107,7 @@ describe("useChatArea lifecycle", () => {
     mocks.state.messageHasMoreBeforeByChannelId = {};
     mocks.state.messageHasMoreAfterByChannelId = {};
     mocks.state.scrollPositions = {};
+    mocks.state.scrollOffsets = {};
     mocks.state.readStates = {};
     mocks.state.messages = [];
     mocks.state.activeChannelId = "channel-1";
@@ -176,7 +178,7 @@ describe("useChatArea lifecycle", () => {
   function listReports(hook: ReturnType<typeof openOnOlder>["hook"]) {
     act(() => {
       hook.result.current.handleInitialScrollSettled();
-      hook.result.current.handleScrollRangeChange("msg-9");
+      hook.result.current.handleScrollRangeChange("msg-9", 0, true);
       hook.result.current.handleAtBottom(false);
       hook.result.current.handleAtBottom(true);
     });
@@ -236,6 +238,21 @@ describe("useChatArea lifecycle", () => {
     expect(writes()).toEqual([]);
   });
 
+  it("does not take a place the reader scrolled to for the jump before it", async () => {
+    mocks.state.jumpAnchors = { "channel-1": "msg-1" };
+    mocks.state.scrollOffsets = { "channel-1": 300 };
+    onTestFinished(() => void (mocks.state.jumpAnchors = {}));
+    const { hook, answer } = openOnOlder("saved place");
+
+    await answer(true);
+    expect(hook.result.current.localState).toMatchObject({
+      initialScrollAlign: "start",
+      highlightAnchor: false,
+      restoresSavedPlace: true,
+      savedOffset: 300,
+    });
+  });
+
   it.each(targets)(
     "stays at the end when an older %s cannot be fetched",
     async (target) => {
@@ -254,7 +271,7 @@ describe("useChatArea lifecycle", () => {
 
       // A real scroll saves as usual.
       act(() => {
-        hook.result.current.handleScrollRangeChange("msg-9");
+        hook.result.current.handleScrollRangeChange("msg-9", 0, true);
         hook.result.current.handleAtBottom(false);
       });
       expect(writes()).toContainEqual([
@@ -262,6 +279,7 @@ describe("useChatArea lifecycle", () => {
           type: "SET_SCROLL_POSITION",
           channelId: "channel-1",
           messageId: "msg-9",
+          offset: 0,
         },
       ]);
     },
@@ -890,13 +908,14 @@ describe("useChatArea lifecycle", () => {
       expect(hook.result.current.localState.loading).toBe(false);
 
       act(() => {
-        hook.result.current.handleScrollRangeChange(newest.id);
+        hook.result.current.handleScrollRangeChange(newest.id, 0, true);
         hook.result.current.handleAtBottom(false);
       });
       expect(mocks.actions.dispatch).toHaveBeenCalledWith({
         type: "SET_SCROLL_POSITION",
         channelId: "channel-1",
         messageId: "msg-9",
+        offset: 0,
       });
     });
 
@@ -933,7 +952,7 @@ describe("useChatArea lifecycle", () => {
       vi.mocked(document.hasFocus).mockReturnValue(true);
       act(() => {
         window.dispatchEvent(new Event("focus"));
-        hook.result.current.handleScrollRangeChange(newest.id);
+        hook.result.current.handleScrollRangeChange(newest.id, 0, true);
         hook.result.current.handleAtBottom(false);
         hook.result.current.handleAtBottom(true);
       });
@@ -1055,7 +1074,7 @@ describe("useChatArea lifecycle", () => {
       await act(async () => answers[0](overtaken));
       await act(async () => answers[1](failed));
       act(() => {
-        hook.result.current.handleScrollRangeChange(newest.id);
+        hook.result.current.handleScrollRangeChange(newest.id, 0, true);
         hook.result.current.handleAtBottom(true);
       });
       expect(writes()).toEqual([]);
@@ -1131,9 +1150,9 @@ describe("useChatArea lifecycle", () => {
       return hook;
     }
     /** The list at rest with this row at its top, past the delay of a save. */
-    const report = (hook: Hook, id: string) =>
+    const report = (hook: Hook, id: string, byReader = true, offset = 0) =>
       act(() => {
-        hook.result.current.handleScrollRangeChange(id);
+        hook.result.current.handleScrollRangeChange(id, offset, byReader);
         vi.advanceTimersByTime(200);
       });
     const stored = () =>
@@ -1142,14 +1161,16 @@ describe("useChatArea lifecycle", () => {
         .map(([action]) => action.messageId);
 
     it.each(["fetched", "cached"] as const)(
-      "keeps it, by id, until another top row is reported (%s)",
+      "keeps it until the reader has moved the list (%s)",
       async (path) => {
         const hook = await restore(path);
-        report(hook, "msg-0");
-        report(hook, "msg-0");
+        report(hook, "msg-0", false);
+        report(hook, "msg-0", false);
         // Older rows arrive above: the same row is still the top one.
         mocks.state.messages = [row("msg-older"), ...rows] as never[];
-        report(hook, "msg-0");
+        report(hook, "msg-0", false);
+        // Late pictures can put another row on top.
+        report(hook, "msg-2", false);
         expect(stored()).toEqual([]);
 
         report(hook, "msg-2");
@@ -1186,7 +1207,7 @@ describe("useChatArea lifecycle", () => {
 
     it("is not stored when the list leaves the end again on that row", async () => {
       const hook = await restore("cached");
-      report(hook, "msg-0");
+      report(hook, "msg-0", false);
       act(() => hook.result.current.handleAtBottom(false));
       expect(stored()).toEqual([]);
     });
@@ -1195,7 +1216,7 @@ describe("useChatArea lifecycle", () => {
       const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
       onTestFinished(() => focus.mockRestore());
       const hook = await restore("cached");
-      report(hook, "msg-0");
+      report(hook, "msg-0", false);
       mocks.actions.markChannelRead.mockClear();
       act(() => hook.result.current.handleAtBottom(true));
       expect(mocks.actions.markChannelRead).toHaveBeenCalledWith(
@@ -1206,18 +1227,17 @@ describe("useChatArea lifecycle", () => {
       expect(stored()).toEqual(["BOTTOM", "msg-0"]);
     });
 
-    // Dropped before any report: after one, any other row ends it anyway.
     it("is not carried to the next channel", async () => {
       const hook = await restore("cached");
       mocks.state.activeChannelId = "channel-2";
       mocks.state.messages = [row("msg-8")] as never[];
       hook.rerender({ channelId: "channel-2" });
       // The previous channel's position says nothing about this one.
-      report(hook, "msg-8");
+      report(hook, "msg-8", false);
       expect(stored()).toEqual([]);
       act(() => hook.result.current.handleAtBottom(false, "opened"));
       expect(stored()).toEqual([]);
-      report(hook, "msg-8");
+      report(hook, "msg-8", false);
       expect(stored()).toEqual(["msg-8"]);
     });
 
@@ -1231,7 +1251,7 @@ describe("useChatArea lifecycle", () => {
         await hook.result.current[jump](id as string);
       });
       mocks.actions.dispatch.mockClear();
-      report(hook, "msg-2");
+      report(hook, "msg-2", false);
       expect(stored()).toEqual(["msg-2"]);
     });
 
@@ -1241,47 +1261,87 @@ describe("useChatArea lifecycle", () => {
     ])("is not held after a %s fetch", async (_, fetch) => {
       const hook = await restore("fetched", fetch);
       if ("found" in fetch) mocks.state.messages = rows as never[];
-      report(hook, "msg-0");
+      report(hook, "msg-0", false);
       expect(stored()).toEqual(["msg-0"]);
     });
 
     it("counts the first row from the restored list, not from the fetch", async () => {
       const hook = await restore("fetched", {
         during: (opening: Hook) =>
-          opening.result.current.handleScrollRangeChange("msg-9"),
+          opening.result.current.handleScrollRangeChange("msg-9", 0, true),
       });
-      report(hook, "msg-0");
+      report(hook, "msg-0", false);
       expect(stored()).toEqual([]);
       report(hook, "msg-1");
       expect(stored()).toEqual(["msg-1"]);
     });
 
-    it.each(["wheel", "touchstart", "pointerdown", "keydown"])(
-      "saves the first row the reader scrolls to when nothing was reported (%s)",
+    it("stores each move inside the same message, with what is cut off of it", async () => {
+      const hook = await restore("cached");
+      report(hook, "msg-1", false, 80);
+      expect(stored()).toEqual([]);
+
+      for (const offset of [120, 120, 60, 0]) {
+        report(hook, "msg-1", true, offset);
+      }
+      expect(
+        mocks.actions.dispatch.mock.calls.map(([action]) => [
+          action.messageId,
+          action.offset,
+        ]),
+      ).toEqual([
+        ["msg-1", 120],
+        ["msg-1", 60],
+        ["msg-1", 0],
+      ]);
+    });
+
+    it.each(["wheel", "pointerdown", "keydown", "focus", "resize"])(
+      "is not let go by a %s that moved nothing",
       async (input) => {
         const hook = await restore("cached");
         window.dispatchEvent(new Event(input));
-        report(hook, "msg-2");
-        expect(stored()).toEqual(["msg-2"]);
+        report(hook, "msg-0", false);
+        expect(stored()).toEqual([]);
       },
     );
+
+    it.each(["fetched", "cached"] as const)(
+      "opens with as much of the message cut off as the reader left (%s)",
+      async (path) => {
+        mocks.state.scrollOffsets = { "channel-1": 80 };
+        const hook = await restore(path);
+        expect(hook.result.current.localState).toMatchObject({
+          anchorScrollId: "msg-1",
+          initialScrollAlign: "start",
+          savedOffset: 80,
+        });
+      },
+    );
+
+    it.each([
+      [80, "start"],
+      [0, "start"],
+      [undefined, "end"],
+    ])("puts the last message, cut off by %s, at the %s", (offset, align) => {
+      mocks.state.messages = rows as never[];
+      mocks.state.messagesByChannelId = { "channel-1": rows };
+      mocks.state.messagesLoadedByChannelId = { "channel-1": true };
+      mocks.state.scrollPositions = { "channel-1": "msg-3" };
+      if (offset !== undefined) {
+        mocks.state.scrollOffsets = { "channel-1": offset };
+      }
+      const hook = renderHook(() => useChatArea({ channelId: "channel-1" }));
+      expect(hook.result.current.localState.initialScrollAlign).toBe(align);
+    });
 
     // The list reports what it showed, a commit behind a removal.
     it("is not replaced by a row the store has lost", async () => {
       const hook = await restore("cached");
-      report(hook, "msg-0");
       report(hook, "msg-2");
       report(hook, "msg-gone");
       act(() => hook.result.current.handleAtBottom(false));
       expect(stored()).toEqual(["msg-2"]);
-    });
-
-    it("stays kept through input once the restored list has reported", async () => {
-      const hook = await restore("cached");
-      report(hook, "msg-0");
-      window.dispatchEvent(new Event("wheel"));
-      report(hook, "msg-0");
-      expect(stored()).toEqual([]);
     });
   });
 });

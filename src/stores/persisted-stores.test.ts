@@ -215,6 +215,7 @@ describe("useChatStore", () => {
       ),
     ).toEqual({
       scrollPositions: { "channel-1": "message-9" },
+      scrollOffsets: {},
       jumpAnchors: { "channel-2": "message-3" },
     });
   });
@@ -224,11 +225,16 @@ describe("useChatStore", () => {
       merge(
         {
           scrollPositions: { a: "m1", b: 5, c: null },
+          scrollOffsets: { a: 80.5, b: "80", c: -3, d: 0, e: null },
           jumpAnchors: ["not", "a", "map"],
         },
         current as never,
       ),
-    ).toMatchObject({ scrollPositions: { a: "m1" }, jumpAnchors: {} });
+    ).toMatchObject({
+      scrollPositions: { a: "m1" },
+      scrollOffsets: { a: 80.5, c: -3, d: 0 },
+      jumpAnchors: {},
+    });
   });
 
   it.each(NOT_STATE)("starts empty for %j", (stored) => {

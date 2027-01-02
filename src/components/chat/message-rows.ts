@@ -11,6 +11,17 @@ export interface MessageRow {
   showDayDivider: boolean;
 }
 
+/**
+ * How much of a row lies above the message's own box, in rem: the day divider,
+ * the "New messages" line and the gap over a header or a call record.
+ */
+export function remAboveMessage(row: MessageRow) {
+  const { type, call } = row.message;
+  const dividers = (row.showDayDivider ? 2 : 0) + (row.showSeparator ? 1.5 : 0);
+  if (type === "call" && call) return dividers + 0.5;
+  return dividers + (row.showHeader ? 1 : 0);
+}
+
 export function buildMessageRows(
   messages: Message[],
   unreadSeparatorId?: string | null,

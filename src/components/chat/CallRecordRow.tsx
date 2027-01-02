@@ -41,6 +41,7 @@ export function CallRecordRow({
     <div
       id={`message-${message.id}`}
       data-call-outcome={call.outcome}
+      // The `mt-2` is counted by `remAboveMessage`: change both.
       className="mt-2 flex items-center gap-3 px-4 py-1.5 text-ui-sm text-ink-2"
     >
       <span

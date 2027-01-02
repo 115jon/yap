@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import type { Message } from "@/lib/types";
-import { buildMessageRows } from "../message-rows";
+import {
+  buildMessageRows,
+  remAboveMessage,
+  type MessageRow,
+} from "../message-rows";
 
 function at(y: number, m: number, d: number, h: number, min = 0) {
   return new Date(y, m - 1, d, h, min).toISOString();
@@ -39,4 +43,30 @@ describe("buildMessageRows day dividers", () => {
     expect(rows[0]!.showDayDivider).toBe(false);
     expect(rows[1]!.showDayDivider).toBe(true);
   });
+});
+
+it.each([
+  ["a header", {}, 1],
+  ["a message under the one before", { showHeader: false }, 0],
+  ["a day divider", { showDayDivider: true }, 3],
+  ["a new line", { showSeparator: true }, 2.5],
+  ["a call record", { message: { type: "call", call: {} } }, 0.5],
+  [
+    "a call record under both",
+    {
+      message: { type: "call", call: {} },
+      showDayDivider: true,
+      showSeparator: true,
+    },
+    4,
+  ],
+])("knows what is above the message of %s", (_, more, rem) => {
+  const row = {
+    message: {},
+    showHeader: true,
+    showSeparator: false,
+    showDayDivider: false,
+    ...more,
+  };
+  expect(remAboveMessage(row as MessageRow)).toBe(rem);
 });

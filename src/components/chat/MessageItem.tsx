@@ -1345,6 +1345,7 @@ const MessageItem = memo(
           !previewOnly &&
             (mentionsMe ? "bg-accent-tint" : "pointer-fine:hover:bg-tint-1"),
           !previewOnly && LONG_PRESS_TARGET,
+          // Counted by `remAboveMessage`: change both.
           showHeader && !previewOnly && "mt-4",
         )}
         onContextMenu={previewOnly ? undefined : handleContextMenu}
@@ -2101,6 +2102,7 @@ function BlockableMessageItem(props: Props) {
       data-blocked-message=""
       className={cn(
         "flex items-center gap-2 py-1 pr-6 pl-17 text-ui-sm text-ink-3",
+        // Counted by `remAboveMessage`: change both.
         props.showHeader && "mt-4",
       )}
     >

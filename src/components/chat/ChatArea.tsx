@@ -441,6 +441,7 @@ export default function ChatArea({
                 highlightInitialScroll={highlightAnchor}
                 restoreInProgress={restoreInProgress}
                 restoresSavedPlace={localState.restoresSavedPlace}
+                savedOffset={localState.savedOffset}
                 onInitialScrollSettled={() => {
                   handleInitialScrollSettled();
                   setLocalState({ restoreInProgress: false });
