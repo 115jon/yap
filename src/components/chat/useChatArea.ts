@@ -778,6 +778,20 @@ export function useChatArea({
         isAtBottom: isAtBottomRef.current,
       });
 
+      // The reader has gone on from the message they jumped to. In one step: with
+      // the anchor gone and no new place, a return would show the old target.
+      if (
+        byReader &&
+        hasJumpAnchor &&
+        isAtBottomRef.current === false &&
+        isStored(messageId)
+      ) {
+        lastPersistedRef.current = lastTopRef.current;
+        dispatch({ type: "SET_SCROLL_POSITION", channelId, messageId, offset });
+        dispatch({ type: "CLEAR_JUMP_ANCHOR", channelId });
+        return;
+      }
+
       if (isDetached && hasJumpAnchor) return;
       if (isAtBottomRef.current !== false) return;
 
@@ -789,7 +803,7 @@ export function useChatArea({
         flushScrollPosition();
       }, 120);
     },
-    [channelId, flushScrollPosition, isDetached],
+    [channelId, dispatch, flushScrollPosition, isDetached],
   );
 
   const handleLoadMore = useCallback(async () => {
@@ -1183,6 +1197,10 @@ export function useChatArea({
       fetchingTargetRef.current = false;
       openFailedRef.current = false;
       jumpedSinceOpenRef.current = true;
+      // A save still waiting is of the place before the jump, and may not see
+      // the new anchor: it was set up by an attached list.
+      clearTimeout(scrollPersistTimerRef.current ?? undefined);
+      scrollPersistTimerRef.current = null;
       debugChatScroll("jump loaded around target", {
         channelId,
         messageId,
@@ -1208,12 +1226,17 @@ export function useChatArea({
         }),
       );
       fetchingJumpRef.current = false;
+      // The target the list had opened at already: it does not go there again.
+      if (isDetached && anchorScrollId === messageId) {
+        scheduleVirtualListJump(messageId);
+      }
       markNotificationsForMessage(messageId);
       // Save the jump anchor so it survives reload
       dispatch({ type: "SET_SCROLL_POSITION", channelId, messageId });
       dispatch({ type: "SET_JUMP_ANCHOR", channelId, messageId });
     },
     [
+      anchorScrollId,
       channelId,
       isDetached,
       state.messages,

@@ -2,6 +2,7 @@
 
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { chatReducer, initialState } from "@/lib/chat-reducer";
 import { useChatArea } from "../useChatArea";
 
 const mocks = vi.hoisted(() => {
@@ -250,6 +251,186 @@ describe("useChatArea lifecycle", () => {
       highlightAnchor: false,
       restoresSavedPlace: true,
       savedOffset: 300,
+    });
+  });
+
+  describe("the place after a jump", () => {
+    const rows = [1, 2, 3].map((n) => ({
+      id: `msg-${n}`,
+      channel_id: "channel-1",
+      created_at: `2026-01-01T00:00:0${n}`,
+    }));
+    const hit = { place: "msg-1", offset: undefined, mark: "msg-1" };
+    const kept = () => {
+      const { scrollPositions, scrollOffsets, jumpAnchors } = mocks.state;
+      const at = (map: Record<string, unknown>) => map["channel-1"];
+      return {
+        place: at(scrollPositions),
+        offset: at(scrollOffsets),
+        mark: at(jumpAnchors),
+      };
+    };
+
+    beforeEach(() => {
+      mocks.state.jumpAnchors = {};
+      // The real reducer, for what is stored at every moment.
+      mocks.actions.dispatch.mockImplementation((action) => {
+        const { scrollPositions, scrollOffsets, jumpAnchors } = chatReducer(
+          { ...initialState, ...mocks.state } as never,
+          action,
+        );
+        Object.assign(mocks.state, {
+          scrollPositions,
+          scrollOffsets,
+          jumpAnchors,
+        });
+      });
+      return () => {
+        mocks.actions.dispatch.mockReset();
+        mocks.state.jumpAnchors = {};
+      };
+    });
+
+    /** A channel open on its newest page, the reader above its end. */
+    function opened() {
+      mocks.state.messages = [newest] as never[];
+      mocks.state.messagesByChannelId = { "channel-1": [newest] };
+      mocks.state.messagesLoadedByChannelId = { "channel-1": true };
+      const hook = openOn("channel-1");
+      act(() => hook.result.current.handleAtBottom(false));
+      return hook;
+    }
+
+    async function jumpTo(
+      hook: ReturnType<typeof openOn>,
+      messageId: string,
+      loaded: Array<{ id: string }> = rows,
+    ) {
+      mocks.actions.loadMessagesAround.mockImplementationOnce(async () => {
+        mocks.state.messages = loaded as never[];
+        return { hasMoreBefore: true, hasMoreAfter: true };
+      });
+      await act(() => hook.result.current.handleJumpToMessage(messageId));
+      act(() => hook.result.current.handleAtBottom(false, "opened"));
+    }
+
+    async function jumped() {
+      const hook = opened();
+      await jumpTo(hook, "msg-1");
+      expect(kept()).toEqual(hit);
+      return hook;
+    }
+
+    const report = (
+      hook: ReturnType<typeof openOn>,
+      id: string,
+      offset: number,
+      byReader = true,
+    ) =>
+      act(() =>
+        hook.result.current.handleScrollRangeChange(id, offset, byReader),
+      );
+
+    it("is where the reader has read on to, at once", async () => {
+      const hook = await jumped();
+      report(hook, "msg-2", 30);
+      // No wait: the reader can leave right after the report.
+      hook.unmount();
+      expect(kept()).toEqual({ place: "msg-2", offset: 30, mark: undefined });
+
+      mocks.state.messages = [newest] as never[];
+      mocks.actions.loadMessagesAround.mockImplementationOnce(async () => {
+        mocks.state.messages = rows as never[];
+        return { hasMoreBefore: true, hasMoreAfter: true };
+      });
+      const again = openOn("channel-1");
+      await waitFor(() =>
+        expect(again.result.current.localState).toMatchObject({
+          anchorScrollId: "msg-2",
+          initialScrollAlign: "start",
+          savedOffset: 30,
+          highlightAnchor: false,
+          isDetached: true,
+        }),
+      );
+    });
+
+    it("is never lost at the end of the loaded part", async () => {
+      const hook = await jumped();
+      act(() => hook.result.current.handleAtBottom(true));
+      report(hook, "msg-3", 10);
+      expect(kept()).toEqual(hit);
+
+      // The next page has moved the end away.
+      act(() => hook.result.current.handleAtBottom(false, "last-page"));
+      expect(kept()).toEqual(hit);
+      report(hook, "msg-3", 20);
+      expect(kept()).toEqual({ place: "msg-3", offset: 20, mark: undefined });
+    });
+
+    it("is the new target, not a place still waiting to be saved", async () => {
+      vi.useFakeTimers();
+      onTestFinished(() => void vi.useRealTimers());
+      const hook = opened();
+      report(hook, "msg-9", 12);
+      // Loaded too, so that only dropping the waiting save keeps it out.
+      await jumpTo(hook, "msg-1", [...rows, newest]);
+      act(() => void vi.advanceTimersByTime(500));
+      expect(kept()).toEqual(hit);
+    });
+
+    it("can be the very place from before the jump", async () => {
+      vi.useFakeTimers();
+      onTestFinished(() => void vi.useRealTimers());
+      const hook = opened();
+      report(hook, "msg-9", 12);
+      act(() => void vi.advanceTimersByTime(500));
+      const before = { place: "msg-9", offset: 12, mark: undefined };
+      expect(kept()).toEqual(before);
+
+      await jumpTo(hook, "msg-1", [...rows, newest]);
+      report(hook, "msg-9", 12);
+      act(() => void vi.advanceTimersByTime(500));
+      expect(kept()).toEqual(before);
+    });
+
+    it("is kept too when the target was in the newest page", async () => {
+      mocks.state.messages = rows as never[];
+      mocks.state.messagesByChannelId = { "channel-1": rows };
+      mocks.state.messagesLoadedByChannelId = { "channel-1": true };
+      const hook = renderHook(() =>
+        useChatArea({ channelId: "channel-1", jumpToMessageId: "msg-1" }),
+      );
+      await waitFor(() => expect(kept()).toEqual(hit));
+      expect(hook.result.current.localState.isDetached).toBeFalsy();
+      act(() => hook.result.current.handleAtBottom(false, "opened"));
+
+      report(hook as never, "msg-2", 30);
+      expect(kept()).toEqual({ place: "msg-2", offset: 30, mark: undefined });
+    });
+
+    it.each([
+      ["the reader did not move", "msg-2", false],
+      ["the row on top is not stored", "msg-gone", true],
+    ])("stays the target while %s", async (_, id, byReader) => {
+      const hook = await jumped();
+      report(hook, id, 30, byReader);
+      hook.unmount();
+      expect(kept()).toEqual(hit);
+    });
+
+    it("opens a target still loaded at the top, without a highlight", async () => {
+      // As it is today, unlike one that is fetched again: that one is centred.
+      const hook = await jumped();
+      hook.unmount();
+      mocks.state.messagesByChannelId = { "channel-1": rows };
+      const again = openOn("channel-1");
+      expect(again.result.current.localState).toMatchObject({
+        anchorScrollId: "msg-1",
+        initialScrollAlign: "start",
+        highlightAnchor: false,
+        restoresSavedPlace: true,
+      });
     });
   });
 
