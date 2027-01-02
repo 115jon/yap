@@ -200,7 +200,7 @@ const PinnedMessageItem = ({
 
         {msg.content && (
           <div className="text-ui-sm/5 wrap-break-word text-ink-1">
-            <MarkdownRenderer content={msg.content} />
+            <MarkdownRenderer content={msg.content} jumpLinks />
             {msg.updated_at && (
               <span
                 className="text-ui-xs whitespace-nowrap text-ink-3"

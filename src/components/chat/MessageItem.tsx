@@ -60,6 +60,7 @@ import {
 import { getFileIcon } from "@/lib/file-icons";
 import { createAttachmentGifFavorite } from "@/lib/gif-favorite-item";
 import { isAnimatedMedia, isPlayableVideo } from "@/lib/media";
+import { buildMessageLink } from "@/lib/message-link";
 import { getAuthAssetUrl, getDownloadUrl, getMediaUrl } from "@/lib/platform";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ContextMenuItem } from "./ContextMenu";
@@ -192,16 +193,6 @@ function buildRecentEmojiTokenMap(
 
 function getAttachmentSourceUrl(att: { url?: string; file_key: string }) {
   return att.url || getAttachmentUrl(att.file_key);
-}
-
-function buildMessageLink(
-  serverId: string | null,
-  channelId: string,
-  messageId: string,
-): string {
-  if (typeof window === "undefined") return "";
-  const serverSegment = encodeURIComponent(serverId || "@me");
-  return `${window.location.origin}/chat/${serverSegment}/${encodeURIComponent(channelId)}?message=${encodeURIComponent(messageId)}`;
 }
 
 // ── Hover bar pieces ────────────────────────────────────────────────────────
@@ -1545,7 +1536,10 @@ const MessageItem = memo(
               </div>
             ) : (
               <div className="max-w-[72ch] whitespace-pre-wrap break-words text-ui-base text-ink-1">
-                <MarkdownRenderer content={displayedContent} />
+                <MarkdownRenderer
+                  content={displayedContent}
+                  jumpLinks={!previewOnly}
+                />
                 {(message.updated_at || savingEdit) && (
                   <>
                     {" "}

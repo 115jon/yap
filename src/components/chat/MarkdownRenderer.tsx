@@ -8,16 +8,43 @@ import {
 } from "@/lib/emoji";
 import { useCustomEmojiLookup } from "@/hooks/useCustomEmojiLookup";
 import { useEmojiDataReady } from "@/hooks/useEmojiDataReady";
+import { parseMessageLink } from "@/lib/message-link";
 import { cn } from "@/lib/utils";
 import { MentionBadge } from "./MentionBadge";
 import EmojiToken from "./EmojiToken";
 
 interface Props {
   content: string;
+  /** Links to a message of ours jump there. Off: a new tab, as any link. */
+  jumpLinks?: boolean;
 }
+
+const JumpLinks = React.createContext(false);
 
 const LINK_CLASS =
   "text-accent-ink underline-offset-3 pointer-fine:hover:underline";
+
+/** A link; where links jump, a plain click on one to a message goes there. */
+function TextLink({ className, ...link }: React.ComponentProps<"a">) {
+  const jumps = React.useContext(JumpLinks);
+  const jump = (event: React.MouseEvent) => {
+    const { button, ctrlKey, metaKey, shiftKey, altKey } = event;
+    if (button !== 0 || ctrlKey || metaKey || shiftKey || altKey) return;
+    const detail = parseMessageLink(link.href ?? "");
+    if (!detail) return;
+    event.preventDefault();
+    window.dispatchEvent(new CustomEvent("navigate-channel", { detail }));
+  };
+  return (
+    <a
+      {...link}
+      target="_blank"
+      rel="noopener noreferrer"
+      className={cn(LINK_CLASS, className)}
+      onClick={jumps ? jump : undefined}
+    />
+  );
+}
 
 function renderPlainText(text: string, keyPrefix: string): React.ReactNode[] {
   return splitTextByNativeEmoji(text).map((part, index) =>
@@ -60,7 +87,8 @@ function Spoiler({ children }: { children: React.ReactNode }) {
       }}
       className="cursor-pointer rounded-xs bg-tint-3 text-transparent select-none transition-colors duration-(--dur-2) ease-out pointer-fine:hover:bg-line-strong [&_*]:invisible"
     >
-      {children}
+      {/* The click that uncovers a link does not follow it too. */}
+      <JumpLinks value={false}>{children}</JumpLinks>
     </span>
   );
 }
@@ -129,15 +157,9 @@ function renderInline(
         parts.push(m);
       } else {
         parts.push(
-          <a
-            key={`a-${key}`}
-            href={linkMatch[2]}
-            target="_blank"
-            rel="noopener noreferrer"
-            className={LINK_CLASS}
-          >
+          <TextLink key={`a-${key}`} href={linkMatch[2]}>
             {linkMatch[1]}
-          </a>,
+          </TextLink>,
         );
       }
     } else if (m.startsWith("<:")) {
@@ -169,15 +191,9 @@ function renderInline(
       const cleanUrl = m.replace(/[.,;:!?)]+$/, "");
       const trailing = m.slice(cleanUrl.length);
       parts.push(
-        <a
-          key={`url-${key}`}
-          href={cleanUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          className={cn(LINK_CLASS, "wrap-anywhere")}
-        >
+        <TextLink key={`url-${key}`} href={cleanUrl} className="wrap-anywhere">
           {cleanUrl}
-        </a>,
+        </TextLink>,
       );
       if (trailing) parts.push(trailing);
     } else {
@@ -251,7 +267,7 @@ function renderTextBlock(
 }
 
 /** Render markdown-lite content */
-export const MarkdownRenderer = React.memo(({ content }: Props) => {
+export const MarkdownRenderer = React.memo(({ content, jumpLinks }: Props) => {
   // Re-render once the lazily loaded emoji set lands.
   useEmojiDataReady();
   const customEmojiIds = React.useMemo(
@@ -293,5 +309,5 @@ export const MarkdownRenderer = React.memo(({ content }: Props) => {
       ),
     );
   }
-  return <>{parts}</>;
+  return <JumpLinks value={!!jumpLinks}>{parts}</JumpLinks>;
 });
