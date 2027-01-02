@@ -2206,6 +2206,99 @@ describe("VirtualMessageList bringing a held row back", SLOW, () => {
         expect(read).not.toHaveBeenCalled();
       },
     );
+    describe("the place after a fetched jump", () => {
+      const kept = () => {
+        const { scrollPositions, jumpAnchors } = useChatStore.getState();
+        return [scrollPositions[id], jumpAnchors[id]];
+      };
+      const topRow = () =>
+        [...list.querySelectorAll("[data-row-id]")]
+          .find((row) => row.getBoundingClientRect().bottom > 0)
+          ?.getAttribute("data-row-id");
+      async function jumpTo(target: string, from: number) {
+        wire.get.mockResolvedValueOnce(page(from, from + 50));
+        await act(async () => chat.handleJumpToMessage(target));
+        await settle(400);
+        expect(chat.isDetached).toBe(true);
+        expect(kept()).toEqual([target, target]);
+      }
+
+      it("is a second target, whatever the reader did after the first", async () => {
+        await openHistory(50, false, true);
+        await jumpTo("j70", 50);
+        await wheel(-300);
+        await settle(400);
+        const [place, mark] = kept();
+        expect(mark).toBeUndefined();
+        expect(place).toBe(topRow());
+        expect(place).not.toBe("j70");
+
+        // The move from before this jump does not end the new anchor.
+        await jumpTo("j120", 100);
+        await act(async () => void fireEvent.scroll(list));
+        await settle(400);
+        expect(kept()).toEqual(["j120", "j120"]);
+      });
+
+      it("is the same target again after a reconnect took its rows away", async () => {
+        await openHistory(50, false, true);
+        await jumpTo("j70", 50);
+        const y = yOf("j70");
+        // Reads on to the next page, as far as a page around it lacks j70.
+        wire.get.mockResolvedValueOnce(page(100, 140));
+        for (let i = 0; i < 9; i++) {
+          await wheel(300);
+          await settle();
+        }
+        expect(kept()).toEqual([topRow(), undefined]);
+        const from = Number(topRow()?.slice(1)) - 25;
+        expect(from).toBeGreaterThan(70);
+        wire.get.mockResolvedValueOnce(page(from, from + 50));
+        await refresh();
+        expect(messagesNow()[0].id).toBe("j" + from);
+
+        // For a list left at the end of the page, which asks for the next one.
+        wire.get.mockResolvedValue(page(100, 140));
+        wire.get.mockResolvedValueOnce(page(50, 100));
+        await act(async () => chat.handleJumpToMessage("j70"));
+        await settle(400);
+        expect(yOf("j70")).toBeCloseTo(y as number, 0);
+        await act(async () => void fireEvent.scroll(list));
+        await settle(400);
+        expect(kept()).toEqual(["j70", "j70"]);
+      });
+
+      it.each(["key", "late picture", "arriving message"])(
+        "stays the target after a %s that is no move of the reader's",
+        async (kind) => {
+          await openHistory(50, false, true);
+          await jumpTo("j70", 50);
+          if (kind === "key") {
+            await act(async () => {
+              fireEvent.keyDown(list, { key: "Shift" });
+              fireEvent.keyDown(list, { key: "PageDown" });
+            });
+          } else if (kind === "late picture") {
+            const row = list.querySelector('[data-row-id="j69"]');
+            if (!row) throw Error("Row above the target is missing");
+            heightFor = (n) => (n === 69 ? 260 : 60);
+            for (const observer of unmeasured.keys())
+              observer.measureAgain(row);
+          } else {
+            await act(async () =>
+              wire.receive({
+                op: GatewayOp.Dispatch,
+                d: { event: "MESSAGE_CREATE", data: rows[150] },
+              }),
+            );
+          }
+          await settle(400);
+          await act(async () => void fireEvent.scroll(list));
+          await settle(400);
+          expect(kept()).toEqual(["j70", "j70"]);
+        },
+      );
+    });
     describe("Jump to present across Ready", () => {
       function nextPage() {
         let resolve!: (value: ReturnType<typeof page>) => void;
