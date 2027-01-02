@@ -9,6 +9,9 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+// The slow first load happens here, outside any test's time limit.
+import "../ChatLayout";
+import "@/components/chat/SessionBlockedPanel";
 
 vi.mock("@/lib/kova-auth-config", () => ({
   KOVA_AUTH_PUBLISHABLE_KEY: "pk_live_account_change",
