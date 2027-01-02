@@ -132,9 +132,16 @@ function authorizeChannel(
     const userId = yield* signedInUserId(request);
     const channelId = String(target.channelId).trim();
     const db = yield* Database;
-    const channelAccess = yield* Effect.promise(() =>
-      resolveChannelAccess(db, userId, channelId),
-    );
+    const access = resolveChannelAccess(db, userId, channelId);
+    // A direct call's room is read beside the access check. Access still
+    // answers first: until it is granted, a failed room read means nothing.
+    const dmCallRoom =
+      typeof target.roomSlug === "string" &&
+      target.roomSlug.startsWith("dm-call-")
+        ? getAuthorizedDmCallRoom(db, userId, channelId)
+        : null;
+    dmCallRoom?.catch(() => {});
+    const channelAccess = yield* Effect.promise(() => access);
     if (!channelAccess) {
       return Response.json(
         { error: "Channel not found or access denied" },
@@ -142,13 +149,8 @@ function authorizeChannel(
       );
     }
 
-    if (
-      typeof target.roomSlug === "string" &&
-      target.roomSlug.startsWith("dm-call-")
-    ) {
-      const callRoom = yield* Effect.promise(() =>
-        getAuthorizedDmCallRoom(db, userId, channelId),
-      );
+    if (dmCallRoom) {
+      const callRoom = yield* Effect.promise(() => dmCallRoom);
       if (!callRoom || callRoom.slug !== target.roomSlug) {
         return apiError(
           "Channel not found or access denied",

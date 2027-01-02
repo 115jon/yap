@@ -453,6 +453,211 @@ describe("voice admission route", () => {
   });
 });
 
+describe("voice admission: a direct call", () => {
+  type Read = "access" | "room" | "block";
+  const call = {
+    channelId: "dm-1",
+    roomSlug: "dm-call-user-123-user-456",
+    media: false,
+  };
+  const noAccess = { error: "Channel not found or access denied" };
+  const never = new Promise<void>(() => {});
+  let started: Read[];
+  /** A read waits for its promise before it answers. */
+  let held: Partial<Record<Read, Promise<void>>>;
+  let failing: Read | null;
+  let unhandled: unknown[];
+  const onUnhandled = (reason: unknown) => void unhandled.push(reason);
+
+  function gate() {
+    let open!: () => void;
+    const opened = new Promise<void>((resolve) => (open = resolve));
+    return { opened, open };
+  }
+
+  /** Lets everything that can run, run (an unhandled rejection included). */
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+  function dmChannel({ member = true, recipients = ["user-123", "user-456"] }) {
+    db.mockQuery("SELECT id, server_id, channel_type FROM channels", {
+      results: [{ id: "dm-1", server_id: null, channel_type: "dm" }],
+    });
+    db.mockQuery("SELECT 1 AS present FROM dm_recipients", {
+      results: member ? [{ present: 1 }] : [],
+    });
+    db.mockQuery("SELECT user_id FROM dm_recipients", {
+      results: recipients.map((user_id) => ({ user_id })),
+    });
+  }
+
+  beforeEach(() => {
+    env = {
+      CALLS_APP_SECRET: callsSecret,
+      REALTIME_TICKET_SECRET: ticketSecret,
+    };
+    db = createMockD1();
+    started = [];
+    held = {};
+    failing = null;
+    unhandled = [];
+    process.on("unhandledRejection", onUnhandled);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const read = async (name: Read) => {
+      started.push(name);
+      await held[name];
+      if (failing === name) throw new Error("D1 unavailable");
+    };
+    const { prepare, batch } = db;
+    db.prepare = (sql) => {
+      const statement = prepare(sql);
+      const name = sql.includes("SELECT user_id FROM dm_recipients")
+        ? "room"
+        : sql.includes("FROM relationships")
+          ? "block"
+          : null;
+      if (name) {
+        const { all } = statement;
+        statement.all = async () => {
+          await read(name);
+          return all();
+        };
+      }
+      return statement;
+    };
+    db.batch = async (statements) => {
+      await read("access");
+      return batch(statements);
+    };
+  });
+
+  afterEach(() => {
+    process.off("unhandledRejection", onUnhandled);
+    vi.restoreAllMocks();
+  });
+
+  it.each(["access", "room"] as const)(
+    "reads access and the room together, then the block (%s last)",
+    async (last) => {
+      dmChannel({});
+      const gates = { access: gate(), room: gate() };
+      held = { access: gates.access.opened, room: gates.room.opened };
+      const pending = admit(call);
+      await settle();
+      expect(started).toEqual(["access", "room"]);
+
+      gates[last === "access" ? "room" : "access"].open();
+      await settle();
+      expect(started).toHaveLength(2);
+      gates[last].open();
+
+      const response = await pending;
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({
+        access_mode: "authenticated",
+        room_slug: call.roomSlug,
+      });
+      expect(started[2]).toBe("block");
+      expect(started).toHaveLength(3);
+    },
+  );
+
+  it.each<[string, () => void]>([
+    ["the room is theirs", () => {}],
+    ["the room read fails", () => void (failing = "room")],
+    ["the room read never answers", () => void (held.room = never)],
+    ["the access read fails", () => void (failing = "access")],
+  ])("refuses without access, whatever the room: %s", async (_, arrange) => {
+    dmChannel({ member: false });
+    arrange();
+
+    const response = await admit(call);
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual(noAccess);
+    expect(started).toEqual(["access", "room"]);
+  });
+
+  it("leaves no unhandled rejection when the room read fails first", async () => {
+    dmChannel({ member: false });
+    const access = gate();
+    held.access = access.opened;
+    failing = "room";
+    const pending = admit(call);
+    await settle();
+    access.open();
+
+    expect((await pending).status).toBe(403);
+    await settle();
+    expect(started).toEqual(["access", "room"]);
+    expect(unhandled).toEqual([]);
+  });
+
+  it.each<Read>(["room", "block"])(
+    "fails when access is fine and the %s read fails",
+    async (name) => {
+      dmChannel({});
+      failing = name;
+
+      const response = await admit(call);
+
+      expect(response.status).toBe(500);
+      expect(started.includes("block")).toBe(name === "block");
+      await settle();
+      expect(unhandled).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["another pair's", ["user-123", "user-789"]],
+    ["one without them", ["user-456", "user-789"]],
+    ["a group's", ["user-123", "user-456", "user-789"]],
+  ])("refuses a room that is %s", async (_, recipients) => {
+    dmChannel({ recipients });
+
+    const response = await admit(call);
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({
+      ...noAccess,
+      code: "ROOM_NOT_ALLOWED",
+    });
+    expect(started).not.toContain("block");
+  });
+
+  it.each(["user-123", "user-456"])(
+    "refuses the call when %s blocked the other",
+    async (blocker) => {
+      dmChannel({});
+      db.mockQuery("FROM relationships", { results: [{ user_id: blocker }] });
+
+      const response = await admit(call);
+
+      expect(response.status).toBe(403);
+      expect(started).toContain("block");
+      await expect(response.json()).resolves.toMatchObject({
+        error:
+          blocker === "user-123"
+            ? "You blocked this user. Unblock to call."
+            : "You can't call this user.",
+      });
+    },
+  );
+
+  it("reads no room for a server voice channel", async () => {
+    voiceChannel();
+    expect((await admit(join)).status).toBe(200);
+    expect(started).toEqual(["access"]);
+  });
+
+  it("reads nothing before the user is known", async () => {
+    dmChannel({});
+    const response = await admit(call, { authorization: "Bearer expired" });
+    expect(response.status).toBe(401);
+    expect(started).toEqual([]);
+  });
+});
+
 describe("voice admission: slow requests and TURN", () => {
   const STUN = [{ urls: ["stun:stun.cloudflare.com:3478"] }];
   const URL_ = "https://meet.test/api/voice/admission";
