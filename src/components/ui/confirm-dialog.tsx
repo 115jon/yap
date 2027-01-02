@@ -73,13 +73,18 @@ export function ConfirmDialog({
 }: ConfirmDialogProps) {
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  // A failure stays through the exit animation; the next opening starts clean.
+  const [wasOpen, setWasOpen] = React.useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) setError(null);
+  }
 
-  const close = () => {
-    setError(null);
-    onOpenChange(false);
-  };
+  const close = () => onOpenChange(false);
 
   const confirm = async () => {
+    // Sliding away after Cancel, or after it has run: a late tap does nothing.
+    if (!open) return;
     setBusy(true);
     setError(null);
     try {

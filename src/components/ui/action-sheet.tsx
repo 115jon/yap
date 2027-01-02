@@ -138,6 +138,8 @@ export function ActionSheet({
                       aria-pressed={item.submenu ? undefined : item.checked}
                       className={cn(ROW, INK[item.variant ?? "default"])}
                       onClick={() => {
+                        // Sliding away: a second tap is not a second action.
+                        if (!open) return;
                         if (item.submenu) {
                           setExpanded(isOpen ? null : key);
                           if (!item.closeOnClick) return;

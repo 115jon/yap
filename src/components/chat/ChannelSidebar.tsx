@@ -116,6 +116,7 @@ import InlineEmojiText from "./InlineEmojiText";
 import { ListenTogetherSidebarStatus } from "./ListenTogetherSidebarStatus";
 import { notificationsMenuItem } from "./NotificationSettingsMenu";
 import { useNotificationMutes } from "@/hooks/useNotificationMutes";
+import { useLastShown } from "@/hooks/useLastShown";
 
 const StreamContextMenu = lazy(() =>
   import("../StreamContextMenu").then((mod) => ({
@@ -1241,6 +1242,7 @@ export default function ChannelSidebar({
   const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(
     null,
   );
+  const shownDelete = useLastShown(pendingDelete);
   const [pendingLeave, setPendingLeave] = useState(false);
   const isServerOwner = useChatStore(
     (s) =>
@@ -1564,7 +1566,7 @@ export default function ChannelSidebar({
             if (!open) setPendingDelete(null);
           }}
           irreversible
-          {...deleteConfirmCopy(pendingDelete)}
+          {...deleteConfirmCopy(shownDelete)}
           onConfirm={() => {
             if (!pendingDelete) return;
             return pendingDelete.kind === "channel"

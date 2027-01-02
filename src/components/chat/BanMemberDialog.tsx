@@ -33,15 +33,20 @@ export function BanMemberDialog({
   // Keep the name through the exit animation, after `target` clears.
   const [name, setName] = useState(target?.username ?? "");
   if (target && target.username !== name) setName(target.username);
+  // The reason stays through the exit too; each question starts with none.
+  const question = target ? `${target.serverId}:${target.userId}` : null;
+  const [asked, setAsked] = useState(question);
+  if (question !== asked) {
+    setAsked(question);
+    if (question !== null) setReason("");
+  }
 
   return (
     <ConfirmDialog
       open={target !== null}
       forceMode={forceMode}
       onOpenChange={(open) => {
-        if (open) return;
-        setReason("");
-        onClose();
+        if (!open) onClose();
       }}
       title="Ban member"
       description={`${name} will be removed from this server and can't rejoin until unbanned.`}
