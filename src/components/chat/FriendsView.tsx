@@ -38,6 +38,7 @@ import {
   useLongPress,
 } from "@/hooks/useLongPress";
 import { useIsMobile } from "@/hooks/useMediaQuery";
+import { useLastShown } from "@/hooks/useLastShown";
 import { apiDelete, apiPost, apiPut } from "@/lib/api-client";
 import { describeApiError } from "@/lib/api-errors";
 import { blockErrorMessage } from "@/lib/blocks";
@@ -470,7 +471,8 @@ export default function FriendsView({
   );
 
   const empty = EMPTY[tab];
-  const removal = removeTarget ? removeCopy(removeTarget.relType) : null;
+  const shownRemove = useLastShown(removeTarget);
+  const removal = shownRemove ? removeCopy(shownRemove.relType) : null;
 
   const askRemove = (rel: Relationship) =>
     setRemoveTarget({ user: rel.user, relType: rel.type });
@@ -804,8 +806,8 @@ export default function FriendsView({
           <ResponsiveDialogHeader>
             <ResponsiveDialogTitle>{removal?.title}</ResponsiveDialogTitle>
             <ResponsiveDialogDescription>
-              {removeTarget && removal
-                ? removal.body(getDisplayName(removeTarget.user))
+              {shownRemove && removal
+                ? removal.body(getDisplayName(shownRemove.user))
                 : null}
             </ResponsiveDialogDescription>
           </ResponsiveDialogHeader>

@@ -45,6 +45,7 @@ import {
 import { Spinner } from "@/components/ui/button";
 import { HIT, PRESS, REVEAL } from "@/components/ui/interaction";
 import { LONG_PRESS_TARGET, useLongPress } from "@/hooks/useLongPress";
+import { useLastShown } from "@/hooks/useLastShown";
 import {
   useCallback,
   useDeferredValue,
@@ -1502,6 +1503,7 @@ export default function SoundboardPicker({
     title: string;
     items: ActionSheetItem[];
   } | null>(null);
+  const shownTileSheet = useLastShown(tileSheet);
   const bindTileLongPress = useLongPress<{
     sound: CustomSound;
     isFav: boolean;
@@ -2338,9 +2340,9 @@ export default function SoundboardPicker({
       <ActionSheet
         open={tileSheet !== null}
         onOpenChange={(open) => !open && setTileSheet(null)}
-        title={tileSheet?.title ?? "Sound actions"}
+        title={shownTileSheet?.title ?? "Sound actions"}
         showTitle
-        items={tileSheet?.items ?? []}
+        items={shownTileSheet?.items ?? []}
       />
 
       <UploadSoundModal

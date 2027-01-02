@@ -1102,7 +1102,8 @@ function WordleActivityStageContent({
   };
 
   const revealAnswer = () => {
-    if (!answer || localFinished) return;
+    // The question stays while its drawer slides away; its button must not.
+    if (!answer || localFinished || !hintsOpen) return;
     const local = participants.find((p) => p.userId === localUserId);
     const localProgress = localUserId
       ? {
@@ -1134,7 +1135,6 @@ function WordleActivityStageContent({
         progress: localProgress,
       });
     }
-    setAnswerRevealPending(false);
     setHintsOpen(false);
     setCompletionReveal({
       status: "missed",
@@ -1484,6 +1484,7 @@ function WordleActivityStageContent({
               size={32}
               onClick={() => {
                 dismissHintNotice();
+                setAnswerRevealPending(false);
                 setHintsOpen(true);
               }}
               aria-label="Open hints"
@@ -1546,10 +1547,7 @@ function WordleActivityStageContent({
       <ResponsiveDialog
         open={hintsOpen}
         onOpenChange={(open) => {
-          if (!open) {
-            closeHints();
-            setAnswerRevealPending(false);
-          }
+          if (!open) closeHints();
         }}
       >
         <ResponsiveDialogContent
