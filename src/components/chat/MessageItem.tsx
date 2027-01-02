@@ -1822,7 +1822,9 @@ const MessageItem = memo(
                   "scale-97 opacity-0 transition-[opacity,scale] duration-(--dur-1) ease-out",
                   "starting:scale-97 starting:opacity-0",
                   "pointer-fine:group-hover/row:pointer-events-auto pointer-fine:group-hover/row:scale-100 pointer-fine:group-hover/row:opacity-100",
-                  "group-focus-within/row:pointer-events-auto group-focus-within/row:scale-100 group-focus-within/row:opacity-100 group-focus-within/row:transition-opacity",
+                  // Visible focus only: a tap focuses too, and with the bar coming up
+                  // under the finger its click would miss the target.
+                  "group-has-focus-visible/row:pointer-events-auto group-has-focus-visible/row:scale-100 group-has-focus-visible/row:opacity-100 group-has-focus-visible/row:transition-opacity",
                   "data-open:pointer-events-auto data-open:scale-100 data-open:opacity-100",
                 )}
               >
