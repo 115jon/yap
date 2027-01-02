@@ -147,6 +147,7 @@ export function useChatArea({
       restoreInProgress: false,
       /** The opening target is the saved place, not a jump or first unread. */
       restoresSavedPlace: false,
+      savedOffset: undefined as number | undefined,
       unreadSeparatorId: null as string | null,
       unreadCount: 0,
       unreadSince: null as string | null,
@@ -188,12 +189,12 @@ export function useChatArea({
   const internalPendingJumpRef = useRef<string | null>(null);
   const pendingInitialJumpRef = useRef<string | null>(null);
   /**
-   * Set by a restore of a saved place. The first top row reported after it is
-   * where the restore left the list, at times the row above the saved one, and
-   * storing it would walk the place back with every visit. So no top row is
-   * stored until another one is reported.
+   * Set by a restore of a saved place. What the list reports after it is where
+   * the restore left it, at times on the row above the saved one, and storing
+   * that would walk the place back with every visit. So nothing is stored until
+   * the reader has moved the list.
    */
-  const placeHoldRef = useRef<{ top: string | null } | null>(null);
+  const placeHoldRef = useRef(false);
   const onJumpedRef = useRef(onJumped);
   const channelRequestControllerRef = useRef<AbortController | null>(null);
   const notificationsRef = useRef(state.notifications);
@@ -206,24 +207,9 @@ export function useChatArea({
     notificationsRef.current = state.notifications;
   }, [state.notifications]);
 
-  // A restore may report nothing, and then the first report is the reader's
-  // own: their input ends a hold that is still waiting for one.
-  useEffect(() => {
-    const release = () => {
-      if (placeHoldRef.current?.top === null) placeHoldRef.current = null;
-    };
-    const inputs = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
-    const options = { capture: true, passive: true };
-    for (const type of inputs) window.addEventListener(type, release, options);
-    return () => {
-      for (const type of inputs)
-        window.removeEventListener(type, release, options);
-    };
-  }, []);
-
   const scheduledJumpRef = useRef<string | null>(null);
   const scheduleVirtualListJump = useCallback((messageId: string) => {
-    placeHoldRef.current = null;
+    placeHoldRef.current = false;
     scheduledJumpRef.current = messageId;
     const run = () => {
       if (scheduledJumpRef.current !== messageId) return;
@@ -360,8 +346,8 @@ export function useChatArea({
   // list knows where the reader actually landed.
   const isAtBottomRef = useRef<boolean | null>(null);
   const isUnmountingRef = useRef(false);
-  const lastTopIdRef = useRef<string | null>(null);
-  const lastPersistedScrollIdRef = useRef<string | null>(null);
+  const lastTopRef = useRef<{ id: string; offset: number } | null>(null);
+  const lastPersistedRef = useRef<typeof lastTopRef.current>(null);
   const scrollPersistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
@@ -619,8 +605,8 @@ export function useChatArea({
   useEffect(() => {
     // Retrying a failed load can reuse a list already showing live rows.
     isAtBottomRef.current = null;
-    lastPersistedScrollIdRef.current = null;
-    lastTopIdRef.current = null;
+    lastPersistedRef.current = null;
+    lastTopRef.current = null;
     return () => {
       if (scrollPersistTimerRef.current != null) {
         clearTimeout(scrollPersistTimerRef.current);
@@ -637,11 +623,17 @@ export function useChatArea({
     if (isUnmountingRef.current || !channelId) return;
     if (isDetached && useChatStore.getState().jumpAnchors[channelId]) return;
     if (isAtBottomRef.current !== false || placeHoldRef.current) return;
-    const id = lastTopIdRef.current;
-    if (id == null || id === lastPersistedScrollIdRef.current) return;
-    if (!isStored(id)) return;
-    lastPersistedScrollIdRef.current = id;
-    dispatch({ type: "SET_SCROLL_POSITION", channelId, messageId: id });
+    const top = lastTopRef.current;
+    const last = lastPersistedRef.current;
+    if (!top || (top.id === last?.id && top.offset === last.offset)) return;
+    if (!isStored(top.id)) return;
+    lastPersistedRef.current = top;
+    dispatch({
+      type: "SET_SCROLL_POSITION",
+      channelId,
+      messageId: top.id,
+      offset: top.offset,
+    });
   }, [channelId, dispatch, isDetached]);
 
   const markReadAtEndRef = useRef(markReadAtEnd);
@@ -727,7 +719,7 @@ export function useChatArea({
         isDetached,
         hasJumpAnchor,
         lockPosition,
-        lastTopId: lastTopIdRef.current,
+        lastTopId: lastTopRef.current?.id ?? null,
       });
 
       if (isAtBottom && channelId && !isDetached) {
@@ -736,8 +728,8 @@ export function useChatArea({
           scrollPersistTimerRef.current = null;
         }
         markReadAtEnd();
-        placeHoldRef.current = null;
-        lastPersistedScrollIdRef.current = "BOTTOM";
+        placeHoldRef.current = false;
+        lastPersistedRef.current = null;
         dispatch({
           type: "SET_SCROLL_POSITION",
           channelId,
@@ -745,13 +737,14 @@ export function useChatArea({
         });
         dispatch({ type: "CLEAR_JUMP_ANCHOR", channelId });
       } else if (!isAtBottom && channelId && !lockPosition) {
-        const id = lastTopIdRef.current;
-        if (id !== null && !placeHoldRef.current && isStored(id)) {
-          lastPersistedScrollIdRef.current = id;
+        const top = lastTopRef.current;
+        if (top && !placeHoldRef.current && isStored(top.id)) {
+          lastPersistedRef.current = top;
           dispatch({
             type: "SET_SCROLL_POSITION",
             channelId,
-            messageId: id,
+            messageId: top.id,
+            offset: top.offset,
           });
         }
       }
@@ -764,10 +757,10 @@ export function useChatArea({
   }, [handleAtBottom]);
 
   const handleScrollRangeChange = useCallback(
-    (messageId: string) => {
+    (messageId: string, offset: number, byReader: boolean) => {
       // A row of the list that the fetch is about to replace.
       if (fetchingTargetRef.current || fetchingJumpRef.current) return;
-      lastTopIdRef.current = messageId;
+      lastTopRef.current = { id: messageId, offset };
 
       if (isUnmountingRef.current) return;
       if (!channelId) return;
@@ -775,11 +768,7 @@ export function useChatArea({
       const hasJumpAnchor = !!(
         channelId && useChatStore.getState().jumpAnchors[channelId]
       );
-      const held = placeHoldRef.current;
-      if (held && isStored(messageId)) {
-        held.top ??= messageId;
-        if (held.top !== messageId) placeHoldRef.current = null;
-      }
+      if (byReader) placeHoldRef.current = false;
 
       debugChatScroll("handleScrollRangeChange", {
         channelId,
@@ -845,7 +834,7 @@ export function useChatArea({
   const handleJumpToPresent = useCallback(async () => {
     clearJumpToast();
     if (!channelId) return;
-    placeHoldRef.current = null;
+    placeHoldRef.current = false;
     const owner = ++loadingOwnerRef.current;
     // A retry this takes over from will not report back.
     setLocalState((s: any) => ({
@@ -1123,7 +1112,7 @@ export function useChatArea({
         setLocalState({ showPins: false });
       }
 
-      placeHoldRef.current = null;
+      placeHoldRef.current = false;
       refresh.current?.abort();
       const inSlice = state.messages.some((m) => m.id === messageId);
       if (inSlice) {
@@ -1236,7 +1225,7 @@ export function useChatArea({
   );
 
   const initChannel = useCallback(() => {
-    placeHoldRef.current = null;
+    placeHoldRef.current = false;
     if (!channelId) return;
     channelRequestControllerRef.current?.abort();
     const requestController = new AbortController();
@@ -1263,6 +1252,7 @@ export function useChatArea({
       initialScrollBehavior: "auto",
       highlightAnchor: false,
       restoresSavedPlace: false,
+      savedOffset: undefined,
       olderLoad: null,
       newerLoad: null,
       openLoad: null,
@@ -1404,6 +1394,7 @@ export function useChatArea({
         dispatch({ type: "SET_JUMP_ANCHOR", channelId, messageId: msgId });
       } else {
         const lastScrollId = liveState.scrollPositions[channelId];
+        const savedOffset = liveState.scrollOffsets[channelId];
         const lastReadTimestamp = liveState.readStates[channelId];
 
         let targetId: string | null = null;
@@ -1419,8 +1410,10 @@ export function useChatArea({
               msgs.length > 0 && msgs[msgs.length - 1].id === lastScrollId;
             targetId = lastScrollId;
             savedPlace = true;
-            placeHoldRef.current = { top: null };
-            targetAlign = isLastMessage ? "end" : "start";
+            placeHoldRef.current = true;
+            // Without an offset the last one means the end: see "Jump to present".
+            targetAlign =
+              isLastMessage && savedOffset === undefined ? "end" : "start";
             debugChatScroll("restore saved id in initial slice", {
               channelId,
               lastScrollId,
@@ -1447,9 +1440,11 @@ export function useChatArea({
                 arriveAfterFailedFetch(stale);
                 return;
               }
-              if (!stale) placeHoldRef.current = { top: null };
-              // Highlight only if this position was from a manual jump
+              if (!stale) placeHoldRef.current = true;
+              // Highlight only if this position was from a manual jump, and not
+              // one the reader has scrolled to since.
               const wasJump =
+                savedOffset === undefined &&
                 restoredState.jumpAnchors[channelId] === lastScrollId;
               debugChatScroll("restore saved id via around load", {
                 channelId,
@@ -1469,6 +1464,7 @@ export function useChatArea({
                 isDetached: true,
                 highlightAnchor: wasJump,
                 restoresSavedPlace: !wasJump,
+                savedOffset,
                 restoreInProgress: true,
               });
             });
@@ -1541,6 +1537,7 @@ export function useChatArea({
           hasMoreAfterAnchor: result.hasMoreAfter,
           restoreInProgress: true,
           restoresSavedPlace: savedPlace,
+          savedOffset,
           unreadSeparatorId: separatorId,
           unreadCount: unreadMsgCount,
           unreadSince: firstUnreadTime,

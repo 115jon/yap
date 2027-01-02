@@ -41,6 +41,8 @@ import { HoldPlace } from "./hold-place";
 import {
   BOTTOM_LOCK_THRESHOLD_PX,
   ListHold,
+  boxOf,
+  findRow,
   type Jump,
   type Place,
 } from "./list-hold";
@@ -48,7 +50,11 @@ import { setMessageListScrolling } from "./message-list-scroll";
 import { estimateListItemSize } from "./message-row-height";
 import { CallRecordRow } from "./CallRecordRow";
 import { useMessageTimeFormat } from "./message-time";
-import { buildMessageRows, type MessageRow } from "./message-rows";
+import {
+  buildMessageRows,
+  remAboveMessage,
+  type MessageRow,
+} from "./message-rows";
 import { isStickyDayVisible } from "./sticky-day";
 
 const log = clog("VirtualMessageList");
@@ -65,6 +71,8 @@ interface JumpOptions {
   offset?: number;
   /** The target is a saved place that had to be fetched. */
   saved?: boolean;
+  /** How far below that message's top the reader had the list's top edge. */
+  savedOffset?: number;
   firstUnread?: boolean;
 }
 
@@ -76,6 +84,14 @@ const ENTERING_MS = 600;
 /** Jump highlight: hold the tint, then let it fade (the row transitions it). */
 const HIGHLIGHT_HOLD_MS = 1200;
 const HIGHLIGHT_FADE_MS = 300;
+/** As much of a message that has become shorter stays in view. */
+const SAVED_ROW_SHOWN_PX = 24;
+
+/** A picture or video not loaded yet, unless it only fills its box (avatars). */
+function canStillGrow(media: HTMLImageElement | HTMLVideoElement) {
+  const loaded = "readyState" in media ? media.readyState > 0 : media.complete;
+  return !loaded && getComputedStyle(media).position !== "absolute";
+}
 
 // ── Public ref API ─────────────────────────────────────────────────────────
 
@@ -117,6 +133,7 @@ interface Props {
   restoreInProgress?: boolean;
   /** The opening target is the reader's saved place, not a jump or unread. */
   restoresSavedPlace?: boolean;
+  savedOffset?: number;
   onInitialScrollSettled?: () => void;
   welcomeContent?: ReactNode;
   onLoadMore: () => Promise<void> | void;
@@ -129,7 +146,15 @@ interface Props {
   onBan?: (userId: string, username: string) => void;
   onThread?: (messageId: string) => void;
   onAtBottom?: (isAtBottom: boolean, source: BottomChangeSource) => void;
-  onScrollRangeChange?: (messageId: string) => void;
+  /**
+   * The top message of a list at rest, how far the edge is below its top (or
+   * above: less than 0), and whether the reader moved the list since it opened.
+   */
+  onScrollRangeChange?: (
+    messageId: string,
+    offset: number,
+    byReader: boolean,
+  ) => void;
   onMessageVisible?: (messageId: string) => void;
   unreadSeparatorId?: string | null;
 }
@@ -332,6 +357,7 @@ const VirtualMessageList = memo(
         highlightInitialScroll = false,
         restoreInProgress = false,
         restoresSavedPlace = false,
+        savedOffset,
         onInitialScrollSettled,
         welcomeContent,
         onLoadMore,
@@ -464,6 +490,8 @@ const VirtualMessageList = memo(
 
       const indexMapRef = useRef<Map<string, number>>(messageIndexMap);
       indexMapRef.current = messageIndexMap;
+      const messageRowsRef = useRef(messageRows);
+      messageRowsRef.current = messageRows;
       const shownMessagesRef = useRef(safeMessages);
       shownMessagesRef.current = safeMessages;
       /** With the page held back too. */
@@ -814,6 +842,24 @@ const VirtualMessageList = memo(
       /** A jump's smooth scroll, waiting for virtua to end the scroll before. */
       const onRestRef = useRef<(() => void) | null>(null);
 
+      /** Where a saved place opens: what its row draws above it can differ. */
+      const offsetOfSaved = useCallback((id: string, saved: number) => {
+        const row = messageRowsRef.current[indexMapRef.current.get(id) ?? -1];
+        const scroller = scrollContainerRef.current;
+        const shown = scroller && findRow(scroller, id);
+        const media = shown?.querySelectorAll<
+          HTMLImageElement | HTMLVideoElement
+        >("img, video");
+        if (shown && ![...(media ?? [])].some(canStillGrow)) {
+          const { height } = boxOf(shown);
+          if (saved >= height) saved = Math.max(0, height - SAVED_ROW_SHOWN_PX);
+        }
+        const rem = getComputedStyle(document.documentElement).fontSize;
+        const above = row ? remAboveMessage(row) : 0;
+        // 1 px into the row at least, as without an offset.
+        return Math.max(1, above * (Number.parseFloat(rem) || 16) + saved);
+      }, []);
+
       const scrollToVirtualIndex = useCallback(
         (targetIndex: number, options: JumpOptions) => {
           // A jump can replace the initial target before its last attempt.
@@ -849,8 +895,8 @@ const VirtualMessageList = memo(
             preserveAnimation = false,
             highlightMessageId,
             onSettled,
-            offset,
             saved,
+            savedOffset,
           } = options;
           const runId = ++scrollRunIdRef.current;
           hold.openingUnread = !!options.firstUnread;
@@ -894,10 +940,13 @@ const VirtualMessageList = memo(
               // The target's row as it is now: older rows can load meanwhile.
               const index =
                 indexMapRef.current.get(highlightMessageId) ?? targetIndex;
+              if (savedOffset !== undefined) {
+                options.offset = offsetOfSaved(highlightMessageId, savedOffset);
+              }
               virtualizerRef.current?.scrollToIndex(index, {
                 align,
                 smooth: useSmooth,
-                offset,
+                offset: options.offset,
               });
             }
             debugChatScroll("programmatic scroll attempt", {
@@ -941,7 +990,14 @@ const VirtualMessageList = memo(
 
           runAttempt(1);
         },
-        [endShift, finishInitialRestore, heldPage, highlightMessage, hold],
+        [
+          endShift,
+          finishInitialRestore,
+          heldPage,
+          highlightMessage,
+          hold,
+          offsetOfSaved,
+        ],
       );
 
       /** After rows were removed, send a running jump to its target again. */
@@ -1106,6 +1162,8 @@ const VirtualMessageList = memo(
             safeMessageCount: safeMessages.length,
           });
           shouldStickToBottom.current = false;
+          // A later jump can find the restore flag still set, but it centres.
+          const toSaved = restoresSavedPlace && initialScrollAlign === "start";
           scrollToVirtualIndex(targetIdx, {
             align: initialScrollAlign as "start" | "center" | "end",
             behavior: initialScrollBehavior,
@@ -1115,12 +1173,9 @@ const VirtualMessageList = memo(
             // 1 px into a saved place: a browser can leave the scroll a
             // fraction short of the row, and virtua then takes the row above
             // as in view and lets its late growth push the saved one down.
-            offset:
-              restoresSavedPlace && initialScrollAlign === "start"
-                ? 1
-                : undefined,
-            // A later jump can find the restore flag still set, but it centres.
-            saved: restoresSavedPlace && initialScrollAlign === "start",
+            offset: toSaved ? 1 : undefined,
+            saved: toSaved,
+            savedOffset: toSaved ? savedOffset : undefined,
             firstUnread:
               !restoresSavedPlace &&
               initialScrollAlign === "start" &&
@@ -1136,6 +1191,7 @@ const VirtualMessageList = memo(
         initialScrollBehavior,
         highlightInitialScroll,
         restoresSavedPlace,
+        savedOffset,
         unreadSeparatorId,
         mountKey,
         scrollToVirtualIndex,
@@ -1502,7 +1558,13 @@ const VirtualMessageList = memo(
           !hold.keepingSaved &&
           lastReportedStartIdRef.current != null
         ) {
-          onScrollRangeChange(lastReportedStartIdRef.current);
+          const id = lastReportedStartIdRef.current;
+          const scroller = scrollContainerRef.current;
+          const row = scroller && findRow(scroller, id);
+          const below = row
+            ? scroller.getBoundingClientRect().top - boxOf(row).top
+            : 0;
+          onScrollRangeChange(id, Math.round(below) || 0, hold.readerMoved);
         }
       }, [
         handleEndReached,

@@ -12,6 +12,7 @@
 
 import { cn } from "@/lib/utils";
 
+/** `remAboveMessage` counts this height: change both. */
 export const DIVIDER_ROW =
   "pointer-events-none flex h-8 select-none items-center gap-3 pr-6 pl-4";
 
@@ -61,6 +62,7 @@ export function NewMessageSeparator() {
     <div
       role="separator"
       aria-label="New messages"
+      // Counted by `remAboveMessage`: change both.
       className={cn(DIVIDER_ROW, "h-6")}
     >
       <DividerLabel tone="new">New</DividerLabel>

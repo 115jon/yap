@@ -210,7 +210,7 @@ describe("VirtualMessageList fast scroll", () => {
       virtuaCallbacks.onScrollEnd?.();
     });
     expect(onScrollRangeChange).toHaveBeenCalledTimes(1);
-    expect(onScrollRangeChange).toHaveBeenCalledWith(message.id);
+    expect(onScrollRangeChange).toHaveBeenCalledWith(message.id, 0, false);
   });
 });
 

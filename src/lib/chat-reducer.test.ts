@@ -571,4 +571,26 @@ describe("chatReducer scroll positions", () => {
     expect(next).not.toBe(state);
     expect(next.scrollPositions["channel-1"]).toBe("msg-2");
   });
+
+  it("keeps how much of the message is cut off for as long as it is the place", () => {
+    const at = (
+      state: typeof initialState,
+      messageId: string,
+      offset?: number,
+    ) =>
+      chatReducer(state, {
+        type: "SET_SCROLL_POSITION",
+        channelId: "channel-1",
+        messageId,
+        offset,
+      });
+    const state = at(initialState, "msg-1", 80);
+    expect(state.scrollOffsets).toEqual({ "channel-1": 80 });
+    expect(at(state, "msg-1", 80)).toBe(state);
+    expect(at(state, "msg-1", 90).scrollOffsets).toEqual({ "channel-1": 90 });
+    expect(at(state, "msg-1", 0).scrollOffsets).toEqual({ "channel-1": 0 });
+    for (const next of [at(state, "msg-1"), at(state, "BOTTOM")]) {
+      expect(next.scrollOffsets).toEqual({});
+    }
+  });
 });

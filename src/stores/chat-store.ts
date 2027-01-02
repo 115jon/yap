@@ -7,6 +7,7 @@ import {
 import {
   orElseWith,
   readMap,
+  readNumber,
   readObject,
   readString,
 } from "@/lib/persisted-guard";
@@ -38,9 +39,10 @@ export interface ChatStore extends ChatState {
  * `activeChannelId`, which older versions persisted) is dropped.
  */
 const readPersistedChatState = readObject<
-  Pick<ChatState, "scrollPositions" | "jumpAnchors">
+  Pick<ChatState, "scrollPositions" | "scrollOffsets" | "jumpAnchors">
 >({
   scrollPositions: orElseWith(readMap(readString), () => ({})),
+  scrollOffsets: orElseWith(readMap(readNumber), () => ({})),
   jumpAnchors: orElseWith(readMap(readString), () => ({})),
 });
 
@@ -75,6 +77,7 @@ export const useChatStore = create<ChatStore>()(
       version: 2,
       partialize: (state) => ({
         scrollPositions: state.scrollPositions,
+        scrollOffsets: state.scrollOffsets,
         jumpAnchors: state.jumpAnchors,
       }),
       migrate: (persisted) => readPersistedChatState(persisted) ?? {},

@@ -174,6 +174,8 @@ export class ListHold<Options = unknown> {
   // A late measurement may report the first unread row long after arrival.
   // Only a reader's move or a new destination makes it a place to save.
   openingUnread = false;
+  /** The reader has moved the list since its last jump began. */
+  readerMoved = false;
 
   /** True while a saved place's row is kept. */
   get keepingSaved() {
@@ -316,6 +318,7 @@ export class ListHold<Options = unknown> {
   /** Another list: nothing is carried over. */
   reset() {
     this.openingUnread = false;
+    this.readerMoved = false;
     this.stopWaiting();
     this.calledOff = false;
     // A new list is not one whose last page has just arrived.
@@ -379,6 +382,7 @@ export class ListHold<Options = unknown> {
     this.glide = null;
     this.release();
     this.openingUnread = false;
+    this.readerMoved = true;
     // Only the reader's own moves say they are still moving.
     if (this.busy) this.wait();
     this.stopJump();
@@ -543,6 +547,7 @@ export class ListHold<Options = unknown> {
     const fromEnd =
       this.jump?.fromEnd ?? (this.atEnd.current && this.atTheEnd());
     this.place = null;
+    this.readerMoved = false;
     this.atEnd.current = false;
     this.seek = null;
     this.sought = false;
