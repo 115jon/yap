@@ -287,7 +287,7 @@ export default function CommandMenu() {
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogPortal>
-        <DialogOverlay className="data-[state=closed]:animate-none! data-[state=open]:animate-none!" />
+        <DialogOverlay className="data-[state=open]:animate-none!" />
         <DialogSurface
           showCloseButton={false}
           aria-label="Quick switcher"

@@ -123,6 +123,12 @@ function DialogTrigger({
   return <DialogPrimitive.Trigger data-slot="dialog-trigger" {...props} />;
 }
 
+/**
+ * The wrapper makes everything in it close at once: Radix waits only for an
+ * exit animation on the portal's direct child, and the wrapper has none. That
+ * is intended, a dialog that fades out swallows typed letters and clicks, so
+ * surfaces in here get no exit styles.
+ */
 function DialogPortal({
   children,
   ...props
@@ -159,7 +165,7 @@ function DialogOverlay({
       data-slot="dialog-overlay"
       data-stacked={stacked ? "" : undefined}
       className={cn(
-        "fixed inset-0 z-50 bg-scrim data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:duration-(--dur-3) data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:duration-(--dur-3-exit)",
+        "fixed inset-0 z-50 bg-scrim data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:duration-(--dur-3)",
         stacked && "z-60 bg-scrim-stacked",
         root?.byKeyboard && "data-[state=open]:duration-100",
         className,
@@ -383,11 +389,11 @@ type DialogSize = keyof typeof DIALOG_SIZE;
  * C1 plate (DESIGN.md, Dialog): 2px corners, ply-3, a line-strong edge,
  * shadow-modal. Content is a silkscreen kicker (DialogKicker), a Bricolage
  * title, the dithered DialogRule, a 15/22 body and a footer of 48px keys. Presence is
- * opacity + scale .96 -> 1 over 200ms, exit to .98 over 140ms; dialogs
- * opened from the keyboard skip the scale and fade for 100ms.
+ * opacity + scale .96 -> 1 over 200ms; dialogs opened from the keyboard skip
+ * the scale and fade for 100ms. It closes at once (DialogPortal).
  */
 export const DIALOG_SURFACE =
-  "rounded-[2px] border border-line-strong bg-ply-3 [--plate-ground:var(--ply-3)] text-ink-1 shadow-modal outline-none data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-[0.96] data-[state=open]:duration-(--dur-3) data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-[0.98] data-[state=closed]:duration-(--dur-3-exit) data-keyboard:zoom-in-100! data-keyboard:zoom-out-100! data-keyboard:duration-100!";
+  "rounded-[2px] border border-line-strong bg-ply-3 [--plate-ground:var(--ply-3)] text-ink-1 shadow-modal outline-none data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-[0.96] data-[state=open]:duration-(--dur-3) data-keyboard:zoom-in-100! data-keyboard:duration-100!";
 
 type DialogContentFrameProps = DialogContentProps & {
   /** Width from the ladder (default md 480). */

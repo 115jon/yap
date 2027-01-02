@@ -36,11 +36,11 @@ type SheetSide = "top" | "right" | "bottom" | "left";
 
 const SIDE_CLASSES: Record<SheetSide, string> = {
   right:
-    "top-[var(--app-chrome-top,0px)] right-0 bottom-0 w-[360px] max-w-full border-l data-[state=closed]:slide-out-to-right data-[state=open]:slide-in-from-right",
-  left: "top-[var(--app-chrome-top,0px)] bottom-0 left-0 w-[360px] max-w-full border-r data-[state=closed]:slide-out-to-left data-[state=open]:slide-in-from-left",
-  top: "inset-x-0 top-[var(--app-chrome-top,0px)] h-auto border-b data-[state=closed]:slide-out-to-top data-[state=open]:slide-in-from-top",
+    "top-[var(--app-chrome-top,0px)] right-0 bottom-0 w-[360px] max-w-full border-l data-[state=open]:slide-in-from-right",
+  left: "top-[var(--app-chrome-top,0px)] bottom-0 left-0 w-[360px] max-w-full border-r data-[state=open]:slide-in-from-left",
+  top: "inset-x-0 top-[var(--app-chrome-top,0px)] h-auto border-b data-[state=open]:slide-in-from-top",
   bottom:
-    "inset-x-0 bottom-0 h-auto border-t data-[state=closed]:slide-out-to-bottom data-[state=open]:slide-in-from-bottom",
+    "inset-x-0 bottom-0 h-auto border-t data-[state=open]:slide-in-from-bottom",
 };
 
 type SheetContentProps = React.ComponentProps<typeof DialogSurface> & {
@@ -69,7 +69,7 @@ const SheetContent = React.forwardRef<HTMLDivElement, SheetContentProps>(
           data-slot="sheet-content"
           showCloseButton={showCloseButton}
           className={cn(
-            "fixed z-50 flex flex-col overscroll-contain border-line bg-ply-3 text-ink-1 shadow-modal outline-none ease-drawer data-stacked:z-60 data-[state=closed]:animate-out data-[state=closed]:duration-(--dur-4-exit) data-[state=open]:animate-in data-[state=open]:duration-260 data-keyboard:duration-100! data-keyboard:[--tw-enter-translate-x:0]! data-keyboard:[--tw-enter-translate-y:0]!",
+            "fixed z-50 flex flex-col overscroll-contain border-line bg-ply-3 text-ink-1 shadow-modal outline-none ease-drawer data-stacked:z-60 data-[state=open]:animate-in data-[state=open]:duration-260 data-keyboard:duration-100! data-keyboard:[--tw-enter-translate-x:0]! data-keyboard:[--tw-enter-translate-y:0]!",
             BEHIND_CUE,
             SIDE_CLASSES[side],
             className,

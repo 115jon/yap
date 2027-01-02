@@ -37,16 +37,14 @@ import { useImageViewerState } from "./useImageViewerState";
 import { isViewerKey } from "./viewer-keys";
 
 /**
- * Image open and close (messages audit, motion plan): the media scales
- * .96 -> 1 with a fade over 200ms on the way in and to .98 over 150ms on the
- * way out, from the centre. Keyboard opens skip the scale. Reduced motion
- * zeroes the scale globally.
+ * Image open (messages audit, motion plan): the media scales .96 -> 1 with a
+ * fade over 200ms, from the centre. Keyboard opens skip the scale. Reduced
+ * motion zeroes the scale globally. The viewer closes at once (DialogPortal).
  */
 const MEDIA_PRESENCE =
-  "ease-out group-data-[state=open]/viewer:animate-in group-data-[state=open]/viewer:fade-in-0 group-data-[state=open]/viewer:zoom-in-[0.96] group-data-[state=open]/viewer:duration-(--dur-3) group-data-[state=closed]/viewer:animate-out group-data-[state=closed]/viewer:fade-out-0 group-data-[state=closed]/viewer:zoom-out-[0.98] group-data-[state=closed]/viewer:duration-(--dur-2) group-data-keyboard/viewer:zoom-in-100 group-data-keyboard/viewer:zoom-out-100";
+  "ease-out group-data-[state=open]/viewer:animate-in group-data-[state=open]/viewer:fade-in-0 group-data-[state=open]/viewer:zoom-in-[0.96] group-data-[state=open]/viewer:duration-(--dur-3) group-data-keyboard/viewer:zoom-in-100";
 
 export const ImageViewerModal: React.FC = () => {
-  // The store keeps its images through the exit animation.
   const { isOpen, images, initialIndex, context } = useImageViewerStore();
   const { close } = useImageViewerActions();
   const {
@@ -559,7 +557,7 @@ export const ImageViewerModal: React.FC = () => {
             // see-through scrim let the channel header and the sticky day
             // label read through the viewer's header bar.
             "max-md:bg-ply-0 max-md:before:hidden",
-            "ease-out data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:duration-(--dur-3) data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:duration-(--dur-2)",
+            "ease-out data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:duration-(--dur-3)",
           )}
         >
           {/* Names the dialog after the attachment (else Radix's "Dialog"). */}

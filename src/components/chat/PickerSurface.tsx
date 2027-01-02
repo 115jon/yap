@@ -20,8 +20,8 @@
  *
  * Motion (talk-tree-spec §6, presence): a pointer open fades and scales from
  * the trigger (transform-origin is measured from the opener, or `anchorRef`)
- * over --dur-3; the exit runs at ~0.7x (--dur-3-exit). A keyboard-initiated
- * open never scales: it fades in over --dur-1 and out over 70ms.
+ * over --dur-3. A keyboard-initiated open never scales: it fades in over
+ * --dur-1. Both close at once (DialogPortal).
  */
 
 import * as React from "react";
@@ -56,12 +56,12 @@ const PICKER_PANEL = cn(
   MENU_PANEL,
   "fixed z-50 data-stacked:z-60 m-0 flex max-h-[min(600px,calc(100dvh-var(--app-chrome-top,0px)-24px))] flex-col overflow-hidden p-0 outline-none",
 );
-/** Pointer open: fade + scale from the trigger; exit at ~0.7x. */
+/** Pointer open: fade + scale from the trigger. */
 const PRESENCE_POINTER =
-  "data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-(--motion-scale-in) data-[state=open]:duration-(--dur-3) data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-(--motion-scale-out) data-[state=closed]:duration-(--dur-3-exit)";
-/** Keyboard open: opacity only, 100ms in, 70ms out. */
+  "data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-(--motion-scale-in) data-[state=open]:duration-(--dur-3)";
+/** Keyboard open: opacity only, 100ms. */
 const PRESENCE_KEYBOARD =
-  "data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:duration-(--dur-1) data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:duration-70";
+  "data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:duration-(--dur-1)";
 
 export type PickerSurfaceProps = {
   open: boolean;

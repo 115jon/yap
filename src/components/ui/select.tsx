@@ -61,7 +61,7 @@ function SelectContent({
       <SelectPrimitive.Content
         data-slot="select-content"
         className={cn(
-          "relative z-60 max-h-(--radix-select-content-available-height) min-w-[8rem] origin-(--radix-select-content-transform-origin) overflow-x-hidden overflow-y-auto overscroll-contain rounded-[2px] border border-line-strong border-t-2 border-t-ink-1 bg-ply-3 text-ink-1 shadow-float data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-[0.96] data-[state=open]:duration-140 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:duration-80",
+          "relative z-60 max-h-(--radix-select-content-available-height) min-w-[8rem] origin-(--radix-select-content-transform-origin) overflow-x-hidden overflow-y-auto overscroll-contain rounded-[2px] border border-line-strong border-t-2 border-t-ink-1 bg-ply-3 text-ink-1 shadow-float data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-[0.96] data-[state=open]:duration-140",
           position === "popper" &&
             "max-w-[min(280px,var(--radix-select-content-available-width))]",
           className,

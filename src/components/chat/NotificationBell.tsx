@@ -161,7 +161,6 @@ export const NotificationBell = memo(function NotificationBell() {
           MENU_PANEL,
           "fixed z-50 m-0 flex w-[min(380px,calc(100vw-16px))] origin-top-right flex-col overflow-hidden p-0 outline-none",
           "data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-[0.97] data-[state=open]:duration-180",
-          "data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-[0.97] data-[state=closed]:duration-120",
         )}
         style={panelStyle}
       >
