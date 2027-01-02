@@ -73,3 +73,13 @@ describe("the hover bar over a reply quote", () => {
     expect(bar).not.toContain("top-0");
   });
 });
+
+describe("the hover bar's classes", () => {
+  // Whether a tap gets through needs a browser: jsdom has no layout.
+  it("open it on visible focus, not on the focus a tap leaves", () => {
+    const bar = [...barOf(quoted as unknown as Message)];
+    expect(bar).toContain("group-has-focus-visible/row:pointer-events-auto");
+    expect(bar).toContain("group-has-focus-visible/row:opacity-100");
+    expect(bar.filter((name) => /focus(?!-visible)/.test(name))).toEqual([]);
+  });
+});
