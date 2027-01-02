@@ -30,9 +30,9 @@ interface ImageViewerState {
 
 /**
  * `close()` flips `isOpen` at once but keeps the images, context and index
- * for this long, so the viewer fades out showing what it was showing instead
- * of vanishing (the exit runs 150ms). A reopen inside the window cancels the
- * pending clear, so the new images are never wiped.
+ * for this long. The viewer itself closes at once (DialogPortal) and shows
+ * none of it. A reopen inside the window cancels the pending clear, so the new
+ * images are never wiped.
  */
 export const IMAGE_VIEWER_EXIT_MS = 200;
 
