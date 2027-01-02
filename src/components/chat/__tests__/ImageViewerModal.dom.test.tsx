@@ -3,12 +3,21 @@
 import React from "react";
 import {
   act,
+  cleanup,
   fireEvent,
   render,
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 Object.defineProperty(globalThis, "localStorage", {
   value: {
@@ -245,5 +254,212 @@ describe("ImageViewerModal drag navigation", () => {
       });
     });
     expect(screen.getByTestId("viewer-dimensions")).toHaveTextContent("none");
+  });
+});
+
+describe("ImageViewerModal keyboard", () => {
+  const actions = useImageViewerStore.getState().actions;
+  const video: Attachment = {
+    id: "vid-1",
+    filename: "clip.mp4",
+    file_key: "attachments/clip.mp4",
+    content_type: "video/mp4",
+    size_bytes: 300,
+    url: "https://cdn.example.com/clip.mp4",
+  };
+
+  const show = (images: Attachment[]) => {
+    useImageViewerStore.setState({
+      isOpen: true,
+      initialIndex: 0,
+      images,
+      context: undefined,
+      actions,
+    });
+    render(<ImageViewerModal />);
+  };
+  const press = (key: string, modifiers: KeyboardEventInit = {}) =>
+    fireEvent.keyDown(document.activeElement ?? document.body, {
+      key,
+      ...modifiers,
+    });
+  const shown = () =>
+    screen.getByTestId("image-viewer-image").getAttribute("src");
+  const isOpen = () => useImageViewerStore.getState().isOpen;
+  const [one, two] = viewerImages.map((image) => image.url);
+
+  const openMenu = async () => {
+    fireEvent.contextMenu(screen.getByTestId("image-viewer-image"), {
+      clientX: 120,
+      clientY: 80,
+    });
+    const item = await screen.findByRole("menuitem", {
+      name: "Open media link",
+    });
+    await waitFor(() => expect(item).toBeVisible());
+    return item;
+  };
+
+  afterEach(() => {
+    cleanup();
+    useImageViewerStore.setState({
+      isOpen: false,
+      initialIndex: 0,
+      images: [],
+      context: undefined,
+      actions,
+    });
+  });
+
+  it("closes on Escape", () => {
+    show(viewerImages);
+    press("Escape");
+    expect(isOpen()).toBe(false);
+  });
+
+  it("switches with the arrows and wraps around", () => {
+    show(viewerImages);
+    press("ArrowRight");
+    expect(shown()).toBe(two);
+    press("ArrowRight");
+    expect(shown()).toBe(one);
+    press("ArrowLeft");
+    expect(shown()).toBe(two);
+  });
+
+  it("keeps a single image visible when an arrow is pressed", () => {
+    show([viewerImages[0]!]);
+    const image = screen.getByTestId("image-viewer-image");
+    fireEvent.load(image);
+    expect(image).toHaveClass("opacity-100");
+    press("ArrowRight");
+    press("ArrowLeft");
+    expect(image).toHaveClass("opacity-100");
+  });
+
+  /** A player that can seek: jsdom's has no length and ignores the time. */
+  const showVideo = () => {
+    show([video, viewerImages[0]!]);
+    const player = document.querySelector("video")!;
+    Object.defineProperty(player, "duration", { value: 30 });
+    Object.defineProperty(player, "currentTime", { value: 10, writable: true });
+    return player;
+  };
+
+  /** A control outside the viewer, such as a row of a menu above it. */
+  const controlOutside = () => {
+    const control = document.body.appendChild(document.createElement("button"));
+    onTestFinished(() => {
+      control.remove();
+    });
+    return control;
+  };
+
+  it("leaves the arrows to the player on a video", () => {
+    const player = showVideo();
+    press("ArrowRight");
+    expect(player.currentTime).toBe(15);
+    press("ArrowLeft");
+    press("ArrowLeft");
+    expect(player.currentTime).toBe(5);
+    expect(screen.queryByTestId("image-viewer-image")).toBeNull();
+    expect(isOpen()).toBe(true);
+  });
+
+  it("switches away from a GIF stored as a video", () => {
+    show([{ ...video, isGif: true }, viewerImages[0]!]);
+    press("ArrowRight");
+    expect(shown()).toBe(one);
+  });
+
+  it("does not jump in a video with Alt held", () => {
+    const player = showVideo();
+    press("ArrowLeft", { altKey: true });
+    expect(player.currentTime).toBe(10);
+  });
+
+  it("leaves Space to a focused button on a video", () => {
+    const player = showVideo();
+    const play = vi.spyOn(player, "play").mockResolvedValue();
+    // Stands for the toolbar's Close or a thumbnail, outside the player.
+    const button = screen
+      .getByRole("dialog")
+      .appendChild(document.createElement("button"));
+    // Not prevented: the browser presses the button.
+    expect(fireEvent.keyDown(button, { key: " " })).toBe(true);
+    expect(play).not.toHaveBeenCalled();
+    press(" ");
+    expect(play).toHaveBeenCalledTimes(1);
+    // Space does nothing on a link, so it stays the player's.
+    const link = button.parentElement!.appendChild(document.createElement("a"));
+    fireEvent.keyDown(link, { key: " " });
+    expect(play).toHaveBeenCalledTimes(2);
+  });
+
+  it("ignores keys typed in a field of the viewer", () => {
+    const player = showVideo();
+    const field = screen
+      .getByRole("dialog")
+      .appendChild(document.createElement("input"));
+    fireEvent.keyDown(field, { key: "ArrowRight" });
+    expect(player.currentTime).toBe(10);
+  });
+
+  it("ignores keys meant for a layer above an image", () => {
+    show(viewerImages);
+    fireEvent.keyDown(controlOutside(), { key: "ArrowRight" });
+    expect(shown()).toBe(one);
+  });
+
+  it("ignores keys meant for a layer above a video", () => {
+    const player = showVideo();
+    const control = controlOutside();
+    fireEvent.keyDown(control, { key: "ArrowRight" });
+    expect(player.currentTime).toBe(10);
+    // Not prevented: the key keeps its own effect there.
+    expect(fireEvent.keyDown(control, { key: "k" })).toBe(true);
+  });
+
+  it.each(["altKey", "ctrlKey", "metaKey", "shiftKey"])(
+    "ignores an arrow with %s held",
+    (modifier) => {
+      show(viewerImages);
+      press("ArrowLeft", { [modifier]: true });
+      expect(shown()).toBe(one);
+    },
+  );
+
+  it("gives the keys to the link question while it is open", async () => {
+    show(viewerImages);
+    fireEvent.click(await openMenu());
+    const name = "Leaving Yap";
+    await screen.findByRole("dialog", { name });
+
+    press("ArrowRight");
+    expect(shown()).toBe(one);
+    press("Escape");
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name })).toBeNull(),
+    );
+    expect(isOpen()).toBe(true);
+
+    press("ArrowRight");
+    expect(shown()).toBe(two);
+    press("Escape");
+    expect(isOpen()).toBe(false);
+  });
+
+  it("gives the keys to the context menu while it is open", async () => {
+    show(viewerImages);
+    await openMenu();
+
+    press("ArrowRight");
+    expect(shown()).toBe(one);
+    press("Escape");
+    await waitFor(() => expect(screen.queryByRole("menuitem")).toBeNull());
+    expect(isOpen()).toBe(true);
+
+    press("Escape");
+    expect(isOpen()).toBe(false);
   });
 });

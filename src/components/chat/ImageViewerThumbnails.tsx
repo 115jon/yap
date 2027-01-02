@@ -60,6 +60,8 @@ export function ImageViewerThumbnails({
               key={(img.url || img.file_key) + idx}
               onClick={(e) => {
                 e.stopPropagation();
+                // The same picture would not load again and would stay hidden.
+                if (isSelected) return;
                 setLocalState({ currentIndex: idx, isLoaded: false });
               }}
               aria-current={isSelected ? "true" : undefined}

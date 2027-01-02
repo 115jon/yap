@@ -34,6 +34,7 @@ import ContextMenu from "./ContextMenu";
 import { VIEWER_BAR, VIEWER_BUTTON } from "./ImageViewerToolbar";
 import type { ContextMenuItem } from "./ContextMenu";
 import { useImageViewerState } from "./useImageViewerState";
+import { isViewerKey } from "./viewer-keys";
 
 /**
  * Image open and close (messages audit, motion plan): the media scales
@@ -55,8 +56,11 @@ export const ImageViewerModal: React.FC = () => {
     shouldRender: shouldRenderContextMenu,
     isClosing,
   } = useContextMenu();
-  const { requestOpen: requestOpenExternalLink, confirmation } =
-    useExternalLinkConfirmation();
+  const {
+    requestOpen: requestOpenExternalLink,
+    confirmation,
+    isConfirming,
+  } = useExternalLinkConfirmation();
   const [swipeOffset, setSwipeOffset] = React.useState(0);
   const [isSwipeDragging, setIsSwipeDragging] = React.useState(false);
   const [localState, setLocalState] = React.useReducer(
@@ -80,6 +84,7 @@ export const ImageViewerModal: React.FC = () => {
     thumbAspects.current = new Map<number, number>();
   }
   const suppressImageClickRef = useRef(false);
+  const surfaceRef = useRef<HTMLDivElement>(null);
   const swipeGestureRef = useRef({
     active: false,
     startX: 0,
@@ -140,27 +145,6 @@ export const ImageViewerModal: React.FC = () => {
       currentIndex: (prev.currentIndex - 1 + images.length) % images.length,
     }));
   }, [images.length]);
-
-  // Keyboard navigation
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (menu.isOpen) return;
-      if (confirmation) return;
-      if (e.key === "ArrowLeft") handlePrev();
-      if (e.key === "ArrowRight") handleNext();
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [
-    close,
-    confirmation,
-    handleNext,
-    handlePrev,
-    images.length,
-    isOpen,
-    menu.isOpen,
-  ]);
 
   // Reset zoom & pan on image change
   useEffect(() => {
@@ -231,6 +215,26 @@ export const ImageViewerModal: React.FC = () => {
         currentImage.url || currentImage.file_key,
       )
     : false;
+
+  // Keyboard navigation. On a video the arrows seek (useVideoPlayer),
+  // but a GIF stored as a video is a picture to the reader.
+  const arrowsSwitch =
+    isOpen &&
+    images.length > 1 &&
+    (!isItemVideo || isItemAnimatedMedia) &&
+    !menu.isOpen &&
+    !isConfirming;
+  useEffect(() => {
+    if (!arrowsSwitch) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (!isViewerKey(e, surfaceRef.current)) return;
+      if (e.key === "ArrowLeft") handlePrev();
+      if (e.key === "ArrowRight") handleNext();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [arrowsSwitch, handleNext, handlePrev]);
+
   const blurSensitiveMedia = currentImage
     ? shouldBlurSensitiveAttachment(currentImage, contentFilter)
     : false;
@@ -538,10 +542,11 @@ export const ImageViewerModal: React.FC = () => {
     <Dialog open={isOpen} onOpenChange={(open) => !open && close()}>
       <DialogPortal>
         <DialogSurface
+          ref={surfaceRef}
           showCloseButton={false}
           initialFocus="surface"
           onEscapeKeyDown={(event) => {
-            if (menu.isOpen || confirmation) event.preventDefault();
+            if (menu.isOpen || isConfirming) event.preventDefault();
           }}
           className={cn(
             // The surface is the scrim (no Radix overlay: its scroll lock

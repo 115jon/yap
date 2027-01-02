@@ -113,5 +113,6 @@ export function useExternalLinkConfirmation() {
     [closeConfirmation, confirmOpen, pending, renderedPending, trustDomain],
   );
 
-  return { requestOpen, confirmation };
+  // `confirmation` is always an element, open or not.
+  return { requestOpen, confirmation, isConfirming: pending !== null };
 }
