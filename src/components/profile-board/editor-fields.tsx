@@ -40,6 +40,7 @@ import { useChatStore } from "@/stores/chat-store";
 import { openSettings } from "@/components/chat/settings/settings-links";
 import { Switch } from "@/components/ui/switch";
 import { DEADLOCK_CREDIT, type DeadlockRange } from "@/lib/deadlock";
+import { parseMessageLink } from "@/lib/message-link";
 
 import { useBoardMedia } from "./board-context";
 import { WIDGET_ICON } from "./board-format";
@@ -982,8 +983,8 @@ function QuoteField({
         />
       </FieldPlate>
       <p id={hintId} className="text-ui-xs text-pretty text-ink-3">
-        A message you sent or were mentioned in. Copy its link from the message
-        menu; it's pinned as it reads when you save.
+        A message you sent in a server; direct messages can't be pinned. Copy
+        its link from the message menu; it's pinned as it reads when you save.
       </p>
       {snapshotText ? (
         <blockquote className="border-l border-line-strong pl-3 text-ui-sm text-pretty text-ink-2">
@@ -994,10 +995,13 @@ function QuoteField({
   );
 }
 
-/** The message id in a pasted link (its last path segment) or a bare id. */
+/** The message id in a copied link, in an address that ends in it, or bare. */
 export function messageIdFrom(value: string): string | null {
   const trimmed = value.trim();
   if (!trimmed) return null;
+  // The server pins no direct message, so its link stays unaccepted here.
+  const link = parseMessageLink(trimmed);
+  if (link?.serverId) return link.messageId;
   const last = trimmed.split(/[/?#]/).filter(Boolean).at(-1) ?? "";
   const candidate = /^[A-Za-z0-9_-]{1,64}$/.test(trimmed) ? trimmed : last;
   return /^[A-Za-z0-9_-]{1,64}$/.test(candidate) ? candidate : null;
